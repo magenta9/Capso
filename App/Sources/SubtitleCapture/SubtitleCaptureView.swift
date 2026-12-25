@@ -137,7 +137,7 @@ struct SubtitleCaptureView: View {
     }
 
     private var outputActionGroup: some View {
-        let outputsDisabled = !idle || controller.isConfirmingDiscard
+        let outputsDisabled = !idle || controller.isConfirmingDiscard || controller.isUploading
         return HStack(spacing: 6) {
             Button {
                 controller.finish(.annotate)

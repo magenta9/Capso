@@ -103,6 +103,7 @@ struct RecordingEditorView: View {
                 timelineContainerContent
                     .frame(height: Self.timelineContainerHeight)
                     .background(CapsoPalette.studioTimeline)
+                    .zIndex(coordinator.showingAcousticTrimSheet ? 20 : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 

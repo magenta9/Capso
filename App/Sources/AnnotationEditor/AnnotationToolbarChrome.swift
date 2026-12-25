@@ -451,6 +451,7 @@ struct AnnotationToolbarCopyActionButton: View {
     var isPrimary = false
     var showsLabel = false
     var areShortcutsEnabled = true
+    var isReturnShortcutEnabled = true
     let action: () -> Void
 
     private var blocksPlainCopyAndReturn: Bool {
@@ -499,7 +500,9 @@ struct AnnotationToolbarCopyActionButton: View {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .background {
                     ZStack {
-                        hiddenShortcut(.return, modifiers: [])
+                        if isReturnShortcutEnabled {
+                            hiddenShortcut(.return, modifiers: [])
+                        }
                         // Plain ⌘C only reaches here when the canvas declined it,
                         // i.e. no annotation object is selected (issue #236/#237).
                         hiddenShortcut(KeyEquivalent("c"), modifiers: .command)

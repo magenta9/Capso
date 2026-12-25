@@ -121,6 +121,15 @@ struct AnnotationEditorView: View {
         self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
         self._cropZoomScale = State(initialValue: seededZoom)
+        let initialCropDraft = self._cropDraft.wrappedValue
+        studioState.preparePendingCropDrafts = { [weak studioState] in
+            guard initialCropDraft.hasPendingCropDimensionDraft else { return }
+            initialCropDraft.commitPendingDimensionDrafts()
+            studioState?.syncCropDraftState(
+                hasUncommittedChanges: initialCropDraft.hasUncommittedChanges,
+                isTransformingImage: initialCropDraft.isTransformingImage
+            )
+        }
     }
 
     private static func defaultInitialZoomScale(
@@ -922,7 +931,7 @@ struct AnnotationEditorView: View {
     // MARK: - Mode Switching & Dirty-Crop Guard
 
     private func selectMode(_ target: StudioSessionState.Mode) {
-        guard !isEditorLocked else { return }
+        guard !isEditorLocked, target != studioState.mode else { return }
         switch studioState.requestAction(.switchMode(target)) {
         case .blockedTransforming, .promptDirtyCrop:
             return
@@ -958,6 +967,7 @@ struct AnnotationEditorView: View {
 
     private func applyCropFromInspector() {
         guard !cropDraft.isTransformingImage else { return }
+        cropDraft.commitPendingDimensionDrafts()
         let payload = cropDraft.commitPayload()
         commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
         studioState.clearCropDraftFlags()

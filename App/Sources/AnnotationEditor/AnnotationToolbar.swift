@@ -271,6 +271,7 @@ struct AnnotationToolbar: View {
                 isPrimary: false,
                 showsLabel: !plan.usesCompactLabels,
                 areShortcutsEnabled: areActionShortcutsEnabled,
+                isReturnShortcutEnabled: mode != .crop,
                 action: onCopy
             )
 

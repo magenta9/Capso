@@ -193,12 +193,19 @@ final class StudioSessionState {
         StudioTopbarFoldingPlan.resolve(forWidth: windowWidth, hasOCR: hasOCR)
     }
 
+    /// Hook registered by `AnnotationEditorView` to commit any in-flight W×H inspector text
+    /// drafts and sync `hasUncommittedCropDraft` before evaluating mode/output/close guards.
+    @ObservationIgnored var preparePendingCropDrafts: (() -> Void)?
+
     /// Evaluates whether `action` may run immediately, must be blocked during an
     /// active image transform, or must present the explicit `Apply Crop` / `Discard Crop` guard.
     @discardableResult
     func requestAction(_ action: PendingAction) -> GuardDecision {
         if case .switchMode(let target) = action, target == mode {
             return .proceedNow
+        }
+        if mode == .crop {
+            preparePendingCropDrafts?()
         }
         if isTransformingImage {
             return .blockedTransforming
@@ -440,9 +447,16 @@ final class StudioCropDraft {
         return CGSize(width: width, height: height)
     }
 
-    /// True if crop rect, rotate/flip image transform, OR output-only `W × H` resize differs from baseline.
+    var hasPendingCropDimensionDraft: Bool {
+        let currentW = "\(max(1, Int(cropRect.width.rounded())))"
+        let currentH = "\(max(1, Int(cropRect.height.rounded())))"
+        return cropWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentW
+            || cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH
+    }
+
+    /// True if crop rect, rotate/flip image transform, pending W×H text draft, OR output-only `W × H` resize differs from baseline.
     var hasUncommittedChanges: Bool {
-        if didTransformImage { return true }
+        if didTransformImage || hasPendingCropDimensionDraft { return true }
         let rectChanged =
             abs(cropRect.origin.x - baselineCropRect.origin.x) >= 0.5 ||
             abs(cropRect.origin.y - baselineCropRect.origin.y) >= 0.5 ||
@@ -538,31 +552,57 @@ final class StudioCropDraft {
         if cropHeightDraft != nextHeight { cropHeightDraft = nextHeight }
     }
 
+    private static let maxDimensionInput: CGFloat = 16_384
+
+    private static func safeClampedDimension(_ draft: String, fallback: CGFloat, maxEdge: CGFloat = maxDimensionInput) -> CGFloat {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = Double(trimmed), parsed.isFinite else {
+            return max(1, min(maxEdge, fallback))
+        }
+        return CGFloat(max(1, min(Double(maxEdge), parsed.rounded())))
+    }
+
+    private static func safeScaledDimension(_ value: CGFloat, maxEdge: CGFloat = maxDimensionInput) -> CGFloat {
+        guard value.isFinite else { return maxEdge }
+        return max(1, min(maxEdge, value.rounded()))
+    }
+
+    func commitPendingDimensionDrafts() {
+        guard !isTransformingImage else { return }
+        let currentW = "\(max(1, Int(cropRect.width.rounded())))"
+        let currentH = "\(max(1, Int(cropRect.height.rounded())))"
+        if cropWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentW {
+            commitCropDimensionDraft(for: .width)
+        } else if cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH {
+            commitCropDimensionDraft(for: .height)
+        }
+    }
+
     func commitCropDimensionDraft(for field: CropDimensionField) {
         guard !isTransformingImage else { return }
-        let rawW = Int(cropWidthDraft) ?? Int(cropRect.width.rounded())
-        let rawH = Int(cropHeightDraft) ?? Int(cropRect.height.rounded())
+        let minEdge: CGFloat = 10
+        let maxW = max(minEdge, imageSize.width - cropRect.minX)
+        let maxH = max(minEdge, imageSize.height - cropRect.minY)
+        let rawW = Self.safeClampedDimension(cropWidthDraft, fallback: cropRect.width, maxEdge: maxW)
+        let rawH = Self.safeClampedDimension(cropHeightDraft, fallback: cropRect.height, maxEdge: maxH)
 
-        let (finalW, finalH): (Int, Int)
-        if let ratio = activeAspectRatio {
+        let (finalW, finalH): (CGFloat, CGFloat)
+        if let ratio = activeAspectRatio, ratio > 0, ratio.isFinite {
             switch field {
             case .width:
                 finalW = rawW
-                finalH = Int((CGFloat(rawW) / ratio).rounded())
+                finalH = Self.safeScaledDimension(rawW / ratio, maxEdge: maxH)
             case .height:
                 finalH = rawH
-                finalW = Int((CGFloat(rawH) * ratio).rounded())
+                finalW = Self.safeScaledDimension(rawH * ratio, maxEdge: maxW)
             }
         } else {
             finalW = rawW
             finalH = rawH
         }
 
-        let minEdge: CGFloat = 10
-        let maxW = max(minEdge, imageSize.width - cropRect.minX)
-        let maxH = max(minEdge, imageSize.height - cropRect.minY)
-        let clampedW = max(minEdge, min(CGFloat(finalW), maxW))
-        let clampedH = max(minEdge, min(CGFloat(finalH), maxH))
+        let clampedW = max(minEdge, min(finalW, maxW))
+        let clampedH = max(minEdge, min(finalH, maxH))
 
         let nextRect = CGRect(x: cropRect.minX, y: cropRect.minY, width: clampedW, height: clampedH)
         if nextRect != cropRect {
@@ -578,23 +618,25 @@ final class StudioCropDraft {
     }
 
     func commitOutputDraft(for field: OutputField) {
-        let rawWidth = max(1, Int(outputWidthDraft) ?? max(1, Int(cropRect.width.rounded())))
-        let rawHeight = max(1, Int(outputHeightDraft) ?? max(1, Int(cropRect.height.rounded())))
+        let fallbackW = max(1, min(Self.maxDimensionInput, cropRect.width.rounded()))
+        let fallbackH = max(1, min(Self.maxDimensionInput, cropRect.height.rounded()))
+        let rawWidth = Self.safeClampedDimension(outputWidthDraft, fallback: fallbackW)
+        let rawHeight = Self.safeClampedDimension(outputHeightDraft, fallback: fallbackH)
 
         guard outputAspectLocked, cropRect.width > 0, cropRect.height > 0 else {
-            outputWidthDraft = "\(rawWidth)"
-            outputHeightDraft = "\(rawHeight)"
+            outputWidthDraft = "\(Int(rawWidth))"
+            outputHeightDraft = "\(Int(rawHeight))"
             return
         }
 
         let ratio = cropRect.width / cropRect.height
         switch field {
         case .width:
-            outputWidthDraft = "\(rawWidth)"
-            outputHeightDraft = "\(max(1, Int((CGFloat(rawWidth) / ratio).rounded())))"
+            outputWidthDraft = "\(Int(rawWidth))"
+            outputHeightDraft = "\(Int(Self.safeScaledDimension(rawWidth / ratio)))"
         case .height:
-            outputHeightDraft = "\(rawHeight)"
-            outputWidthDraft = "\(max(1, Int((CGFloat(rawHeight) * ratio).rounded())))"
+            outputHeightDraft = "\(Int(rawHeight))"
+            outputWidthDraft = "\(Int(Self.safeScaledDimension(rawHeight * ratio)))"
         }
     }
 

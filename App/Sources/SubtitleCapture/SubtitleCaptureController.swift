@@ -212,7 +212,7 @@ final class SubtitleCaptureController {
     }
 
     func savePNG(onPanelChange: @escaping () -> Void = {}) {
-        guard activity == .idle, !SavePanelPresentation.isPresenting else { return }
+        guard activity == .idle, !isUploading, !SavePanelPresentation.isPresenting else { return }
         isConfirmingDiscard = false
         let pausedAt = stopPlayer()
         activity = .choosingFile
@@ -275,7 +275,7 @@ final class SubtitleCaptureController {
     }
 
     func finish(_ output: Output) {
-        guard activity == .idle else { return }
+        guard activity == .idle, !isUploading else { return }
         isConfirmingDiscard = false
         stopPlayer()
         perform(.exporting) { [weak self] in
@@ -361,6 +361,9 @@ final class SubtitleCaptureController {
     func endSession() {
         isSessionEnded = true
         isConfirmingDiscard = false
+        uploadTask?.cancel()
+        uploadTask = nil
+        isUploading = false
         operation?.cancel()
         operation = nil
         stopPlayer()

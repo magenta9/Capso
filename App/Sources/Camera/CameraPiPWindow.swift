@@ -1012,8 +1012,14 @@ final class CameraPiPWindow: NSPanel {
 
     // MARK: - Minimal Floating Quick Pill
 
+    /// Suppresses the hover quick pill when a Camera PiP is opened mid-recording after
+    /// `SCContentFilter` was already constructed without its quick-pill window ID.
+    var suppressQuickPillForUnexcludedRecording: Bool = false {
+        didSet { updateQuickPillVisibility(animated: false) }
+    }
+
     private var isQuickPillSuppressed: Bool {
-        isPresentationMode || isPresentationTransitioning || isInteractingWithPiP
+        isPresentationMode || isPresentationTransitioning || isInteractingWithPiP || suppressQuickPillForUnexcludedRecording
     }
 
     private func installQuickPillWindow() {

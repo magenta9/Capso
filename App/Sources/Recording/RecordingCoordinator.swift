@@ -720,6 +720,7 @@ final class RecordingCoordinator {
 
         guard let deviceID = resolvedDeviceID else {
             selectionModeWindow?.setSelectedMode(fallbackMode)
+            cockpitPanel?.state.selectionMode = fallbackMode
             showNoCameraAvailableAlert()
             CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
             return
@@ -1013,10 +1014,19 @@ final class RecordingCoordinator {
             onAddMarker: { [weak self] in self?.addRecordingMarker() }
         )
         panel.onFrameDidChange = { [weak self] frame in
-            self?.teleprompterWindow?.syncToCockpitFrame(frame)
+            guard let self else { return }
+            self.teleprompterWindow?.syncToCockpitFrame(frame)
+            if panel.state.phase == .setup,
+               let activeScreen = self.selectedScreen,
+               let rect = self.appKitRecordingFrame() {
+                self.updateSelectionDimensionBadge(globalSelectionRect: rect, screen: activeScreen)
+            }
         }
         cockpitPanel = panel
         panel.show()
+        if !isCameraOnly {
+            updateSelectionDimensionBadge(globalSelectionRect: globalSelectionRect, screen: screen)
+        }
         teleprompterWindow?.cockpitFrameProvider = { [weak self] in
             guard let cockpit = self?.cockpitPanel, cockpit.isVisible else { return nil }
             return cockpit.frame
@@ -1057,7 +1067,7 @@ final class RecordingCoordinator {
             visibleFrame: screen.visibleFrame,
             topExclusionY: cockpitPanel?.frame.minY
         )
-        badge.orderFront(nil)
+        badge.show()
         selectionDimensionBadgePanel = badge
     }
 
@@ -1071,8 +1081,14 @@ final class RecordingCoordinator {
         if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
             pendingToolbarDraft = draft
         }
+        if mode == .cameraOnly {
+            // Preserve the active selection border & cockpit until camera availability succeeds;
+            // `activateCameraOnlyMode` tears them down once a camera device is resolved.
+            handleRecordingModeRequest(mode)
+            return
+        }
         dismissToolbarUI(
-            keepCamera: mode != .cameraOnly,
+            keepCamera: true,
             keepTeleprompter: true,
             keepToolbarDraft: true
         )
@@ -2332,11 +2348,11 @@ final class RecordingCoordinator {
     ) {
         let kind = format == .gif ? String(localized: "GIF") : String(localized: "video")
         let reason = String(localized: "Copying the \(kind) to the clipboard failed. Try saving or exporting it again.")
-        if let preview = previewSessions.first(where: { $0.sourceURL == sourceURL })?.window {
-            if !preview.state.delivery.isBusy {
-                _ = preview.state.delivery.begin(.copy)
-                preview.state.delivery.fail(reason)
-            }
+        if let preview = previewSessions.first(where: { $0.sourceURL == sourceURL })?.window,
+           !preview.state.delivery.isBusy,
+           preview.state.delivery.failed == nil {
+            _ = preview.state.delivery.begin(.copy)
+            preview.state.delivery.fail(reason)
         } else {
             ToastPresenter.shared.show(
                 message: String(localized: "Couldn't copy recording") + " — " + reason,
@@ -3183,6 +3199,7 @@ final class RecordingCoordinator {
         pipWindow.shouldHandlePresentationEscape = { [weak self] in
             self?.shouldAllowCameraPiPPresentationEscape() ?? false
         }
+        pipWindow.suppressQuickPillForUnexcludedRecording = isRecording && excludedCameraPiPWindowID == nil
         cameraPiPWindow = pipWindow
         pipWindow.show()
     }

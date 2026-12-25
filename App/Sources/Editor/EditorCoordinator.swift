@@ -4171,7 +4171,8 @@ final class EditorCoordinator {
     private(set) var activeAcousticPreviewCandidateID: UUID?
 
     var canApplyAcousticCuts: Bool {
-        !isAnalyzingAcoustics
+        !isExporting
+            && !isAnalyzingAcoustics
             && !isAcousticReanalysisPending
             && analyzedAcousticGeneration != nil
             && analyzedAcousticGeneration == currentAcousticOptionsGeneration
@@ -4210,7 +4211,7 @@ final class EditorCoordinator {
     }
 
     func startAcousticAnalysis() {
-        guard !isShutDown else { return }
+        guard !isShutDown, !isExporting else { return }
         let frozenOptions = acousticOptions
         stopAcousticCandidatePreview()
         acousticReanalysisDebounceTask?.cancel()
@@ -4231,7 +4232,7 @@ final class EditorCoordinator {
     }
 
     func scheduleAcousticReanalysis(options: AcousticAnalysisOptions? = nil) {
-        guard !isShutDown else { return }
+        guard !isShutDown, !isExporting else { return }
         if let options {
             acousticOptions = options
         }
@@ -4521,6 +4522,7 @@ final class EditorCoordinator {
     }
 
     func previewAcousticCandidate(_ candidate: AcousticCutCandidate) {
+        guard !isShutDown, !isExporting else { return }
         candidatePreviewTask?.cancel()
         activeAcousticPreviewCandidateID = candidate.id
         let leadIn = max(0, candidate.startTime - 0.35)
@@ -5458,6 +5460,7 @@ final class EditorCoordinator {
             )
         }
         let exportSessionToken = beginExportCallbackSession()
+        dismissSmartCutPopover()
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription
