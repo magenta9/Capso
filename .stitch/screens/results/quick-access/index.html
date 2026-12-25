@@ -252,7 +252,8 @@ svg { display: block; flex: 0 0 auto; }
 
 .quick-card {
   width: 288px;
-  height: 200px;
+  min-height: 200px;
+  height: auto;
   border-radius: 14px;
   display: flex;
   flex-direction: column;
@@ -326,7 +327,8 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
 }
 .card-foot {
-  height: 34px;
+  min-height: 34px;
+  height: auto;
   width: 268px;
   display: flex;
   align-items: center;
@@ -565,7 +567,7 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 8px;
   background: rgba(27, 31, 39, .92);
   border: .5px solid rgba(255, 148, 0, .40);
-  padding: 5px 6px;
+  padding: 4px 6px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -924,11 +926,11 @@ svg { display: block; flex: 0 0 auto; }
           <div class="delivery-failure-bar" role="alert">
             <div class="df-head">
               <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
-              <span class="df-title">Upload fehlgeschlagen</span>
+              <span class="df-title">Speichern fehlgeschlagen</span>
               <span class="df-pill">PAUSED</span>
             </div>
             <div class="df-reason-wrap">
-              <span class="df-reason-text">Cloud-Kontingent erreicht (2,0 GB / 2,0 GB). Speicher freigeben, lokal sichern oder erneut versuchen.</span>
+              <span class="df-reason-text">„~/Volumes/Archive/Captures/2026-07/City-Photo-Walk.png“ ist schreibgeschützt. Anderen Ordner wählen oder erneut versuchen.</span>
             </div>
             <div class="df-actions">
               <button type="button" class="df-btn">Sichern unter…</button>
