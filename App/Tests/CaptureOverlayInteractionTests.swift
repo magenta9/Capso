@@ -845,6 +845,60 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.wantsMouseEvents(at: body))
     }
 
+    func testAllInOneInlinePresetChipHitTestingOpensSharedMenuAndDisplaysPtPxReadout() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let presets = settings.visiblePresetChoices
+        let ratioChoice = try XCTUnwrap(presets.first { !$0.preset.isFixedSize && $0.preset != .freeform })
+        let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+        // Near the top edge so the dimension pill + preset chip flip INSIDE the selection body.
+        let view = AllInOneSelectionOverlayView(
+            frame: frame,
+            selectionRect: CGRect(x: 100, y: 380, width: 400, height: 210),
+            minSelectionSize: CGSize(width: 24, height: 24),
+            activePreset: .freeform,
+            presets: presets,
+            activePresetChoice: .freeform
+        )
+        let hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = view
+        view.layoutSubtreeIfNeeded()
+
+        let scale = hostWindow.backingScaleFactor
+        let expectedText = CaptureDimensions.selectionWithPixels(CGSize(width: 400, height: 210), scale: scale)
+        XCTAssertEqual(view.dimensionHUDTextForTesting, expectedText)
+        XCTAssertTrue(try XCTUnwrap(view.dimensionHUDTextForTesting).contains("pt ·"))
+        XCTAssertTrue(try XCTUnwrap(view.dimensionHUDTextForTesting).contains("px"))
+        XCTAssertFalse(view.presetChipRect.isEmpty)
+
+        // Even while annotating (`passesThroughSelectionBody == true`) and with the HUD inside
+        // the selection body, `wantsMouseEvents(at:)` MUST return true over `presetChipRect`.
+        view.passesThroughSelectionBody = true
+        let chipCenter = CGPoint(x: view.presetChipRect.midX, y: view.presetChipRect.midY)
+        XCTAssertTrue(view.currentSelectionRect.contains(chipCenter))
+        XCTAssertTrue(view.wantsMouseEvents(at: chipCenter))
+        XCTAssertTrue(view.hitTest(chipCenter) === view)
+
+        var openedMenu: NSMenu?
+        var selectedChoice: CapturePreset.Choice?
+        view.onPresetSelected = { selectedChoice = $0 }
+        view.onPresetMenuWillOpen = { menu, _ in
+            openedMenu = menu
+            return false
+        }
+
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: chipCenter))
+        let menu = try XCTUnwrap(openedMenu)
+        let ratioItem = try XCTUnwrap(menu.items.first { $0.title == ratioChoice.localizedDisplayName })
+        _ = ratioItem.target?.perform(ratioItem.action, with: ratioItem)
+        XCTAssertEqual(selectedChoice, ratioChoice)
+    }
+
     // MARK: - Multi-display key focus & SelfTimerHUD Esc handling
 
     func testMultiDisplayOverlayFocusTargetsPointerDisplayInsteadOfLastDisplay() throws {
@@ -1191,10 +1245,16 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.coordinateLabelLayer.isHidden)
         XCTAssertNil(view.coordinateLabelLayer.contents, "Coordinate HUD must use static CALayer pill + CATextLayer without bitmap allocations")
 
-        // Cycling preset with R invalidates and re-renders only the preset badge cache.
+        // R key no longer cycles presets; selecting a preset via the menu updates only the preset badge cache.
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
-        XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders + 1)
+        XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders)
         XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
+
+        if let nextPreset = settings.visiblePresetChoices.dropFirst().first {
+            view.applyPresetChoice(nextPreset)
+            XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders + 1)
+            XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
+        }
     }
 
     func testOnlyTheBuiltInSquarePresetTranslatesItsName() throws {
@@ -1221,11 +1281,16 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         let view = makeAreaOverlayView(settings: settings)
         defer { view.restoreCursorIfNeeded() }
         let initialRenders = view.presetBadgeRenderCount
+        // Pressing R must not hijack/cycle presets.
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(settings.capturePresetChoice, choices.first)
+        XCTAssertEqual(view.presetBadgeRenderCount, initialRenders)
+
+        view.applyPresetChoice(try XCTUnwrap(choices.last))
         XCTAssertEqual(settings.capturePresetChoice, choices.last)
         XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
         XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 1)
-        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: [.shift]))
+        view.applyPresetChoice(try XCTUnwrap(choices.first))
         XCTAssertEqual(settings.capturePresetChoice, choices.first)
         XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 2)
     }
@@ -1248,7 +1313,9 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(restored.capturePresetChoice, restored.visiblePresetChoices.dropLast().last)
         let view = makeAreaOverlayView(settings: restored)
         defer { view.restoreCursorIfNeeded() }
-        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        let trailingNext = try XCTUnwrap(restored.visiblePresetChoices.last)
+        XCTAssertEqual(trailingNext.preset, next)
+        view.applyPresetChoice(trailingNext)
         XCTAssertEqual(restored.capturePreset, next)
         preferences.removeCustomCapturePreset(at: 3, matching: next)
         XCTAssertEqual(restored.capturePreset, .freeform)

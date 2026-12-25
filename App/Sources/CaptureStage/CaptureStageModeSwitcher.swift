@@ -177,51 +177,53 @@ struct CaptureStageModeSwitcher: View {
     }
 
     var body: some View {
-        ZStack {
-            // Keep the exact localized 3-mode rail width even while liveStatus is shown.
-            modeRail(interactive: liveStatus == nil)
-                .opacity(liveStatus == nil ? 1 : 0)
-                .scaleEffect(liveStatus == nil ? 1 : 0.94)
-                .blur(radius: liveStatus == nil ? 0 : 2)
-                .allowsHitTesting(liveStatus == nil)
-                .accessibilityHidden(liveStatus != nil)
-
-            if let liveStatus {
-                liveStatusPill(liveStatus)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+        // Keep the exact localized 3-mode rail width even while liveStatus is shown:
+        // `.overlay` strictly clamps liveStatusPill to the measured invisible rail bounds (0pt drift).
+        modeRail(interactive: liveStatus == nil)
+            .opacity(liveStatus == nil ? 1 : 0)
+            .scaleEffect(liveStatus == nil ? 1 : 0.94)
+            .blur(radius: liveStatus == nil ? 0 : 2)
+            .allowsHitTesting(liveStatus == nil)
+            .accessibilityHidden(liveStatus != nil)
+            .overlay {
+                if let liveStatus {
+                    liveStatusPill(liveStatus)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
+                }
             }
-        }
-        .padding(2)
-        .frame(height: 30)
-        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        )
-        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: highlightedMode)
-        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.88), value: liveStatus)
-        .onAppear {
-            guard highlightedMode != activeMode else { return }
-            if reduceMotion {
-                highlightedMode = activeMode
-            } else {
-                DispatchQueue.main.async {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        highlightedMode = activeMode
+            .padding(2)
+            .frame(height: 30)
+            .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 8.5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                    .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
+            .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: highlightedMode)
+            .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.88), value: liveStatus)
+            .onAppear {
+                guard highlightedMode != activeMode else { return }
+                if reduceMotion {
+                    highlightedMode = activeMode
+                } else {
+                    DispatchQueue.main.async {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                            highlightedMode = activeMode
+                        }
                     }
                 }
             }
-        }
-        .onChange(of: activeMode) { _, newMode in
-            if reduceMotion {
-                highlightedMode = newMode
-            } else {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            .onChange(of: activeMode) { _, newMode in
+                if reduceMotion {
                     highlightedMode = newMode
+                } else {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        highlightedMode = newMode
+                    }
                 }
             }
-        }
     }
 
     private func modeRail(interactive: Bool) -> some View {
@@ -251,7 +253,7 @@ struct CaptureStageModeSwitcher: View {
                 .background {
                     if isHighlighted {
                         RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                            .fill(Color.accentColor)
+                            .fill(CapsoPalette.darkAccent)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                                     .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
@@ -269,8 +271,8 @@ struct CaptureStageModeSwitcher: View {
 
     private func liveStatusPill(_ status: CaptureStageLiveStatus) -> some View {
         let indicatorColor: Color = status.isPaused
-            ? Color(red: 1.0, green: 0.58, blue: 0.0) // DESIGN.md warning #FF9400
-            : Color(red: 0.19, green: 0.82, blue: 0.35) // DESIGN.md start-capture #30D158
+            ? CapsoPalette.darkWarning
+            : CapsoPalette.startCaptureGreen
 
         return HStack(spacing: 6) {
             Circle()

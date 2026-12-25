@@ -59,10 +59,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         ))
     }
 
-    func testSubtitleDockStays44ptAcrossReadyCapturingAndAdjusting() async throws {
+    func testSubtitleDockStays44ptAcrossReadyCapturingAdjustingAndConfirmingDiscard() async throws {
         let locale = Locale(identifier: "fr")
-        for width: CGFloat in [560, 840, 1200] {
-            let model = LongCaptureModel(subtitles: try await liveWindow())
+        for width: CGFloat in [420, 560, 840, 1200] {
+            let controller = try await liveWindow()
+            let model = LongCaptureModel(subtitles: controller)
             defer { model.close() }
             model.onSwitchMode = { _ in }
             func measuredSize() -> CGSize {
@@ -77,13 +78,20 @@ final class LongCaptureOverlayTests: XCTestCase {
             let capturing = measuredSize()
             model.adjustBand()
             let adjusting = measuredSize()
+            model.applyBand()
+            try await controller.session.append()
+            model.cancel()
+            XCTAssertEqual(model.phase, .confirmingDiscard)
+            let confirmingDiscard = measuredSize()
 
             XCTAssertLessThanOrEqual(ready.width, width)
             XCTAssertLessThanOrEqual(capturing.width, width)
             XCTAssertLessThanOrEqual(adjusting.width, width)
+            XCTAssertLessThanOrEqual(confirmingDiscard.width, width)
             XCTAssertEqual(ready.height, 44, accuracy: 0.5)
             XCTAssertEqual(capturing.height, 44, accuracy: 0.5)
             XCTAssertEqual(adjusting.height, 44, accuracy: 0.5)
+            XCTAssertEqual(confirmingDiscard.height, 44, accuracy: 0.5)
         }
     }
 
@@ -129,8 +137,9 @@ final class LongCaptureOverlayTests: XCTestCase {
         model.updatePreview(image: nil, height: 420, frameCount: 3)
         XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: "\(scrolling) · 3"))
         model.cancel()
-        XCTAssertFalse(model.showsLeadingModeSlot)
-        XCTAssertNil(model.liveStatus)
+        XCTAssertEqual(model.phase, .confirmingDiscard)
+        XCTAssertTrue(model.showsLeadingModeSlot, "Leading locked status pill must stay anchored at 0pt drift during confirmingDiscard")
+        XCTAssertEqual(model.liveStatus, CaptureStageLiveStatus(text: "\(scrolling) · 3"))
         model.cancel()
         model.finish()
         XCTAssertTrue(model.showsLeadingModeSlot)
@@ -508,31 +517,48 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(CGImageSourceCreateImageAtIndex(saved, 0, nil)?.height, 288)
     }
 
-    func testFullScreenPreviewCanBeOpenedAndHiddenWithoutCoveringControls() async throws {
+    func testFullScreenSelectionAutoCollapsesPreviewWithoutInsetWhileWindowedSelectionPrefersRight() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let subtitles = try await liveWindow()
         for overlay in [LongCaptureOverlay(), LongCaptureOverlay(subtitles: subtitles)] {
             defer { overlay.close() }
             overlay.model.onSwitchMode = { _ in }
             overlay.show(selectionRect: CGRect(origin: .zero, size: screen.frame.size), screen: screen)
-            XCTAssertNil(overlay.previewFrameForTesting)
-            overlay.model.togglePreview()
-            let preview = try XCTUnwrap(overlay.previewFrameForTesting)
+            XCTAssertNil(overlay.previewFrameForTesting, "Full-screen capture must auto-collapse preview instead of insetting over content")
+            XCTAssertFalse(overlay.model.isPreviewDisplayed)
+            XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(isPreviewDisplayed: overlay.model.isPreviewDisplayed))
+
             let controls = try XCTUnwrap(overlay.controlsFrameForTesting)
             let margin = ScrollCaptureOverlayPlacement.unifiedDockMargin
             XCTAssertEqual(controls.minX, screen.visibleFrame.minX + margin)
-            XCTAssertTrue(screen.visibleFrame.contains(preview))
-            XCTAssertFalse(preview.intersects(controls))
             if overlay.model.subtitles != nil {
                 XCTAssertEqual(controls.maxY, screen.visibleFrame.maxY - margin)
-                let levels = try XCTUnwrap(overlay.panelLevelsForTesting)
-                XCTAssertGreaterThan(levels.controls, levels.band)
-                XCTAssertGreaterThan(levels.preview, levels.band)
             } else {
                 XCTAssertEqual(controls.minY, screen.visibleFrame.minY + margin)
             }
+
+            // Toggling preview on a full-screen selection must never inset over capture content.
             overlay.model.togglePreview()
             XCTAssertNil(overlay.previewFrameForTesting)
+            XCTAssertFalse(overlay.model.isPreviewDisplayed)
+        }
+
+        // A windowed selection with spare width places the stitched preview on the right by default.
+        let windowedRect = CGRect(x: 120, y: 180, width: 420, height: 240)
+        if ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: windowedRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY),
+            visibleFrame: screen.visibleFrame
+        ) != nil {
+            let windowed = LongCaptureOverlay()
+            defer { windowed.close() }
+            windowed.show(selectionRect: windowedRect, screen: screen)
+            let preview = try XCTUnwrap(windowed.previewFrameForTesting)
+            XCTAssertTrue(windowed.model.isPreviewDisplayed)
+            XCTAssertGreaterThanOrEqual(preview.minX, screen.frame.minX + windowedRect.maxX)
+
+            windowed.model.togglePreview()
+            XCTAssertNil(windowed.previewFrameForTesting)
+            XCTAssertFalse(windowed.model.isPreviewDisplayed)
         }
     }
 
@@ -715,18 +741,22 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
     }
 
-    func testSubtitleMoreMenuHidesDuplicateExportActionsWhenPreviewIsVisible() async throws {
+    func testSubtitleMoreMenuGatesExportActionsOnActualPreviewDisplayState() async throws {
         let model = LongCaptureModel(subtitles: try await liveWindow())
         defer { model.close() }
 
+        // User wants preview visible, but before display / when auto-collapsed, exports stay in More.
         XCTAssertTrue(model.previewVisible)
-        XCTAssertFalse(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        XCTAssertFalse(model.isPreviewDisplayed)
+        XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(isPreviewDisplayed: model.isPreviewDisplayed))
+
+        model.setPreviewDisplayed(true)
+        XCTAssertFalse(LongCaptureControls.showsSubtitleMoreExportActions(isPreviewDisplayed: model.isPreviewDisplayed))
         let visibleHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
         XCTAssertGreaterThan(visibleHost.fittingSize.width, 0)
 
-        model.togglePreview()
-        XCTAssertFalse(model.previewVisible)
-        XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(previewVisible: model.previewVisible))
+        model.setPreviewDisplayed(false)
+        XCTAssertTrue(LongCaptureControls.showsSubtitleMoreExportActions(isPreviewDisplayed: model.isPreviewDisplayed))
         let hiddenHost = NSHostingView(rootView: LongCaptureControls(model: model, availableWidth: 840, onSizeChange: { _ in }))
         XCTAssertGreaterThan(hiddenHost.fittingSize.width, 0)
     }
@@ -874,5 +904,51 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(overlay.targetControlsFrameForTesting, overlay.controlsFrameForTesting)
         overlay.close()
         XCTAssertNil(overlay.targetControlsFrameForTesting)
+    }
+
+    func testLongCaptureKeyGuardsRespectIMEUnrelatedTextInputAndSessionTokens() async throws {
+        let overlay = LongCaptureOverlay()
+        defer { overlay.close() }
+        var cancellations = 0
+        overlay.model.onCancel = { cancellations += 1 }
+
+        // 1. Active Capso IME marked text blocks Return and Escape across local, tap, and global paths.
+        var markedText = true
+        var unrelatedTextInput = false
+        overlay.hasActiveMarkedText = { markedText }
+        overlay.hasUnrelatedCapsoTextInput = { unrelatedTextInput }
+
+        XCTAssertFalse(overlay.handlesKey(36))
+        XCTAssertFalse(overlay.handlesKey(53))
+        XCTAssertNotNil(overlay.handleLocalKeyEvent(try key(36)))
+        XCTAssertNotNil(overlay.handleLocalKeyEvent(try key(53)))
+        let cgReturn = try XCTUnwrap(try key(36).cgEvent)
+        XCTAssertFalse(overlay.handleKeyTapEvent(.keyDown, event: cgReturn))
+        let disabledTapEvent = try XCTUnwrap(CGEvent(source: nil))
+        overlay.enableKeyTap = { _ in false }
+        XCTAssertFalse(overlay.handleKeyTapEvent(.tapDisabledByTimeout, event: disabledTapEvent))
+        overlay.handleGlobalKeyEvent(try key(53))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(overlay.model.phase, .ready)
+        XCTAssertEqual(cancellations, 0)
+
+        // 2. Unrelated Capso text input also blocks Return and Escape.
+        markedText = false
+        unrelatedTextInput = true
+        XCTAssertFalse(overlay.handlesKey(36))
+        XCTAssertFalse(overlay.handlesKey(53))
+        XCTAssertNotNil(overlay.handleLocalKeyEvent(try key(36)))
+
+        // 3. Clearing guards allows Return (even without NSApp.isActive) and binds queued Task to sessionToken.
+        unrelatedTextInput = false
+        XCTAssertTrue(overlay.handlesKey(36))
+        var starts = 0
+        overlay.model.onStart = { starts += 1 }
+        // Queue a key action via local monitor, then close BEFORE the queued Task executes.
+        XCTAssertNil(overlay.handleLocalKeyEvent(try key(36)))
+        overlay.close()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(starts, 0, "Closing must invalidate queued session-scoped key tasks")
+        XCTAssertEqual(overlay.model.phase, .closed)
     }
 }

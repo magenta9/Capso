@@ -130,7 +130,6 @@ final class CaptureOverlayView: NSView {
     private let windowHighlightColor = NSColor.systemBlue.withAlphaComponent(0.3)
     private let windowBorderColor = NSColor.systemBlue
     private let dimensionBgColor = NSColor.black.withAlphaComponent(0.7)
-    private let presetBadgeBgColor = NSColor.black.withAlphaComponent(0.75)
 
     private static let dimensionFont = NSFont.safeMonospacedSystemFont(ofSize: 12, weight: .medium)
     private static let dimensionBadgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
@@ -143,10 +142,6 @@ final class CaptureOverlayView: NSView {
     private static let presetBadgeNameAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.safeSystemFont(ofSize: 12, weight: .semibold),
         .foregroundColor: NSColor.white
-    ]
-    private static let presetBadgeHintAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.safeSystemFont(ofSize: 12, weight: .regular),
-        .foregroundColor: NSColor.white.withAlphaComponent(0.6)
     ]
     private static let bottomHintAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.safeSystemFont(ofSize: 13, weight: .medium),
@@ -614,21 +609,11 @@ final class CaptureOverlayView: NSView {
         syncLayers()
     }
 
-    // MARK: - Preset Cycling
+    // MARK: - Preset Selection
 
-    /// Cycle through visible presets. `forward == true` means +1, `false` means -1.
-    private func cyclePreset(forward: Bool) {
-        let presets = settings.visiblePresetChoices
-        guard !presets.isEmpty else { return }
-
-        let currentIndex = presets.firstIndex(of: activeChoice) ?? 0
-        let count = presets.count
-        let newIndex = forward
-            ? (currentIndex + 1) % count
-            : (currentIndex - 1 + count) % count
-
-        activeChoice = presets[newIndex]
-        settings.capturePresetChoice = activeChoice
+    func applyPresetChoice(_ choice: CapturePreset.Choice) {
+        activeChoice = choice
+        settings.capturePresetChoice = choice
 
         // Update cursor visibility: fixed-size shows system cursor, others hide it
         if activePreset.isFixedSize {
@@ -1758,7 +1743,7 @@ final class CaptureOverlayView: NSView {
         presetBadgeLayer.isHidden = true
     }
 
-    /// Update the centered top badge showing the active preset and a hint to press R.
+    /// Update the centered top inline preset chip showing the active preset (`Freeform ▾` / `16:9 ▾`).
     /// Cached as an offscreen CGImage; only re-rendered when preset or DPI scale changes.
     private func updatePresetBadge(scale: CGFloat) {
         guard !presetsDisabled else {
@@ -1768,45 +1753,56 @@ final class CaptureOverlayView: NSView {
 
         let key = PresetBadgeCacheKey(preset: activeChoice, scale: scale)
         if cachedPresetBadgeKey != key {
-            let presetName = activeChoice.localizedDisplayName
-            let hintText = "   " + String(localized: "R to change")
+            let presetName = activeChoice.preset == .freeform
+                ? String(localized: "Freeform")
+                : activeChoice.localizedDisplayName
+            let chipTitle = "\(presetName) ▾"
 
-            let combined = NSMutableAttributedString(
-                string: presetName,
+            let attributed = NSAttributedString(
+                string: chipTitle,
                 attributes: Self.presetBadgeNameAttributes
             )
-            combined.append(NSAttributedString(
-                string: hintText,
-                attributes: Self.presetBadgeHintAttributes
-            ))
 
-            let textSize = combined.size()
-            let hPadding: CGFloat = 14
-            let vPadding: CGFloat = 7
-            let badgeWidth = textSize.width + hPadding * 2
-            let badgeHeight = textSize.height + vPadding * 2
-            let bgColor = presetBadgeBgColor.cgColor
+            let textSize = attributed.size()
+            let hPadding: CGFloat = 12
+            let vPadding: CGFloat = 6
+            let badgeWidth = ceil(textSize.width + hPadding * 2)
+            let badgeHeight = max(26, ceil(textSize.height + vPadding * 2))
+            let bgColor = CapsoPalette.nsDarkHUDControlFill.cgColor
+            let rimColor = CapsoPalette.nsDarkHUDRim.cgColor
 
             let rendered = Self.renderLayerImage(
                 pointSize: CGSize(width: badgeWidth, height: badgeHeight),
                 scale: scale
             ) { context, localRect in
-                let pillRadius = localRect.height / 2
-                context.setFillColor(bgColor)
+                let cornerRadius: CGFloat = 6
                 let pillPath = CGPath(
                     roundedRect: localRect,
-                    cornerWidth: pillRadius,
-                    cornerHeight: pillRadius,
+                    cornerWidth: cornerRadius,
+                    cornerHeight: cornerRadius,
                     transform: nil
                 )
+                context.setFillColor(bgColor)
                 context.addPath(pillPath)
                 context.fillPath()
+
+                let strokeRect = localRect.insetBy(dx: 0.25, dy: 0.25)
+                let strokePath = CGPath(
+                    roundedRect: strokeRect,
+                    cornerWidth: cornerRadius,
+                    cornerHeight: cornerRadius,
+                    transform: nil
+                )
+                context.setStrokeColor(rimColor)
+                context.setLineWidth(0.5)
+                context.addPath(strokePath)
+                context.strokePath()
 
                 let textPoint = NSPoint(
                     x: hPadding,
                     y: (localRect.height - textSize.height) / 2
                 )
-                combined.draw(at: textPoint)
+                attributed.draw(at: textPoint)
             }
 
             presetBadgeLayer.contents = rendered.image
@@ -2077,7 +2073,7 @@ final class CaptureOverlayView: NSView {
 
     /// Frame of the size label, including the preset badge, below `rect`.
     func dimensionLabelFrame(for rect: CGRect) -> CGRect {
-        let text = CaptureDimensions.selection(rect.size)
+        let text = CaptureDimensions.selectionWithPixels(rect.size, scale: currentBackingScale)
         let size = measuredDimensionTextSize(for: text)
         var width = ceil(size.width + 12)
         if let badge = activePreset.isFixedSize ? String(localized: "Fixed") : activePreset.badgeText {
@@ -2135,7 +2131,7 @@ final class CaptureOverlayView: NSView {
         )
 
         if cachedDimensionLabelKey != key {
-            let text = CaptureDimensions.selection(rect.size)
+            let text = CaptureDimensions.selectionWithPixels(rect.size, scale: scale)
             let textSize = measuredDimensionTextSize(for: text)
             let padding: CGFloat = 6
             let textLabelWidth = ceil(textSize.width + padding * 2)
@@ -2641,6 +2637,11 @@ final class CaptureOverlayView: NSView {
         case .area:
             committedSelectionRect = nil
             let loc = convert(event.locationInWindow, from: nil)
+            if !presetsDisabled, !presetBadgeLayer.isHidden, presetBadgeLayer.frame.contains(loc) {
+                restoreCursorIfNeeded()
+                showPresetMenu(at: CGPoint(x: presetBadgeLayer.frame.minX, y: presetBadgeLayer.frame.minY - 4))
+                return
+            }
             // Seed the pointer and Shift state before any early return so a
             // Shift press that lands before the first mouseDragged recomputes
             // from this press point instead of `.zero` or the previous drag's
@@ -2932,11 +2933,6 @@ final class CaptureOverlayView: NSView {
             }
         } else if event.keyCode == 49, !event.isARepeat { // Space
             requestSpaceToggle()
-        } else if event.keyCode == 15 { // R key
-            guard case .area = mode, !isDragging, !presetsDisabled else { return }
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let backward = flags.contains(.shift)
-            cyclePreset(forward: !backward)
         }
     }
 
@@ -3100,106 +3096,23 @@ final class CaptureOverlayView: NSView {
         onCancel?()
     }
 
-    // MARK: - Right-click Preset Menu
+    // MARK: - Shared Grouped Preset Menu
 
     private func showPresetMenu(at location: NSPoint) {
-        let menu = NSMenu(title: "")
-        presetMenuMap.removeAll()
-        var tagCounter = 1
-
-        let presets = settings.visiblePresetChoices
-
-        let ratioPresets = presets.filter { !$0.preset.isFixedSize }
-        let fixedPresets = presets.filter { $0.preset.isFixedSize }
-
-        // --- Aspect Ratios section ---
-        if !ratioPresets.isEmpty {
-            let ratioHeader = makeHeaderItem(String(localized: "ASPECT RATIOS"))
-            menu.addItem(ratioHeader)
-
-            for preset in ratioPresets {
-                let item = NSMenuItem(
-                    title: preset.localizedDisplayName,
-                    action: #selector(presetMenuItemSelected(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.tag = tagCounter
-                if preset == activeChoice {
-                    item.state = .on
-                }
-                presetMenuMap[tagCounter] = preset
-                tagCounter += 1
-                menu.addItem(item)
-            }
-        }
-
-        // --- Fixed Sizes section ---
-        if !fixedPresets.isEmpty {
-            menu.addItem(.separator())
-            let fixedHeader = makeHeaderItem(String(localized: "FIXED SIZES"))
-            menu.addItem(fixedHeader)
-
-            for preset in fixedPresets {
-                let item = NSMenuItem(
-                    title: preset.localizedDisplayName,
-                    action: #selector(presetMenuItemSelected(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.tag = tagCounter
-                if preset == activeChoice {
-                    item.state = .on
-                }
-                presetMenuMap[tagCounter] = preset
-                tagCounter += 1
-                menu.addItem(item)
-            }
-        }
-
-        menu.addItem(.separator())
-        let manageItem = NSMenuItem(
-            title: String(localized: "Manage Presets\u{2026}"),
-            action: #selector(openPresetSettings),
-            keyEquivalent: ""
+        let built = CapturePresetMenuBuilder.makeMenu(
+            presets: settings.visiblePresetChoices,
+            activeChoice: activeChoice,
+            target: self,
+            selectAction: #selector(presetMenuItemSelected(_:)),
+            manageAction: #selector(openPresetSettings)
         )
-        manageItem.target = self
-        menu.addItem(manageItem)
-
-        menu.popUp(positioning: nil, at: location, in: self)
-    }
-
-    /// Create a non-interactive section header menu item.
-    private func makeHeaderItem(_ title: String) -> NSMenuItem {
-        let font = NSFont.safeSystemFont(ofSize: 10, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.secondaryLabelColor
-        ]
-        let attributed = NSAttributedString(string: title.uppercased(), attributes: attrs)
-        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        item.attributedTitle = attributed
-        item.isEnabled = false
-        return item
+        presetMenuMap = built.tagMap
+        built.menu.popUp(positioning: nil, at: location, in: self)
     }
 
     @objc private func presetMenuItemSelected(_ sender: NSMenuItem) {
         guard let preset = presetMenuMap[sender.tag] else { return }
-        activeChoice = preset
-        settings.capturePresetChoice = preset
-
-        // Update cursor visibility after preset change
-        if activePreset.isFixedSize {
-            restoreCursorIfNeeded()
-        } else if !cursorHidden {
-            NSCursor.hide()
-            cursorHidden = true
-        }
-
-        syncLayers(flush: true)
-
-        // Notify other overlay views (multi-screen) to sync their preset
-        NotificationCenter.default.post(name: .capturePresetChanged, object: self)
+        applyPresetChoice(preset)
     }
 
     @objc private func openPresetSettings() {

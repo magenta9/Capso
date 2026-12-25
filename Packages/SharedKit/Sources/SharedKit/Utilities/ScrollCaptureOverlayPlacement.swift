@@ -18,7 +18,9 @@ public enum ScrollCaptureOverlayPlacement {
     /// Vertical clearance budget shared with `CaptureAllInOneAnnotationOverlay` (44pt bar + 4pt gap + 48pt subbar)
     /// so Still, Scroll, and Subtitles choose the same vertical edge in the 66–117pt below-selection band.
     public static let unifiedDockDecisionHeight: CGFloat = 96
-    public static let defaultPreviewWidth: CGFloat = 180
+    public static let defaultPreviewWidth: CGFloat = 252
+    public static let narrowPreviewWidth: CGFloat = 240
+    public static let narrowDisplayWidthThreshold: CGFloat = 1_280
     public static let defaultPreviewGap: CGFloat = 12
     public static let defaultMaxPreviewHeight: CGFloat = 400
 
@@ -73,7 +75,8 @@ public enum ScrollCaptureOverlayPlacement {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    /// Use the left or right side. Only cover the selection when explicitly requested.
+    /// Prefer right side, then left side, then auto-collapse (`nil`).
+    /// Only cover the selection when `allowInset` is explicitly requested.
     public static func previewFrame(
         selectionRect: CGRect,
         visibleFrame: CGRect,
@@ -87,15 +90,50 @@ public enum ScrollCaptureOverlayPlacement {
     ) -> CGRect? {
         let selection = selectionRect.standardized
         let visible = visibleFrame.standardized
-        let width = max(0, min(previewWidth, max(0, visible.width - margin * 2)))
-        guard width > 0 else { return nil }
-
-        let leftX = selection.minX - width - gap
-        let rightX = selection.maxX + gap
-        let inset = leftX < visible.minX + margin && rightX + width > visible.maxX - margin
-        guard !inset || allowInset else { return nil }
         let bounds = visible.insetBy(dx: margin, dy: margin)
-        let x = inset ? bounds.minX : (leftX >= bounds.minX ? leftX : rightX)
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+
+        let targetWidth: CGFloat
+        if previewWidth == defaultPreviewWidth && visible.width < narrowDisplayWidthThreshold {
+            targetWidth = min(narrowPreviewWidth, bounds.width)
+        } else {
+            targetWidth = min(previewWidth, bounds.width)
+        }
+        guard targetWidth > 0 else { return nil }
+
+        let adaptiveMinWidth = previewWidth > narrowPreviewWidth
+            ? min(narrowPreviewWidth, bounds.width)
+            : targetWidth
+        let availableRight = bounds.maxX - (selection.maxX + gap)
+        let availableLeft = (selection.minX - gap) - bounds.minX
+
+        let x: CGFloat
+        let width: CGFloat
+        let inset: Bool
+
+        if availableRight >= targetWidth {
+            width = targetWidth
+            x = selection.maxX + gap
+            inset = false
+        } else if availableRight >= adaptiveMinWidth {
+            width = adaptiveMinWidth
+            x = selection.maxX + gap
+            inset = false
+        } else if availableLeft >= targetWidth {
+            width = targetWidth
+            x = selection.minX - gap - width
+            inset = false
+        } else if availableLeft >= adaptiveMinWidth {
+            width = adaptiveMinWidth
+            x = selection.minX - gap - width
+            inset = false
+        } else {
+            guard allowInset else { return nil }
+            width = targetWidth
+            x = bounds.minX
+            inset = true
+        }
+
         let preferredHeight = inset ? maxPreviewHeight : max(minimumHeight, selection.height)
         var height = min(preferredHeight, maxPreviewHeight, visible.height - 2 * margin)
         guard height > 0 else { return nil }

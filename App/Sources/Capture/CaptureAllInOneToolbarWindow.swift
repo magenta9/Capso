@@ -88,6 +88,14 @@ final class CaptureAllInOneToolbarWindow {
     private var isMonitorSessionActive = false
     private var consumedPhaseKeys: Set<UInt16> = []
     var eventMonitorRegistrar = EventMonitorRegistrar.live
+    /// Checks Capso-local IME composition (`NSTextInputClient.hasMarkedText()`).
+    /// Injectable for deterministic tests.
+    var hasActiveMarkedText: () -> Bool = {
+        (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+    /// Checks whether an unrelated Capso window currently owns an active text field.
+    /// Injectable for deterministic tests; defaults to inspecting `externalKeyWindow`.
+    var hasUnrelatedCapsoTextInput: (() -> Bool)?
     private var screenLocalSelectionRect: CGRect
     private let presets: [CapturePreset.Choice]
     private var activePreset: CapturePreset.Choice
@@ -217,6 +225,7 @@ final class CaptureAllInOneToolbarWindow {
             backing: .buffered,
             defer: false
         )
+        panel.applyCapsoTier(.darkHUD)
         panel.allowsKey = frozenImage == nil
         panel.level = frozenImage == nil ? OverlayWindowLevel.selectionOverlay : OverlayWindowLevel.stageFrame
         panel.isOpaque = false
@@ -233,7 +242,9 @@ final class CaptureAllInOneToolbarWindow {
             frame: CGRect(origin: .zero, size: screen.frame.size),
             selectionRect: screenLocalSelectionRect,
             minSelectionSize: Self.minimumSelectionSize,
-            activePreset: activePreset.preset
+            activePreset: activePreset.preset,
+            presets: presets,
+            activePresetChoice: activePreset
         )
         // Start idle (no tool selected): dragging inside moves the selection directly.
         // Switches to pass-through once the user activates any annotation tool.
@@ -247,6 +258,12 @@ final class CaptureAllInOneToolbarWindow {
         }
         overlayView.onSelectionChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .final)
+        }
+        overlayView.onPresetSelected = { [weak self] preset in
+            self?.applyPreset(preset)
+        }
+        overlayView.onManagePresets = { [weak self] in
+            self?.openPresetSettings()
         }
         panel.contentView = overlayView
         overlayView.layoutSubtreeIfNeeded()
@@ -310,7 +327,7 @@ final class CaptureAllInOneToolbarWindow {
 
     func selectFullScreen() {
         activePreset = .freeform
-        selectionOverlayView?.setActivePreset(.freeform)
+        selectionOverlayView?.setActivePresetChoice(.freeform)
         selectionOverlayView?.setSelectionRect(screenLocalBounds)
         updateSelection(screenLocalBounds)
     }
@@ -337,7 +354,7 @@ final class CaptureAllInOneToolbarWindow {
 
     private func applyPreset(_ preset: CapturePreset.Choice) {
         activePreset = preset
-        selectionOverlayView?.setActivePreset(preset.preset)
+        selectionOverlayView?.setActivePresetChoice(preset)
 
         let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset.preset))
         screenLocalSelectionRect = fittedRect
@@ -350,6 +367,15 @@ final class CaptureAllInOneToolbarWindow {
         CATransaction.commit()
         onSelectionRectDidChange?(screenLocalSelectionRect)
         onPresetChanged?(preset)
+    }
+
+    private func openPresetSettings() {
+        guardUnsavedChangesThen { [weak self] in
+            self?.onCancel?()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                NotificationCenter.default.post(name: .openScreenshotSettings, object: nil)
+            }
+        }
     }
 
     func owns(window: NSWindow?) -> Bool {
@@ -635,12 +661,11 @@ final class CaptureAllInOneToolbarWindow {
         let registrar = eventMonitorRegistrar
 
         let globalEscToken = registrar.addGlobal(.keyDown) { [weak self] event in
-            guard event.keyCode == 53, !event.isARepeat else { return }
+            guard event.keyCode == 53,
+                  !event.isARepeat,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return }
             Task { @MainActor in
-                guard let self,
-                      self.isMonitorSessionActive,
-                      self.monitorSessionToken == sessionToken else { return }
-                _ = self.handleEscape(swallowing: event)
+                self?.handleGlobalEscapeEvent(event, sessionToken: sessionToken)
             }
         }
         globalEscMonitor = OwnedEventMonitor(token: globalEscToken, remove: registrar.remove)
@@ -714,14 +739,34 @@ final class CaptureAllInOneToolbarWindow {
         return true
     }
 
-    private func hasActiveMarkedText(for event: NSEvent) -> Bool {
-        if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+    func handleGlobalEscapeEvent(_ event: NSEvent, sessionToken: UInt64? = nil) {
+        guard isMonitorSessionActive,
+              sessionToken == nil || monitorSessionToken == sessionToken,
+              event.keyCode == 53,
+              !event.isARepeat,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              !isMarkedTextActive(for: event),
+              isColorPanelVisible || !isUnrelatedCapsoTextInputActive(for: event) else {
+            return
+        }
+        _ = handleEscape(swallowing: event)
+    }
+
+    private func isMarkedTextActive(for event: NSEvent?) -> Bool {
+        if let client = event?.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
             return true
         }
-        if let client = NSApp.keyWindow?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+        return hasActiveMarkedText()
+    }
+
+    private func isUnrelatedCapsoTextInputActive(for event: NSEvent?) -> Bool {
+        if let hasUnrelatedCapsoTextInput {
+            return hasUnrelatedCapsoTextInput()
+        }
+        if let eventWindow = event?.window, !owns(window: eventWindow), eventWindow.firstResponder is NSText {
             return true
         }
-        return false
+        return externalKeyWindow?.firstResponder is NSText
     }
 
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
@@ -729,10 +774,11 @@ final class CaptureAllInOneToolbarWindow {
             if event.type == .keyUp {
                 return consumedPhaseKeys.remove(53) != nil ? nil : event
             }
-            // Preserve active IME composition first; once composition ends, the inline
-            // discard prompt takes priority over text-view Esc handling.
+            // Preserve active IME composition and unrelated Capso text inputs first;
+            // once composition ends, the inline discard prompt takes priority over text-view Esc handling.
             guard event.type == .keyDown,
-                  !hasActiveMarkedText(for: event),
+                  !isMarkedTextActive(for: event),
+                  isColorPanelVisible || !isUnrelatedCapsoTextInputActive(for: event),
                   annotationOverlay?.isConfirmingDiscard == true || annotationOverlay?.isTextViewFocused != true
             else { return event }
             // Holding Esc must not run through every step and cancel the capture.
@@ -740,8 +786,8 @@ final class CaptureAllInOneToolbarWindow {
             consumedPhaseKeys.insert(53)
             return handleEscape(swallowing: event) ? nil : event
         }
-        // Typing in another window, e.g. a HEX value in the color panel.
-        if externalKeyWindow?.firstResponder is NSText { return event }
+        // Typing in another Capso window, e.g. a HEX value in the color panel or Settings search.
+        if isUnrelatedCapsoTextInputActive(for: event) { return event }
         guard owns(window: event.window) else { return event }
         if event.type == .keyUp {
             if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
@@ -795,7 +841,10 @@ final class CaptureAllInOneToolbarWindow {
 
         if modifiers.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
             guard let annotationOverlay,
+                  !isMarkedTextActive(for: event),
+                  !isUnrelatedCapsoTextInputActive(for: event),
                   !annotationOverlay.isEditingText,
+                  !annotationOverlay.isTextViewFocused,
                   !annotationOverlay.isConfirmingDiscard else { return event }
             guard !event.isARepeat else { return nil }
             consumedPhaseKeys.insert(event.keyCode)
@@ -954,6 +1003,91 @@ extension CapturePreset {
     }
 }
 
+/// Builds the shared grouped capture preset `NSMenu` (`ASPECT RATIOS`, `FIXED SIZES`,
+/// `Manage Presets…`) used by both `CaptureOverlayView` and `AllInOneSelectionOverlayView`.
+@MainActor
+enum CapturePresetMenuBuilder {
+    static func makeMenu(
+        presets: [CapturePreset.Choice],
+        activeChoice: CapturePreset.Choice?,
+        target: AnyObject,
+        selectAction: Selector,
+        manageAction: Selector
+    ) -> (menu: NSMenu, tagMap: [Int: CapturePreset.Choice]) {
+        let menu = NSMenu(title: "")
+        var tagMap: [Int: CapturePreset.Choice] = [:]
+        var tagCounter = 1
+
+        let ratioPresets = presets.filter { !$0.preset.isFixedSize }
+        let fixedPresets = presets.filter { $0.preset.isFixedSize }
+
+        if !ratioPresets.isEmpty {
+            menu.addItem(makeHeaderItem(String(localized: "ASPECT RATIOS")))
+            for preset in ratioPresets {
+                let item = NSMenuItem(
+                    title: preset.localizedDisplayName,
+                    action: selectAction,
+                    keyEquivalent: ""
+                )
+                item.target = target
+                item.tag = tagCounter
+                if preset == activeChoice {
+                    item.state = .on
+                }
+                tagMap[tagCounter] = preset
+                tagCounter += 1
+                menu.addItem(item)
+            }
+        }
+
+        if !fixedPresets.isEmpty {
+            if !ratioPresets.isEmpty {
+                menu.addItem(.separator())
+            }
+            menu.addItem(makeHeaderItem(String(localized: "FIXED SIZES")))
+            for preset in fixedPresets {
+                let item = NSMenuItem(
+                    title: preset.localizedDisplayName,
+                    action: selectAction,
+                    keyEquivalent: ""
+                )
+                item.target = target
+                item.tag = tagCounter
+                if preset == activeChoice {
+                    item.state = .on
+                }
+                tagMap[tagCounter] = preset
+                tagCounter += 1
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        let manageItem = NSMenuItem(
+            title: String(localized: "Manage Presets\u{2026}"),
+            action: manageAction,
+            keyEquivalent: ""
+        )
+        manageItem.target = target
+        menu.addItem(manageItem)
+
+        return (menu, tagMap)
+    }
+
+    private static func makeHeaderItem(_ title: String) -> NSMenuItem {
+        let font = NSFont.safeSystemFont(ofSize: 10, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.secondaryLabelColor,
+        ]
+        let attributed = NSAttributedString(string: title.uppercased(), attributes: attrs)
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.attributedTitle = attributed
+        item.isEnabled = false
+        return item
+    }
+}
+
 /// Internal rather than file-private so interaction tests can drive its
 /// mouse/flags handling directly.
 final class AllInOneSelectionOverlayView: NSView {
@@ -977,6 +1111,10 @@ final class AllInOneSelectionOverlayView: NSView {
 
     var onSelectionPreviewChanged: ((CGRect) -> Void)?
     var onSelectionChanged: ((CGRect) -> Void)?
+    var onPresetSelected: ((CapturePreset.Choice) -> Void)?
+    var onManagePresets: (() -> Void)?
+    /// Optional test hook invoked before `NSMenu.popUp`; return `false` to skip presenting modal menu.
+    var onPresetMenuWillOpen: ((NSMenu, CGPoint) -> Bool)?
     var onCancel: (() -> Void)?
     /// Aligns live drag rects to the backing-pixel / frozen-image grid before
     /// syncing layers so `updateSelection` does not trigger a second layer sync.
@@ -1013,15 +1151,22 @@ final class AllInOneSelectionOverlayView: NSView {
     private let outerBorderLayer = CALayer()
     private let dimensionPillLayer = CAShapeLayer()
     private let dimensionTextLayer = CATextLayer()
+    private let presetChipLayer = CAShapeLayer()
+    private let presetChipTextLayer = CATextLayer()
     private let handleLayers: [CAShapeLayer] = (0..<8).map { _ in CAShapeLayer() }
     private var cachedOuterShadowSize: CGSize?
     private var lastAppliedCursor: NSCursor?
+    private(set) var presetChipRect: CGRect = .zero
+    private var isHoveringPresetChip = false
+    private var presetMenuMap: [Int: CapturePreset.Choice] = [:]
 
     internal var dimBackdropLayer: CALayer { dimBackdropContainerLayer }
     internal var dimBackdropStripLayers: [CALayer] { dimStripLayers }
     internal var selectionOuterBorderLayer: CALayer { outerBorderLayer }
     internal var selectionInnerBorderLayer: CALayer { innerBorderLayer }
     internal var selectionHandleLayers: [CAShapeLayer] { handleLayers }
+    internal var dimensionHUDTextForTesting: String? { cachedDimensionHUDText }
+    internal var presetChipTitleForTesting: String? { cachedPresetChipTitle }
 
     private static let handleDiameter: CGFloat = 7
     private static let handleBounds = CGRect(origin: .zero, size: CGSize(width: handleDiameter, height: handleDiameter))
@@ -1031,14 +1176,26 @@ final class AllInOneSelectionOverlayView: NSView {
         .font: dimensionHUDFont,
         .foregroundColor: NSColor.white,
     ]
+    private let presetChipFont = NSFont.safeSystemFont(ofSize: 12, weight: .semibold)
+    private lazy var presetChipAttributes: [NSAttributedString.Key: Any] = [
+        .font: presetChipFont,
+        .foregroundColor: NSColor.white,
+    ]
     private var cachedDimensionHUDText: String?
     private var cachedDimensionHUDTextSize: CGSize = .zero
     private var cachedDimensionHUDSize: CGSize = .zero
     private var cachedDimensionHUDAttributedString: NSAttributedString?
     private var cachedDimensionPillSize: CGSize = .zero
+    private var cachedPresetChipTitle: String?
+    private var cachedPresetChipTextSize: CGSize = .zero
+    private var cachedPresetChipSize: CGSize = .zero
+    private var cachedPresetChipAttributedString: NSAttributedString?
+    private var cachedPresetChipLayerSize: CGSize = .zero
 
     private let minSelectionSize: CGSize
     private var activePreset: CapturePreset
+    private var presets: [CapturePreset.Choice]
+    private var activePresetChoice: CapturePreset.Choice?
     private let hitSlop: CGFloat = 26
     /// Resize hot-zone reach while annotating (`passesThroughSelectionBody`).
     /// The inner reach stays thin so a drag starting near—but inside—the edge
@@ -1073,11 +1230,17 @@ final class AllInOneSelectionOverlayView: NSView {
         frame: CGRect,
         selectionRect: CGRect,
         minSelectionSize: CGSize,
-        activePreset: CapturePreset
+        activePreset: CapturePreset,
+        presets: [CapturePreset.Choice] = [.freeform],
+        activePresetChoice: CapturePreset.Choice? = nil
     ) {
         self.selectionRect = selectionRect.standardized
         self.minSelectionSize = minSelectionSize
         self.activePreset = activePreset
+        let resolvedPresets = presets.isEmpty ? [.freeform] : presets
+        self.presets = resolvedPresets
+        self.activePresetChoice = activePresetChoice
+            ?? resolvedPresets.first(where: { $0.preset == activePreset })
         super.init(frame: frame)
         setupLayers()
         setAccessibilityElement(true)
@@ -1123,7 +1286,8 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func updateAccessibilityValue(postNotification: Bool) {
-        setAccessibilityValue(CaptureDimensions.selection(selectionRect.size))
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        setAccessibilityValue(CaptureDimensions.selectionWithPixels(selectionRect.size, scale: scale))
         if postNotification {
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
@@ -1131,6 +1295,14 @@ final class AllInOneSelectionOverlayView: NSView {
 
     func setActivePreset(_ preset: CapturePreset) {
         activePreset = preset
+        activePresetChoice = presets.first(where: { $0.preset == preset })
+        syncLayers()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    func setActivePresetChoice(_ choice: CapturePreset.Choice) {
+        activePreset = choice.preset
+        activePresetChoice = choice
         syncLayers()
         window?.invalidateCursorRects(for: self)
     }
@@ -1169,8 +1341,8 @@ final class AllInOneSelectionOverlayView: NSView {
         outerBorderLayer.actions = Self.disabledLayerActions
         rootLayer.addSublayer(outerBorderLayer)
 
-        dimensionPillLayer.fillColor = NSColor.black.withAlphaComponent(0.72).cgColor
-        dimensionPillLayer.strokeColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        dimensionPillLayer.fillColor = CapsoPalette.nsDarkHUDControlFill.cgColor
+        dimensionPillLayer.strokeColor = CapsoPalette.nsDarkHUDRim.cgColor
         dimensionPillLayer.lineWidth = 0.5
         dimensionPillLayer.actions = Self.disabledLayerActions
         rootLayer.addSublayer(dimensionPillLayer)
@@ -1179,6 +1351,17 @@ final class AllInOneSelectionOverlayView: NSView {
         dimensionTextLayer.isWrapped = false
         dimensionTextLayer.actions = Self.disabledLayerActions
         rootLayer.addSublayer(dimensionTextLayer)
+
+        presetChipLayer.fillColor = CapsoPalette.nsDarkHUDControlFill.cgColor
+        presetChipLayer.strokeColor = CapsoPalette.nsDarkHUDRim.cgColor
+        presetChipLayer.lineWidth = 0.5
+        presetChipLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(presetChipLayer)
+
+        presetChipTextLayer.alignmentMode = .center
+        presetChipTextLayer.isWrapped = false
+        presetChipTextLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(presetChipTextLayer)
 
         for handleLayer in handleLayers {
             handleLayer.bounds = Self.handleBounds
@@ -1346,12 +1529,20 @@ final class AllInOneSelectionOverlayView: NSView {
                 addCursorRect(bodyRect, cursor: .openHand)
             }
         }
+
+        if !presetChipRect.isEmpty {
+            addCursorRect(presetChipRect, cursor: .pointingHand)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
 
         let point = convert(event.locationInWindow, from: nil)
+        if !presetChipRect.isEmpty, presetChipRect.contains(point) {
+            showPresetMenu(at: CGPoint(x: presetChipRect.minX, y: presetChipRect.minY - 4))
+            return
+        }
         // Seed the pointer and Shift state before any early return (including
         // the fixed-size move path) so a Shift press that lands before the first
         // mouseDragged recomputes from this press point instead of `.zero` or the
@@ -1525,11 +1716,50 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        setHoveringPresetChip(false)
         let shouldReset = lastAppliedCursor !== NSCursor.arrow
         lastAppliedCursor = nil
         if shouldReset {
             NSCursor.arrow.set()
         }
+    }
+
+    private func setHoveringPresetChip(_ hovering: Bool) {
+        guard isHoveringPresetChip != hovering else { return }
+        isHoveringPresetChip = hovering
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        presetChipLayer.fillColor = (hovering
+            ? CapsoPalette.nsDarkHUDControlHoverFill
+            : CapsoPalette.nsDarkHUDControlFill).cgColor
+        CATransaction.commit()
+    }
+
+    private func showPresetMenu(at location: CGPoint) {
+        let built = CapturePresetMenuBuilder.makeMenu(
+            presets: presets,
+            activeChoice: activePresetChoice,
+            target: self,
+            selectAction: #selector(presetMenuItemSelected(_:)),
+            manageAction: #selector(openPresetSettings)
+        )
+        presetMenuMap = built.tagMap
+        if let onPresetMenuWillOpen, !onPresetMenuWillOpen(built.menu, location) {
+            return
+        }
+        built.menu.popUp(positioning: nil, at: location, in: self)
+    }
+
+    @objc private func presetMenuItemSelected(_ sender: NSMenuItem) {
+        guard let preset = presetMenuMap[sender.tag] else { return }
+        activePresetChoice = preset
+        activePreset = preset.preset
+        syncLayers()
+        onPresetSelected?(preset)
+    }
+
+    @objc private func openPresetSettings() {
+        onManagePresets?()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1562,6 +1792,13 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func updateCursor(for point: CGPoint) {
+        let hoveringPreset = !presetChipRect.isEmpty && presetChipRect.contains(point)
+        setHoveringPresetChip(hoveringPreset)
+        if hoveringPreset {
+            applyCursor(.pointingHand)
+            return
+        }
+
         guard wantsMouseEvents(at: point) else {
             lastAppliedCursor = nil
             return
@@ -1596,6 +1833,9 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     func wantsMouseEvents(at point: CGPoint) -> Bool {
+        if !presetChipRect.isEmpty, presetChipRect.contains(point) {
+            return true
+        }
         guard passesThroughSelectionBody else { return true }
         // Keep capturing for the whole gesture once a drag starts: the window's
         // ignoresMouseEvents is re-evaluated on every event, so without this a
@@ -1676,17 +1916,16 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func syncDimensionHUDLayers(selectionRect: CGRect, backingScale: CGFloat) {
-        let text = CaptureDimensions.selection(selectionRect.size)
+        let text = CaptureDimensions.selectionWithPixels(selectionRect.size, scale: backingScale)
         let horizontalPadding: CGFloat = 8
         let verticalPadding: CGFloat = 5
-        let textChanged = text != cachedDimensionHUDText
-        if textChanged {
+        if text != cachedDimensionHUDText {
             let textSize = (text as NSString).size(withAttributes: dimensionHUDAttributes)
             cachedDimensionHUDText = text
             cachedDimensionHUDTextSize = textSize
             cachedDimensionHUDSize = CGSize(
                 width: ceil(textSize.width + horizontalPadding * 2),
-                height: ceil(textSize.height + verticalPadding * 2)
+                height: max(26, ceil(textSize.height + verticalPadding * 2))
             )
             cachedDimensionHUDAttributedString = NSAttributedString(
                 string: text,
@@ -1695,13 +1934,44 @@ final class AllInOneSelectionOverlayView: NSView {
             dimensionTextLayer.string = cachedDimensionHUDAttributedString
         }
 
+        let presetLabel: String
+        if activePreset == .freeform {
+            presetLabel = String(localized: "Freeform")
+        } else if let activePresetChoice {
+            presetLabel = activePresetChoice.localizedDisplayName
+        } else {
+            presetLabel = activePreset.localizedDisplayName(isBuiltIn: true)
+        }
+        let presetTitle = "\(presetLabel) ▾"
+        if presetTitle != cachedPresetChipTitle {
+            let chipTextSize = (presetTitle as NSString).size(withAttributes: presetChipAttributes)
+            cachedPresetChipTitle = presetTitle
+            cachedPresetChipTextSize = chipTextSize
+            cachedPresetChipSize = CGSize(
+                width: ceil(chipTextSize.width + horizontalPadding * 2),
+                height: max(26, ceil(chipTextSize.height + verticalPadding * 2))
+            )
+            cachedPresetChipAttributedString = NSAttributedString(
+                string: presetTitle,
+                attributes: presetChipAttributes
+            )
+            presetChipTextLayer.string = cachedPresetChipAttributedString
+        }
+
         let textSize = cachedDimensionHUDTextSize
         let hudSize = cachedDimensionHUDSize
-        let origin = CaptureSelectionChromeLayout.dimensionHUDOrigin(
+        let chipTextSize = cachedPresetChipTextSize
+        let chipSize = cachedPresetChipSize
+
+        let hudLayout = CaptureSelectionChromeLayout.selectionHUDLayout(
             selectionRect: selectionRect,
-            hudSize: hudSize,
+            dimensionSize: hudSize,
+            presetChipSize: chipSize,
             in: bounds
         )
+        let dimRect = hudLayout.dimensionRect
+        let chipRect = hudLayout.presetChipRect ?? .zero
+        presetChipRect = chipRect
 
         if cachedDimensionPillSize != hudSize {
             cachedDimensionPillSize = hudSize
@@ -1714,23 +1984,48 @@ final class AllInOneSelectionOverlayView: NSView {
                 transform: nil
             )
         }
-        dimensionPillLayer.position = CGPoint(
-            x: origin.x + hudSize.width / 2,
-            y: origin.y + hudSize.height / 2
-        )
+        dimensionPillLayer.position = CGPoint(x: dimRect.midX, y: dimRect.midY)
         if dimensionPillLayer.contentsScale != backingScale {
             dimensionPillLayer.contentsScale = backingScale
         }
-
         if dimensionTextLayer.contentsScale != backingScale {
             dimensionTextLayer.contentsScale = backingScale
         }
         dimensionTextLayer.frame = CGRect(
-            x: origin.x + horizontalPadding,
-            y: origin.y + floor((hudSize.height - textSize.height) / 2),
+            x: dimRect.minX + horizontalPadding,
+            y: dimRect.minY + floor((dimRect.height - textSize.height) / 2),
             width: ceil(textSize.width),
             height: ceil(textSize.height)
         )
+
+        presetChipLayer.isHidden = chipRect.isEmpty
+        presetChipTextLayer.isHidden = chipRect.isEmpty
+        if !chipRect.isEmpty {
+            if cachedPresetChipLayerSize != chipRect.size {
+                cachedPresetChipLayerSize = chipRect.size
+                let chipBounds = CGRect(origin: .zero, size: chipRect.size)
+                presetChipLayer.bounds = chipBounds
+                presetChipLayer.path = CGPath(
+                    roundedRect: chipBounds,
+                    cornerWidth: 6,
+                    cornerHeight: 6,
+                    transform: nil
+                )
+            }
+            presetChipLayer.position = CGPoint(x: chipRect.midX, y: chipRect.midY)
+            if presetChipLayer.contentsScale != backingScale {
+                presetChipLayer.contentsScale = backingScale
+            }
+            if presetChipTextLayer.contentsScale != backingScale {
+                presetChipTextLayer.contentsScale = backingScale
+            }
+            presetChipTextLayer.frame = CGRect(
+                x: chipRect.minX + horizontalPadding,
+                y: chipRect.minY + floor((chipRect.height - chipTextSize.height) / 2),
+                width: ceil(chipTextSize.width),
+                height: ceil(chipTextSize.height)
+            )
+        }
     }
 }
 

@@ -22,6 +22,15 @@ final class LongCaptureOverlay {
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
     private(set) var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
+    private var keySessionToken: UInt64 = 0
+    /// Checks Capso-local IME composition (`NSTextInputClient.hasMarkedText()`).
+    /// Injectable for deterministic tests.
+    var hasActiveMarkedText: () -> Bool = {
+        (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+    /// Checks whether an unrelated Capso window currently has an active text field.
+    /// Injectable for deterministic tests; defaults to inspecting `NSApp.keyWindow`.
+    var hasUnrelatedCapsoTextInput: (() -> Bool)?
     var enableKeyTap: (CFMachPort?) -> Bool = { tap in
         guard let tap else { return false }
         CGEvent.tapEnable(tap: tap, enable: true)
@@ -80,12 +89,10 @@ final class LongCaptureOverlay {
 
     func show(selectionRect: CGRect, screen: NSScreen) {
         guard controlsWindow == nil, model.phase != .closed else { return }
+        keySessionToken &+= 1
         hostScreen = screen
         selection = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         visibleFrame = screen.visibleFrame
-        model.previewVisible = ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: selection, visibleFrame: visibleFrame
-        ) != nil
 
         let isSubtitles = model.subtitles != nil
         let frameWindow = StageSelectionFrameWindow(
@@ -171,6 +178,7 @@ final class LongCaptureOverlay {
             contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
+        panel.applyCapsoTier(.darkHUD)
         panel.level = level
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -260,9 +268,10 @@ final class LongCaptureOverlay {
               let frame = ScrollCaptureOverlayPlacement.previewFrame(
                   selectionRect: selection, visibleFrame: visibleFrame,
                   avoiding: targetControlsFrame ?? controlsWindow.frame,
-                  allowInset: true, minimumHeight: model.subtitles == nil ? 100 : 216
+                  allowInset: false, minimumHeight: model.subtitles == nil ? 100 : 216
               ) else {
             previewWindow?.orderOut(nil)
+            model.setPreviewDisplayed(false)
             return
         }
         if previewWindow == nil {
@@ -273,14 +282,17 @@ final class LongCaptureOverlay {
         }
         if previewWindow?.frame != frame { previewWindow?.setFrame(frame, display: true) }
         previewWindow?.orderFrontRegardless()
+        model.setPreviewDisplayed(true)
     }
 
     private func hidePanels() {
         stageFrameWindow?.apply(.hidden)
         [controlsWindow, previewWindow, bandWindow].forEach { $0?.orderOut(nil) }
+        model.setPreviewDisplayed(false)
     }
 
     func close() {
+        keySessionToken &+= 1
         model.close()
         consumedKeys.removeAll()
         tearDownKeyHandlers()
@@ -372,18 +384,51 @@ final class LongCaptureOverlay {
         }
     }
 
+    func owns(window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return window === stageFrameWindow
+            || window === controlsWindow
+            || window === previewWindow
+            || window === bandWindow
+    }
+
+    private func isMarkedTextActive(eventWindow: NSWindow? = nil) -> Bool {
+        if let client = eventWindow?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        return hasActiveMarkedText()
+    }
+
+    private func isUnrelatedCapsoTextInputActive(eventWindow: NSWindow? = nil) -> Bool {
+        if let hasUnrelatedCapsoTextInput {
+            return hasUnrelatedCapsoTextInput()
+        }
+        if let eventWindow, !owns(window: eventWindow), eventWindow.firstResponder is NSText {
+            return true
+        }
+        if let keyWindow = NSApp.keyWindow, !owns(window: keyWindow), keyWindow.firstResponder is NSText {
+            return true
+        }
+        return false
+    }
+
     func handleGlobalKeyEvent(_ event: NSEvent) {
         guard globalKeyMonitor != nil, event.keyCode == 53, !event.isARepeat,
               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-              handlesKey(53) else { return }
-        Task { @MainActor [weak self] in self?.pressKey(53) }
+              handlesKey(53, eventWindow: event.window) else { return }
+        let sessionToken = keySessionToken
+        Task { @MainActor [weak self] in
+            guard let self, self.keySessionToken == sessionToken else { return }
+            self.pressKey(53)
+        }
     }
 
     func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
         let down = event.type == .keyDown
         let consumed = consumeKey(
             event.keyCode, down: down, isRepeat: down && event.isARepeat,
-            modified: !event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            modified: !event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+            eventWindow: event.window
         )
         return consumed ? nil : event
     }
@@ -401,22 +446,36 @@ final class LongCaptureOverlay {
         )
     }
 
-    private func consumeKey(_ code: UInt16, down: Bool, isRepeat: Bool, modified: Bool) -> Bool {
+    private func consumeKey(
+        _ code: UInt16,
+        down: Bool,
+        isRepeat: Bool,
+        modified: Bool,
+        eventWindow: NSWindow? = nil
+    ) -> Bool {
         guard code == 53 || code == 36 || code == 76 else { return false }
         // Starting capture changes which keys we handle before the physical press ends.
         if !down { return consumedKeys.remove(code) != nil }
         if isRepeat { return consumedKeys.contains(code) }
         consumedKeys.remove(code) // A fresh press also recovers from a missed keyUp.
-        guard !modified, handlesKey(code) else { return false }
+        guard !modified, handlesKey(code, eventWindow: eventWindow) else { return false }
         consumedKeys.insert(code)
-        Task { @MainActor [weak self] in self?.pressKey(code) }
+        let sessionToken = keySessionToken
+        Task { @MainActor [weak self] in
+            guard let self, self.keySessionToken == sessionToken else { return }
+            self.pressKey(code)
+        }
         return true
     }
 
-    func handlesKey(_ code: UInt16) -> Bool {
+    func handlesKey(_ code: UInt16, eventWindow: NSWindow? = nil) -> Bool {
         guard model.phase != .closed, RunLoop.current.currentMode != .eventTracking,
               !SavePanelPresentation.isPresenting, NSApp.modalWindow == nil,
-              model.subtitles?.activity != .exporting else { return false }
+              model.subtitles?.activity != .exporting,
+              !isMarkedTextActive(eventWindow: eventWindow),
+              !isUnrelatedCapsoTextInputActive(eventWindow: eventWindow) else { return false }
+        // Note: controlsWindow is `.nonactivatingPanel`, so we intentionally do NOT
+        // gate Return/Escape on `NSApp.isActive` during .ready/.adjusting/.confirmingDiscard.
         if code == 53 { return true }
         guard code == 36 || code == 76, !model.isBusy, stageFrameWindow?.isDragging != true else { return false }
         return model.phase == .ready || model.editingBand || model.phase == .confirmingDiscard

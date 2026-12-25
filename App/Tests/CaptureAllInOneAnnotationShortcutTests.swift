@@ -704,14 +704,18 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
             canvasWindow.makeKey()
             XCTAssertTrue(colorPanel.isVisible)
-            XCTAssertTrue(canvasWindow.isKeyWindow)
+            if NSApp.isActive {
+                XCTAssertTrue(canvasWindow.isKeyWindow)
+            }
 
-            try sendEscape()
+            try sendEscape(window: canvasWindow)
             XCTAssertFalse(colorPanel.isVisible)
             XCTAssertEqual(cancelCount, 0)
             XCTAssertEqual(document.objects.count, 1)
             XCTAssertEqual(document.selectedObject != nil, hasSelection)
-            XCTAssertTrue(canvasWindow.isKeyWindow)
+            if NSApp.isActive {
+                XCTAssertTrue(canvasWindow.isKeyWindow)
+            }
         }
     }
 
@@ -1046,6 +1050,17 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         return (toolbar, try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow))
     }
 
+    private func activeTargetWindow() throws -> NSWindow {
+        if let keyWindow = NSApp.keyWindow {
+            return keyWindow
+        }
+        return try XCTUnwrap(
+            NSApp.windows.first {
+                $0.isVisible && $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil
+            }
+        )
+    }
+
     private func sendArrow(
         _ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false
     ) throws {
@@ -1053,18 +1068,19 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let characters = String(try XCTUnwrap(key).unicodeScalar)
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers.union([.numericPad, .function]), timestamp: 0,
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber, context: nil, characters: characters,
+            windowNumber: try activeTargetWindow().windowNumber, context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: keyCode
         )))
     }
 
-    private func sendEscape(isRepeat: Bool = false) throws {
+    private func sendEscape(isRepeat: Bool = false, window: NSWindow? = nil) throws {
+        let targetWindow = try window ?? activeTargetWindow()
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
             modifierFlags: [],
             timestamp: 0,
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber,
+            windowNumber: targetWindow.windowNumber,
             context: nil,
             characters: "\u{1B}",
             charactersIgnoringModifiers: "\u{1B}",
@@ -1399,5 +1415,56 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         )
         XCTAssertNil(toolbar.handleKeyboardEvent(escapeAfterComposition))
         XCTAssertFalse(overlay.isConfirmingDiscard)
+    }
+
+    func testReturnAndGlobalEscapeHonorIMEMarkedTextAndUnrelatedTextInputGuards() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+
+        var copied = 0
+        var cancelled = 0
+        toolbar.onCopyRendered = { _, _ in copied += 1 }
+        toolbar.onCancel = { cancelled += 1 }
+        toolbar.show()
+
+        let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        var markedText = true
+        var unrelatedTextInput = false
+        toolbar.hasActiveMarkedText = { markedText }
+        toolbar.hasUnrelatedCapsoTextInput = { unrelatedTextInput }
+
+        let returnEvent = try commandEvent(
+            character: "\r",
+            keyCode: 36,
+            modifiers: [],
+            windowNumber: canvasWindow.windowNumber
+        )
+        let escapeEvent = try commandEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            modifiers: [],
+            windowNumber: canvasWindow.windowNumber
+        )
+
+        // Active IME marked text must block both Return and global Escape.
+        XCTAssertNotNil(toolbar.handleKeyboardEvent(returnEvent))
+        toolbar.handleGlobalEscapeEvent(escapeEvent)
+        XCTAssertEqual(copied, 0)
+        XCTAssertEqual(cancelled, 0)
+
+        // Unrelated Capso text input must also block Return and global Escape.
+        markedText = false
+        unrelatedTextInput = true
+        XCTAssertNotNil(toolbar.handleKeyboardEvent(returnEvent))
+        toolbar.handleGlobalEscapeEvent(escapeEvent)
+        XCTAssertEqual(copied, 0)
+        XCTAssertEqual(cancelled, 0)
+
+        // Clearing guards restores global Escape, while stale session tokens stay ignored.
+        unrelatedTextInput = false
+        toolbar.handleGlobalEscapeEvent(escapeEvent, sessionToken: 999_999)
+        XCTAssertEqual(cancelled, 0)
+        toolbar.handleGlobalEscapeEvent(escapeEvent)
+        XCTAssertEqual(cancelled, 1)
     }
 }

@@ -2,6 +2,7 @@ import AnnotationKit
 import AppKit
 import CaptureKit
 import SharedKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
@@ -521,5 +522,67 @@ final class CaptureStageTests: XCTestCase {
             accuracy: 1.0,
             "Surviving Still toolbar must restore its full width after a failed mode switch"
         )
+    }
+
+    func testModeSwitcherClampsLongLiveStatusPillToExactThreeModeRailWidth() {
+        for localeID in ["en", "de", "fr"] {
+            let locale = Locale(identifier: localeID)
+            let railHost = NSHostingView(
+                rootView: CaptureStageModeSwitcher(
+                    activeMode: .scroll,
+                    liveStatus: nil,
+                    onSelect: { _ in }
+                )
+                .environment(\.locale, locale)
+            )
+            railHost.layoutSubtreeIfNeeded()
+            let railWidth = railHost.fittingSize.width
+
+            let longStatus = CaptureStageLiveStatus(
+                text: "Subtitles · 999999 — Very Long Status That Must Truncate",
+                isPaused: false
+            )
+            let statusHost = NSHostingView(
+                rootView: CaptureStageModeSwitcher(
+                    activeMode: .subtitles,
+                    liveStatus: longStatus,
+                    onSelect: { _ in }
+                )
+                .environment(\.locale, locale)
+            )
+            statusHost.layoutSubtreeIfNeeded()
+
+            XCTAssertEqual(
+                statusHost.fittingSize.width,
+                railWidth,
+                accuracy: 0.01,
+                "liveStatusPill must clamp strictly inside the 3-mode rail bounds with 0pt drift (\(localeID))"
+            )
+        }
+    }
+
+    func testCaptureStageHUDPanelsLockDarkAquaAppearance() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(x: 180, y: 180, width: 420, height: 240)
+        let frozenDisplay = makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenDisplay
+        )
+        defer { toolbar.close() }
+        toolbar.show()
+
+        XCTAssertEqual(toolbar.selectionOverlayWindow?.appearance?.name, .darkAqua)
+        XCTAssertEqual(toolbar.annotationOverlay?.toolbarWindow?.appearance?.name, .darkAqua)
+
+        let longOverlay = LongCaptureOverlay()
+        defer { longOverlay.close() }
+        longOverlay.show(selectionRect: selection, screen: screen)
+        let controlsPanel = NSApp.windows.first { $0.frame == longOverlay.controlsFrameForTesting }
+        XCTAssertEqual(controlsPanel?.appearance?.name, .darkAqua)
     }
 }
