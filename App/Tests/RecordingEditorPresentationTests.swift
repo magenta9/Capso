@@ -406,4 +406,461 @@ final class RecordingEditorPresentationTests: XCTestCase {
         XCTAssertFalse(editor.needsRecordingSave)
         XCTAssertTrue(window.windowShouldClose(window))
     }
+
+    private func collectSubviews<T: NSView>(of type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
+        if let match = root as? T {
+            result.append(match)
+        }
+        for subview in root.subviews {
+            result.append(contentsOf: collectSubviews(of: type, in: subview))
+        }
+        return result
+    }
+
+    func testPlaybackControlsKeepMP4AndGIFInlineAtDefaultWidthAndPreserveEstimatedSizeWhenCollapsed() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // Use a realistic 1920×1080 120s recording so Estimated Size has a multi-digit MB readout.
+        let defaultAvailableWidth: CGFloat = 1080 - 343 // 737pt
+        let wideAvailableWidth: CGFloat = 920
+        let enLocale = Locale(identifier: "en")
+
+        func makeSizedEditor(recording: Bool) -> EditorCoordinator {
+            let project = RecordingProject(
+                sourceVideoURL: source,
+                videoDuration: 120.0,
+                videoSize: CGSize(width: 1920, height: 1080),
+                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                ownsSourceFile: recording
+            )
+            return EditorCoordinator(project: project, outputFormat: .mp4)
+        }
+
+        func measurePlaybackControls(
+            editor: EditorCoordinator,
+            format: EditorOutputFormat,
+            width: CGFloat
+        ) -> (snapshot: EditorPlaybackLayoutSnapshot, popUpWidths: [CGFloat], popUpTitles: [String]) {
+            editor.outputFormat = format
+            var latestSnapshot = EditorPlaybackLayoutSnapshot()
+            let root = EditorPlaybackControls(coordinator: editor)
+                .environment(\.locale, enLocale)
+                .onPreferenceChange(EditorPlaybackLayoutSnapshotKey.self) { snapshot in
+                    latestSnapshot = snapshot
+                }
+            let host = NSHostingView(rootView: root)
+            host.sizingOptions = []
+            let panel = NSPanel(
+                contentRect: NSRect(x: -6000, y: -6000, width: width, height: 32),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.contentView = host
+            panel.orderFrontRegardless()
+            defer { panel.orderOut(nil) }
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            let popUps = collectSubviews(of: NSPopUpButton.self, in: host)
+                .filter { !$0.pullsDown }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            return (
+                latestSnapshot,
+                popUps.map { $0.frame.width },
+                popUps.map { $0.titleOfSelectedItem ?? $0.title }
+            )
+        }
+
+        // Owned recordings (`ownsSourceFile == true`): compact transport keeps MP4/GIF/M4A inline
+        // at default 1080×720 (737pt) and preserves Estimated Size when collapsed.
+        let recordingMetrics = EditorPlaybackControls.LayoutMetrics.forMode(ownsSourceFile: true)
+        XCTAssertEqual(recordingMetrics.outerSpacing, 5)
+        XCTAssertEqual(recordingMetrics.transportGroupSpacing, 1)
+        XCTAssertEqual(recordingMetrics.stepButtonMinWidth, 20)
+        XCTAssertEqual(recordingMetrics.playButtonWidth, 24)
+        XCTAssertEqual(recordingMetrics.undoRedoSpacing, 1)
+        XCTAssertEqual(recordingMetrics.undoRedoButtonMinWidth, 20)
+        XCTAssertEqual(recordingMetrics.spacerMinLength, 2)
+        XCTAssertEqual(recordingMetrics.timecodeSpacing, 3)
+        XCTAssertEqual(recordingMetrics.timecodeFontSize, 11)
+        XCTAssertEqual(recordingMetrics.timecodeSlashFontSize, 10.5)
+        XCTAssertEqual(recordingMetrics.estimatedSizeFontSize, 10.5)
+        XCTAssertEqual(recordingMetrics.inlineExportSpacing, 4)
+        XCTAssertEqual(recordingMetrics.compactExportSpacing, 5)
+        XCTAssertEqual(recordingMetrics.compactIconOnlyExportSpacing, 4)
+        XCTAssertTrue(recordingMetrics.showsEstimatedSizeInCompactMenu)
+        XCTAssertEqual(recordingMetrics.formatPickerWidth, 54)
+        XCTAssertEqual(recordingMetrics.codecPickerWidth, 62)
+        XCTAssertEqual(recordingMetrics.qualityPickerWidth, 74)
+
+        let recordingEditor = makeSizedEditor(recording: true)
+        defer { recordingEditor.closeEditor() }
+
+        for format in [EditorOutputFormat.mp4, .gif, .mp4, .m4a] {
+            let result = measurePlaybackControls(
+                editor: recordingEditor,
+                format: format,
+                width: defaultAvailableWidth
+            )
+            XCTAssertEqual(
+                result.snapshot.exportMode,
+                .inlinePickers,
+                "recording=true \(format) (est=\(recordingEditor.estimatedExportSizeText)) must stay inline at default 1080×720 width (737pt), got \(String(describing: result.snapshot.exportMode)) popUps=\(result.popUpTitles)"
+            )
+            XCTAssertGreaterThan(
+                result.snapshot.estimatedSizeFrame.width,
+                0,
+                "recording=true \(format) must visibly render Estimated Size at default width"
+            )
+        }
+
+        for narrowWidth in [CGFloat(537), CGFloat(460)] {
+            let result = measurePlaybackControls(
+                editor: recordingEditor,
+                format: .mp4,
+                width: narrowWidth
+            )
+            XCTAssertTrue(
+                result.snapshot.exportMode == .compactMenu || result.snapshot.exportMode == .compactMenuIconOnly,
+                "recording=true MP4 should collapse to exportMenu at narrow width \(narrowWidth), got \(String(describing: result.snapshot.exportMode))"
+            )
+            XCTAssertGreaterThan(
+                result.snapshot.estimatedSizeFrame.width,
+                0,
+                "recording=true Estimated Size must stay visibly rendered when collapsed to exportMenu at width \(narrowWidth)"
+            )
+        }
+
+        // Imported videos (`ownsSourceFile == false`): preserve exact pre-PR transport geometry,
+        // wider pickers, and collapsed menu behavior (no Estimated Size inside collapsed exportMenu).
+        let importedMetrics = EditorPlaybackControls.LayoutMetrics.forMode(ownsSourceFile: false)
+        XCTAssertEqual(importedMetrics.outerSpacing, 8)
+        XCTAssertEqual(importedMetrics.transportGroupSpacing, 2)
+        XCTAssertEqual(importedMetrics.stepButtonMinWidth, 24)
+        XCTAssertEqual(importedMetrics.playButtonWidth, 28)
+        XCTAssertEqual(importedMetrics.undoRedoSpacing, 2)
+        XCTAssertEqual(importedMetrics.undoRedoButtonMinWidth, 24)
+        XCTAssertEqual(importedMetrics.spacerMinLength, 8)
+        XCTAssertEqual(importedMetrics.timecodeSpacing, 4)
+        XCTAssertEqual(importedMetrics.timecodeFontSize, 12)
+        XCTAssertEqual(importedMetrics.timecodeSlashFontSize, 11)
+        XCTAssertEqual(importedMetrics.estimatedSizeFontSize, 11)
+        XCTAssertEqual(importedMetrics.inlineExportSpacing, 6)
+        XCTAssertEqual(importedMetrics.compactExportSpacing, 6)
+        XCTAssertEqual(importedMetrics.compactIconOnlyExportSpacing, 6)
+        XCTAssertFalse(importedMetrics.showsEstimatedSizeInCompactMenu)
+        XCTAssertEqual(importedMetrics.formatPickerWidth, 68)
+        XCTAssertEqual(importedMetrics.codecPickerWidth, 72)
+        XCTAssertEqual(importedMetrics.qualityPickerWidth, 86)
+
+        let importedEditor = makeSizedEditor(recording: false)
+        defer { importedEditor.closeEditor() }
+
+        let recordingInline = measurePlaybackControls(
+            editor: recordingEditor,
+            format: .mp4,
+            width: wideAvailableWidth
+        )
+        let importedInline = measurePlaybackControls(
+            editor: importedEditor,
+            format: .mp4,
+            width: wideAvailableWidth
+        )
+        XCTAssertEqual(importedInline.snapshot.exportMode, .inlinePickers)
+        XCTAssertGreaterThan(importedInline.snapshot.estimatedSizeFrame.width, 0)
+        XCTAssertEqual(recordingInline.popUpWidths.count, 3)
+        XCTAssertEqual(importedInline.popUpWidths.count, 3)
+        for index in 0..<3 {
+            XCTAssertGreaterThan(
+                importedInline.popUpWidths[index],
+                recordingInline.popUpWidths[index],
+                "Imported video picker \(index) must retain wider pre-PR width (\(importedInline.popUpWidths[index]) vs recording \(recordingInline.popUpWidths[index]))"
+            )
+        }
+
+        for narrowWidth in [CGFloat(537), CGFloat(460)] {
+            let result = measurePlaybackControls(
+                editor: importedEditor,
+                format: .mp4,
+                width: narrowWidth
+            )
+            XCTAssertTrue(
+                result.snapshot.exportMode == .compactMenu || result.snapshot.exportMode == .compactMenuIconOnly,
+                "Imported video MP4 should collapse to exportMenu at narrow width \(narrowWidth)"
+            )
+            XCTAssertEqual(
+                result.snapshot.estimatedSizeFrame,
+                .zero,
+                "Imported video collapsed exportMenu must preserve pre-PR layout without Estimated Size badge"
+            )
+        }
+    }
+
+    func testTimelineContainerHeightStrictlyFitsWithin294Points() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let recording = makeEditor(source: source, duration: 40.0, recording: true)
+        let imported = makeEditor(source: source, duration: 40.0, recording: false)
+        defer {
+            recording.closeEditor()
+            imported.closeEditor()
+        }
+        for editor in [recording, imported] {
+            editor.addCut(at: 5)
+            editor.addMarker(at: 10)
+            editor.addSpeedSegment(at: 15, rate: 2.0)
+        }
+
+        // Owned recordings use tighter timeline spacing/padding so the entire stack fits <= 294pt.
+        XCTAssertEqual(EffectsTrackView.preferredHeight, 136)
+        XCTAssertEqual(EffectsTrackView.preferredHeight(ownsSourceFile: true), 136)
+        XCTAssertEqual(EffectsTrackView.verticalPadding(ownsSourceFile: true), 0)
+        XCTAssertEqual(RecordingEditorView.timelineStackSpacing(ownsSourceFile: true), 6)
+        XCTAssertEqual(RecordingEditorView.playbackControlsHeight(ownsSourceFile: true), 30)
+        XCTAssertEqual(RecordingEditorView.timelineVerticalPadding(ownsSourceFile: true), 8)
+
+        // Imported videos keep exact pre-PR EffectsTrackView vertical padding (6pt -> 148pt) and timeline spacing/padding.
+        XCTAssertEqual(EffectsTrackView.preferredHeight(ownsSourceFile: false), 148)
+        XCTAssertEqual(EffectsTrackView.verticalPadding(ownsSourceFile: false), 6)
+        XCTAssertEqual(RecordingEditorView.timelineStackSpacing(ownsSourceFile: false), 8)
+        XCTAssertEqual(RecordingEditorView.playbackControlsHeight(ownsSourceFile: false), 32)
+        XCTAssertEqual(RecordingEditorView.timelineVerticalPadding(ownsSourceFile: false), 10)
+
+        let recordingTrackHeight = NSHostingController(rootView: EffectsTrackView(coordinator: recording))
+            .sizeThatFits(in: CGSize(width: 737, height: 400)).height
+        let importedTrackHeight = NSHostingController(rootView: EffectsTrackView(coordinator: imported))
+            .sizeThatFits(in: CGSize(width: 737, height: 400)).height
+        XCTAssertEqual(recordingTrackHeight, 136, accuracy: 0.5)
+        XCTAssertEqual(importedTrackHeight, 148, accuracy: 0.5)
+
+        let recordingController = NSHostingController(
+            rootView: RecordingEditorView(coordinator: recording).timelineContainerContent
+        )
+        let importedController = NSHostingController(
+            rootView: RecordingEditorView(coordinator: imported).timelineContainerContent
+        )
+        for windowWidth in [CGFloat(880), CGFloat(1080)] {
+            let timelineWidth = windowWidth - 311
+            let measuredRecording = recordingController.sizeThatFits(in: CGSize(width: timelineWidth, height: 1000))
+            let measuredImported = importedController.sizeThatFits(in: CGSize(width: timelineWidth, height: 1000))
+            XCTAssertLessThanOrEqual(
+                measuredRecording.height,
+                RecordingEditorView.timelineContainerHeight,
+                "Owned recording timeline height \(measuredRecording.height) must fit within \(RecordingEditorView.timelineContainerHeight)pt at width \(windowWidth)"
+            )
+            XCTAssertGreaterThan(
+                measuredImported.height,
+                measuredRecording.height,
+                "Imported video timeline must preserve pre-PR vertical padding/spacing (\(measuredImported.height) vs recording \(measuredRecording.height))"
+            )
+        }
+    }
+
+    func testExportCompletionBannerIsCompactAndHidesRevealInFinderForClipboardExports() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let editor = makeEditor(source: source, duration: 10.0, recording: true)
+        defer { editor.closeEditor() }
+
+        let savedBanner = EditorCoordinator.ExportCompletionBanner(
+            url: URL(fileURLWithPath: "/tmp/Exported.mp4"),
+            format: .mp4,
+            copiedToClipboard: false
+        )
+        let clipboardBanner = EditorCoordinator.ExportCompletionBanner(
+            url: URL(fileURLWithPath: "/tmp/\(UUID().uuidString).mp4"),
+            format: .mp4,
+            copiedToClipboard: true
+        )
+
+        XCTAssertEqual(RecordingEditorView.bannerAlignment(ownsSourceFile: true), .topTrailing)
+        XCTAssertEqual(RecordingEditorView.bannerAlignment(ownsSourceFile: false), .top)
+        XCTAssertTrue(RecordingEditorView.showsRevealInFinder(for: savedBanner))
+        XCTAssertFalse(RecordingEditorView.showsRevealInFinder(for: clipboardBanner))
+
+        func measureBannerInEditor(
+            _ editor: EditorCoordinator,
+            banner: EditorCoordinator.ExportCompletionBanner
+        ) -> EditorBannerLayoutSnapshot {
+            editor.lastExportBanner = banner
+            var latestSnapshot = EditorBannerLayoutSnapshot()
+            let root = RecordingEditorView(coordinator: editor)
+                .environment(\.locale, Locale(identifier: "en"))
+                .onPreferenceChange(EditorBannerLayoutSnapshotKey.self) { snapshot in
+                    latestSnapshot = snapshot
+                }
+            let host = NSHostingView(rootView: root)
+            host.sizingOptions = []
+            let panel = NSPanel(
+                contentRect: NSRect(x: -6000, y: -6000, width: 1080, height: 720),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            panel.contentView = host
+            panel.orderFrontRegardless()
+            defer { panel.orderOut(nil) }
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+            return latestSnapshot
+        }
+
+        let savedLayout = measureBannerInEditor(editor, banner: savedBanner)
+        XCTAssertGreaterThan(savedLayout.previewBounds.width, 700)
+        XCTAssertGreaterThan(savedLayout.bannerFrame.width, 0)
+        // Compact floating pill aligned to .topTrailing (not full-width top bar).
+        XCTAssertLessThan(
+            savedLayout.bannerFrame.width,
+            savedLayout.previewBounds.width - 100,
+            "Saved export banner must be a compact floating pill, not full-width (\(savedLayout.bannerFrame.width) vs preview \(savedLayout.previewBounds.width))"
+        )
+        XCTAssertGreaterThan(
+            savedLayout.bannerFrame.minX,
+            savedLayout.previewBounds.minX + 100,
+            "Saved export banner must be anchored toward trailing edge"
+        )
+        XCTAssertEqual(
+            savedLayout.bannerFrame.maxX,
+            savedLayout.previewBounds.maxX - 16,
+            accuracy: 2.0,
+            "Saved export banner trailing edge must align with .topTrailing 16pt inset"
+        )
+        XCTAssertGreaterThan(
+            savedLayout.revealButtonFrame.width,
+            0,
+            "Saved export banner must render Reveal in Finder button"
+        )
+
+        let clipboardLayout = measureBannerInEditor(editor, banner: clipboardBanner)
+        XCTAssertGreaterThan(clipboardLayout.bannerFrame.width, 0)
+        XCTAssertLessThan(
+            clipboardLayout.bannerFrame.width,
+            savedLayout.bannerFrame.width,
+            "Clipboard export banner without Reveal in Finder must be narrower than saved export banner"
+        )
+        XCTAssertEqual(
+            clipboardLayout.bannerFrame.maxX,
+            clipboardLayout.previewBounds.maxX - 16,
+            accuracy: 2.0,
+            "Clipboard export banner trailing edge must align with .topTrailing 16pt inset"
+        )
+        XCTAssertEqual(
+            clipboardLayout.revealButtonFrame,
+            .zero,
+            "Clipboard export banner must hide Reveal in Finder button"
+        )
+
+        // Imported videos (`ownsSourceFile == false`) keep their pre-PR full-width .top banner
+        // and retain Reveal in Finder on both saved and clipboard exports.
+        let imported = makeEditor(source: source, duration: 10.0, recording: false)
+        defer { imported.closeEditor() }
+
+        for banner in [savedBanner, clipboardBanner] {
+            let importedLayout = measureBannerInEditor(imported, banner: banner)
+            XCTAssertEqual(
+                importedLayout.bannerFrame.minX,
+                importedLayout.previewBounds.minX + 16,
+                accuracy: 2.0,
+                "Imported video export banner must preserve full-width leading 16pt inset"
+            )
+            XCTAssertEqual(
+                importedLayout.bannerFrame.maxX,
+                importedLayout.previewBounds.maxX - 16,
+                accuracy: 2.0,
+                "Imported video export banner must preserve full-width trailing 16pt inset"
+            )
+            XCTAssertEqual(
+                importedLayout.bannerFrame.width,
+                importedLayout.previewBounds.width - 32,
+                accuracy: 2.0,
+                "Imported video export banner must span preview width minus 32pt horizontal padding"
+            )
+            XCTAssertGreaterThan(
+                importedLayout.revealButtonFrame.width,
+                0,
+                "Imported video export banner must always render Reveal in Finder (copied=\(banner.copiedToClipboard))"
+            )
+        }
+    }
+
+    func testImportedVideoClipboardExportSetsCopiedFromResultAndRetainsRevealInFinder() async throws {
+        let source = try EditorVideoFixture.make()
+        let failedDestination = source.deletingLastPathComponent().appendingPathComponent("imported-copy-failed.mp4")
+        let succeededDestination = source.deletingLastPathComponent().appendingPathComponent("imported-copy-ok.mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: failedDestination)
+            try? FileManager.default.removeItem(at: succeededDestination)
+        }
+
+        let imported = makeEditor(source: source, duration: 0.4, recording: false)
+        defer { imported.closeEditor() }
+
+        // When clipboard write fails on an imported video, banner must reflect copiedToClipboard == false
+        // and retain Reveal in Finder.
+        _ = try await imported.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: failedDestination,
+            copyToClipboard: { _ in false }
+        )
+        let failedBanner = try XCTUnwrap(imported.lastExportBanner)
+        XCTAssertFalse(failedBanner.copiedToClipboard)
+        XCTAssertEqual(imported.completionMessage(for: failedBanner), "Exported \(failedDestination.lastPathComponent)")
+        XCTAssertTrue(RecordingEditorView.showsRevealInFinder(for: failedBanner, ownsSourceFile: false))
+
+        // When clipboard write succeeds on an imported video, copiedToClipboard == true, and
+        // recording-only Reveal-in-Finder hiding stays gated behind ownsSourceFile.
+        _ = try await imported.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: succeededDestination,
+            copyToClipboard: { _ in true }
+        )
+        let succeededBanner = try XCTUnwrap(imported.lastExportBanner)
+        XCTAssertTrue(succeededBanner.copiedToClipboard)
+        XCTAssertTrue(RecordingEditorView.showsRevealInFinder(for: succeededBanner, ownsSourceFile: false))
+        XCTAssertFalse(RecordingEditorView.showsRevealInFinder(for: succeededBanner, ownsSourceFile: true))
+
+        // Render the imported editor banner to confirm Reveal in Finder is visibly laid out.
+        var renderedSnapshot = EditorBannerLayoutSnapshot()
+        let root = RecordingEditorView(coordinator: imported)
+            .environment(\.locale, Locale(identifier: "en"))
+            .onPreferenceChange(EditorBannerLayoutSnapshotKey.self) { snapshot in
+                renderedSnapshot = snapshot
+            }
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = []
+        let panel = NSPanel(
+            contentRect: NSRect(x: -6000, y: -6000, width: 1080, height: 720),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        for _ in 0..<20 where renderedSnapshot.revealButtonFrame.width == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+        }
+        XCTAssertGreaterThan(
+            renderedSnapshot.revealButtonFrame.width,
+            0,
+            "Imported video export banner must retain Reveal in Finder button"
+        )
+    }
 }

@@ -42,6 +42,7 @@ struct ScreenshotSettingsView: View {
         let preset: CapturePreset
     }
 
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: PreferencesViewModel
 
     @State private var showingAddPreset = false
@@ -472,7 +473,7 @@ struct ScreenshotSettingsView: View {
     private var filenameTemplateEditor: some View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
-                .background(Color.white.opacity(0.06))
+                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -514,7 +515,7 @@ struct ScreenshotSettingsView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             Divider()
-                .background(Color.white.opacity(0.06))
+                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Preview")
                     .font(.system(size: 11, weight: .medium))

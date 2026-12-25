@@ -357,6 +357,12 @@ final class AnnotationCanvasNSView: NSView {
     }
     var onDocumentChanged: (() -> Void)?
     var isInteractionDisabled: Bool = false
+    /// Reflects both the SwiftUI-bridged flag and the hosting editor window's
+    /// live export/save lock so mutations are blocked immediately even before
+    /// SwiftUI finishes its next update pass.
+    private var isEffectivelyInteractionDisabled: Bool {
+        isInteractionDisabled || (window as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true
+    }
     var onObjectCreated: (() -> Void)?
     /// Fired when an inline text edit begins. Passes the effective fontSize
     /// and text effect states, so SwiftUI can sync toolbar state.
@@ -2011,7 +2017,7 @@ final class AnnotationCanvasNSView: NSView {
     // MARK: - Mouse Handling
 
     override func mouseDown(with event: NSEvent) {
-        guard !isInteractionDisabled else { return }
+        guard !isEffectivelyInteractionDisabled else { return }
         if isDeferringZoomRasterization {
             commitPendingZoomRasterization(forceRedraw: true)
         }
@@ -2209,7 +2215,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !isInteractionDisabled else { return }
+        guard !isEffectivelyInteractionDisabled else { return }
         let point = toImagePoint(convert(event.locationInWindow, from: nil))
         let previousPreviewRect = lastPreviewDirtyImageRect
         dragCurrent = point
@@ -2435,7 +2441,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !isInteractionDisabled else {
+        guard !isEffectivelyInteractionDisabled else {
             isDragging = false
             return
         }
@@ -2638,7 +2644,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        guard !isInteractionDisabled else { return }
+        guard !isEffectivelyInteractionDisabled else { return }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -2739,6 +2745,7 @@ final class AnnotationCanvasNSView: NSView {
     ///   ⌘V / ⌘D always consume the chord while the canvas is active (even if
     ///   the pasteboard/selection is empty), matching standard editor behavior.
     func performAnnotationClipboardShortcut(with event: NSEvent) -> Bool {
+        guard !isEffectivelyInteractionDisabled else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         guard textEditor == nil, let document else { return false }
 

@@ -160,4 +160,68 @@ struct ScrollCaptureOverlayPlacementTests {
             selectionRect: .zero, visibleFrame: .zero, allowInset: true
         ) == nil)
     }
+
+    @Test("Leading alignment pins controls minX to selection minX across width changes and clamps at screen edges")
+    func controlsLeadingAlignmentMatchesSelectionMinX() {
+        let selection = CGRect(x: 240, y: 300, width: 640, height: 360)
+        let readyFrame = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: selection,
+            visibleFrame: visibleFrame,
+            controlsSize: CGSize(width: 440, height: 44),
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading
+        )
+        let capturingFrame = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: selection,
+            visibleFrame: visibleFrame,
+            controlsSize: CGSize(width: 360, height: 44),
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading
+        )
+
+        #expect(readyFrame.minX == selection.minX)
+        #expect(capturingFrame.minX == selection.minX)
+        #expect(readyFrame.maxY == selection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
+        #expect(capturingFrame.maxY == readyFrame.maxY)
+
+        let rightEdgeSelection = CGRect(x: 1_200, y: 300, width: 200, height: 300)
+        let clamped = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: rightEdgeSelection,
+            visibleFrame: visibleFrame,
+            controlsSize: CGSize(width: 440, height: 44),
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading
+        )
+        #expect(clamped.maxX == visibleFrame.maxX - ScrollCaptureOverlayPlacement.unifiedDockMargin)
+    }
+
+    @Test("Unified dock decision height flips above across the 66-117pt below-selection band to match Still")
+    func unifiedDockDecisionHeightMatchesStillIn66To117ptBand() {
+        let dockSize = CGSize(width: 440, height: 44)
+        for belowSpace: CGFloat in [66, 90, 117] {
+            let selection = CGRect(x: 240, y: visibleFrame.minY + belowSpace, width: 640, height: 320)
+            let frame = ScrollCaptureOverlayPlacement.controlsFrame(
+                selectionRect: selection,
+                visibleFrame: visibleFrame,
+                controlsSize: dockSize,
+                margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+                horizontalAlignment: .leading,
+                verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
+            )
+            #expect(frame.minY == selection.maxY + ScrollCaptureOverlayPlacement.defaultControlsGap)
+            #expect(frame.minX == selection.minX)
+        }
+
+        let belowThresholdSelection = CGRect(x: 240, y: visibleFrame.minY + 118, width: 640, height: 320)
+        let belowFrame = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: belowThresholdSelection,
+            visibleFrame: visibleFrame,
+            controlsSize: dockSize,
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading,
+            verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
+        )
+        #expect(belowFrame.maxY == belowThresholdSelection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
+        #expect(belowFrame.minX == belowThresholdSelection.minX)
+    }
 }

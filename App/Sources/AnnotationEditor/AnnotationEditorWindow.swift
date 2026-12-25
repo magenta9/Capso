@@ -9,6 +9,9 @@ extension NSWindow {
     /// Shared shortcut routing for annotation editor windows.
     /// Returns `true` when the event was handled.
     func handleAnnotationKeyEquivalent(_ event: NSEvent) -> Bool {
+        if (self as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true {
+            return false
+        }
         if event.isInjectedCopyShortcut {
             return true
         }
@@ -18,6 +21,9 @@ extension NSWindow {
     /// Shared `sendEvent` pre-filter for annotation editor windows. Returns `true`
     /// when the event was consumed and should not be forwarded to `super.sendEvent`.
     func handleAnnotationSendEvent(_ event: NSEvent) -> Bool {
+        if (self as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true {
+            return false
+        }
         if event.isInjectedCopyShortcut {
             return true
         }
@@ -67,10 +73,12 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
     func beginExternalSave() {
         exportController.beginExternalSave()
+        contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isInteractionDisabled = exportController.isInteractionLocked
     }
 
     func endExternalSave() {
         exportController.endExternalSave()
+        contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isInteractionDisabled = exportController.isInteractionLocked
     }
 
     init(
@@ -327,6 +335,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             return true
         }
         closePromptState.isShowingDiscardConfirmation = true
+        makeFirstResponder(nil)
         return false
     }
 
@@ -366,7 +375,40 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Handles Escape at window priority so held key repeats never bleed across
+    /// state transitions and an open discard confirmation banner always dismisses
+    /// before Crop or Annotation escape handlers run.
+    private func handleEscapeKeyEventIfNeeded(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown,
+              event.keyCode == 53,
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
+              attachedSheet == nil else {
+            return false
+        }
+        if event.isARepeat {
+            return true
+        }
+        if closePromptState.isShowingDiscardConfirmation {
+            closePromptState.isShowingDiscardConfirmation = false
+            return true
+        }
+        return false
+    }
+
+    private func isAppNavigationKeyEquivalent(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers == .command else { return false }
+        // Keep system app-level chords (⌘H hide, ⌘M minimize, ⌘Q quit) reachable while locked.
+        return event.keyCode == 4 || event.keyCode == 46 || event.keyCode == 12
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleEscapeKeyEventIfNeeded(event) {
+            return true
+        }
+        if exportController.isInteractionLocked {
+            return !isAppNavigationKeyEquivalent(event)
+        }
         if closePromptState.isShowingDiscardConfirmation {
             return super.performKeyEquivalent(with: event)
         }
@@ -374,6 +416,19 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if handleEscapeKeyEventIfNeeded(event) {
+            return
+        }
+        if exportController.isInteractionLocked {
+            if event.type == .keyDown || event.type == .keyUp {
+                if isAppNavigationKeyEquivalent(event) {
+                    super.sendEvent(event)
+                }
+                return
+            }
+            super.sendEvent(event)
+            return
+        }
         if !closePromptState.isShowingDiscardConfirmation, handleAnnotationSendEvent(event) {
             return
         }

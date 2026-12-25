@@ -1,5 +1,10 @@
 import CoreGraphics
 
+public enum OverlayHorizontalAlignment: Sendable, Equatable {
+    case center
+    case leading
+}
+
 /// Placement for the floating controls and preview of both screen-based long captures.
 ///
 /// Coordinates are AppKit bottom-left. Bounds must be the screen's `visibleFrame`
@@ -8,6 +13,11 @@ public enum ScrollCaptureOverlayPlacement {
     public static let defaultControlsSize = CGSize(width: 300, height: 52)
     public static let defaultControlsGap: CGFloat = 10
     public static let defaultMargin: CGFloat = 8
+    /// Margin shared with `CaptureAllInOneAnnotationOverlay` for the unified leading-anchored stage dock.
+    public static let unifiedDockMargin: CGFloat = 12
+    /// Vertical clearance budget shared with `CaptureAllInOneAnnotationOverlay` (44pt bar + 4pt gap + 48pt subbar)
+    /// so Still, Scroll, and Subtitles choose the same vertical edge in the 66–117pt below-selection band.
+    public static let unifiedDockDecisionHeight: CGFloat = 96
     public static let defaultPreviewWidth: CGFloat = 180
     public static let defaultPreviewGap: CGFloat = 12
     public static let defaultMaxPreviewHeight: CGFloat = 400
@@ -19,20 +29,26 @@ public enum ScrollCaptureOverlayPlacement {
         controlsSize: CGSize = defaultControlsSize,
         preferTopInside: Bool = false,
         gap: CGFloat = defaultControlsGap,
-        margin: CGFloat = defaultMargin
+        margin: CGFloat = defaultMargin,
+        horizontalAlignment: OverlayHorizontalAlignment = .center,
+        verticalDecisionHeight: CGFloat? = nil
     ) -> CGRect {
         let selection = selectionRect.standardized
         let visible = visibleFrame.standardized
         let width = max(0, min(controlsSize.width, max(0, visible.width - margin * 2)))
         let height = max(0, min(controlsSize.height, max(0, visible.height - margin * 2)))
+        let decisionHeight = max(height, min(verticalDecisionHeight ?? height, max(0, visible.height - margin * 2)))
 
         let belowY = selection.minY - height - gap
         let aboveY = selection.maxY + gap
+        let belowSpace = selection.minY - visible.minY
+        let aboveSpace = visible.maxY - selection.maxY
+        let requiredSpace = decisionHeight + gap + margin
 
         let y: CGFloat
-        if belowY >= visible.minY + margin {
+        if belowSpace >= requiredSpace {
             y = belowY
-        } else if aboveY + height <= visible.maxY - margin {
+        } else if aboveSpace >= requiredSpace {
             y = aboveY
         } else {
             y = OverlayPlacementMath.clampedOrigin(
@@ -42,8 +58,14 @@ public enum ScrollCaptureOverlayPlacement {
             )
         }
 
+        let preferredX: CGFloat = switch horizontalAlignment {
+        case .center:
+            selection.midX - width / 2
+        case .leading:
+            selection.minX
+        }
         let x = OverlayPlacementMath.clampedOrigin(
-            value: selection.midX - width / 2,
+            value: preferredX,
             lowerBound: visible.minX + margin,
             upperBound: visible.maxX - width - margin
         )

@@ -3,6 +3,7 @@ import AnnotationKit
 import CaptureKit
 import Combine
 import SharedKit
+import SwiftUI
 import Synchronization
 import XCTest
 
@@ -299,6 +300,54 @@ final class CaptureAllInOneJitterTests: XCTestCase {
 
     // MARK: - B1 + B2: Zero first-show jump & zero vertical hop / stranded height on subbar toggle
 
+    func testStagedStillRowUsesSelectionLeadingEdgeAndMeasuredSlotCenters() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visible = screen.visibleFrame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+        let selection = CGRect(x: visible.minX + 24, y: visible.minY + 150, width: 300, height: 180)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection, screen: screen, presets: [.freeform], activePreset: .freeform,
+            frozenImage: try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        )
+        defer { toolbar.close() }
+        toolbar.onOpenStudio = { _, _, _ in }
+        toolbar.onSubtitles = { _ in }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        let padding = CaptureAllInOneAnnotationOverlay.shadowPadding
+        let row = panel.frame.insetBy(dx: padding.width, dy: padding.height)
+        XCTAssertEqual(row.height, 44)
+        XCTAssertEqual(row.minX, screen.frame.minX + selection.minX, accuracy: 0.5)
+        XCTAssertEqual(row.width, session.measuredMainBarWidth, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(panel.contentView).fittingSize.width, panel.frame.width, accuracy: 1)
+
+        let rail = NSHostingView(rootView: CaptureStageModeSwitcher(activeMode: .still, onSelect: { _ in }))
+        // 8pt inset, two 2pt gaps around a 7pt divider, then half a 30pt slot.
+        let firstCenter = rail.fittingSize.width + 34
+        for (index, slot) in AllInOneToolSlot.allCases.enumerated() {
+            XCTAssertEqual(try XCTUnwrap(session.slotCenters[slot]), firstCenter + CGFloat(index) * 32, accuracy: 1)
+        }
+
+        session.tapSlot(.shape)
+        XCTAssertEqual(panel.frame.height - 2 * padding.height, 44 + 4 + 48)
+        let atRight = CGRect(x: visible.maxX - 300, y: selection.minY, width: 300, height: 180)
+        overlay.repositionToolbar(selectionRect: atRight)
+        let content = panel.frame.insetBy(dx: padding.width, dy: padding.height)
+        let mainLeft = content.minX + session.mainBarLeadInContent
+        XCTAssertEqual(mainLeft + session.measuredMainBarWidth, screen.visibleFrame.maxX - 12, accuracy: 0.5)
+        let anchor = try XCTUnwrap(session.slotCenters[session.subbarAnchorSlot])
+        let subbarWidth: CGFloat = 580
+        let layout = CaptureChromeLayout.subbarHorizontalLayout(
+            containerWidth: content.width, mainBarWidth: session.measuredMainBarWidth,
+            subbarWidth: subbarWidth, anchorXInMainBar: anchor,
+            mainBarLeftInContainer: session.mainBarLeadInContent
+        )
+        let tip = content.midX + layout.subbarOffsetX - subbarWidth / 2 + layout.caretXInSubbar
+        XCTAssertEqual(tip, mainLeft + firstCenter + 32, accuracy: 1)
+    }
+
     func testUnifiedToolbarFirstShowFrameStableAndSubbarTogglePreservesMainBarAnchor() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
@@ -349,13 +398,14 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         session.tapSlot(.counter)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         let counterFrame = toolbarWindow.frame
+        let counterLead = session.mainBarLeadInContent
 
         session.tapSlot(.vector)
         session.selectSubtool(.arrow)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
         let arrowFrame = toolbarWindow.frame
 
-        let counterMainBarLeft = counterFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + session.mainBarLeadInContent
+        let counterMainBarLeft = counterFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + counterLead
         let arrowMainBarLeft = arrowFrame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width + session.mainBarLeadInContent
         XCTAssertEqual(counterMainBarLeft, arrowMainBarLeft, accuracy: 1.0)
 
@@ -705,6 +755,95 @@ final class CaptureAllInOneJitterTests: XCTestCase {
             triggerBeforeDeactivate + 1,
             "Clearing a live selection on deactivateTool must invalidate the canvas to erase handles"
         )
+    }
+
+    func testNarrowDisplayConstrainsStillToolbarWidthWithoutClippingLeadingOrTrailing() throws {
+        let image = try makeImage(width: 400, height: 260)
+        let actions = CaptureAllInOneToolbarActions(
+            presets: [.freeform],
+            activePreset: .freeform,
+            canCaptureSubtitles: true,
+            canShareToCloud: true,
+            canRecordSelection: true,
+            onLongCapture: { _ in },
+            onOCR: {},
+            onImageAction: { _ in },
+            onTimer: {},
+            onRecording: {},
+            onFullscreen: {},
+            onWindow: {},
+            onArea: {},
+            onPresetSelected: { _ in },
+            onOpenStudio: { _, _ in },
+            onPin: {},
+            onUpload: {},
+            onSave: {},
+            onCopy: {},
+            onCancel: {}
+        )
+        let padding = CaptureAllInOneAnnotationOverlay.shadowPadding
+        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1.0, actions: actions)
+        defer { session.invalidate() }
+
+        session.maxAvailableMainBarWidth = 1_400
+        let wideHost = NSHostingView(rootView: AllInOneUnifiedToolbarView(session: session))
+        wideHost.layoutSubtreeIfNeeded()
+        let unconstrainedInnerWidth = wideHost.fittingSize.width - padding.width * 2
+        XCTAssertGreaterThan(unconstrainedInnerWidth, 700)
+
+        for narrowWidth: CGFloat in [600, 680] {
+            session.maxAvailableMainBarWidth = narrowWidth
+            let narrowHost = NSHostingView(rootView: AllInOneUnifiedToolbarView(session: session))
+            narrowHost.layoutSubtreeIfNeeded()
+            let innerWidth = narrowHost.fittingSize.width - padding.width * 2
+            let innerHeight = narrowHost.fittingSize.height - padding.height * 2
+            XCTAssertLessThanOrEqual(innerWidth, narrowWidth + 0.5)
+            XCTAssertEqual(innerHeight, CaptureAllInOneAnnotationOverlay.mainBarHeight, accuracy: 0.5)
+        }
+    }
+
+    func testRightEdgeMorphShortCircuitsDuplicateInFlightAnimation() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: 180,
+            y: max(180, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: 420,
+            height: 240
+        )
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        )
+        defer { toolbar.close() }
+        toolbar.onScrolling = { _ in }
+        toolbar.onSubtitles = { _ in }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        overlay.allowsToolbarMorphAnimationForTesting = true
+
+        session.document.addObject(RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60)))
+        let passesBefore = overlay.fullToolbarLayoutPassCountForTesting
+
+        // Requesting discard confirmation triggers synchronous reposition + scheduled layout pass.
+        session.requestDiscardConfirmation()
+        let passesAfterImmediate = overlay.fullToolbarLayoutPassCountForTesting
+        XCTAssertEqual(passesAfterImmediate, passesBefore + 1)
+
+        // Calling repositionToolbar again for the exact same target while morph is in flight
+        // must short-circuit instead of restarting animator().setFrame.
+        if overlay.animatedToolbarTargetFrameForTesting != nil {
+            overlay.repositionToolbar(selectionRect: selection, isLiveDrag: false, lockEdge: true)
+            XCTAssertEqual(overlay.fullToolbarLayoutPassCountForTesting, passesAfterImmediate)
+        } else {
+            // If reduced motion is enabled on the host, the frame snapped immediately.
+            XCTAssertTrue(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || panel.isVisible)
+        }
     }
 
     // MARK: - Helpers

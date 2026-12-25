@@ -2,18 +2,67 @@ import SwiftUI
 import EditorKit
 import Translation
 
+struct EditorBannerLayoutSnapshot: Equatable {
+    var previewBounds: CGRect = .zero
+    var bannerFrame: CGRect = .zero
+    var revealButtonFrame: CGRect = .zero
+}
+
+struct EditorBannerLayoutSnapshotKey: PreferenceKey {
+    static let defaultValue = EditorBannerLayoutSnapshot()
+
+    static func reduce(value: inout EditorBannerLayoutSnapshot, nextValue: () -> EditorBannerLayoutSnapshot) {
+        let next = nextValue()
+        if next.previewBounds != .zero {
+            value.previewBounds = next.previewBounds
+        }
+        if next.bannerFrame != .zero {
+            value.bannerFrame = next.bannerFrame
+        }
+        if next.revealButtonFrame != .zero {
+            value.revealButtonFrame = next.revealButtonFrame
+        }
+    }
+}
+
 struct RecordingEditorView: View {
     @Bindable var coordinator: EditorCoordinator
     var onEditedChanged: (Bool) -> Void = { _ in }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static let timelineContainerHeight: CGFloat = 294
+
+    static func bannerAlignment(ownsSourceFile: Bool) -> Alignment {
+        ownsSourceFile ? .topTrailing : .top
+    }
+
+    static func timelineStackSpacing(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 6 : 8
+    }
+
+    static func playbackControlsHeight(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 30 : 32
+    }
+
+    static func timelineVerticalPadding(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 8 : 10
+    }
+
+    static func showsRevealInFinder(
+        for banner: EditorCoordinator.ExportCompletionBanner,
+        ownsSourceFile: Bool = true
+    ) -> Bool {
+        !ownsSourceFile || !banner.copiedToClipboard
+    }
+
+    private var usesCompactRecordingLayout: Bool { coordinator.ownsSourceFile }
     private var animate: Bool { !coordinator.ownsSourceFile || !reduceMotion }
 
     var body: some View {
         let canvas = coordinator.canvasSlice
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                ZStack(alignment: .top) {
+                ZStack(alignment: Self.bannerAlignment(ownsSourceFile: usesCompactRecordingLayout)) {
                     EditorPreviewView(coordinator: coordinator)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,18 +81,20 @@ struct RecordingEditorView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: EditorBannerLayoutSnapshotKey.self,
+                            value: EditorBannerLayoutSnapshot(previewBounds: geo.frame(in: .global))
+                        )
+                    }
+                )
                 .animation(animate ? .easeInOut(duration: 0.2) : nil, value: coordinator.lastExportBanner?.id)
 
                 Divider()
 
-                VStack(spacing: 8) {
-                    EditorPlaybackControls(coordinator: coordinator)
-                        .frame(height: 32)
-                    EditorTimelineView(coordinator: coordinator)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .frame(height: 294)
+                timelineContainerContent
+                    .frame(height: Self.timelineContainerHeight)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -69,8 +120,19 @@ struct RecordingEditorView: View {
         }
     }
 
-    private func exportCompletionBanner(_ banner: EditorCoordinator.ExportCompletionBanner) -> some View {
-        HStack(spacing: 10) {
+    var timelineContainerContent: some View {
+        VStack(spacing: Self.timelineStackSpacing(ownsSourceFile: usesCompactRecordingLayout)) {
+            EditorPlaybackControls(coordinator: coordinator)
+                .frame(height: Self.playbackControlsHeight(ownsSourceFile: usesCompactRecordingLayout))
+            EditorTimelineView(coordinator: coordinator)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, Self.timelineVerticalPadding(ownsSourceFile: usesCompactRecordingLayout))
+    }
+
+    func exportCompletionBanner(_ banner: EditorCoordinator.ExportCompletionBanner) -> some View {
+        let compact = usesCompactRecordingLayout
+        let bannerContent = HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.green)
@@ -79,22 +141,37 @@ struct RecordingEditorView: View {
                 Text(coordinator.completionMessage(for: banner))
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
+                    .truncationMode(compact ? .middle : .tail)
 
                 Text(coordinator.recordingText("You can continue editing or export another format."))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(compact ? 1 : nil)
             }
 
-            Spacer(minLength: 8)
-
-            Button {
-                coordinator.revealLastExportInFinder()
-            } label: {
-                Label(coordinator.recordingText("Reveal in Finder"), systemImage: "folder")
-                    .font(.system(size: 11, weight: .medium))
+            if !compact {
+                Spacer(minLength: 8)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+
+            if Self.showsRevealInFinder(for: banner, ownsSourceFile: coordinator.ownsSourceFile) {
+                Button {
+                    coordinator.revealLastExportInFinder()
+                } label: {
+                    Label(coordinator.recordingText("Reveal in Finder"), systemImage: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("editor.exportBanner.revealInFinder")
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: EditorBannerLayoutSnapshotKey.self,
+                            value: EditorBannerLayoutSnapshot(revealButtonFrame: geo.frame(in: .global))
+                        )
+                    }
+                )
+            }
 
             FloatingCloseButton(label: coordinator.recordingText("Dismiss")) {
                 coordinator.dismissExportBanner()
@@ -108,6 +185,25 @@ struct RecordingEditorView: View {
                 .strokeBorder(Color.green.opacity(0.3), lineWidth: 0.75)
         )
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+
+        return Group {
+            if compact {
+                bannerContent
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                bannerContent
+            }
+        }
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: EditorBannerLayoutSnapshotKey.self,
+                    value: EditorBannerLayoutSnapshot(bannerFrame: geo.frame(in: .global))
+                )
+            }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("editor.exportBanner")
     }
 
     private var exportOverlay: some View {

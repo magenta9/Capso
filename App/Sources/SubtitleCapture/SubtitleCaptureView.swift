@@ -184,9 +184,47 @@ private struct SubtitleBandOverlayHost: View {
     }
 }
 
+/// Placement of the subtitle strip drag hint badge using its measured height.
+/// Returns `nil` when neither above nor below the cyan strip has enough clearance.
+enum SubtitleDragHintPlacement: Equatable {
+    case above(y: CGFloat)
+    case below(y: CGFloat)
+
+    static let minimumOverlayWidth: CGFloat = 160
+    static let edgeGap: CGFloat = 8
+    static let stripGap: CGFloat = 8
+
+    var offsetY: CGFloat {
+        switch self {
+        case .above(let y), .below(let y): y
+        }
+    }
+
+    static func resolve(
+        containerSize: CGSize,
+        bandTop: CGFloat,
+        bandBottom: CGFloat,
+        hintHeight: CGFloat
+    ) -> Self? {
+        guard containerSize.width >= minimumOverlayWidth, hintHeight > 0 else { return nil }
+        let requiredClearance = hintHeight + edgeGap + stripGap
+        let canPlaceAbove = bandTop >= requiredClearance
+        if canPlaceAbove {
+            return .above(y: bandTop - hintHeight - stripGap)
+        }
+        let canPlaceBelow = (containerSize.height - bandBottom) >= requiredClearance
+        if canPlaceBelow {
+            return .below(y: bandBottom + stripGap)
+        }
+        return nil
+    }
+}
+
 struct SubtitleBandOverlay: View {
     @Binding var band: SubtitleBand
+    var showsDragHint: Bool = false
     @State private var initialBand: SubtitleBand?
+    @State private var measuredHintHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -194,6 +232,14 @@ struct SubtitleBandOverlay: View {
             let scale = size.height / CGFloat(band.frameHeight)
             let top = CGFloat(band.rows.lowerBound) * scale
             let bottom = CGFloat(band.rows.upperBound) * scale
+            let hintPlacement = showsDragHint
+                ? SubtitleDragHintPlacement.resolve(
+                    containerSize: size,
+                    bandTop: top,
+                    bandBottom: bottom,
+                    hintHeight: measuredHintHeight
+                )
+                : nil
             ZStack(alignment: .top) {
                 Color.black.opacity(0.38).frame(height: top)
                 Color.black.opacity(0.38).frame(height: max(0, size.height - bottom)).offset(y: bottom)
@@ -204,8 +250,23 @@ struct SubtitleBandOverlay: View {
                     Capsule().fill(.white).frame(width: 38, height: 5)
                         .shadow(radius: 2).offset(y: max(0, min(edge - 2.5, size.height - 5)))
                 }
+                if showsDragHint, size.width >= SubtitleDragHintPlacement.minimumOverlayWidth {
+                    dragHintBadge(maxWidth: max(120, size.width - 20))
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { newHeight in
+                            if abs(measuredHintHeight - newHeight) > 0.5 {
+                                measuredHintHeight = newHeight
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 10)
+                        .offset(y: hintPlacement?.offsetY ?? 0)
+                        .opacity(hintPlacement == nil ? 0 : 1)
+                        .accessibilityHidden(hintPlacement == nil)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: size.width, height: size.height, alignment: .top)
+            .clipped()
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 1).onChanged { value in
                 if initialBand == nil { initialBand = band }
@@ -217,6 +278,33 @@ struct SubtitleBandOverlay: View {
         .accessibilityElement()
         .accessibilityLabel("Subtitle Strip")
         .accessibilityValue(Text(verbatim: "\(band.rows.lowerBound) – \(band.rows.upperBound) px"))
+    }
+
+    private func dragHintBadge(maxWidth: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            Text("Drag to select the subtitle strip. Drag its edges to resize.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Rectangle()
+                .fill(Color.white.opacity(0.22))
+                .frame(width: 1, height: 11)
+            Text(verbatim: "\(band.rows.count) px")
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(Color(red: 0, green: 0.84, blue: 1))
+                .fixedSize()
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .frame(maxWidth: min(maxWidth, 420), alignment: .leading)
+        .background(Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.90), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(Color.cyan.opacity(0.55), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
     }
 }
 

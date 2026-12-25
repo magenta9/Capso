@@ -18,6 +18,7 @@ final class LongCaptureOverlay {
     private var hostScreen: NSScreen?
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
+    private var targetControlsFrame: CGRect?
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
     private(set) var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
@@ -32,6 +33,7 @@ final class LongCaptureOverlay {
     nonisolated(unsafe) private var keyEventTapRunLoopSource: CFRunLoopSource?
 
     var controlsFrameForTesting: CGRect? { controlsWindow?.frame }
+    var targetControlsFrameForTesting: CGRect? { targetControlsFrame }
     var borderFrameForTesting: CGRect? { stageFrameWindow?.frame }
     var borderStrokeRectForTesting: CGRect? { stageFrameWindow?.strokeRectForTesting }
     var previewFrameForTesting: CGRect? { previewWindow?.isVisible == true ? previewWindow?.frame : nil }
@@ -54,13 +56,20 @@ final class LongCaptureOverlay {
             .compactMap { $0?.sharingType }
     }
 
+    private let transitionFromMode: CaptureStageMode?
+    private static var isRunningUnderTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
     init(
         subtitles: SubtitleCaptureController? = nil,
+        transitionFromMode: CaptureStageMode? = nil,
         appendShortcutEvents: @escaping () -> AsyncStream<KeyboardShortcuts.EventType> = {
             KeyboardShortcuts.events(for: .appendSubtitle)
         }
     ) {
         model = LongCaptureModel(subtitles: subtitles)
+        self.transitionFromMode = transitionFromMode
         self.appendShortcutEvents = appendShortcutEvents
     }
 
@@ -101,7 +110,7 @@ final class LongCaptureOverlay {
                 interactive: true,
                 shadow: false
             )
-            let bandHost = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band))
+            let bandHost = CaptureHostingView(rootView: SubtitleBandOverlay(band: $session.band, showsDragHint: true))
             band.installContent(bandHost)
             bandWindow = band
         }
@@ -112,7 +121,9 @@ final class LongCaptureOverlay {
             interactive: true
         )
         let host = CaptureHostingView(rootView: LongCaptureControls(
-            model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.defaultMargin
+            model: model,
+            availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            transitionFromMode: transitionFromMode
         ) { [weak self] size in
             self?.positionControls(size)
             self?.updatePreviewPanel()
@@ -205,21 +216,51 @@ final class LongCaptureOverlay {
         let frame = ScrollCaptureOverlayPlacement.controlsFrame(
             selectionRect: selection, visibleFrame: visibleFrame,
             controlsSize: CGSize(width: ceil(size.width), height: ceil(size.height)),
-            preferTopInside: model.subtitles != nil
+            preferTopInside: model.subtitles != nil,
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading,
+            verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
         )
-        guard controlsWindow.frame != frame else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        controlsWindow.setFrame(frame, display: true)
-        controlsWindow.invalidateShadow()
-        CATransaction.commit()
+        if let targetControlsFrame {
+            guard targetControlsFrame != frame else { return }
+        } else if controlsWindow.frame == frame {
+            return
+        }
+        let currentFrame = controlsWindow.frame
+        targetControlsFrame = frame
+        let isPureRightEdgeMorph = controlsWindow.isVisible
+            && stageFrameWindow?.isDragging != true
+            && !Self.isRunningUnderTests
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            && abs(currentFrame.minX - frame.minX) < 0.5
+            && abs(currentFrame.maxY - frame.maxY) < 0.5
+            && abs(currentFrame.height - frame.height) < 0.5
+
+        if isPureRightEdgeMorph {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                controlsWindow.animator().setFrame(frame, display: true)
+            } completionHandler: { [weak controlsWindow] in
+                Task { @MainActor in
+                    controlsWindow?.invalidateShadow()
+                }
+            }
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            controlsWindow.setFrame(frame, display: true)
+            controlsWindow.invalidateShadow()
+            CATransaction.commit()
+        }
     }
 
     private func updatePreviewPanel() {
         guard model.previewVisible, model.subtitles?.activity != .choosingFile, let controlsWindow,
               let frame = ScrollCaptureOverlayPlacement.previewFrame(
                   selectionRect: selection, visibleFrame: visibleFrame,
-                  avoiding: controlsWindow.frame, allowInset: true, minimumHeight: model.subtitles == nil ? 100 : 216
+                  avoiding: targetControlsFrame ?? controlsWindow.frame,
+                  allowInset: true, minimumHeight: model.subtitles == nil ? 100 : 216
               ) else {
             previewWindow?.orderOut(nil)
             return
@@ -248,6 +289,7 @@ final class LongCaptureOverlay {
         stageFrameWindow?.close()
         stageFrameWindow = nil
         controlsWindow = nil
+        targetControlsFrame = nil
         previewWindow = nil
         bandWindow = nil
         hostScreen = nil

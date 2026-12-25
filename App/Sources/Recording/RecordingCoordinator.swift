@@ -92,6 +92,9 @@ final class RecordingCoordinator {
     @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor { [weak self] in
         self?.cancelPendingRecordingFlow()
     }
+    @ObservationIgnored private lazy var discardConfirmationEscapeMonitor = RecordingEscapeMonitor { [weak self] in
+        self?.cancelActiveDiscardConfirmation()
+    }
     private var deliverySessions: [URL: RecordingDeliverySession] = [:]
     private var automaticUploadLeaseTasks: [URL: Task<URL?, Never>] = [:]
     private var automaticUploadNetworkTasks: [URL: Task<Void, Never>] = [:]
@@ -127,6 +130,7 @@ final class RecordingCoordinator {
     private var selectedTarget: RecordingTarget?
     private var activeSelectionMode: RecordingSelectionMode?
     private var currentSelectionStoresAsLastArea = true
+    private var pendingToolbarDraft: RecordingToolbarDraft?
     private(set) var recordedMarkers: [RecordingMarker] = []
 
     // Current recording inputs (used by restart)
@@ -177,8 +181,11 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var availableCameraDeviceIDsProviderForTesting: (() -> [String])?
     @ObservationIgnored
+    var deviceCatalogForTesting: CaptureDeviceCatalog?
+    @ObservationIgnored
     var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
+    var discardConfirmationEscapeMonitorForTesting: RecordingEscapeMonitor { discardConfirmationEscapeMonitor }
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
     var cameraPiPWindowForTesting: CameraPiPWindow? { cameraPiPWindow }
 
@@ -583,7 +590,10 @@ final class RecordingCoordinator {
             in: screenBounds
         )
         dismissOverlay()
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
+        if let draft = toolbarWindow?.toolbarState.draftSnapshot() {
+            pendingToolbarDraft = draft
+        }
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
         handleAreaSelected(rect: rect, screen: screen)
         return true
     }
@@ -696,7 +706,10 @@ final class RecordingCoordinator {
         }
 
         dismissOverlay()
-        dismissToolbarUI()
+        if let draft = toolbarWindow?.toolbarState.draftSnapshot() {
+            pendingToolbarDraft = draft
+        }
+        dismissToolbarUI(keepTeleprompter: true, keepToolbarDraft: true)
         selectedScreen = screen
         selectedDisplayID = screen.displayID
         currentSelectionStoresAsLastArea = false
@@ -749,7 +762,10 @@ final class RecordingCoordinator {
         }
 
         dismissOverlay()
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
+        if let draft = toolbarWindow?.toolbarState.draftSnapshot() {
+            pendingToolbarDraft = draft
+        }
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
         handleAreaSelected(
             rect: CGRect(origin: .zero, size: screen.frame.size),
             screen: screen,
@@ -906,11 +922,15 @@ final class RecordingCoordinator {
         }
 
         let hasLiveCameraPiP = !isCameraOnly && cameraPiPWindow != nil
-        if hasLiveCameraPiP {
-            cameraPiPWindow?.updateRecordingFrame(globalSelectionRect, reposition: true)
+        if hasLiveCameraPiP, let pip = cameraPiPWindow {
+            let currentPiPFrame = pip.restartRestorationState.restoredFrame
+            let isInBounds = screen.visibleFrame.contains(currentPiPFrame)
+            pip.updateRecordingFrame(globalSelectionRect, reposition: !isInBounds)
         }
         let resolvedInitialCameraID = initialCameraDeviceID
             ?? (hasLiveCameraPiP ? cameraManager.selectedDeviceID : nil)
+        let initialDraft = pendingToolbarDraft
+        pendingToolbarDraft = nil
 
         toolbarWindow = RecordingToolbarWindow(
             selectionRect: globalSelectionRect,
@@ -921,6 +941,8 @@ final class RecordingCoordinator {
             initialCameraEnabled: hasLiveCameraPiP,
             initialCameraDeviceID: resolvedInitialCameraID,
             teleprompterEnabled: teleprompterWindow != nil,
+            initialDraft: initialDraft,
+            deviceCatalog: deviceCatalogForTesting ?? .shared,
             onRecord: { [weak self] request in
                 self?.handleToolbarRecord(request, isCameraOnly: isCameraOnly)
             },
@@ -1052,6 +1074,7 @@ final class RecordingCoordinator {
 
         cancelPendingRecordingFlowWorkItem()
         cancelPendingSelectionTasks()
+        dismissOverlay()
         recordingStartupTask?.cancel()
         countdownWindow?.cancel()
         countdownWindow = nil
@@ -1063,7 +1086,10 @@ final class RecordingCoordinator {
     }
 
     private func enterAreaReselection() {
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true)
+        if let draft = toolbarWindow?.toolbarState.draftSnapshot() {
+            pendingToolbarDraft = draft
+        }
+        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
         showAreaSelectionOverlay()
     }
 
@@ -1111,11 +1137,15 @@ final class RecordingCoordinator {
         keepCamera: Bool = false,
         keepTeleprompter: Bool = false,
         keepSelectionBorder: Bool = false,
+        keepToolbarDraft: Bool = false,
         removeEscapeMonitors shouldRemoveEscapeMonitors: Bool = true
     ) {
         cancelPendingSelectionTasks()
         toolbarWindow?.close()
         toolbarWindow = nil
+        if !keepToolbarDraft {
+            pendingToolbarDraft = nil
+        }
         if !keepSelectionBorder {
             closeSelectionBorderWindow()
         }
@@ -1458,6 +1488,10 @@ final class RecordingCoordinator {
         enterAreaReselection()
     }
 
+    func confirmDiscardForTesting(_ action: DiscardAction) {
+        confirmDiscard(action)
+    }
+
     func showWindowSelectionOverlayForTesting(windows: [WindowInfo]) {
         showWindowSelectionOverlay(windows: windows)
     }
@@ -1730,6 +1764,7 @@ final class RecordingCoordinator {
             for: action,
             onConfirm: { [weak self] in
                 guard let self else { return }
+                self.discardConfirmationEscapeMonitor.stop()
                 self.controlsWindow?.dismissDiscardConfirmation()
                 self.isConfirmingDiscard = false
                 guard self.recorder.state.isActive else { return }
@@ -1737,12 +1772,28 @@ final class RecordingCoordinator {
             },
             onCancel: { [weak self] in
                 guard let self else { return }
+                self.discardConfirmationEscapeMonitor.stop()
                 self.controlsWindow?.dismissDiscardConfirmation()
                 self.isConfirmingDiscard = false
                 guard self.recorder.state.isActive else { return }
                 if wasRecording { self.resumeRecording() }
             }
         )
+        discardConfirmationEscapeMonitor.start()
+    }
+
+    private func cancelActiveDiscardConfirmation() {
+        guard isConfirmingDiscard else {
+            discardConfirmationEscapeMonitor.stop()
+            return
+        }
+        if let cancel = controlsWindow?.state.onCancelDiscard {
+            cancel()
+        } else {
+            discardConfirmationEscapeMonitor.stop()
+            controlsWindow?.dismissDiscardConfirmation()
+            isConfirmingDiscard = false
+        }
     }
 
     func executeConfirmedDiscard(_ action: DiscardAction, request: RecordingRequest) {
@@ -2841,6 +2892,8 @@ final class RecordingCoordinator {
     func shouldAllowCameraPiPPresentationEscape() -> Bool {
         overlayWindows.isEmpty
             && !escapeMonitor.isRoutingActive
+            && !discardConfirmationEscapeMonitor.isRoutingActive
+            && !discardConfirmationEscapeMonitor.suppressingHeldEscape
             && !isConfirmingDiscard
             && teleprompterWindow?.state.isEditing != true
     }
@@ -2890,6 +2943,7 @@ final class RecordingCoordinator {
 
     private func hideRecordingUI(keepTeleprompter: Bool = false) {
         removeMarkerShortcut()
+        discardConfirmationEscapeMonitor.stop()
         isConfirmingDiscard = false
         recordedMarkers = []
         if !keepTeleprompter {
@@ -3312,6 +3366,20 @@ final class RecordingEscapeMonitor {
         NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
     }
 
+    /// Evaluates whether the supplied key window's active text input has marked (uncommitted IME) text.
+    static func hasActiveIMEComposition(in keyWindow: NSWindow?) -> Bool {
+        (keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    /// Injectable key-window lookup used by the default `isIMEComposing` predicate.
+    var keyWindowProvider: @MainActor () -> NSWindow? = { NSApp.keyWindow }
+
+    /// Injectable IME composition check: while the key window's active text input has marked
+    /// (uncommitted CJK) text, Escape must pass through untouched so the IME can cancel composition.
+    lazy var isIMEComposing: @MainActor () -> Bool = { [weak self] in
+        Self.hasActiveIMEComposition(in: self?.keyWindowProvider())
+    }
+
     /// Safety timeout for post-consumption held-Escape suppression if `keyUp` is ever lost.
     var repeatSuppressionTimeout: TimeInterval = 2.0
     var repeatSuppressionPollInterval: TimeInterval = 0.5
@@ -3364,7 +3432,8 @@ final class RecordingEscapeMonitor {
                 guard let self,
                       self.isRoutingActive,
                       self.generation == expectedGeneration,
-                      !self.isModalOrSheetActive() else { return }
+                      !self.isModalOrSheetActive(),
+                      !self.isIMEComposing() else { return }
                 self.onEscape()
             }
         }
@@ -3421,7 +3490,7 @@ final class RecordingEscapeMonitor {
             if suppressingHeldEscape {
                 return .swallow
             }
-            if isRoutingActive && !isModalOrSheetActive() {
+            if isRoutingActive && !isModalOrSheetActive() && !isIMEComposing() {
                 return .swallow
             }
             return .passThrough
@@ -3437,8 +3506,8 @@ final class RecordingEscapeMonitor {
             return .passThrough
         }
 
-        // STD-5: Active modal alerts and attached sheets always take Escape priority.
-        if isModalOrSheetActive() {
+        // STD-5: Active modal alerts, attached sheets, and active IME composition always take Escape priority.
+        if isModalOrSheetActive() || isIMEComposing() {
             return .passThrough
         }
 

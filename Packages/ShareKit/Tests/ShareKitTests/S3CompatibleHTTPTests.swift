@@ -498,6 +498,39 @@ struct S3CompatibleHTTPTests {
         )
     }
 
+    @Test("preserves full verbatim raw HTTP and XML error bodies with real status codes")
+    func preservesFullVerbatimLongHTTPAndXMLErrorBodies() {
+        // Long raw HTML error page (> 600 chars) with format tokens, newlines, and trailing diagnostics
+        // must remain 100% verbatim with its real HTTP status code — no truncation or ellipsis.
+        let tailMarker = "<!-- trace-id: req-9f3a8b2c-tail-verbatim -->"
+        let hugeHTML = "<html><body><h1>504 Gateway Time-out 100% %@</h1>\n"
+            + String(repeating: "<p>upstream proxy detail</p>\n", count: 80)
+            + tailMarker
+            + "</body></html>"
+        #expect(hugeHTML.count > 2_000)
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 504, body: Data(hugeHTML.utf8))
+                == .unknown("HTTP 504: \(hugeHTML)")
+        )
+
+        // Long XML error message (> 600 chars) preserves the entire message verbatim.
+        let hugeXMLMessage = "Rate limit 99% %@ " + String(repeating: "detail-", count: 150) + "final-tail-token"
+        #expect(hugeXMLMessage.count > 1_000)
+        let hugeXML = "<Error><Code>SlowDown</Code><Message>\(hugeXMLMessage)</Message></Error>"
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 503, body: Data(hugeXML.utf8))
+                == .unknown("SlowDown: \(hugeXMLMessage)")
+        )
+
+        // Long XML error with extra elements (e.g. RequestId / HostId) preserves the full raw XML verbatim.
+        let extraXML = "<Error><Code>InternalError</Code><Message>\(hugeXMLMessage)</Message>"
+            + "<RequestId>REQ-12345</RequestId><HostId>HOST-TAIL-VERBATIM</HostId></Error>"
+        #expect(
+            S3CompatibleHTTP.mapResponseError(statusCode: 500, body: Data(extraXML.utf8))
+                == .unknown("InternalError: \(extraXML)")
+        )
+    }
+
     // MARK: - Destinations / public URL
 
     @Test("S3 and R2 destinations still construct through the factory")

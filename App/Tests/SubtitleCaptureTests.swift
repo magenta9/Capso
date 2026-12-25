@@ -275,4 +275,59 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertFalse(guardState.isConfirming(first))
         XCTAssertNil(guardState.confirmDelete(id: first))
     }
+
+    func testSubtitleDragHintPlacementHandlesWrappedAndCrampedSelections() {
+        // 1. Standard 1-line hint sits 8pt above the cyan strip when space allows.
+        XCTAssertEqual(
+            SubtitleDragHintPlacement.resolve(
+                containerSize: CGSize(width: 600, height: 400),
+                bandTop: 320,
+                bandBottom: 400,
+                hintHeight: 26
+            ),
+            .above(y: 286)
+        )
+
+        // 2. Wrapped 2-line hint (42pt) rejects 50pt top clearance (would overlap under old 44pt
+        // hardcode) and flips 8pt below the strip when bottom clearance >= 42 + 16 = 58pt.
+        XCTAssertEqual(
+            SubtitleDragHintPlacement.resolve(
+                containerSize: CGSize(width: 240, height: 150),
+                bandTop: 50,
+                bandBottom: 76,
+                hintHeight: 42
+            ),
+            .below(y: 84)
+        )
+
+        // 3. Cramped 200×24 selection has neither above nor below clearance: suppress cleanly.
+        XCTAssertNil(
+            SubtitleDragHintPlacement.resolve(
+                containerSize: CGSize(width: 200, height: 24),
+                bandTop: 4,
+                bandBottom: 20,
+                hintHeight: 26
+            )
+        )
+
+        // 4. Wrapped 2-line hint with insufficient clearance on both sides is suppressed.
+        XCTAssertNil(
+            SubtitleDragHintPlacement.resolve(
+                containerSize: CGSize(width: 220, height: 120),
+                bandTop: 50,
+                bandBottom: 80,
+                hintHeight: 42
+            )
+        )
+
+        // 5. Overlays narrower than minimum width suppress the hint.
+        XCTAssertNil(
+            SubtitleDragHintPlacement.resolve(
+                containerSize: CGSize(width: 150, height: 300),
+                bandTop: 220,
+                bandBottom: 280,
+                hintHeight: 26
+            )
+        )
+    }
 }

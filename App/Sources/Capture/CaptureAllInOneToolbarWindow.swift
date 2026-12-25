@@ -25,10 +25,10 @@ enum AllInOneEscapeAction: Equatable {
         hasUnsavedChanges: Bool = false,
         isConfirmingDiscard: Bool = false
     ) -> Self {
+        if isConfirmingDiscard { return isExternalWindowKey ? .passThrough : .dismissDiscardPrompt }
         if isEditingText { return .commitText }
         if isColorPanelVisible { return .closeColorPanel }
         if isExternalWindowKey { return .passThrough }
-        if isConfirmingDiscard { return .dismissDiscardPrompt }
         if hasSelectedObject { return .clearSelection }
         if hasUnsavedChanges { return .promptDiscard }
         return .cancelCapture
@@ -92,6 +92,7 @@ final class CaptureAllInOneToolbarWindow {
     private let presets: [CapturePreset.Choice]
     private var activePreset: CapturePreset.Choice
     private let frozenImage: CGImage?
+    private let transitionFromMode: CaptureStageMode?
 
     let screen: NSScreen
 
@@ -125,13 +126,15 @@ final class CaptureAllInOneToolbarWindow {
         screen: NSScreen,
         presets: [CapturePreset.Choice],
         activePreset: CapturePreset.Choice,
-        frozenImage: CGImage? = nil
+        frozenImage: CGImage? = nil,
+        transitionFromMode: CaptureStageMode? = nil
     ) {
         self.screenLocalSelectionRect = selectionRect.standardized
         let resolvedPresets = presets.isEmpty ? [CapturePreset.Choice.freeform] : presets
         self.presets = resolvedPresets
         self.activePreset = activePreset
         self.frozenImage = frozenImage
+        self.transitionFromMode = transitionFromMode
         self.screen = screen
     }
 
@@ -452,7 +455,8 @@ final class CaptureAllInOneToolbarWindow {
             sourceImage: cropped.image,
             selectionRect: screenLocalSelectionRect,
             actions: makeUnifiedToolbarActions(),
-            cropOrigin: cropped.cropOrigin
+            cropOrigin: cropped.cropOrigin,
+            transitionFromMode: transitionFromMode
         )
         setSelectionBodyPassThrough(overlay.isAnnotationActive)
     }
@@ -710,13 +714,27 @@ final class CaptureAllInOneToolbarWindow {
         return true
     }
 
+    private func hasActiveMarkedText(for event: NSEvent) -> Bool {
+        if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        if let client = NSApp.keyWindow?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        return false
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 {
             if event.type == .keyUp {
                 return consumedPhaseKeys.remove(53) != nil ? nil : event
             }
-            // The text view commits on Esc itself, after any input-method composition.
-            guard event.type == .keyDown, annotationOverlay?.isTextViewFocused != true else { return event }
+            // Preserve active IME composition first; once composition ends, the inline
+            // discard prompt takes priority over text-view Esc handling.
+            guard event.type == .keyDown,
+                  !hasActiveMarkedText(for: event),
+                  annotationOverlay?.isConfirmingDiscard == true || annotationOverlay?.isTextViewFocused != true
+            else { return event }
             // Holding Esc must not run through every step and cancel the capture.
             if event.isARepeat, externalKeyWindow == nil { return nil }
             consumedPhaseKeys.insert(53)

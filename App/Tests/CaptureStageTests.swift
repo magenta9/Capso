@@ -1,3 +1,4 @@
+import AnnotationKit
 import AppKit
 import CaptureKit
 import SharedKit
@@ -42,6 +43,102 @@ final class CaptureStageTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(predicate())
+    }
+
+    func testLongCaptureDocksLockModeAtTheSameLeadingEdgeWhenCaptureStarts() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selectionRect = CGRect(
+            x: initialRect.minX,
+            y: max(initialRect.minY, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: initialRect.width,
+            height: initialRect.height
+        )
+        let image = makeImage(width: Int(selectionRect.width), height: Int(selectionRect.height))
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in image }
+        let session = try await SubtitleSession(source: source, firstFrame: image)
+        let subtitles = SubtitleCaptureController(session: session)
+        let selection = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+
+        for overlay in [LongCaptureOverlay(), LongCaptureOverlay(subtitles: subtitles)] {
+            defer { overlay.close() }
+            let model = overlay.model
+            model.onSwitchMode = { _ in XCTFail("Capture must lock mode switching") }
+            overlay.show(selectionRect: selectionRect, screen: screen)
+            let ready = try XCTUnwrap(overlay.controlsFrameForTesting)
+            XCTAssertEqual(ready.minX, selection.minX)
+            XCTAssertEqual(ready.maxY, selection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
+            XCTAssertTrue(model.showsLeadingModeSlot)
+            XCTAssertTrue(model.canSwitchMode)
+            XCTAssertNil(model.liveStatus)
+
+            model.start()
+            let capturing = try XCTUnwrap(overlay.controlsFrameForTesting)
+            XCTAssertEqual(capturing.minX, ready.minX)
+            XCTAssertEqual(capturing.maxY, ready.maxY)
+            XCTAssertEqual(capturing.height, 44)
+            XCTAssertTrue(model.showsLeadingModeSlot)
+            XCTAssertFalse(model.canSwitchMode)
+            XCTAssertNotNil(model.liveStatus)
+            model.switchMode(.still)
+        }
+    }
+
+    func testStillScrollAndSubtitlesShareExactLeadingEdgeAndSingleRowHeight() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: 180,
+            y: max(180, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: 520,
+            height: 280
+        )
+        let globalSelection = selection.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        let frozenDisplay = makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height), shade: 0.3)
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenDisplay
+        )
+        toolbar.onScrolling = { _ in }
+        toolbar.onSubtitles = { _ in }
+        defer { toolbar.close() }
+        toolbar.show()
+
+        let stillPanel = try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow)
+        let stillVisualMinX = stillPanel.frame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width
+        let stillVisualHeight = stillPanel.frame.height - CaptureAllInOneAnnotationOverlay.shadowPadding.height * 2
+        let stillVisualMaxY = stillPanel.frame.maxY - CaptureAllInOneAnnotationOverlay.shadowPadding.height
+
+        let scrollOverlay = LongCaptureOverlay()
+        scrollOverlay.model.onSwitchMode = { _ in }
+        defer { scrollOverlay.close() }
+        scrollOverlay.show(selectionRect: selection, screen: screen)
+        let scrollReady = try XCTUnwrap(scrollOverlay.controlsFrameForTesting)
+
+        let cropped = makeImage(width: Int(selection.width), height: Int(selection.height), shade: 0.4)
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in cropped }
+        let session = try await SubtitleSession(source: source, firstFrame: cropped)
+        let subtitlesOverlay = LongCaptureOverlay(subtitles: SubtitleCaptureController(session: session))
+        subtitlesOverlay.model.onSwitchMode = { _ in }
+        defer { subtitlesOverlay.close() }
+        subtitlesOverlay.show(selectionRect: selection, screen: screen)
+        let subtitlesReady = try XCTUnwrap(subtitlesOverlay.controlsFrameForTesting)
+        subtitlesOverlay.model.start()
+        let subtitlesCapturing = try XCTUnwrap(subtitlesOverlay.controlsFrameForTesting)
+
+        XCTAssertEqual(stillVisualMinX, globalSelection.minX, accuracy: 1.0)
+        XCTAssertEqual(scrollReady.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(subtitlesReady.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(subtitlesCapturing.minX, stillVisualMinX, accuracy: 1.0)
+        XCTAssertEqual(stillVisualHeight, 44, accuracy: 0.5)
+        XCTAssertEqual(scrollReady.height, 44, accuracy: 0.5)
+        XCTAssertEqual(subtitlesReady.height, 44, accuracy: 0.5)
+        XCTAssertEqual(subtitlesCapturing.height, 44, accuracy: 0.5)
+        XCTAssertEqual(scrollReady.maxY, stillVisualMaxY, accuracy: 1.0)
+        XCTAssertEqual(subtitlesReady.maxY, stillVisualMaxY, accuracy: 1.0)
+        XCTAssertEqual(subtitlesCapturing.maxY, stillVisualMaxY, accuracy: 1.0)
     }
 
     func testScrollToStillReturnsToEditableAllInOneWithFreshLiveSnapshot() async throws {
@@ -323,5 +420,106 @@ final class CaptureStageTests: XCTestCase {
             )
             overlay.onCancelled?()
         }
+    }
+
+    func testStillScrollAndSubtitlesShareAboveEdgeIn66To117ptBelowSelectionBand() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visibleMinYOffset = screen.visibleFrame.minY - screen.frame.minY
+        let frozenDisplay = makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height), shade: 0.3)
+
+        for belowSpace: CGFloat in [70, 90, 116] {
+            let selection = CGRect(
+                x: 180,
+                y: visibleMinYOffset + belowSpace,
+                width: 480,
+                height: 240
+            )
+            let globalSelection = selection.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+            guard screen.visibleFrame.maxY - globalSelection.maxY >= 120 else { continue }
+
+            let toolbar = CaptureAllInOneToolbarWindow(
+                selectionRect: selection,
+                screen: screen,
+                presets: [.freeform],
+                activePreset: .freeform,
+                frozenImage: frozenDisplay
+            )
+            toolbar.onScrolling = { _ in }
+            toolbar.onSubtitles = { _ in }
+            defer { toolbar.close() }
+            toolbar.show()
+
+            let stillPanel = try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow)
+            let stillVisualMinX = stillPanel.frame.minX + CaptureAllInOneAnnotationOverlay.shadowPadding.width
+            let stillVisualMinY = stillPanel.frame.minY + CaptureAllInOneAnnotationOverlay.shadowPadding.height
+
+            let scrollOverlay = LongCaptureOverlay()
+            scrollOverlay.model.onSwitchMode = { _ in }
+            defer { scrollOverlay.close() }
+            scrollOverlay.show(selectionRect: selection, screen: screen)
+            let scrollFrame = try XCTUnwrap(scrollOverlay.controlsFrameForTesting)
+
+            let cropped = makeImage(width: Int(selection.width), height: Int(selection.height), shade: 0.4)
+            let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in cropped }
+            let session = try await SubtitleSession(source: source, firstFrame: cropped)
+            let subtitlesOverlay = LongCaptureOverlay(subtitles: SubtitleCaptureController(session: session))
+            subtitlesOverlay.model.onSwitchMode = { _ in }
+            defer { subtitlesOverlay.close() }
+            subtitlesOverlay.show(selectionRect: selection, screen: screen)
+            let subtitlesFrame = try XCTUnwrap(subtitlesOverlay.controlsFrameForTesting)
+
+            let expectedAboveMinY = globalSelection.maxY + ScrollCaptureOverlayPlacement.defaultControlsGap
+            XCTAssertEqual(stillVisualMinY, expectedAboveMinY, accuracy: 1.0, "Still should sit above at belowSpace=\(belowSpace)")
+            XCTAssertEqual(scrollFrame.minY, expectedAboveMinY, accuracy: 1.0, "Scroll should sit above at belowSpace=\(belowSpace)")
+            XCTAssertEqual(subtitlesFrame.minY, expectedAboveMinY, accuracy: 1.0, "Subtitles should sit above at belowSpace=\(belowSpace)")
+            XCTAssertEqual(scrollFrame.minX, stillVisualMinX, accuracy: 1.0)
+            XCTAssertEqual(subtitlesFrame.minX, stillVisualMinX, accuracy: 1.0)
+        }
+    }
+
+    func testStillDiscardConfirmationRestoresFullToolbarWidthWhenModeSwitchFails() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: 180,
+            y: max(180, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: 420,
+            height: 240
+        )
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height), shade: 0.3)
+        )
+        defer { toolbar.close() }
+        var rejectedSwitchAttempts = 0
+        // Simulate a rejected mode switch that leaves the Still toolbar open.
+        toolbar.onScrolling = { _ in rejectedSwitchAttempts += 1 }
+        toolbar.onSubtitles = { _ in }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        let fullWidth = panel.frame.width
+
+        session.document.addObject(RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60)))
+        session.selectCaptureMode(.scroll)
+        XCTAssertTrue(session.isConfirmingDiscard)
+        let confirmWidth = panel.frame.width
+        XCTAssertLessThan(confirmWidth, fullWidth - 40)
+
+        session.confirmDiscardAction()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+
+        XCTAssertEqual(rejectedSwitchAttempts, 1)
+        XCTAssertFalse(session.isConfirmingDiscard)
+        XCTAssertEqual(
+            panel.frame.width,
+            fullWidth,
+            accuracy: 1.0,
+            "Surviving Still toolbar must restore its full width after a failed mode switch"
+        )
     }
 }

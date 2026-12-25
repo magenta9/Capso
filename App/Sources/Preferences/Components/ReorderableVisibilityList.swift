@@ -8,6 +8,7 @@ import SharedKit
 /// item. Order and visibility are stored through a `ToolbarItemLayout` in two
 /// raw strings, typically `@AppStorage` bindings.
 struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>: View where Item.RawValue == String {
+    @Environment(\.colorScheme) private var colorScheme
     let layout: ToolbarItemLayout<Item>
     @Binding var orderRaw: String
     @Binding var hiddenRaw: String
@@ -47,7 +48,7 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
             ForEach(Array(order.enumerated()), id: \.element) { index, item in
                 VStack(spacing: 0) {
                     Divider()
-                        .background(Color.white.opacity(0.06))
+                        .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
                     row(for: item, index: index)
                 }
                 .onDrag {
