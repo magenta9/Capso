@@ -774,23 +774,17 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   font-weight: 600;
 }
 
-.sc-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.24);
-  z-index: 4;
-}
 .sc-popover {
   position: absolute;
-  right: 16px;
-  bottom: 262px;
-  width: 560px;
-  background: rgba(44, 46, 52, 0.96);
+  left: 239px;
+  bottom: 298px;
+  width: 472px;
+  background: rgba(42, 44, 50, 0.96);
   backdrop-filter: blur(28px) saturate(145%);
   border-radius: 13px;
   box-shadow:
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.24),
-    0 22px 60px rgba(0, 0, 0, 0.62);
+    0 20px 56px rgba(0, 0, 0, 0.58);
   display: flex;
   flex-direction: column;
   z-index: 10;
@@ -799,30 +793,42 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   content: "";
   position: absolute;
   bottom: -7px;
-  right: 182px;
+  left: 50%;
   width: 14px;
   height: 14px;
   background: #27292e;
-  transform: rotate(45deg);
+  transform: translateX(-50%) rotate(45deg);
   clip-path: polygon(100% 0, 100% 100%, 0 100%);
-  box-shadow: 0.75px 0.75px 0 rgba(255, 255, 255, 0.20);
+  box-shadow: 0.75px 0.75px 0 rgba(255, 255, 255, 0.22);
   z-index: 1;
 }
-.sc-head {
-  padding: 12px 15px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  gap: 10px;
+.sc-anchor-line {
+  position: absolute;
+  left: 50%;
+  bottom: -46px;
+  transform: translateX(-50%);
+  width: 2px;
+  height: 39px;
+  background: linear-gradient(to bottom, rgba(10, 132, 255, 0.65), rgba(10, 132, 255, 0.95));
+  border-radius: 99px;
+  pointer-events: none;
+  z-index: 9;
 }
-.sc-head h1 { font-size: 14px; font-weight: 650; color: #f6f7fa; }
-.sc-head p { font-size: 10.5px; color: var(--sub); margin-top: 2px; }
+.sc-head {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 8px;
+}
+.sc-head h1 { font-size: 13.5px; font-weight: 650; color: #f6f7fa; }
+.sc-head p { font-size: 10px; color: var(--sub); margin-top: 2px; }
 .sc-save-pill {
-  height: 22px;
+  height: 21px;
   padding: 0 8px;
   border-radius: 99px;
   background: rgba(48, 209, 88, 0.16);
   box-shadow: inset 0 0 0 0.5px rgba(48, 209, 88, 0.45);
   color: #5ee380;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   white-space: nowrap;
 }
@@ -835,22 +841,22 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   color: #fff;
 }
 .sc-controls {
-  padding: 10px 15px;
+  padding: 8px 14px;
   background: rgba(255, 255, 255, 0.025);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  font-size: 11px;
+  gap: 7px;
+  font-size: 10.5px;
 }
 .sc-ctrl-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 14px;
+  gap: 12px;
 }
-.sc-ctrl-row { gap: 7px; }
-.sc-ctrl-row .mono { color: #d8dae3; font-weight: 600; min-width: 44px; text-align: right; }
-.ck { font-size: 11px; gap: 6px; color: #e2e4ec; }
+.sc-ctrl-row { gap: 6px; }
+.sc-ctrl-row .mono { color: #d8dae3; font-weight: 600; min-width: 38px; text-align: right; }
+.ck { font-size: 10.5px; gap: 5px; color: #e2e4ec; }
 .ck i {
   width: 14px;
   height: 14px;
@@ -867,36 +873,54 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   flex-direction: column;
 }
 .sc-row {
-  padding: 6px 15px;
-  gap: 9px;
-  font-size: 11px;
+  padding: 5px 14px;
+  gap: 8px;
+  font-size: 10.5px;
   border-top: 0.5px solid rgba(255, 255, 255, 0.06);
 }
 .sc-row:first-child { border-top: 0; }
 .sc-row.active {
-  background: rgba(255, 148, 0, 0.11);
+  background: rgba(255, 148, 0, 0.13);
   box-shadow: inset 2.5px 0 0 var(--amber);
 }
-.sc-row .sc-kind { width: 98px; font-weight: 600; color: #f2f3f7; }
-.sc-row .sc-range { color: #c4c7d2; font-size: 10.5px; }
-.sc-row .sc-dur { color: #ffb340; font-weight: 600; font-size: 10.5px; min-width: 44px; text-align: right; }
+.sc-row .sc-kind { width: 92px; font-weight: 600; color: #f2f3f7; }
+.sc-row .sc-range { color: #c4c7d2; font-size: 10px; }
+.sc-row .sc-dur { color: #ffb340; font-weight: 600; font-size: 10px; min-width: 40px; text-align: right; }
 .sc-row .aud-btn {
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.08);
   color: #e6e8f0;
 }
+.sc-row.active .aud-btn {
+  background: rgba(255, 214, 10, 0.22);
+  color: var(--yellow);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 214, 10, 0.55);
+}
 .sc-foot {
-  padding: 11px 15px;
+  padding: 9px 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.10);
   background: rgba(0, 0, 0, 0.12);
   border-radius: 0 0 13px 13px;
-  gap: 10px;
+  gap: 8px;
 }
-.sc-foot-meta { font-size: 11.5px; color: #e2e4ec; font-weight: 550; }
-.sc-foot-meta small { display: block; font-size: 10px; color: #5ee380; font-weight: 500; margin-top: 1px; }
-.btn-lg { height: 27px; padding: 0 13px; border-radius: 6px; font-size: 12px; font-weight: 550; }
+.sc-foot-meta { font-size: 11px; color: #e2e4ec; font-weight: 550; }
+.sc-foot-meta small { display: block; font-size: 9.5px; color: #5ee380; font-weight: 500; margin-top: 1px; }
+.btn-lg { height: 26px; padding: 0 12px; border-radius: 6px; font-size: 11.5px; font-weight: 550; }
+.audition-pill {
+  position: absolute;
+  top: -1px;
+  left: 8px;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 214, 10, 0.94);
+  color: #16171a;
+  font: 700 8.5px/15px var(--mono);
+  white-space: nowrap;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
 </style>
 </head>
 <body>
@@ -1017,13 +1041,13 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
             </div>
           </div>
 
-<div class="sc-backdrop" aria-hidden="true"></div>
         </div>
-<div class="sc-popover" role="dialog" aria-label="Smart Cut silence detection popover">
+<div class="sc-popover" role="dialog" aria-modal="false" aria-label="Smart Cut silence detection popover">
+  <span class="sc-anchor-line" aria-hidden="true"></span>
   <header class="row sc-head">
     <div>
       <h1>Smart Cut — Silence Detection</h1>
-      <p>Highlighted on the waveform and Cut track below.</p>
+      <p>Click any pause or scrub waveform to audition.</p>
     </div>
     <span class="flex"></span>
     <span class="sc-save-pill mono">7 pauses · saves 14.2 s</span>
@@ -1033,24 +1057,24 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   <div class="sc-controls">
     <div class="sc-ctrl-grid">
       <div class="row sc-ctrl-row">
-        <span>Silence Threshold</span>
+        <span>Threshold</span>
         <span class="flex"></span>
-        <span class="sl" role="slider" aria-label="Silence Threshold" aria-valuenow="44" style="width:86px;--p:44%"></span>
+        <span class="sl" role="slider" aria-label="Silence Threshold" aria-valuenow="44" style="width:74px;--p:44%"></span>
         <span class="mono">−38 dB</span>
       </div>
       <div class="row sc-ctrl-row">
-        <span>Minimum Pause</span>
+        <span>Min Pause</span>
         <span class="flex"></span>
-        <span class="sl" role="slider" aria-label="Minimum Pause" aria-valuenow="30" style="width:86px;--p:30%"></span>
+        <span class="sl" role="slider" aria-label="Minimum Pause" aria-valuenow="30" style="width:74px;--p:30%"></span>
         <span class="mono">0.6 s</span>
       </div>
     </div>
-    <div class="row" style="gap:14px">
+    <div class="row" style="gap:10px">
       <button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i>Silence Pauses (7)</button>
       <button class="ck" role="checkbox" aria-checked="false" type="button"><i></i>Filler Words</button>
       <span class="flex"></span>
-      <span style="color:var(--sub)">Breath Padding: <b class="mono" style="color:#e6e8f0">120 ms</b></span>
-      <button class="btn" style="height:21px;font-size:10.5px" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"/></svg>Re-scan</button>
+      <span style="color:var(--sub)">Buffer: <b class="mono" style="color:#e6e8f0">120 ms</b></span>
+      <button class="btn" style="height:20px;font-size:10px" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"/></svg>Re-analyze</button>
     </div>
   </div>
 
@@ -1153,7 +1177,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
         <button type="button" aria-pressed="false">M4A</button>
       </div>
       <button class="btn pop" type="button">H.264<span class="ch"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chev"/></svg></span></button>
-      <button class="btn pop" type="button">High<span class="ch"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chev"/></svg></span></button>
+      <button class="btn pop" type="button" title="Export Quality: Maximum / Social / Web">Maximum<span class="ch"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chev"/></svg></span></button>
       <span class="sep" aria-hidden="true"></span>
       <button class="btn act-btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"/></svg>Copy</button>
       <button class="btn blue act-btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-save"/></svg>Save</button>
@@ -1164,11 +1188,12 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
     <div class="row tl-stat"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>7 pauses (−14.2s)</div>
     <div class="row tl-stat" style="color:var(--yellow)"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>2 markers</div>
     <div class="row tl-stat" style="color:#62caea"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-speed"/></svg>1 speed · 1 freeze</div>
-    <span class="mono" style="color:#d2d4dc">Out: 00:57.8</span>
     <span class="flex"></span>
+    <button class="sc-pill active" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#ic-spark"/></svg>Smart Cut…</button>
     <button class="hbtn mark-btn" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>Marker</button>
     <button class="hbtn wave-on" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>Waveform</button>
-    <button class="sc-pill active" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#ic-spark"/></svg>Smart Cut…</button>
+    <span class="flex"></span>
+    <span class="mono" style="color:#d2d4dc">Out: 00:57.8</span>
     <span class="divider" style="height:13px" aria-hidden="true"></span>
     <div class="row tl-zoom" aria-label="Timeline Zoom">
       <svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-minus"/></svg>
@@ -1222,7 +1247,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
       </div>
     </div>
 
-    <span class="playhead" style="left:35.0%"></span>
+    <span class="playhead" style="left:35.0%" title="Click waveform to audition pause"><span class="audition-pill">00:25.2 · Audition</span></span>
   </div>
 </div>
       </div>
