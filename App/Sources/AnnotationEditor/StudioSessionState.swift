@@ -309,8 +309,18 @@ final class StudioCropDraft {
             }
         }
     }
-    var outputWidthDraft: String
-    var outputHeightDraft: String
+    var outputWidthDraft: String {
+        didSet {
+            guard !isSyncingOutputDrafts, outputWidthDraft != oldValue else { return }
+            lastEditedOutputField = .width
+        }
+    }
+    var outputHeightDraft: String {
+        didSet {
+            guard !isSyncingOutputDrafts, outputHeightDraft != oldValue else { return }
+            lastEditedOutputField = .height
+        }
+    }
     var outputAspectLocked: Bool = true
     var cropWidthDraft: String
     var cropHeightDraft: String
@@ -346,6 +356,10 @@ final class StudioCropDraft {
     @ObservationIgnored private var redoStack: [(CGRect, CropPreset)] = []
     @ObservationIgnored private var isApplyingHistory = false
     @ObservationIgnored private var isApplyingTransform = false
+    @ObservationIgnored private var isSyncingOutputDrafts = false
+    @ObservationIgnored private var committedOutputWidthDraft: String
+    @ObservationIgnored private var committedOutputHeightDraft: String
+    @ObservationIgnored private var lastEditedOutputField: OutputField?
     @ObservationIgnored var isEditingCropDimensionDrafts = false
     private(set) var rotateTransformRevision: Int = 0
 
@@ -373,8 +387,13 @@ final class StudioCropDraft {
         self.displayImage = sourceImage
         self.cropRect = resolvedCrop
         self.resizeOutputEnabled = initialOutputSize != nil
-        self.outputWidthDraft = "\(max(1, Int(initialOut.width.rounded())))"
-        self.outputHeightDraft = "\(max(1, Int(initialOut.height.rounded())))"
+        let initialOutW = "\(Int(Self.safeScaledDimension(initialOut.width)))"
+        let initialOutH = "\(Int(Self.safeScaledDimension(initialOut.height)))"
+        self.outputWidthDraft = initialOutW
+        self.outputHeightDraft = initialOutH
+        self.committedOutputWidthDraft = initialOutW
+        self.committedOutputHeightDraft = initialOutH
+        self.lastEditedOutputField = nil
         self.cropWidthDraft = "\(max(1, Int(resolvedCrop.width.rounded())))"
         self.cropHeightDraft = "\(max(1, Int(resolvedCrop.height.rounded())))"
         self.preset = storedPreset
@@ -404,8 +423,10 @@ final class StudioCropDraft {
         self.didTransformImage = false
         self.selectedCustom = nil
         self.resizeOutputEnabled = initialOutputSize != nil
-        self.outputWidthDraft = "\(max(1, Int(initialOut.width.rounded())))"
-        self.outputHeightDraft = "\(max(1, Int(initialOut.height.rounded())))"
+        self.setCommittedOutputDrafts(
+            width: "\(Int(Self.safeScaledDimension(initialOut.width)))",
+            height: "\(Int(Self.safeScaledDimension(initialOut.height)))"
+        )
         self.cropWidthDraft = "\(max(1, Int(resolvedCrop.width.rounded())))"
         self.cropHeightDraft = "\(max(1, Int(resolvedCrop.height.rounded())))"
         self.undoStack.removeAll()
@@ -449,6 +470,21 @@ final class StudioCropDraft {
         return CGSize(width: clampedW, height: clampedH)
     }
 
+    private var hasPendingOutputDraft: Bool {
+        guard resizeOutputEnabled else { return false }
+        if outputWidthDraft != committedOutputWidthDraft || outputHeightDraft != committedOutputHeightDraft {
+            return true
+        }
+        let trimmedOutW = outputWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOutH = outputHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedOutW == outputWidthDraft, trimmedOutH == outputHeightDraft,
+              let parsedW = Double(trimmedOutW), parsedW.isFinite, parsedW >= 1, parsedW <= Double(Self.maxDimensionInput),
+              let parsedH = Double(trimmedOutH), parsedH.isFinite, parsedH >= 1, parsedH <= Double(Self.maxDimensionInput) else {
+            return true
+        }
+        return false
+    }
+
     var hasPendingCropDimensionDraft: Bool {
         let currentW = "\(max(1, Int(cropRect.width.rounded())))"
         let currentH = "\(max(1, Int(cropRect.height.rounded())))"
@@ -456,28 +492,7 @@ final class StudioCropDraft {
             || cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH {
             return true
         }
-        if resizeOutputEnabled {
-            let trimmedOutW = outputWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedOutH = outputHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedOutW != outputWidthDraft || trimmedOutH != outputHeightDraft {
-                return true
-            }
-            if let parsedW = Double(trimmedOutW), !parsedW.isFinite || parsedW > Double(Self.maxDimensionInput) || parsedW < 1 {
-                return true
-            }
-            if let parsedH = Double(trimmedOutH), !parsedH.isFinite || parsedH > Double(Self.maxDimensionInput) || parsedH < 1 {
-                return true
-            }
-            if outputAspectLocked, cropRect.width > 0, cropRect.height > 0,
-               let outW = Double(trimmedOutW), let outH = Double(trimmedOutH), outW >= 1, outH >= 1 {
-                let ratio = Double(cropRect.width / cropRect.height)
-                let expectedH = max(1, min(Double(Self.maxDimensionInput), (outW / ratio).rounded()))
-                if abs(outH - expectedH) > 1 {
-                    return true
-                }
-            }
-        }
-        return false
+        return hasPendingOutputDraft
     }
 
     /// True if crop rect, rotate/flip image transform, pending W×H text draft, OR output-only `W × H` resize differs from baseline.
@@ -602,8 +617,17 @@ final class StudioCropDraft {
         } else if cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH {
             commitCropDimensionDraft(for: .height)
         }
-        if resizeOutputEnabled {
-            commitOutputDraft(for: .width)
+        if hasPendingOutputDraft {
+            let field: OutputField
+            if let lastEditedOutputField {
+                field = lastEditedOutputField
+            } else if outputHeightDraft != committedOutputHeightDraft,
+                      outputWidthDraft == committedOutputWidthDraft {
+                field = .height
+            } else {
+                field = .width
+            }
+            commitOutputDraft(for: field)
         }
     }
 
@@ -641,9 +665,21 @@ final class StudioCropDraft {
         syncCropDimensionDrafts()
     }
 
+    private func setCommittedOutputDrafts(width: String, height: String) {
+        isSyncingOutputDrafts = true
+        outputWidthDraft = width
+        outputHeightDraft = height
+        committedOutputWidthDraft = width
+        committedOutputHeightDraft = height
+        lastEditedOutputField = nil
+        isSyncingOutputDrafts = false
+    }
+
     func syncOutputDraftsToCrop() {
-        outputWidthDraft = "\(max(1, Int(cropRect.width.rounded())))"
-        outputHeightDraft = "\(max(1, Int(cropRect.height.rounded())))"
+        setCommittedOutputDrafts(
+            width: "\(Int(Self.safeScaledDimension(cropRect.width)))",
+            height: "\(Int(Self.safeScaledDimension(cropRect.height)))"
+        )
     }
 
     func commitOutputDraft(for field: OutputField) {
@@ -653,19 +689,22 @@ final class StudioCropDraft {
         let rawHeight = Self.safeClampedDimension(outputHeightDraft, fallback: fallbackH)
 
         guard outputAspectLocked, cropRect.width > 0, cropRect.height > 0 else {
-            outputWidthDraft = "\(Int(rawWidth))"
-            outputHeightDraft = "\(Int(rawHeight))"
+            setCommittedOutputDrafts(width: "\(Int(rawWidth))", height: "\(Int(rawHeight))")
             return
         }
 
         let ratio = cropRect.width / cropRect.height
         switch field {
         case .width:
-            outputWidthDraft = "\(Int(rawWidth))"
-            outputHeightDraft = "\(Int(Self.safeScaledDimension(rawWidth / ratio)))"
+            setCommittedOutputDrafts(
+                width: "\(Int(rawWidth))",
+                height: "\(Int(Self.safeScaledDimension(rawWidth / ratio)))"
+            )
         case .height:
-            outputHeightDraft = "\(Int(rawHeight))"
-            outputWidthDraft = "\(Int(Self.safeScaledDimension(rawHeight * ratio)))"
+            setCommittedOutputDrafts(
+                width: "\(Int(Self.safeScaledDimension(rawHeight * ratio)))",
+                height: "\(Int(rawHeight))"
+            )
         }
     }
 

@@ -672,4 +672,49 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertEqual(copyCount, 0)
         XCTAssertEqual(window.studioState.pendingCropGuardAction, .copy)
     }
+
+    func testCropOutputDimensionDraftPreservesEditedAxisAndClampsOverflow() throws {
+        // 1) Unblurred height edit with aspect lock preserves requested height instead of reverting from width.
+        let landscape = try makeTestImage(width: 1920, height: 1080)
+        let landscapeDraft = StudioCropDraft(
+            sourceImage: landscape,
+            initialCropRect: nil,
+            initialOutputSize: nil,
+            canTransformImage: true
+        )
+        landscapeDraft.resizeOutputEnabled = true
+        landscapeDraft.outputAspectLocked = true
+        landscapeDraft.outputHeightDraft = "540"
+        XCTAssertTrue(landscapeDraft.hasPendingCropDimensionDraft)
+        landscapeDraft.commitPendingDimensionDrafts()
+        XCTAssertEqual(landscapeDraft.outputWidthDraft, "960")
+        XCTAssertEqual(landscapeDraft.outputHeightDraft, "540")
+        XCTAssertEqual(landscapeDraft.committedOutputSize, CGSize(width: 960, height: 540))
+        XCTAssertFalse(landscapeDraft.hasPendingCropDimensionDraft)
+
+        // 2) Already committed height submission (338×600 on 1080×1920) is not recomputed to 338×601 on Apply.
+        let portrait = try makeTestImage(width: 1080, height: 1920)
+        let portraitDraft = StudioCropDraft(
+            sourceImage: portrait,
+            initialCropRect: nil,
+            initialOutputSize: nil,
+            canTransformImage: true
+        )
+        portraitDraft.resizeOutputEnabled = true
+        portraitDraft.outputAspectLocked = true
+        portraitDraft.outputHeightDraft = "600"
+        portraitDraft.commitOutputDraft(for: .height)
+        XCTAssertEqual(portraitDraft.outputWidthDraft, "338")
+        XCTAssertEqual(portraitDraft.outputHeightDraft, "600")
+        XCTAssertFalse(portraitDraft.hasPendingCropDimensionDraft)
+        portraitDraft.commitPendingDimensionDrafts()
+        XCTAssertEqual(portraitDraft.outputWidthDraft, "338")
+        XCTAssertEqual(portraitDraft.outputHeightDraft, "600")
+
+        // 3) Overflow numeric draft safely clamps to 16384 before and after commit.
+        landscapeDraft.outputWidthDraft = "9223372036854775807"
+        XCTAssertEqual(landscapeDraft.committedOutputSize?.width, 16_384)
+        landscapeDraft.commitPendingDimensionDrafts()
+        XCTAssertEqual(landscapeDraft.outputWidthDraft, "16384")
+    }
 }
