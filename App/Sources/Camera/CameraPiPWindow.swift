@@ -1005,6 +1005,7 @@ final class CameraPiPWindow: NSPanel {
             || (isOptionModifierHeld != optionHeld)
         isPointerInside = insidePiP
         isPointerInsideQuickPill = insidePill
+        isOptionModifierHeld = optionHeld
         if changed {
             updateHoverInteraction(animated: true)
         }
