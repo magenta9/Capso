@@ -6,8 +6,20 @@ import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
 
+    private static let hostWindows = NSMapTable<EditorCoordinator, RecordingEditorWindow>.weakToWeakObjects()
+
     private let coordinator: EditorCoordinator
     private let titlebarAccessoryController: NSTitlebarAccessoryViewController
+    var saveProjectPanelPresentation: SavePanelPresentation = .live
+
+    static func hostWindow(for coordinator: EditorCoordinator) -> RecordingEditorWindow? {
+        if let registered = hostWindows.object(forKey: coordinator) {
+            return registered
+        }
+        return NSApp.windows
+            .compactMap { $0 as? RecordingEditorWindow }
+            .first { $0.coordinator === coordinator }
+    }
 
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
@@ -21,6 +33,8 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
             defer: false
         )
 
+        applyCapsoTier(.darkStudio)
+        backgroundColor = CapsoPalette.nsStudioChrome
         identifier = DockPresenceController.windowIdentifier
         title = String(localized: "Recording Editor")
         minSize = NSSize(width: 880, height: 600)
@@ -35,25 +49,23 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
         titlebarAccessoryController.view = accessoryHostingView
         addTitlebarAccessoryViewController(titlebarAccessoryController)
 
-        let visualEffect = NSVisualEffectView()
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.material = .sidebar
-        visualEffect.state = .active
-        contentView = visualEffect
+        let backingView = StudioChromeBackingView()
+        contentView = backingView
 
         let editorView = RecordingEditorView(coordinator: coordinator) { [weak self] edited in
             self?.isDocumentEdited = edited
         }
         let hostingView = NSHostingView(rootView: editorView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
-        visualEffect.addSubview(hostingView)
+        backingView.addSubview(hostingView)
         NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: backingView.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: backingView.bottomAnchor),
+            hostingView.leadingAnchor.constraint(equalTo: backingView.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: backingView.trailingAnchor),
         ])
 
+        Self.hostWindows.setObject(self, forKey: coordinator)
         updateTitle()
         coordinator.onProjectBundleChange = { [weak self] in self?.updateTitle() }
         coordinator.onRestoreFocus = { [weak self] in
@@ -72,6 +84,9 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
     }
 
     override func close() {
+        if Self.hostWindows.object(forKey: coordinator) === self {
+            Self.hostWindows.removeObject(forKey: coordinator)
+        }
         coordinator.flushPendingProjectSave()
         super.close()
     }
@@ -96,14 +111,14 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
                 if coordinator.saveCurrentProjectInPlace() {
                     return true
                 }
-                if coordinator.project.ownsSourceFile {
-                    if !event.isARepeat, attachedSheet == nil { coordinator.saveExport() }
-                } else {
-                    coordinator.presentSaveProjectPanel()
+                if !event.isARepeat, attachedSheet == nil {
+                    coordinator.presentSaveProjectPanel(using: saveProjectPanelPresentation)
                 }
                 return true
             case [.command, .shift]:
-                coordinator.presentSaveProjectPanel()
+                if !event.isARepeat, attachedSheet == nil {
+                    coordinator.presentSaveProjectPanel(using: saveProjectPanelPresentation)
+                }
                 return true
             default:
                 break
@@ -205,6 +220,9 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if Self.hostWindows.object(forKey: coordinator) === self {
+            Self.hostWindows.removeObject(forKey: coordinator)
+        }
         coordinator.closeEditor()
     }
 
@@ -219,6 +237,23 @@ final class RecordingEditorWindow: NSWindow, NSWindowDelegate {
     }
 }
 
+private final class StudioChromeBackingView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.backgroundColor = CapsoPalette.nsStudioChrome.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateLayer() {
+        layer?.backgroundColor = CapsoPalette.nsStudioChrome.cgColor
+    }
+}
+
 private struct EditorTitlebarAccessoryView: View {
     @Bindable var coordinator: EditorCoordinator
 
@@ -227,7 +262,7 @@ private struct EditorTitlebarAccessoryView: View {
             if let status = coordinator.projectSaveStatusText {
                 Text(verbatim: status)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(CapsoPalette.studioMutedText)
                     .lineLimit(1)
             }
 
@@ -244,6 +279,8 @@ private struct EditorTitlebarAccessoryView: View {
         }
         .padding(.trailing, 8)
         .frame(height: 28)
+        .tint(CapsoPalette.darkAccent)
+        .environment(\.colorScheme, .dark)
     }
 }
 
@@ -267,13 +304,16 @@ extension EditorCoordinator {
 
         presentation.present(panel) { [weak self] url in
             guard let self else { return }
-            // Last, so it also covers the failure alert.
-            defer { onRestoreFocus?() }
+            onRestoreFocus?()
             guard let url else { return }
             do {
                 try saveProjectBundle(to: url)
             } catch {
-                Self.showProjectAlert(String(localized: "Failed to Save Project"), error: error)
+                Self.showProjectAlert(
+                    String(localized: "Failed to Save Project"),
+                    error: error,
+                    in: RecordingEditorWindow.hostWindow(for: self)
+                )
             }
         }
     }
@@ -307,12 +347,13 @@ extension EditorCoordinator {
         }
     }
 
-    static func showProjectAlert(_ title: String, error: Error) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = switch error as? CapsoProjectError {
+    static func showProjectAlert(
+        _ title: String,
+        error: Error,
+        in window: NSWindow? = nil,
+        toastPresenter: ToastPresenter = .shared
+    ) {
+        let message: String = switch error as? CapsoProjectError {
         case .unsupportedSchemaVersion:
             String(localized: "This project was made with a newer version of Capso. Update Capso to open it.")
         case .missingMedia:
@@ -322,7 +363,24 @@ extension EditorCoordinator {
         case nil:
             error.localizedDescription
         }
-        alert.addButton(withTitle: String(localized: "OK"))
-        alert.runModal()
+
+        if let window, window.isVisible, window.attachedSheet == nil {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = title
+            alert.informativeText = message
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.beginSheetModal(for: window)
+        } else {
+            let toastMessage = message.isEmpty ? title : "\(title): \(message)"
+            toastPresenter.show(
+                message: toastMessage,
+                icon: "exclamationmark.triangle.fill",
+                iconColor: .recoveryWarning,
+                surface: .darkHUD,
+                autoDismissAfter: 4.0
+            )
+        }
     }
 }

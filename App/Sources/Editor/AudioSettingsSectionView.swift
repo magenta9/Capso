@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AudioSettingsSectionView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -148,7 +149,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                 Button(action: toggleMute) {
                     Image(systemName: isMuted ? mutedButtonIcon : activeButtonIcon)
                         .font(.system(size: 11))
-                        .foregroundStyle(isMuted ? .red : .secondary)
+                        .foregroundStyle(isMuted ? CapsoPalette.destructiveRed : CapsoPalette.studioMutedText)
                 }
                 .buttonStyle(.plain)
                 .help(coordinator.recordingText(isMuted ? unmuteHelp : muteHelp))
@@ -161,6 +162,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                 onEditingChanged: onEditingChanged
             )
             .controlSize(.small)
+            .tint(CapsoPalette.darkAccent)
             .disabled(isMuted)
         }
         .padding(.horizontal, 14)
@@ -224,7 +226,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     .padding(.vertical, 8)
                 }
             }
-            .animation(.easeInOut(duration: 0.15), value: mix.duckingEnabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: mix.duckingEnabled)
         }
     }
 
@@ -265,7 +267,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     )
                 }
             }
-            .animation(.easeInOut(duration: 0.15), value: isNormalized)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isNormalized)
         }
     }
 }

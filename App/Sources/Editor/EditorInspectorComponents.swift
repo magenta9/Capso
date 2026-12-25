@@ -64,25 +64,28 @@ extension EditorInspectorStyling {
     func sectionLabel(_ title: Text) -> some View {
         title
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(CapsoPalette.studioMutedText)
             .textCase(.uppercase)
             .tracking(0.8)
             .padding(.leading, 2)
     }
 
     var cardDivider: some View {
-        Divider().background(Color.white.opacity(0.06))
+        Rectangle()
+            .fill(CapsoPalette.studioHairline)
+            .frame(height: 0.5)
     }
 
     func settingCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return VStack(spacing: 0) {
             content()
         }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .background(CapsoPalette.studioCardFill, in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+            shape
+                .stroke(CapsoPalette.studioCardBorder, lineWidth: 0.5)
+                .allowsHitTesting(false)
         )
     }
 
@@ -126,6 +129,7 @@ extension EditorInspectorStyling {
             Toggle("", isOn: isOn)
                 .toggleStyle(.switch)
                 .controlSize(.small)
+                .tint(CapsoPalette.darkAccent)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, verticalPadding)
@@ -145,6 +149,7 @@ extension EditorInspectorStyling {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
+                    .tint(CapsoPalette.darkAccent)
             }
 
             if let subtext {
@@ -183,6 +188,7 @@ extension EditorInspectorStyling {
                 onEditingChanged: onEditingChanged ?? coordinator.handleUndoableSliderEditingChanged
             )
             .controlSize(.small)
+            .tint(CapsoPalette.darkAccent)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -260,6 +266,45 @@ extension EditorInspectorStyling {
         inspectorPicker(title, width: width, style: style) {
             Picker("", selection: selection) {
                 content()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    func settingSegmentedRow<SelectionValue: Hashable>(
+        _ title: Text,
+        selection: Binding<SelectionValue>,
+        options: [CapsoNeutralSegmentedControl<SelectionValue>.Option],
+        width: CGFloat = 150
+    ) -> some View {
+        let control = CapsoNeutralSegmentedControl(
+            options: options,
+            selection: selection
+        )
+        let label = title.font(.system(size: 12.5))
+        return Group {
+            if coordinator.ownsSourceFile {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        label
+                        Spacer()
+                        control
+                            .frame(minWidth: width, alignment: .trailing)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        label
+                        control
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack {
+                    label
+                    Spacer()
+                    control.frame(width: width)
+                }
             }
         }
         .padding(.horizontal, 14)

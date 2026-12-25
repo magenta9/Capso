@@ -2,6 +2,7 @@ import AppKit
 import EditorKit
 import ExportKit
 import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
 
@@ -41,15 +42,169 @@ final class EditorDeDuplicationTests: XCTestCase {
     func testRecordingEditorWindowIsStandardNSWindowWithDockPresenceAndSaveProjectAccessory() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
-        let coordinator = makeCoordinator(source: source, recording: true)
-        let window = RecordingEditorWindow(coordinator: coordinator)
-        defer { window.close() }
+        for recording in [true, false] {
+            let coordinator = makeCoordinator(source: source, recording: recording)
+            let window = RecordingEditorWindow(coordinator: coordinator)
+            defer { window.close() }
 
-        XCTAssertFalse(window is NSPanel, "RecordingEditorWindow must be a standard NSWindow, not an NSPanel")
-        XCTAssertEqual(window.identifier, DockPresenceController.windowIdentifier)
-        XCTAssertTrue(window.delegate === window)
-        XCTAssertEqual(window.titlebarAccessoryViewControllers.count, 1)
-        XCTAssertEqual(window.titlebarAccessoryViewControllers.first?.layoutAttribute, .trailing)
+            XCTAssertFalse(window is NSPanel, "RecordingEditorWindow must be a standard NSWindow, not an NSPanel")
+            XCTAssertEqual(window.identifier, DockPresenceController.windowIdentifier)
+            XCTAssertTrue(window.delegate === window)
+            XCTAssertEqual(window.titlebarAccessoryViewControllers.count, 1)
+            XCTAssertEqual(window.titlebarAccessoryViewControllers.first?.layoutAttribute, .trailing)
+            XCTAssertEqual(
+                window.appearance?.name,
+                .darkAqua,
+                "RecordingEditorWindow must lock to .darkAqua Dark Studio tier for recording=\(recording)"
+            )
+            XCTAssertFalse(
+                window.contentView is NSVisualEffectView,
+                "RecordingEditorWindow must replace behind-window vibrancy with flat studio chrome backing"
+            )
+            XCTAssertEqual(
+                window.backgroundColor.usingColorSpace(.sRGB),
+                CapsoPalette.nsStudioChrome.usingColorSpace(.sRGB)
+            )
+        }
+    }
+
+    func testCommandSAlwaysSavesProjectNeverHijacksForVideoExport() throws {
+        let source = try EditorVideoFixture.make()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-cmd-s-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        func makeKeyS(modifiers: NSEvent.ModifierFlags, isRepeat: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0,
+                context: nil,
+                characters: "s",
+                charactersIgnoringModifiers: "s",
+                isARepeat: isRepeat,
+                keyCode: 1
+            ))
+        }
+
+        for recording in [true, false] {
+            let coordinator = makeCoordinator(source: source, recording: recording)
+            let window = RecordingEditorWindow(coordinator: coordinator)
+            defer { window.close() }
+
+            var panelCallCount = 0
+            var panelAllowedContentTypes: [UTType] = []
+            let bundleURL = dir.appendingPathComponent("project-\(recording).capso")
+            window.saveProjectPanelPresentation = SavePanelPresentation(
+                schedule: { $0() },
+                chooseURL: { panel in
+                    panelCallCount += 1
+                    panelAllowedContentTypes = panel.allowedContentTypes
+                    return bundleURL
+                }
+            )
+
+            // Held repeat with no project bundle should not present duplicate save panels.
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeKeyS(modifiers: .command, isRepeat: true)))
+            XCTAssertEqual(panelCallCount, 0)
+
+            // First ⌘S with projectBundleURL == nil must open the .capso Save Project panel (NOT export!).
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeKeyS(modifiers: .command)))
+            XCTAssertEqual(panelCallCount, 1, "⌘S must invoke Save Project panel for recording=\(recording)")
+            XCTAssertEqual(panelAllowedContentTypes, [.capsoProject])
+            XCTAssertEqual(coordinator.projectBundleURL, bundleURL)
+            XCTAssertFalse(coordinator.isExporting)
+
+            // Subsequent ⌘S with projectBundleURL != nil must save in place without opening a panel.
+            coordinator.addCut(at: 2)
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeKeyS(modifiers: .command)))
+            XCTAssertEqual(panelCallCount, 1, "Second ⌘S must save project in place without reopening panel")
+            let loaded = try CapsoProjectBundle.loadBundle(at: bundleURL)
+            XCTAssertEqual(loaded.project.trimRegions.count, 1)
+
+            // ⇧⌘S always presents Save Project As panel even when a bundle is already attached.
+            XCTAssertTrue(window.performKeyEquivalent(with: try makeKeyS(modifiers: [.command, .shift])))
+            XCTAssertEqual(panelCallCount, 2, "⇧⌘S must open Save Project panel")
+        }
+    }
+
+    func testProjectAndExportErrorsAttachSheetOrFallbackToDarkHUDToast() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let presenter = ToastPresenter()
+        presenter.shouldReduceMotion = { true }
+        presenter.announceAccessibility = { _ in }
+        defer { presenter.dismissCurrent(animated: false) }
+
+        // 1. Nil window fallback -> .darkHUD toast with .recoveryWarning icon.
+        EditorCoordinator.showProjectAlert(
+            "Failed to Open Project",
+            error: CapsoProjectError.missingMedia("media.mov"),
+            in: nil,
+            toastPresenter: presenter
+        )
+        let projectToast = try XCTUnwrap(presenter.activeToast)
+        XCTAssertEqual(projectToast.surface, .darkHUD)
+        XCTAssertEqual(projectToast.resolvedIconColor, .recoveryWarning)
+        XCTAssertEqual(projectToast.appearance?.name, .darkAqua)
+        presenter.dismissCurrent(animated: false)
+
+        let coordinator = makeCoordinator(source: source, recording: true)
+        defer { coordinator.closeEditor() }
+
+        // Cancellation errors must be ignored silently.
+        coordinator.showExportError(CancellationError(), in: nil, toastPresenter: presenter)
+        coordinator.showExportError(ExportError.cancelled, in: nil, toastPresenter: presenter)
+        XCTAssertNil(presenter.activeToast)
+
+        // Export error without a host window falls back to .darkHUD toast.
+        coordinator.showExportError(
+            NSError(domain: "CapsoTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Disk full"]),
+            in: nil,
+            toastPresenter: presenter
+        )
+        let exportToast = try XCTUnwrap(presenter.activeToast)
+        XCTAssertEqual(exportToast.surface, .darkHUD)
+        XCTAssertEqual(exportToast.resolvedIconColor, .recoveryWarning)
+        presenter.dismissCurrent(animated: false)
+
+        // 2. Visible window -> attaches sheet via beginSheetModal(for:) instead of app-blocking runModal().
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        window.setFrameOrigin(NSPoint(x: -6000, y: -6000))
+        window.orderFrontRegardless()
+        defer {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet)
+            }
+            window.close()
+        }
+
+        coordinator.showExportError(
+            NSError(domain: "CapsoTests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Export boom"]),
+            in: window,
+            toastPresenter: presenter
+        )
+        XCTAssertNotNil(window.attachedSheet, "Export error with visible editor window must attach a sheet")
+        XCTAssertNil(presenter.activeToast)
+        if let sheet = window.attachedSheet {
+            window.endSheet(sheet)
+        }
+
+        EditorCoordinator.showProjectAlert(
+            "Failed to Save Project",
+            error: CapsoProjectError.invalidBundle,
+            in: window,
+            toastPresenter: presenter
+        )
+        XCTAssertNotNil(window.attachedSheet, "Project alert with visible editor window must attach a sheet")
+        XCTAssertNil(presenter.activeToast)
     }
 
     func testUnifiedAspectRatioReconcilesLegacyVideoAspectRatioAndUndoesAtomically() throws {
@@ -267,7 +422,7 @@ final class EditorDeDuplicationTests: XCTestCase {
                 for format in EditorOutputFormat.allCases {
                     coordinator.outputFormat = format
                     let controller = NSHostingController(rootView: EditorPlaybackControls(coordinator: coordinator))
-                    for width in [880, 960, 1080] {
+                    for width in [880, 960, 1080, 1340] {
                         let available = CGFloat(width - 343)
                         let size = controller.sizeThatFits(in: CGSize(width: available, height: 100))
                         XCTAssertLessThanOrEqual(

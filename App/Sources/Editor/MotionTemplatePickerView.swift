@@ -73,11 +73,10 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
-                        .background(Color.white.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .background(CapsoPalette.studioCardFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.5)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(CapsoPalette.studioCardBorder, lineWidth: 0.5)
                         )
                     }
                     .buttonStyle(.plain)
@@ -108,7 +107,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                 if let warning = importWarningMessage {
                     Text(warning)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(CapsoPalette.darkWarning)
                 }
             }
             .padding(.horizontal, 14)
@@ -134,7 +133,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                 } label: {
                     Image(systemName: "trash")
                         .font(.system(size: 11))
-                        .foregroundStyle(.red)
+                        .foregroundStyle(CapsoPalette.destructiveRed)
                 }
                 .buttonStyle(.plain)
             }
