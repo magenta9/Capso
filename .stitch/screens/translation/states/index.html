@@ -12,6 +12,7 @@
   --green: #30d158;
   --warning-light: #c76600;
   --warning-dark: #ff9400;
+  --material-gray: #f1f1f1;
   --paper-base-dark: #26272a;
   --paper-dark: #333538;
   --paper-ink-dark: #efeff2;
@@ -96,9 +97,9 @@ svg { display: block; flex: 0 0 auto; }
 
 .board-header {
   position: absolute;
-  top: 42px;
-  left: 36px;
-  right: 36px;
+  top: 44px;
+  left: 44px;
+  right: 44px;
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -114,7 +115,7 @@ svg { display: block; flex: 0 0 auto; }
   margin-bottom: 4px;
 }
 .board-header h1 {
-  font-size: 26px;
+  font-size: 27px;
   font-weight: 700;
   letter-spacing: -.025em;
   line-height: 1.15;
@@ -140,16 +141,16 @@ svg { display: block; flex: 0 0 auto; }
 .chip i.amber { background: var(--warning-dark); }
 .chip i.dark { background: #333538; box-shadow: 0 0 0 1px rgba(255, 255, 255, .6); }
 
-/* 3 Equal 444px Bays (12px side padding → exact 420px 1:1 TranslationPanel in every column) */
+/* 3 Equal 440px Bays (9px side padding + 1px border → exact 420px 1:1 TranslationPanel in every column) */
 .matrix {
   position: absolute;
   top: 108px;
-  left: 36px;
-  right: 36px;
+  left: 44px;
+  right: 44px;
   bottom: 36px;
   display: grid;
-  grid-template-columns: repeat(3, 444px);
-  gap: 18px;
+  grid-template-columns: repeat(3, 440px);
+  gap: 16px;
   z-index: 2;
 }
 .bay {
@@ -162,7 +163,7 @@ svg { display: block; flex: 0 0 auto; }
   border: 1px solid rgba(255, 255, 255, .17);
   box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
   backdrop-filter: blur(10px);
-  padding: 16px 12px 15px;
+  padding: 16px 9px 15px;
   overflow: hidden;
   gap: 14px;
 }
@@ -198,9 +199,10 @@ svg { display: block; flex: 0 0 auto; }
 .t-panel {
   width: 420px;
   border-radius: 14px;
-  background: rgba(248, 249, 252, .97);
+  background: rgba(248, 249, 252, .96);
+  backdrop-filter: blur(28px) saturate(145%);
   box-shadow:
-    0 18px 46px rgba(12, 22, 40, .34),
+    0 18px 48px rgba(12, 22, 40, .34),
     0 2px 8px rgba(12, 22, 40, .14),
     inset 0 0 0 .5px rgba(255, 255, 255, .86),
     0 0 0 .5px rgba(20, 32, 48, .20);
@@ -211,10 +213,10 @@ svg { display: block; flex: 0 0 auto; }
 }
 .t-panel.min-240 { height: 240px; }
 .t-header {
-  height: 40px;
+  height: 42px;
   flex: none;
   padding: 0 11px;
-  background: rgba(255, 255, 255, .90);
+  background: rgba(255, 255, 255, .88);
   border-bottom: 1px solid var(--divider);
   display: grid;
   grid-template-columns: 1fr auto 1fr;
@@ -232,13 +234,13 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
 }
 .lang-btn {
-  height: 25px;
+  height: 26px;
   padding: 0 10px;
   border-radius: 7px;
   background: rgba(0, 0, 0, .05);
   border: .5px solid rgba(0, 0, 0, .10);
   color: var(--ink);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 550;
   gap: 5px;
 }
@@ -251,24 +253,30 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .12);
 }
 .t-footer {
-  height: 34px;
+  height: 44px;
   flex: none;
-  padding: 0 13px;
+  padding: 0 14px;
   background: rgba(255, 255, 255, .90);
   border-top: 1px solid var(--divider);
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--muted);
 }
 .foot-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: 600 10px/1 var(--mono);
   padding: 2px 5px;
   border-radius: 4px;
   background: rgba(0, 0, 0, .06);
   color: #555c66;
-  margin-right: 4px;
+}
+.t-panel.dark .foot-kbd {
+  background: rgba(255, 255, 255, .10);
+  color: rgba(239, 239, 242, .80);
 }
 
 /* 1. Streaming Body */
@@ -282,7 +290,7 @@ svg { display: block; flex: 0 0 auto; }
 .eyebrow { font-size: 10px; font-weight: 650; letter-spacing: .07em; color: var(--muted); }
 .stream-text {
   margin-top: 9px;
-  font: 500 15px/23px var(--font);
+  font: 500 15px/22px var(--font);
   color: #1c1c1e;
 }
 .stream-cursor {
@@ -308,11 +316,11 @@ svg { display: block; flex: 0 0 auto; }
 .failed-body {
   flex: 1 1 0%;
   min-height: 0;
-  padding: 11px 14px;
-  background: #f6f6f7;
+  padding: 10px 14px;
+  background: var(--material-gray);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 .fail-top { display: flex; align-items: center; gap: 7px; }
 .fail-top h3 { font-size: 12.5px; font-weight: 650; color: var(--ink); }
@@ -321,20 +329,20 @@ svg { display: block; flex: 0 0 auto; }
   min-height: 0;
   border-radius: 7px;
   background: #ffffff;
-  border: .5px solid rgba(199, 102, 0, .30);
+  border: 1px solid rgba(0, 0, 0, .12);
   padding: 7px 9px;
-  font: 400 11px/15.5px var(--mono);
-  color: #3c414b;
+  font: 400 11.5px/16px var(--font);
+  color: #494949;
   position: relative;
   overflow-y: auto;
   overflow-x: hidden;
   overflow-wrap: anywhere;
   word-break: break-word;
   scrollbar-width: thin;
-  scrollbar-color: rgba(199, 102, 0, .38) transparent;
+  scrollbar-color: rgba(0, 0, 0, .28) transparent;
 }
 .fail-scroll::-webkit-scrollbar { width: 5px; }
-.fail-scroll::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(199, 102, 0, .36); }
+.fail-scroll::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(0, 0, 0, .26); }
 .fail-actions {
   display: flex;
   align-items: center;
@@ -343,13 +351,16 @@ svg { display: block; flex: 0 0 auto; }
 }
 .btn-retry {
   height: 24px;
-  padding: 0 11px;
+  padding: 0 12px;
   border-radius: 6px;
   background: var(--blue);
   color: #ffffff;
   font-size: 12px;
-  font-weight: 550;
-  box-shadow: 0 1px 2px rgba(0, 82, 185, .28);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 82, 185, .28), inset 0 0 0 .5px rgba(255, 255, 255, .20);
+}
+.t-panel.dark .btn-retry {
+  background: var(--blue-dark);
 }
 .btn-rec-neutral {
   height: 24px;
@@ -428,7 +439,7 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 12px;
   background: var(--paper-dark);
   color: var(--paper-ink-dark);
-  padding: 15px 17px;
+  padding: 17px 18px;
   font: 400 14px/24px var(--font);
   letter-spacing: .005em;
   white-space: pre-wrap;
@@ -476,11 +487,14 @@ svg { display: block; flex: 0 0 auto; }
   font-weight: 550;
 }
 .kbd-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: 600 10px/1 var(--mono);
   padding: 2px 5px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, .22);
-  color: #fff;
+  background: rgba(255, 255, 255, .18);
+  color: #ffffff;
 }
 
 /* Info Cards inside Bays */
@@ -569,8 +583,8 @@ svg { display: block; flex: 0 0 auto; }
 
 .stage-foot {
   position: absolute;
-  left: 36px;
-  right: 36px;
+  left: 44px;
+  right: 44px;
   bottom: 12px;
   display: flex;
   justify-content: space-between;
@@ -671,9 +685,9 @@ svg { display: block; flex: 0 0 auto; }
         <footer class="t-footer">
           <span>OpenRouter</span>
           <span class="flex"></span>
-          <span style="opacity:.44"><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
+          <span style="opacity:.44;display:inline-flex;align-items:center;gap:4px"><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
           <span style="opacity:.4">·</span>
-          <span class="mono">Esc</span>
+          <kbd class="foot-kbd">Esc</kbd>
         </footer>
       </section>
 
@@ -740,7 +754,7 @@ svg { display: block; flex: 0 0 auto; }
         <footer class="t-footer">
           <span>Screen OCR · Inline Recovery</span>
           <span class="flex"></span>
-          <span class="mono">Esc</span>
+          <kbd class="foot-kbd">Esc</kbd>
         </footer>
       </section>
 
@@ -749,9 +763,9 @@ svg { display: block; flex: 0 0 auto; }
       <div class="info-panel">
         <h3>420 × 240 Vertical Budget <small>P1 FIX ≥ 240 PX</small></h3>
         <div class="budget-bars">
-          <div class="b-row"><span>Header (Pin · Language · Copy · Close)</span><strong>40 px</strong></div>
-          <div class="b-row"><span>Warning + Scrollable Error + 24 px Actions</span><strong>166 px</strong></div>
-          <div class="b-row"><span>Footer (Provider + Esc)</span><strong>34 px</strong></div>
+          <div class="b-row"><span>Header (Pin · Language · Copy · Close)</span><strong>42 px</strong></div>
+          <div class="b-row"><span>Warning + Scrollable Error + 24 px Actions</span><strong>154 px</strong></div>
+          <div class="b-row"><span>Footer (Provider + Esc)</span><strong>44 px</strong></div>
         </div>
         <div class="info-row"><i class="amber"></i><span><b>Retry</b> (24 px, #007AFF, 6 px corners), <b>Open Settings</b>, <b>Open in OCR</b> &amp; footer remain strictly outside the scroll box.</span></div>
       </div>
