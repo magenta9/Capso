@@ -308,83 +308,258 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
 }
 
-/* Vignette 1: Swipe Left to Dismiss */
+/* Vignette 1: Edge-Aware Horizontal Swipe → Dismiss (1A) */
 .ghost-outline {
   position: absolute;
-  width: 244px;
-  height: 170px;
+  width: 226px;
+  height: 156px;
   border-radius: 14px;
-  border: 1.5px dashed rgba(255, 255, 255, .58);
+  border: 1.5px dashed rgba(255, 255, 255, .54);
   background: rgba(255, 255, 255, .05);
 }
-.v1-ghost { right: 34px; top: 34px; }
-.v1-card { position: absolute; left: 56px; top: 34px; opacity: .82; }
+.v1-ghost { left: 22px; top: 18px; }
+.v1-card {
+  position: absolute;
+  right: 22px;
+  top: 18px;
+  width: 226px;
+  height: 156px;
+  opacity: .84;
+}
+.v1-card .qa-media { width: 210px; height: 108px; }
+.v1-card .qa-foot { width: 210px; height: 26px; }
+.edge-rail {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 14px;
+  background: linear-gradient(90deg, transparent, rgba(255, 105, 97, .34));
+  border-right: 3px solid rgba(255, 105, 97, .88);
+  z-index: 4;
+}
 .motion-pill {
   position: absolute;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
-  padding: 0 12px;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
-  background: rgba(20, 24, 32, .88);
+  background: rgba(20, 24, 32, .90);
   border: 1px solid rgba(255, 255, 255, .22);
   color: #fff;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   box-shadow: 0 8px 20px rgba(0, 0, 0, .35);
   z-index: 5;
+  white-space: nowrap;
 }
-.motion-pill.dismiss { left: 320px; top: 102px; border-color: rgba(255, 105, 97, .55); }
+.motion-pill.dismiss { left: 256px; top: 96px; border-color: rgba(255, 105, 97, .58); }
 .motion-pill.dismiss svg { color: #ff6961; }
-.swipe-arrow-svg { position: absolute; z-index: 4; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .4)); }
-
-/* Vignette 2: Swipe Right to Save / Copy */
-.v2-ghost { left: 34px; top: 34px; }
-.v2-card { position: absolute; right: 44px; top: 34px; }
-.v2-action-reveal {
+.edge-rule-strip {
   position: absolute;
-  left: 48px;
-  top: 78px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(18, 26, 38, .88);
-  border: 1px solid rgba(48, 209, 88, .55);
-  color: #fff;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, .34);
-  z-index: 4;
-}
-.v2-action-icon {
-  width: 30px;
-  height: 30px;
+  left: 22px;
+  right: 22px;
+  bottom: 10px;
+  height: 28px;
   border-radius: 8px;
-  background: var(--blue);
-  color: #fff;
+  background: rgba(16, 22, 34, .78);
+  border: 1px solid rgba(255, 255, 255, .15);
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: rgba(235, 243, 253, .92);
+  z-index: 5;
+}
+.edge-pair {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
 }
-.v2-action-reveal strong { font-size: 12px; color: #8af2a3; }
-.v2-action-reveal span { font: 500 10px/1 var(--mono); color: rgba(235, 245, 255, .82); }
-.saved-badge {
+.edge-pair b { color: #fff; font-weight: 600; }
+.edge-pair .dir-tag {
+  font: 600 10px/1 var(--mono);
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(10, 132, 255, .24);
+  border: .5px solid rgba(10, 132, 255, .52);
+  color: #a8d6ff;
+}
+.edge-div { width: 1px; height: 14px; background: rgba(255, 255, 255, .16); flex: none; }
+.swipe-arrow-svg { position: absolute; z-index: 4; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .4)); }
+
+/* Vignette 2: Swipe Down → Collapse Stack (1A) */
+.v2-stack-back-2 {
+  position: absolute;
+  left: 40px;
+  top: 10px;
+  width: 210px;
+  height: 144px;
+  border-radius: 14px;
+  background: rgba(244, 246, 250, .42);
+  border: 1px solid rgba(255, 255, 255, .36);
+  z-index: 1;
+}
+.v2-stack-back-1 {
+  position: absolute;
+  left: 32px;
+  top: 16px;
+  width: 218px;
+  height: 150px;
+  border-radius: 14px;
+  background: rgba(244, 246, 250, .66);
+  border: 1px solid rgba(255, 255, 255, .48);
+  box-shadow: 0 8px 20px rgba(9, 18, 34, .22);
+  z-index: 2;
+}
+.v2-stack-front {
+  position: absolute;
+  left: 22px;
+  top: 24px;
+  width: 226px;
+  height: 156px;
+  z-index: 3;
+}
+.v2-stack-front .qa-media { width: 210px; height: 108px; }
+.v2-stack-front .qa-foot { width: 210px; height: 26px; }
+.stack-count-badge {
   position: absolute;
   left: 6px;
   top: 6px;
   height: 20px;
   padding: 0 7px;
   border-radius: 999px;
-  background: rgba(22, 108, 48, .92);
+  background: rgba(18, 25, 38, .86);
+  border: .5px solid rgba(255, 255, 255, .24);
   color: #fff;
-  font-size: 10px;
-  font-weight: 600;
+  font: 600 9.5px/1 var(--mono);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   z-index: 3;
+}
+.stack-count-badge i { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
+.v2-stack-label {
+  position: absolute;
+  left: 22px;
+  bottom: 12px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: rgba(16, 22, 34, .76);
+  border: .5px solid rgba(255, 255, 255, .18);
+  color: rgba(235, 243, 253, .92);
+  font: 600 10px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 4;
+}
+.motion-pill.collapse {
+  left: 260px;
+  top: 90px;
+  border-color: rgba(48, 209, 88, .55);
+}
+.motion-pill.collapse svg { color: #8af2a3; }
+.collapse-info {
+  position: absolute;
+  right: 22px;
+  top: 18px;
+  width: 216px;
+  border-radius: 12px;
+  background: rgba(16, 22, 34, .82);
+  border: 1px solid rgba(255, 255, 255, .16);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #eef4fc;
+  z-index: 4;
+}
+.collapse-info strong {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.collapse-info strong span {
+  font: 600 9.5px/1 var(--mono);
+  color: #8af2a3;
+}
+.collapse-info p {
+  font-size: 10.5px;
+  line-height: 14px;
+  color: rgba(226, 236, 248, .86);
+}
+.corner-anchor {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  width: 228px;
+  height: 60px;
+  border-right: 2px solid rgba(10, 132, 255, .72);
+  border-bottom: 2px solid rgba(10, 132, 255, .72);
+  border-bottom-right-radius: 10px;
+  pointer-events: none;
+  z-index: 3;
+}
+.counter-pill {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  height: 40px;
+  padding: 0 11px 0 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  z-index: 5;
+}
+.pill-thumb {
+  width: 30px;
+  height: 22px;
+  border-radius: 5px;
+  overflow: hidden;
+  border: 1px solid rgba(20, 32, 48, .18);
+  box-shadow: 2px -2px 0 rgba(255, 255, 255, .65);
+  flex: none;
+}
+.pill-count {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--blue-dark);
+  color: #fff;
+  font: 700 11px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.pill-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pill-meta b { font-size: 11.5px; font-weight: 650; line-height: 1.1; color: var(--ink); }
+.pill-meta small { font-size: 9.5px; color: #5b636e; line-height: 1.1; }
+.pill-expand {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(20, 32, 48, .08);
+  color: #363c44;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /* Vignette 3: Direct Drag-Out into Another App */
@@ -466,17 +641,17 @@ svg { display: block; flex: 0 0 auto; }
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .5));
 }
 
-/* Vignette 4: Queue Protection for Uploading & Failed Cards */
+/* Vignette 4: Protected Recovery Lock (Queue Eviction + Swipe Dismissal) */
 .queue-stage {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 18px;
+  gap: 14px;
   height: 100%;
-  padding: 16px 20px;
+  padding: 12px 16px;
 }
 .protect-card {
-  width: 266px;
+  width: 274px;
   border-radius: 14px;
   padding: 8px 9px;
   display: flex;
@@ -486,8 +661,8 @@ svg { display: block; flex: 0 0 auto; }
 }
 .protect-media {
   position: relative;
-  width: 248px;
-  height: 118px;
+  width: 256px;
+  height: 104px;
   border-radius: 6px;
   overflow: hidden;
   background: #000;
@@ -500,7 +675,7 @@ svg { display: block; flex: 0 0 auto; }
   height: 22px;
   padding: 0 8px 0 6px;
   border-radius: 999px;
-  background: rgba(20, 25, 34, .90);
+  background: rgba(20, 25, 34, .92);
   border: .75px solid rgba(10, 132, 255, .68);
   color: #fff;
   font-size: 10px;
@@ -510,9 +685,54 @@ svg { display: block; flex: 0 0 auto; }
   gap: 5px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, .32);
 }
-.shield-badge.amber { border-color: rgba(255, 148, 0, .74); }
+.shield-badge.amber { border-color: rgba(255, 148, 0, .78); }
 .shield-badge .s-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue-dark); }
 .shield-badge.amber .s-dot { background: var(--warning); }
+.swipe-block-tag {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  z-index: 3;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: rgba(20, 24, 32, .88);
+  border: .5px solid rgba(255, 148, 0, .65);
+  color: #ffd08a;
+  font: 600 9.5px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.delivery-failure-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(255, 148, 0, .14);
+  border: .75px solid rgba(199, 102, 0, .36);
+  color: #7c3f00;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.delivery-failure-bar .df-btn {
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.delivery-failure-bar .df-btn.retry {
+  background: var(--blue-dark);
+  color: #fff;
+}
+.delivery-failure-bar .df-btn.local {
+  background: rgba(255, 255, 255, .86);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .15);
+}
 .mini-actions {
   display: flex;
   align-items: center;
@@ -521,28 +741,28 @@ svg { display: block; flex: 0 0 auto; }
   padding: 3px 5px;
   border-radius: 7px;
   background: rgba(0, 0, 0, .06);
-  height: 30px;
+  height: 28px;
 }
-.mini-actions .m-tool { width: 26px; height: 24px; border-radius: 5px; color: #2a2f38; }
-.mini-actions .m-tool.save { background: var(--blue); color: #fff; }
+.mini-actions .m-tool { width: 26px; height: 22px; border-radius: 5px; color: #2a2f38; }
+.mini-actions .m-tool.save { background: var(--blue-dark); color: #fff; }
 .mini-actions .m-div { width: 1px; height: 14px; background: rgba(0, 0, 0, .14); margin: 0 3px; }
 .spinner {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  background: repeating-conic-gradient(from -8deg, #007aff 0deg, #007aff 22deg, transparent 22deg, transparent 45deg);
+  background: repeating-conic-gradient(from -8deg, #0a84ff 0deg, #0a84ff 22deg, transparent 22deg, transparent 45deg);
   -webkit-mask: radial-gradient(transparent 34%, #000 38%);
   mask: radial-gradient(transparent 34%, #000 38%);
 }
 .queue-rules {
-  width: 266px;
+  width: 298px;
   border-radius: 12px;
-  background: rgba(16, 22, 34, .78);
+  background: rgba(16, 22, 34, .80);
   border: 1px solid rgba(255, 255, 255, .16);
-  padding: 12px 14px;
+  padding: 11px 13px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   color: #eef4fc;
 }
 .qr-title {
@@ -563,15 +783,15 @@ svg { display: block; flex: 0 0 auto; }
 }
 .qr-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
   padding: 6px 8px;
   border-radius: 7px;
   background: rgba(255, 255, 255, .07);
-  font-size: 11px;
+  font-size: 10.5px;
   line-height: 14px;
 }
-.qr-row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--blue-dark); }
+.qr-row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; margin-top: 4px; background: var(--blue-dark); }
 .qr-row .dot.amber { background: var(--warning); }
 .qr-row .dot.green { background: var(--green); }
 
@@ -620,6 +840,9 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-more" d="M5 12h.25m6.75 0h.25M19 12h.25"/>
     <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
     <path id="ic-shield" d="M12 3 4 6.5v5.5c0 4.6 3.2 8.2 8 9.5 4.8-1.3 8-4.9 8-9.5V6.5Z"/>
+    <path id="ic-lock" d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/>
+    <path id="ic-chev-up" d="m6 15 6-6 6 6"/>
+    <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3.2v.2"/>
   </defs>
 </svg>
 
@@ -641,28 +864,36 @@ svg { display: block; flex: 0 0 auto; }
 
   <header class="board-header">
     <div>
-      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; GESTURES</div>
+      <div class="board-kicker">CAPSO &nbsp;/&nbsp; POST-CAPTURE &nbsp;/&nbsp; GESTURES (1A)</div>
       <h1>Trackpad Swipe Gestures &amp; Drag-Out Continuity</h1>
     </div>
     <div class="header-chips">
-      <span class="chip"><i></i>Swipe left to dismiss · Swipe right to save/copy</span>
-      <span class="chip"><i class="green"></i>Direct Thumbnail Drag-Out</span>
-      <span class="chip"><i class="amber"></i>Queue Eviction Protection</span>
+      <span class="chip"><i></i>Edge-Aware Swipe → Dismiss</span>
+      <span class="chip"><i class="green"></i>Swipe Down → Collapse Stack</span>
+      <span class="chip"><i class="amber"></i>Eviction &amp; Swipe-Dismiss Lock</span>
     </div>
   </header>
 
   <div class="grid">
-    <!-- 1. Swipe Left to Dismiss -->
-    <section class="bay" aria-label="Swipe left to dismiss">
+    <!-- 1. Edge-Aware Horizontal Swipe → Dismiss (1A) -->
+    <section class="bay" aria-label="Edge-aware horizontal swipe to dismiss">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>1. Swipe Left to Dismiss</h2>
-          <p>Two-finger horizontal trackpad gesture slides card off screen</p>
+          <h2>1. Edge-Aware Horizontal Swipe → Dismiss</h2>
+          <p>Swipe toward the anchored screen edge to dismiss card cleanly off-screen</p>
         </div>
-        <span class="gesture-tag">← SWIPE LEFT</span>
+        <span class="gesture-tag">EDGE-AWARE ↔</span>
       </div>
       <div class="vignette">
+        <div class="edge-rail" aria-hidden="true"></div>
         <div class="ghost-outline v1-ghost" aria-hidden="true"></div>
+        <svg class="swipe-arrow-svg" style="left:262px;top:64px" width="102" height="22" viewBox="0 0 102 22" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="6" cy="11" r="3.5" fill="#fff"/><path d="M10 11h82m-10-8 11 8-11 8"/>
+        </svg>
+        <div class="motion-pill dismiss">
+          <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+          <span>Dismiss card</span>
+        </div>
         <div class="qa-card frost v1-card">
           <div class="qa-media">
             <div class="photo">
@@ -676,57 +907,74 @@ svg { display: block; flex: 0 0 auto; }
             <b>Captured</b><span class="flex"></span><small class="mono">2148×1006</small>
           </div>
         </div>
-        <svg class="swipe-arrow-svg" style="left:316px;top:72px" width="128" height="22" viewBox="0 0 128 22" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M122 11H10m10-8L8 11l12 8"/><circle cx="122" cy="11" r="3.5" fill="#fff"/>
-        </svg>
-        <div class="motion-pill dismiss">
-          <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-x"/></svg>
-          <span>Dismiss card</span>
+        <div class="edge-rule-strip">
+          <span class="edge-pair"><b>Docked Bottom-Right</b><span class="dir-tag">Swipe → Right Edge</span></span>
+          <span class="edge-div" aria-hidden="true"></span>
+          <span class="edge-pair"><b>Docked Bottom-Left</b><span class="dir-tag">Swipe ← Left Edge</span></span>
         </div>
       </div>
       <div class="bay-caption">
-        <span>Release past 40% threshold to dismiss cleanly; short swipes spring back. Blocked while uploading or failed.</span>
-        <kbd>2-Finger ←</kbd>
+        <span>Release past 40% toward the anchored edge to dismiss off-screen; short swipes spring back. Locked while uploading or failed.</span>
+        <kbd>2-Finger ↔ Edge</kbd>
       </div>
     </section>
 
-    <!-- 2. Swipe Right to Save / Copy -->
-    <section class="bay" aria-label="Swipe right to save or copy">
+    <!-- 2. Swipe Down → Collapse Stack (1A) -->
+    <section class="bay" aria-label="Swipe down to collapse card stack">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>2. Swipe Right to Save / Copy</h2>
-          <p>Immediate single-gesture delivery without opening hover chrome</p>
+          <h2>2. Swipe Down → Collapse Stack</h2>
+          <p>Tuck Quick Access stack into a compact corner counter pill without losing cards</p>
         </div>
-        <span class="gesture-tag green">SWIPE RIGHT →</span>
+        <span class="gesture-tag green">↓ SWIPE DOWN</span>
       </div>
       <div class="vignette">
-        <div class="ghost-outline v2-ghost" aria-hidden="true"></div>
-        <div class="v2-action-reveal">
-          <span class="v2-action-icon"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-save"/></svg></span>
-          <strong>Save &amp; Copy</strong>
-          <span>Default Folder + Clipboard</span>
-        </div>
-        <svg class="swipe-arrow-svg" style="left:214px;top:106px" width="118" height="22" viewBox="0 0 118 22" fill="none" stroke="#8af2a3" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="6" cy="11" r="3.5" fill="#8af2a3"/><path d="M10 11h98m-10-8 11 8-11 8"/>
-        </svg>
-        <div class="qa-card frost v2-card">
+        <div class="v2-stack-back-2" aria-hidden="true"></div>
+        <div class="v2-stack-back-1" aria-hidden="true"></div>
+        <div class="qa-card frost v2-stack-front">
           <div class="qa-media">
             <div class="photo">
               <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
               <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
             </div>
-            <span class="saved-badge"><svg class="ic" width="10" height="10" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg>Saved &amp; Copied</span>
+            <span class="stack-count-badge"><i></i>3 IN STACK</span>
             <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
           </div>
           <div class="qa-foot">
             <span class="ok-tick"><svg class="ic" width="9" height="9" viewBox="0 0 24 24" style="stroke-width:2.8"><use href="#ic-check"/></svg></span>
-            <b>Saved to Captures</b><span class="flex"></span><small class="mono">PNG</small>
+            <b>Captured</b><span class="flex"></span><small class="mono">2148×1006</small>
           </div>
+        </div>
+        <span class="v2-stack-label">Expanded Stack</span>
+
+        <svg class="swipe-arrow-svg" style="left:262px;top:64px" width="124" height="118" viewBox="0 0 124 118" fill="none" stroke="#8af2a3" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="10" r="3.5" fill="#8af2a3"/>
+          <path d="M10 12 C 42 20, 56 84, 114 106"/>
+          <path d="M103 97 L 116 107 L 101 112"/>
+        </svg>
+        <div class="motion-pill collapse">
+          <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.4"><path d="M12 5v14m-6-6 6 6 6-6"/></svg>
+          <span>Collapse stack</span>
+        </div>
+
+        <div class="collapse-info">
+          <strong>Corner Counter Pill <span>PRESERVED</span></strong>
+          <p>Tucks all queued cards out of the way without dismissing them. Click pill or swipe ↑ to restore.</p>
+        </div>
+
+        <div class="corner-anchor" aria-hidden="true"></div>
+        <div class="counter-pill frost" role="button" aria-label="Expand 3 collapsed captures">
+          <span class="pill-thumb">
+            <svg viewBox="0 0 1080 506" width="30" height="22" preserveAspectRatio="xMidYMid slice"><use href="#art-qa"/></svg>
+          </span>
+          <span class="pill-count">3</span>
+          <span class="pill-meta"><b>Captures</b><small>Click to expand</small></span>
+          <span class="pill-expand"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.4"><use href="#ic-chev-up"/></svg></span>
         </div>
       </div>
       <div class="bay-caption">
-        <span>Enabled via Settings → Delivery &amp; Cloud → Trackpad Swipe Gestures (Swipe left to dismiss · Swipe right to save/copy).</span>
-        <kbd>2-Finger →</kbd>
+        <span>Vertical swipe down collapses the Quick Access stack into a compact bottom-corner counter pill, keeping every card intact.</span>
+        <kbd>2-Finger ↓</kbd>
       </div>
     </section>
 
@@ -789,14 +1037,14 @@ svg { display: block; flex: 0 0 auto; }
       </div>
     </section>
 
-    <!-- 4. Queue Protection for Uploading / Failed Cards -->
-    <section class="bay" aria-label="Queue protection for uploading and failed cards">
+    <!-- 4. Protected Recovery Lock for Uploading / Failed Cards -->
+    <section class="bay" aria-label="Protected recovery lock for uploading and failed cards">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>4. Queue Protection &amp; Continuity</h2>
-          <p>Uploading &amp; failed cards are shielded from auto-dismiss and eviction</p>
+          <h2>4. Protected Recovery Lock</h2>
+          <p>Uploading &amp; DeliveryFailureBar cards lock BOTH queue eviction &amp; swipe dismissal</p>
         </div>
-        <span class="gesture-tag amber">PROTECTED QUEUE</span>
+        <span class="gesture-tag amber">RECOVERY LOCK</span>
       </div>
       <div class="vignette">
         <div class="queue-stage">
@@ -806,55 +1054,66 @@ svg { display: block; flex: 0 0 auto; }
                 <svg class="art" viewBox="0 0 1080 506"><use href="#art-qa"/></svg>
                 <div class="poster-copy"><div class="tagline">WEEKEND WORKSHOP</div><h2>City Photo<br>Walk</h2><p>Sat, Jul 18 · 9:30 AM</p></div>
               </div>
-              <span class="shield-badge">
-                <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="color:#6cc4ff;stroke-width:2.2"><use href="#ic-shield"/></svg>
+              <span class="shield-badge amber">
+                <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="color:#ffd08a;stroke-width:2.2"><use href="#ic-shield"/></svg>
                 <span class="s-dot"></span>
-                <span>Protected · Uploading</span>
+                <span>Protected · Recovery Active</span>
+              </span>
+              <span class="swipe-block-tag">
+                <svg class="ic" width="10" height="10" viewBox="0 0 24 24" style="stroke-width:2.2"><use href="#ic-lock"/></svg>
+                <span>↔ Swipe Dismiss Blocked</span>
               </span>
               <button type="button" aria-label="Close" class="panel-close"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
             </div>
-            <div class="mini-actions" role="toolbar" aria-label="Uploading Quick Access actions">
-              <button type="button" aria-label="Annotate" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
-              <button type="button" aria-label="Copy" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
-              <button type="button" aria-label="Save" class="m-tool save"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+            <div class="delivery-failure-bar" role="alert" aria-label="DeliveryFailureBar">
+              <svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="color:#c76600;stroke-width:2.2"><use href="#ic-warn"/></svg>
+              <span>Upload failed</span>
+              <span class="flex"></span>
+              <button type="button" class="df-btn retry">Retry</button>
+              <button type="button" class="df-btn local">Save</button>
+            </div>
+            <div class="mini-actions" role="toolbar" aria-label="Protected Quick Access actions">
+              <button type="button" aria-label="Annotate" class="m-tool"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-ann"/></svg></button>
+              <button type="button" aria-label="Copy" class="m-tool"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+              <button type="button" aria-label="Save" class="m-tool save"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
               <span class="m-div"></span>
-              <button type="button" aria-label="Pin" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
-              <span class="center" style="width:26px;height:24px" aria-label="Uploading"><i class="spinner"></i></span>
+              <button type="button" aria-label="Pin" class="m-tool"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+              <span class="center" style="width:24px;height:22px" aria-label="Uploading"><i class="spinner"></i></span>
               <span class="m-div"></span>
-              <button type="button" aria-label="More" class="m-tool"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.6"><use href="#ic-more"/></svg></button>
+              <button type="button" aria-label="More" class="m-tool"><svg class="ic" width="13" height="13" viewBox="0 0 24 24" style="stroke-width:2.6"><use href="#ic-more"/></svg></button>
             </div>
           </div>
 
           <div class="queue-rules">
             <div class="qr-title">
-              <span>Queue Eviction Guard</span>
-              <span class="qr-badge">P1 FIX</span>
+              <span>Eviction + Swipe Lock</span>
+              <span class="qr-badge">2× GUARD</span>
             </div>
             <div class="qr-row">
               <span class="dot"></span>
-              <span><b>Uploading cards</b> keep spinner in slot 5 &amp; skip stack eviction.</span>
+              <span><b>Uploading cards</b> keep spinner active &amp; lock both queue eviction and horizontal swipe dismissal.</span>
             </div>
             <div class="qr-row">
               <span class="dot amber"></span>
-              <span><b>Failed cards</b> show amber shield &amp; suspend auto-dismiss + swipe-close.</span>
+              <span><b>Failed DeliveryFailureBar</b> cards lock auto-dismiss, eviction &amp; accidental swipe-off while recovery is active.</span>
             </div>
             <div class="qr-row">
               <span class="dot green"></span>
-              <span><b>Completed idle cards</b> remain eligible for oldest-first eviction.</span>
+              <span><b>Idle completed cards</b> remain edge-swipe dismissible &amp; oldest-first evictable.</span>
             </div>
           </div>
         </div>
       </div>
       <div class="bay-caption">
-        <span>Rapid consecutive captures never silently drop an in-flight upload or unrecovered DeliveryFailureBar card.</span>
-        <kbd>No Eviction</kbd>
+        <span>Active uploads &amp; DeliveryFailureBar recovery cards are locked against BOTH queue eviction and horizontal swipe dismissal.</span>
+        <kbd>Eviction + Swipe Locked</kbd>
       </div>
     </section>
   </div>
 
   <footer class="stage-foot">
-    <span>CAPSO · POST-CAPTURE / QUICK ACCESS GESTURES</span>
-    <span>Swipe left to dismiss · Swipe right to save/copy · Direct Drag-Out · Queue Protection</span>
+    <span>CAPSO · POST-CAPTURE / QUICK ACCESS GESTURES (1A)</span>
+    <span>Edge-Aware Dismiss · Swipe Down Collapse · Direct Drag-Out · Protected Recovery Lock</span>
   </footer>
 </main>
 </body>
