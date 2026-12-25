@@ -20,7 +20,9 @@ final class OCRSession {
     @ObservationIgnored var onRetry: (() -> Void)?
     @ObservationIgnored var onOpen: ((URL) -> Void)?
 
-    var canCopy: Bool { state == .ready && !text.isEmpty }
+    var canCopy: Bool {
+        state == .ready && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     var canTranslate: Bool {
         state == .ready
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

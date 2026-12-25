@@ -141,7 +141,7 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertEqual(panel.panelState.mode, .translating)
         XCTAssertEqual(panel.panelState.target, "fr")
         XCTAssertTrue(panel.panelState.isPinned)
-        XCTAssertEqual(panel.level, .screenSaver)
+        XCTAssertEqual(panel.level, .floating)
     }
 
     func testInPlaceLanguageSwitchPreservesWindowPinAndPosition() throws {
@@ -166,7 +166,7 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertEqual(panel.panelState.target, "de")
         XCTAssertNotEqual(panel.panelState.translationRunID, runBefore)
         XCTAssertTrue(panel.panelState.isPinned)
-        XCTAssertEqual(panel.level, .screenSaver)
+        XCTAssertEqual(panel.level, .floating)
         XCTAssertEqual(panel.frame.origin, customFrame.origin)
     }
 
@@ -666,6 +666,187 @@ final class TranslationResultUXTests: XCTestCase {
         )
         XCTAssertEqual(remembered.x, targetOrigin.x, accuracy: 0.5)
         XCTAssertEqual(remembered.y, targetOrigin.y, accuracy: 0.5)
+    }
+
+    func testCanCopyTranslationIsEnabledOnlyWhenDoneWithNonEmptyText() {
+        let state = TranslationPanelState(
+            target: "ja",
+            provider: .openAICompatible,
+            providerConfig: TranslationProviderConfiguration(apiKey: "test", endpoint: "", model: ""),
+            autoCopy: false,
+            showOriginal: true
+        )
+        let region = TextRegion(text: "Hello", boundingBox: .zero, confidence: 1)
+        let translated = TranslatedRegion(
+            original: region,
+            translation: "こんにちは",
+            detectedSource: Locale.Language(identifier: "en")
+        )
+        state.mode = .translating
+
+        state.phase = .loading
+        XCTAssertFalse(state.canCopyTranslation)
+
+        state.phase = .streaming(translated)
+        XCTAssertFalse(state.canCopyTranslation, "Copy must stay disabled during streaming")
+
+        state.phase = .failed("Network error")
+        XCTAssertFalse(state.canCopyTranslation)
+
+        state.phase = .cancelled
+        XCTAssertFalse(state.canCopyTranslation)
+
+        state.phase = .done([TranslatedRegion(original: region, translation: "   \n ", detectedSource: Locale.Language(identifier: "en"))])
+        XCTAssertFalse(state.canCopyTranslation)
+
+        state.phase = .done([translated])
+        XCTAssertTrue(state.canCopyTranslation)
+    }
+
+    func testPinnedEscapeCancelsActiveStreamWithoutClosingAndBlocksStaleClipboardWrite() async throws {
+        let suite = "TranslationPinnedCancel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationAutoDismiss = .manual
+
+        let options = TranslationRequestOptions(
+            connection: TranslationConnection(.openAICompatible, endpoint: ""),
+            config: TranslationProviderConfiguration(apiKey: "test", endpoint: "", model: ""),
+            autoCopy: true,
+            target: "ja"
+        )
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main, options: options)
+        let escapeUp = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        defer {
+            _ = EscapeKeyPressSwallower.shared.handle(escapeUp)
+            window.close()
+        }
+
+        var clipboardWrites: [String] = []
+        window.panelState.writeClipboard = { clipboardWrites.append($0) }
+
+        var streamContinuation: AsyncThrowingStream<ProviderTranslationResult, Error>.Continuation?
+        var attempts = 0
+        window.panelState.streamTranslation = { _, _, _, _ in
+            attempts += 1
+            let currentAttempt = attempts
+            return AsyncThrowingStream { continuation in
+                if currentAttempt == 1 {
+                    streamContinuation = continuation
+                    continuation.yield(ProviderTranslationResult(text: "こん", detectedSource: "en"))
+                } else {
+                    continuation.yield(ProviderTranslationResult(text: "こんにちは", detectedSource: "en"))
+                    continuation.finish()
+                }
+            }
+        }
+
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.setPinned(true)
+        XCTAssertEqual(window.level, .floating)
+
+        let region = TextRegion(text: "Hello", boundingBox: .zero, confidence: 1)
+        window.showTranslation(regions: [region], options: options)
+        window.panelState.startTranslationIfNeeded()
+
+        // Wait until streaming update arrives.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
+            if case .streaming = window.panelState.phase { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if case .streaming = window.panelState.phase {
+            // Expected
+        } else {
+            XCTFail("Expected .streaming phase before pinned Escape")
+        }
+        XCTAssertFalse(window.panelState.canCopyTranslation)
+
+        // Pressing Escape while pinned cancels active stream WITHOUT closing the panel.
+        let escapeDown = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        XCTAssertTrue(window.performKeyEquivalent(with: escapeDown))
+        XCTAssertEqual(closeCount, 0, "Pinned Escape during active stream must cancel without closing")
+        if case .cancelled = window.panelState.phase {
+            // Expected
+        } else {
+            XCTFail("Expected .cancelled phase after pinned Escape")
+        }
+
+        // Late stream completion after cancellation must NOT write to clipboard or overwrite .cancelled.
+        streamContinuation?.yield(ProviderTranslationResult(text: "Late stale text", detectedSource: "en"))
+        streamContinuation?.finish()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertTrue(clipboardWrites.isEmpty, "Cancelled translation must not write to clipboard")
+        if case .cancelled = window.panelState.phase {
+            // Expected
+        } else {
+            XCTFail("Stale stream completion must not overwrite .cancelled phase")
+        }
+
+        // Retrying transitions cleanly to .done and writes the fresh translation.
+        window.panelState.retryTranslation()
+        let retryDeadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < retryDeadline {
+            if case .done = window.panelState.phase { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(window.panelState.canCopyTranslation)
+        XCTAssertEqual(clipboardWrites, ["こんにちは"])
+
+        // Escape when pinned and NOT in-flight dismisses cleanly.
+        _ = EscapeKeyPressSwallower.shared.handle(escapeUp)
+        window.cancelOperation(nil)
+        XCTAssertEqual(closeCount, 1)
+    }
+
+    func testTranslationFailureViewWithOpenInOCRKeepsAllActionsOutsideScrollerAt420x240() throws {
+        let window = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 164),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let failure = TranslationFailureView(
+            message: String(repeating: "LongErrorDiagnostic/", count: 60),
+            onOpenInOCR: {},
+            onRetry: {},
+            onSettings: {}
+        ).environment(\.locale, Locale(identifier: "en"))
+        window.installContent(NSHostingView(rootView: failure))
+        window.orderFrontRegardless()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let scroll = try XCTUnwrap(window.contentView?.firstSubview(of: NSScrollView.self))
+        let frame = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, frame.height)
+        XCTAssertGreaterThanOrEqual(frame.minY, 12 + 24 + 12)
+        XCTAssertLessThanOrEqual(frame.maxX, window.frame.width - 16)
     }
 
     private func findDragHandle(in root: NSView?) -> WindowDragHandle.HandleView? {

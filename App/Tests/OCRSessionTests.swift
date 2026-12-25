@@ -47,6 +47,14 @@ final class OCRSessionTests: XCTestCase {
         editor.insertText(" edited", replacementRange: editor.selectedRange())
         XCTAssertEqual(window.session.text, "Hello OCR edited")
         XCTAssertTrue(window.session.canTranslate)
+        XCTAssertTrue(window.session.canCopy)
+
+        let whitespaceSession = OCRSession()
+        whitespaceSession.state = .ready
+        whitespaceSession.text = "   \n\t  "
+        XCTAssertFalse(whitespaceSession.canCopy, "OCRSession.canCopy must trim whitespace")
+        whitespaceSession.text = "  OK  "
+        XCTAssertTrue(whitespaceSession.canCopy)
 
         NSApp.sendEvent(try key("t", code: 17, modifiers: .command, window: window))
 

@@ -50,7 +50,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     private let targetLanguageDisplay: String?
 
     override var canDismissBySwipe: Bool {
-        !delivery.isBusy && !isUploading
+        !isProtectedFromEviction
     }
 
     var isProtectedFromEviction: Bool {

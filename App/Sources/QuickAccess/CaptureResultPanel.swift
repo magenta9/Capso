@@ -18,7 +18,6 @@ class CaptureResultPanel: NSPanel {
     /// Asks for all cards to be tucked away (`true`) or brought back (`false`).
     var onCollapseRequested: ((Bool) -> Void)?
     var onResize: (() -> Void)?
-    var stackSlot: CGSize?
     private(set) var expandedSize: CGSize
 
     private var autoDismissTimer: Timer?
@@ -164,6 +163,7 @@ class CaptureResultPanel: NSPanel {
         )
 
         self.level = .floating
+        self.applyCapsoTier(.darkHUD)
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
@@ -763,25 +763,34 @@ class CaptureResultPanel: NSPanel {
         }
     }
 
-    /// Reposition this window within a stack, centering the group when requested.
+    func moveToDisplay(_ screen: NSScreen, frame resolvedFrame: CGRect) {
+        targetScreen = screen
+        applyResolvedFrame(resolvedFrame, animated: false)
+        let pointerIsInside = frame.contains(pointerLocation())
+        if pointerIsInside != isPointerInside {
+            hoverChanged(pointerIsInside)
+        }
+    }
+
+    /// Reposition this window within a uniform stack (standalone/test helper delegating to `applyResolvedFrame`).
     func repositionForStack(index: Int, count: Int, animated: Bool = true) {
-        guard !isClosing else { return }
-        let animated = animated && !shouldReduceMotion()
-        anchoredPosition = settings.quickAccessPosition
         let slot = QuickAccessStackGeometry.frame(
-            position: anchoredPosition,
+            position: settings.quickAccessPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: stackSlot ?? expandedSize,
+            windowSize: expandedSize,
             stackIndex: index,
             stackCount: count
         )
-        let x = switch anchoredPosition {
-        case .bottomLeft: slot.minX
-        case .bottomRight: slot.maxX - expandedSize.width
-        case .centerScreen: slot.midX - expandedSize.width / 2
-        }
-        let newFrame = Self.integralOriginFrame(NSRect(origin: NSPoint(x: x, y: slot.minY), size: expandedSize))
+        applyResolvedFrame(slot, animated: animated)
+    }
+
+    /// Applies an exact precomputed frame from `QuickAccessStackGeometry.layoutPages`.
+    func applyResolvedFrame(_ resolvedFrame: CGRect, animated: Bool = true) {
+        guard !isClosing else { return }
+        let animated = animated && !shouldReduceMotion()
+        anchoredPosition = settings.quickAccessPosition
+        let newFrame = Self.integralOriginFrame(resolvedFrame)
 
         if isCollapsed {
             isCollapsed = false

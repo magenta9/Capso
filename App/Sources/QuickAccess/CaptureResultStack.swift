@@ -8,6 +8,7 @@ import SharedKit
 final class CapturePreviewPage {
     var index = 0
     var count = 1
+    var totalCardCount = 1
     var select: ((Int) -> Void)?
     var isVisible = true
     var isCollapsed = false
@@ -129,38 +130,32 @@ final class CaptureResultStack {
         pageIndices = pageIndices.filter { id, _ in groups.keys.contains { $0.displayID == id } }
         for (screen, group) in groups {
             let id = screen.displayID
-            // A localized failure footer can add rows. Use the tallest card for both
-            // pagination and placement without stretching the other thumbnails.
-            let slot = group.reduce(CGSize.zero) { size, panel in
-                CGSize(width: max(size.width, panel.expandedSize.width),
-                       height: max(size.height, panel.expandedSize.height))
-            }
-            let capacity = QuickAccessStackGeometry.pageCapacity(
-                visibleFrame: screen.visibleFrame,
-                windowSize: CGSize(width: max(slot.width, CaptureResultMetrics.panelSize.width),
-                                   height: max(slot.height, CaptureResultMetrics.panelSize.height))
+            let pages = QuickAccessStackGeometry.layoutPages(
+                cardSizes: group.map(\.expandedSize),
+                position: settings.quickAccessPosition,
+                visibleFrame: screen.visibleFrame
             )
-            let pageCount = (group.count + capacity - 1) / capacity
+            let pageCount = max(1, pages.count)
             let hasNewResult = group.contains { $0 === newPanel }
             var page = hasNewResult ? 0 : min(pageIndices[id] ?? 0, pageCount - 1)
             if let resizedPanel, resizedPanel.page.isVisible,
-               let offset = group.firstIndex(where: { $0 === resizedPanel }) {
-                page = (group.count - 1 - offset) / capacity
+               let offset = group.firstIndex(where: { $0 === resizedPanel }),
+               let owningPage = pages.firstIndex(where: { $0.indices.contains(offset) }) {
+                page = owningPage
             }
             pageIndices[id] = page
 
-            // Page zero always contains the newest results. Keep the normal
-            // oldest-to-newest order within each page.
-            let end = group.count - page * capacity
-            let range = max(0, end - capacity)..<end
+            guard pages.indices.contains(page) else { continue }
+            let activePage = pages[page]
             for (offset, panel) in group.enumerated() {
-                panel.stackSlot = slot
-                panel.page.isVisible = range.contains(offset)
+                panel.page.totalCardCount = group.count
+                panel.page.isVisible = activePage.indices.contains(offset)
                 guard panel.page.isVisible else {
                     panel.moveOffPage(on: screen)
                     continue
                 }
-                let index = offset - range.lowerBound
+                let index = offset - activePage.indices.lowerBound
+                let resolvedFrame = activePage.frames[index]
                 panel.page.count = index == 0 ? pageCount : 1
                 panel.page.index = page
                 panel.page.select = { [weak self] selected in
@@ -170,7 +165,7 @@ final class CaptureResultStack {
                 }
                 if isCollapsed {
                     if panel.targetScreen !== screen {
-                        panel.moveToDisplay(screen, index: index, count: range.count)
+                        panel.moveToDisplay(screen, frame: resolvedFrame)
                     }
                     panel.collapse(to: CaptureResultPanel.integralOriginFrame(QuickAccessStackGeometry.collapsedFrame(
                         position: settings.quickAccessPosition,
@@ -180,9 +175,9 @@ final class CaptureResultStack {
                         peekHeight: CaptureResultPanel.collapsedPeekHeight
                     )))
                 } else if panel.targetScreen !== screen {
-                    panel.moveToDisplay(screen, index: index, count: range.count)
+                    panel.moveToDisplay(screen, frame: resolvedFrame)
                 } else {
-                    panel.repositionForStack(index: index, count: range.count, animated: panel !== newPanel && panel.isVisible && resizedPanel == nil)
+                    panel.applyResolvedFrame(resolvedFrame, animated: panel !== newPanel && panel.isVisible && resizedPanel == nil)
                 }
                 if captureDepth == 0 { panel.restoreIfHidden() }
             }

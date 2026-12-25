@@ -89,10 +89,13 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let chrome = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotChromeWindow }
             .first { !before.contains(ObjectIdentifier($0)) })
         defer { withExtendedLifetime(pin) { chrome.chromeView.closeButton.performClick(nil) } }
+        let pinBtn = chrome.chromeView.pinButton
         let button = chrome.chromeView.lockButton
         let close = chrome.chromeView.closeButton
-        XCTAssertEqual(button.frame.size, NSSize(width: 32, height: 32))
-        XCTAssertEqual(button.frame.minX, 12)
+        XCTAssertEqual(chrome.appearance?.name, .darkAqua)
+        XCTAssertEqual(pin.contentWindowForTesting.appearance?.name, .darkAqua)
+        XCTAssertEqual(pinBtn.frame, NSRect(x: 12, y: 12, width: 32, height: 32))
+        XCTAssertEqual(button.frame, NSRect(x: 50, y: 12, width: 32, height: 32))
         XCTAssertEqual(close.frame.size, button.frame.size)
         XCTAssertEqual(close.frame.maxX, chrome.chromeView.bounds.width - 12)
         let unlockedTint = button.contentTintColor
@@ -101,7 +104,12 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertEqual(button.toolTip, String(localized: "Enable Click-Through — let clicks pass through this pin"))
         _ = button.accessibilityPerformPress()
         XCTAssertTrue(chrome.chromeView.isLocked)
-        XCTAssertEqual(button.contentTintColor, .systemBlue)
+        XCTAssertEqual(button.contentTintColor, CapsoPalette.nsDarkAccent)
+        XCTAssertFalse(pinBtn.isHidden, "Pin button must remain visible while locked so user can unpin")
+        XCTAssertTrue(
+            chrome.chromeView.hitTest(NSPoint(x: pinBtn.frame.midX, y: pinBtn.frame.midY)) === pinBtn,
+            "Pin button must remain clickable while locked"
+        )
         XCTAssertEqual(button.accessibilityLabel(), String(localized: "Disable Click-Through"))
         XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Click-Through On"))
         XCTAssertEqual(button.toolTip, String(localized: "Disable Click-Through — interact with this pin again"))
@@ -173,8 +181,10 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(NSApp.keyWindow === previousKey)
         XCTAssertTrue(chrome.styleMask.contains(.nonactivatingPanel))
         XCTAssertTrue(chrome.canBecomeKey)
+        let pinButton = chrome.chromeView.pinButton
         let lock = chrome.chromeView.lockButton
         let close = chrome.chromeView.closeButton
+        XCTAssertEqual(pinButton.focusRingType, .exterior)
         XCTAssertEqual(lock.focusRingType, .exterior)
         XCTAssertEqual(close.focusRingType, lock.focusRingType)
 
@@ -192,6 +202,8 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let desktopAllowsFocus = content.isKeyWindow
         try press("\t", code: 48, in: content)
         if desktopAllowsFocus { XCTAssertTrue(chrome.isKeyWindow) }
+        XCTAssertTrue(chrome.firstResponder === pinButton)
+        try press("\t", code: 48, in: chrome)
         XCTAssertTrue(chrome.firstResponder === lock)
         try press("\t", code: 48, in: chrome)
         XCTAssertTrue(chrome.firstResponder === close)
@@ -393,9 +405,9 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         // Live view check: narrow 180pt width switches to compact bar and never clips fitting width.
         let chromeView = PinnedScreenshotChromeView(frame: NSRect(x: 0, y: 0, width: 180, height: 140))
         chromeView.configureActions(
-            onPinToggle: {},
             onCopy: {},
             onSave: {},
+            onUpload: {},
             onAnnotate: {},
             onOCR: {},
             onTranslate: {}
@@ -441,16 +453,18 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         )
         defer { chrome.close() }
 
+        XCTAssertFalse(chrome.chromeView.pinButton.isHidden)
         XCTAssertFalse(chrome.chromeView.lockButton.isHidden)
+        XCTAssertTrue(chrome.chromeView.pinButton.nextKeyView === chrome.chromeView.lockButton)
         XCTAssertTrue(chrome.chromeView.lockButton.nextKeyView === chrome.chromeView.closeButton)
         XCTAssertTrue(chrome.chromeView.closeButton.nextKeyView === chrome.chromeView.actionBarHost)
-        XCTAssertTrue(chrome.chromeView.actionBarHost.nextKeyView === chrome.chromeView.lockButton)
+        XCTAssertTrue(chrome.chromeView.actionBarHost.nextKeyView === chrome.chromeView.pinButton)
 
         // Keyboard focus reveals the action bar when the pin fits, and resignKey hides it.
         chrome.chromeView.configureActions(
-            onPinToggle: {},
             onCopy: {},
             onSave: {},
+            onUpload: {},
             onAnnotate: {},
             onOCR: {},
             onTranslate: {}
@@ -459,22 +473,112 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         chrome.focusControls(backwards: false)
         RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         XCTAssertTrue(chrome.chromeView.isActionBarVisible)
-        XCTAssertTrue(chrome.firstResponder === chrome.chromeView.lockButton)
+        XCTAssertTrue(chrome.firstResponder === chrome.chromeView.pinButton)
         chrome.resignKey()
         RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         XCTAssertFalse(chrome.chromeView.isActionBarVisible)
 
-        // Shift+Tab (backwards: true) while pinned with lockButton visible focuses actionBarHost.
+        // Shift+Tab (backwards: true) while pinned focuses actionBarHost.
         chrome.focusControls(backwards: true)
         RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         XCTAssertTrue(chrome.chromeView.isActionBarVisible)
         XCTAssertTrue(chrome.firstResponder === chrome.chromeView.actionBarHost)
 
-        // When locked (action bar hidden while lockButton remains visible), Shift+Tab falls back to closeButton.
+        // When locked (action bar hidden while pinButton/lockButton remain visible), Shift+Tab falls back to closeButton.
         chrome.chromeView.isLocked = true
         chrome.focusControls(backwards: true)
         XCTAssertFalse(chrome.chromeView.isActionBarVisible)
         XCTAssertTrue(chrome.firstResponder === chrome.chromeView.closeButton)
+    }
+
+    func testFloatingPinSupportsSpaceCloseCommandUUploadContextMenuLockAnd75PercentLockedOpacity() throws {
+        var uploads = 0
+        var closes = 0
+        let pin = PinnedScreenshotController(
+            image: try makeImage(),
+            anchorRect: NSRect(x: 10, y: 10, width: 200, height: 140),
+            activatesApp: false,
+            onCopy: {},
+            onSave: {},
+            onUpload: { _, _ in uploads += 1 },
+            onDidClose: { _ in closes += 1 }
+        )
+        pin.show()
+        defer { if closes == 0 { pin.close() } }
+
+        let content = pin.contentWindowForTesting
+        let chrome = pin.chromeWindowForTesting
+        let menu = try XCTUnwrap(content.contentView?.menu)
+
+        // Upload to Cloud (⌘U) and Lock/Unlock are present in context menu.
+        let uploadItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Upload to Cloud")))
+        XCTAssertEqual(uploadItem.keyEquivalent, "u")
+        XCTAssertEqual(uploadItem.keyEquivalentModifierMask, [.command])
+        let uploadIndex = try XCTUnwrap(menu.items.firstIndex { $0 === uploadItem })
+        menu.performActionForItem(at: uploadIndex)
+        XCTAssertEqual(uploads, 1)
+
+        // ⌘U via keyDown triggers upload as well.
+        let cmdU = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: content.windowNumber,
+            context: nil,
+            characters: "u",
+            charactersIgnoringModifiers: "u",
+            isARepeat: false,
+            keyCode: 32
+        ))
+        content.keyDown(with: cmdU)
+        XCTAssertEqual(uploads, 2)
+
+        // Lock via context menu caps resting opacity at 0.75 (or 0.08 if mouse happens to be inside frame).
+        let lockItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Lock")))
+        XCTAssertFalse(lockItem.isHidden)
+        let lockIndex = try XCTUnwrap(menu.items.firstIndex { $0 === lockItem })
+        menu.performActionForItem(at: lockIndex)
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertEqual(lockItem.title, String(localized: "Unlock"))
+        if !content.frame.contains(NSEvent.mouseLocation) {
+            XCTAssertEqual(content.alphaValue, 0.75, accuracy: 0.001)
+        }
+        menu.performActionForItem(at: lockIndex)
+        XCTAssertFalse(chrome.chromeView.isLocked)
+        XCTAssertEqual(lockItem.title, String(localized: "Lock"))
+
+        // Held Space repeat does not close; fresh Space on chromeWindow when firstResponder is not NSButton closes.
+        let repeatSpace = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: content.windowNumber,
+            context: nil,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            isARepeat: true,
+            keyCode: 49
+        ))
+        content.keyDown(with: repeatSpace)
+        XCTAssertEqual(closes, 0)
+
+        chrome.makeFirstResponder(nil)
+        let freshSpace = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: chrome.windowNumber,
+            context: nil,
+            characters: " ",
+            charactersIgnoringModifiers: " ",
+            isARepeat: false,
+            keyCode: 49
+        ))
+        chrome.keyDown(with: freshSpace)
+        XCTAssertEqual(closes, 1)
     }
 
     private func makeImage() throws -> CGImage {

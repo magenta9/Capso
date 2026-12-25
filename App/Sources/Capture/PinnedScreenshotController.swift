@@ -4,7 +4,7 @@ import CaptureKit
 
 @MainActor
 final class PinnedScreenshotController {
-    private static let lockedMaxOpacity: CGFloat = 0.72
+    private static let lockedMaxOpacity: CGFloat = 0.75
     private static let lockedHoverOpacity: CGFloat = 0.08
 
     let id = UUID()
@@ -14,6 +14,7 @@ final class PinnedScreenshotController {
     private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
     private let onTranslate: ((CGImage, NSScreen?) -> Void)?
+    private let onUpload: ((CGImage, NSWindow?) -> Void)?
     var onDidClose: (UUID) -> Void
     var onPinChanged: ((Bool) -> Void)?
     private let activatesApp: Bool
@@ -38,6 +39,7 @@ final class PinnedScreenshotController {
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
+        onUpload: ((CGImage, NSWindow?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
@@ -47,6 +49,7 @@ final class PinnedScreenshotController {
         self.onAnnotate = onAnnotate
         self.onOCR = onOCR
         self.onTranslate = onTranslate
+        self.onUpload = onUpload
         self.onDidClose = onDidClose
         self.activatesApp = activatesApp
 
@@ -61,6 +64,7 @@ final class PinnedScreenshotController {
             onAnnotate: onAnnotate,
             onOCR: onOCR,
             onTranslate: onTranslate,
+            onUpload: onUpload,
             onDidClose: { _ in }
         )
         chromeWindow = PinnedScreenshotChromeWindow(
@@ -88,19 +92,29 @@ final class PinnedScreenshotController {
         contentWindow.onPinToggled = { [weak self] in
             self?.togglePin()
         }
+        contentWindow.onLockToggled = { [weak self] in
+            self?.toggleLock()
+        }
         contentWindow.onOpacityChanged = { [weak self] _ in
             self?.applyEffectiveOpacity(animated: false)
         }
 
+        chromeWindow.chromeView.pinButton.target = self
+        chromeWindow.chromeView.pinButton.action = #selector(togglePinFromChrome)
         chromeWindow.chromeView.closeButton.target = self
         chromeWindow.chromeView.closeButton.action = #selector(closeOverlay)
         chromeWindow.chromeView.lockButton.target = self
         chromeWindow.chromeView.lockButton.action = #selector(toggleLock)
 
         chromeWindow.chromeView.configureActions(
-            onPinToggle: { [weak self] in self?.togglePin() },
             onCopy: { [weak self] in self?.onCopy() },
             onSave: { [weak self] in self?.onSave() },
+            onUpload: onUpload.map { handler in
+                { [weak self] in
+                    guard let self else { return }
+                    handler(self.image, self.contentWindow)
+                }
+            },
             onAnnotate: onAnnotate.map { handler in
                 { [weak self] in
                     guard let self else { return }
@@ -208,6 +222,10 @@ final class PinnedScreenshotController {
         onDidClose(id)
     }
 
+    @objc private func togglePinFromChrome() {
+        togglePin()
+    }
+
     @objc private func toggleLock() {
         setLocked(!isLocked)
     }
@@ -216,6 +234,7 @@ final class PinnedScreenshotController {
         guard isLocked != locked else { return }
         isLocked = locked
         chromeWindow.chromeView.isLocked = isLocked
+        contentWindow.setLocked(isLocked)
         contentWindow.ignoresMouseEvents = isLocked
         contentWindow.contentView.map { ($0 as? PinnedScreenshotContentView)?.isResizable = !isLocked }
 

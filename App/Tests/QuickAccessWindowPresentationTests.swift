@@ -1555,6 +1555,12 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             return nil
         }
 
+        if !NSApp.isActive, (window.contentView?.accessibilityChildren()?.isEmpty ?? true) {
+            state.isConfirmingDiscard = false
+            try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
+            try XCTSkipIf(true, "AppKit needs an active desktop for SwiftUI accessibility buttons.")
+        }
+
         try await waitUntil { findAccessibilityButton(String(localized: "Discard"), in: window) != nil }
         XCTAssertNotNil(findAccessibilityButton(String(localized: "Keep"), in: window))
         XCTAssertNotNil(findAccessibilityButton(String(localized: "Save"), in: window))
@@ -1563,6 +1569,51 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         _ = keepButton.accessibilityPerformPress?()
         try await waitUntil { !state.isConfirmingDiscard }
         try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
+    }
+
+    func testRegularUploadFailureOverlaysThumbnailWithoutExpandingCardAndCollapsedPillTracksCount() throws {
+        let suite = "RegularUploadOverlay.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.quickAccessAutoClose = false
+
+        // Regular 288x200 card anchors upload failure 8pt above bottom of 268x142 thumbnail,
+        // keeping panel height at 200pt instead of expanding below the thumbnail.
+        let panel = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false, cardSize: .default)
+        panel.shouldReduceMotion = { true }
+        let toast = UploadFailureToast(message: "Upload failed: timeout", onRetry: {}, onDismiss: {})
+        panel.host(CaptureResultCard(
+            cardSize: .default,
+            delivery: CaptureDelivery(),
+            page: panel.page,
+            uploadFailure: toast,
+            onCopy: {},
+            onSave: {},
+            onClose: {}
+        ) {
+            Color.black
+        } caption: {
+            Text("Captured")
+        } actions: {
+            EmptyView()
+        })
+        let stack = CaptureResultStack(settings: settings)
+        let second = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false, cardSize: .default)
+        second.shouldReduceMotion = { true }
+        stack.present(panel)
+        stack.present(second)
+        defer {
+            stack.remove(panel)
+            stack.remove(second)
+            panel.close()
+            second.close()
+        }
+        settleRunLoop(for: 0.15)
+
+        XCTAssertEqual(panel.appearance?.name, .darkAqua)
+        XCTAssertEqual(panel.frame.size, QuickAccessCardSize.default.panelSize)
+        XCTAssertEqual(panel.page.totalCardCount, 2)
+        XCTAssertEqual(second.page.totalCardCount, 2)
     }
 
     func testCompactFailureResizesStackAndRestoresAfterRecovery() async throws {
@@ -1602,15 +1653,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
     func testExpandingFailureKeepsOlderPreviewVisibleWhenPageCapacityChanges() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let size = CaptureResultMetrics.panelSize
-        let tall = CGSize(width: size.width, height: screen.visibleFrame.height / 2)
-        let capacity = QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: tall)
-        try XCTSkipUnless(capacity < QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: size),
-                          "The display must fit two rows of regular previews.")
+        let fullCapacity = QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: size)
+        let tallHeight = max(size.height + 100, screen.visibleFrame.height - 60)
+        try XCTSkipUnless(fullCapacity >= 2, "The display must fit at least two regular previews.")
         let suite = "ResizingPreview.\(UUID().uuidString)"
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let stack = CaptureResultStack(settings: settings)
-        let cards = (0...capacity).map { _ in
+        let cards = (0..<fullCapacity).map { _ in
             CaptureResultPanel(settings: settings, screen: screen, allowsAutoDismiss: false)
         }
         defer { cards.forEach { $0.orderOut(nil) } }
@@ -1619,12 +1669,18 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             stack.present(card)
         }
         XCTAssertTrue(cards.allSatisfy(\.isVisible))
+        XCTAssertEqual(cards[0].appearance?.name, .darkAqua)
+        XCTAssertEqual(cards[0].page.totalCardCount, fullCapacity)
+
+        // Expanding the oldest card on a full page pushes it onto page 1 while keeping it visible.
         let oldest = cards[0]
-        oldest.page.onHeightChange?(tall.height)
+        oldest.page.onHeightChange?(tallHeight)
         XCTAssertEqual(oldest.page.index, 1)
         XCTAssertEqual(oldest.page.count, 2)
         XCTAssertTrue(oldest.isVisible)
-        XCTAssertFalse(cards[capacity].isVisible)
+        XCTAssertFalse(cards[fullCapacity - 1].isVisible)
+
+        // Shrinking back restores all cards onto page 0.
         oldest.page.onHeightChange?(size.height)
         XCTAssertEqual(oldest.page.index, 0)
         XCTAssertTrue(cards.allSatisfy(\.isVisible))

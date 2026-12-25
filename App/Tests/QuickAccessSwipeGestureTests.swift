@@ -351,6 +351,67 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertEqual(window.contentView?.layer?.transform.m41 ?? 1, 0, accuracy: 0.01)
     }
 
+    func testFailedSaveAndFailedUploadCardsLockAgainstSwipeDismissal() throws {
+        let window = try makeShownWindow(position: .bottomRight)
+        let restingFrame = window.frame
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+
+        // 1. Failed save locks against swipe dismissal.
+        window.delivery.begin(.save)
+        window.delivery.fail("Disk full")
+        XCTAssertTrue(window.isProtectedFromEviction)
+        XCTAssertFalse(window.canDismissBySwipe)
+
+        swipe(window, fingerDx: 20, steps: 10)
+        settleRunLoop(for: 0.4)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.isVisible)
+
+        window.delivery.clearFailure()
+        XCTAssertTrue(window.canDismissBySwipe)
+
+        // 2. Unresolved upload failure (upload hold active) also locks against swipe dismissal.
+        window.setUploadAutoDismissHeld(true)
+        XCTAssertTrue(window.isProtectedFromEviction)
+        XCTAssertFalse(window.canDismissBySwipe)
+
+        swipe(window, fingerDx: 20, steps: 10)
+        settleRunLoop(for: 0.4)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertEqual(window.frame, restingFrame)
+
+        window.setUploadAutoDismissHeld(false)
+        XCTAssertTrue(window.canDismissBySwipe)
+
+        // 3. RecordingPreviewWindow matches 1A swipe lock for failed save & failed upload.
+        let settings = try makeSettings(autoCloseInterval: nil)
+        let recordingState = RecordingPreviewState()
+        let recordingWindow = RecordingPreviewWindow(
+            thumbnail: nil,
+            duration: "0:04",
+            fileSize: "1.2 MB",
+            state: recordingState,
+            settings: settings,
+            screen: NSScreen.main,
+            supportsUpload: true
+        )
+        defer { recordingWindow.orderOut(nil) }
+        XCTAssertEqual(recordingWindow.appearance?.name, .darkAqua)
+        XCTAssertTrue(recordingWindow.canDismissBySwipe)
+
+        recordingState.delivery.begin(.save)
+        recordingState.delivery.fail("Read-only volume")
+        XCTAssertFalse(recordingWindow.canDismissBySwipe)
+        recordingState.delivery.clearFailure()
+        XCTAssertTrue(recordingWindow.canDismissBySwipe)
+
+        recordingState.uploadState = .failed(.offline)
+        XCTAssertFalse(recordingWindow.canDismissBySwipe)
+        recordingState.uploadState = .idle
+        XCTAssertTrue(recordingWindow.canDismissBySwipe)
+    }
+
     // MARK: - Helpers
 
     private func makeShownWindow(position: QuickAccessPosition, swipeGestures: Bool = true) throws -> QuickAccessWindow {

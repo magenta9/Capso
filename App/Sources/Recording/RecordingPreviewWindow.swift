@@ -10,8 +10,13 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
     let state: RecordingPreviewState
     private let supportsUpload: Bool
 
+    var isProtectedFromEviction: Bool {
+        if case .failed = state.uploadState { return true }
+        return state.isSaving || state.delivery.failed != nil || state.isUploading
+    }
+
     override var canDismissBySwipe: Bool {
-        !state.isSaving && !state.isUploading
+        !isProtectedFromEviction
     }
 
     init(

@@ -23,7 +23,28 @@ final class TranslationPanelState {
         case translating
     }
 
+    enum Phase {
+        case loading
+        case streaming(TranslatedRegion)
+        case done([TranslatedRegion])
+        case cancelled
+        case failed(String)
+
+        var isInFlight: Bool {
+            switch self {
+            case .loading, .streaming:
+                return true
+            case .done, .cancelled, .failed:
+                return false
+            }
+        }
+    }
+
     var mode: Mode = .recognizing
+    var phase: Phase = .loading
+    var parsedTranslationBlocks: [TranslationTextBlock] = []
+    var runConfig: TranslationSession.Configuration?
+    var manualCopyShown: Bool = false
     var composeText: String = ""
     var target: String
     var provider: TranslationProviderKind
@@ -49,11 +70,50 @@ final class TranslationPanelState {
         sourceImage != nil && (mode == .recognizing || mode == .translating)
     }
 
+    var canCopyTranslation: Bool {
+        guard mode == .translating else { return false }
+        if case .done(let regions) = phase {
+            return !(regions.first?.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        return false
+    }
+
+    var isTranslationInFlight: Bool {
+        mode == .translating && phase.isInFlight
+    }
+
     private(set) var regions: [TextRegion] = []
     private(set) var composedSourceText: String = ""
     private(set) var primaryRegion: TextRegion?
     private(set) var parsedOriginalBlocks: [TranslationTextBlock] = []
     private(set) var translationRunID = UUID()
+
+    @ObservationIgnored private var providerTask: Task<Void, Never>?
+    @ObservationIgnored private var appleStartTask: Task<Void, Never>?
+    @ObservationIgnored private var manualCopyResetTask: Task<Void, Never>?
+    @ObservationIgnored private var requestGeneration = TranslationRequestGeneration()
+    @ObservationIgnored private var activeAppleGenerationID: UUID?
+    @ObservationIgnored private var startedRunID: UUID?
+    @ObservationIgnored private var completionReported = false
+
+    @ObservationIgnored var streamTranslation: (
+        _ text: String,
+        _ target: String,
+        _ provider: TranslationProviderKind,
+        _ config: TranslationProviderConfiguration
+    ) -> AsyncThrowingStream<ProviderTranslationResult, Error> = { text, target, provider, config in
+        ProviderTranslationService.translationUpdates(
+            text: text,
+            target: target,
+            provider: provider,
+            config: config
+        )
+    }
+    @ObservationIgnored var writeClipboard: (String) -> Void = { text in
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
 
     @ObservationIgnored var onClose: (() -> Void)?
     @ObservationIgnored var onPinChanged: ((Bool) -> Void)?
@@ -91,6 +151,7 @@ final class TranslationPanelState {
         precomposedSourceText: String? = nil,
         height: CGFloat
     ) {
+        cancelActiveTranslation(markCancelled: false)
         self.regions = regions
         self.target = options.target
         self.provider = options.connection.provider
@@ -104,8 +165,13 @@ final class TranslationPanelState {
             !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         self.parsedOriginalBlocks = showOriginal ? TranslationTextBlockParser.parse(source) : []
+        self.parsedTranslationBlocks = []
+        self.manualCopyShown = false
+        self.completionReported = false
+        self.phase = .loading
         self.height = height
         self.mode = .translating
+        self.startedRunID = nil
         self.translationRunID = UUID()
         onTranslationStarted?()
     }
@@ -117,15 +183,261 @@ final class TranslationPanelState {
         }
         target = newCode
         if mode == .translating {
+            cancelActiveTranslation(markCancelled: false)
+            phase = .loading
+            parsedTranslationBlocks = []
+            manualCopyShown = false
+            completionReported = false
+            startedRunID = nil
             translationRunID = UUID()
             onTranslationStarted?()
         }
         isLanguagePickerPresented = false
         onTargetLanguageChanged?(newCode)
     }
+
+    /// Cancels any active translation task/session and invalidates the current generation token
+    /// so late completions cannot mutate state or write to the clipboard.
+    func cancelActiveTranslation(markCancelled: Bool = false) {
+        requestGeneration.invalidate()
+        activeAppleGenerationID = nil
+        appleStartTask?.cancel()
+        appleStartTask = nil
+        providerTask?.cancel()
+        providerTask = nil
+        runConfig = nil
+        if markCancelled && mode == .translating {
+            startedRunID = translationRunID
+            parsedTranslationBlocks = []
+            phase = .cancelled
+        }
+    }
+
+    /// Cancels an active translation when pinned without closing the panel.
+    /// Returns `true` if an in-flight translation was cancelled.
+    @discardableResult
+    func cancelInFlightTranslationIfPinned() -> Bool {
+        guard isPinned, isTranslationInFlight else { return false }
+        cancelActiveTranslation(markCancelled: true)
+        return true
+    }
+
+    func startTranslationIfNeeded() {
+        guard mode == .translating, startedRunID != translationRunID else { return }
+        startTranslation()
+    }
+
+    func startTranslation() {
+        cancelActiveTranslation(markCancelled: false)
+        startedRunID = translationRunID
+        manualCopyShown = false
+        completionReported = false
+        parsedTranslationBlocks = []
+        phase = .loading
+
+        let generation = requestGeneration.begin()
+        guard provider == .apple else {
+            providerTask = Task { @MainActor [weak self] in
+                await self?.runProviderTranslation(generation: generation)
+            }
+            return
+        }
+
+        // Reset runConfig cleanly so re-triggering with the same language pair still fires.
+        appleStartTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self,
+                  !Task.isCancelled,
+                  self.mode == .translating,
+                  self.requestGeneration.isCurrent(generation) else { return }
+            self.buildAppleConfig(generation: generation)
+        }
+    }
+
+    func retryTranslation() {
+        onTranslationStarted?()
+        startTranslation()
+    }
+
+    func copyText(_ text: String) {
+        writeClipboard(text)
+        manualCopyResetTask?.cancel()
+        withAnimation(.easeOut(duration: 0.2)) {
+            manualCopyShown = true
+        }
+        manualCopyResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.3)) {
+                self.manualCopyShown = false
+            }
+        }
+    }
+
+    func runAppleTranslation(using session: TranslationSession) async {
+        guard let generation = activeAppleGenerationID,
+              requestGeneration.isCurrent(generation) else { return }
+        let joinedOriginal = composedSourceText
+        let activeTarget = target
+        let shouldAutoCopy = autoCopy
+        let merged = TextRegion(
+            text: joinedOriginal,
+            boundingBox: primaryRegion?.boundingBox ?? .zero,
+            confidence: 1.0
+        )
+        guard !joinedOriginal.isEmpty else {
+            guard requestGeneration.isCurrent(generation) else { return }
+            phase = .failed(String(localized: "No text to translate."))
+            return
+        }
+
+        nonisolated(unsafe) let s = session
+        do {
+            let response = try await s.translate(joinedOriginal)
+            guard !Task.isCancelled, requestGeneration.isCurrent(generation) else { return }
+            let translation = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detectedSource = response.sourceLanguage.languageCode?.identifier ?? ""
+
+            if !detectedSource.isEmpty && detectedSource == activeTarget {
+                let name = Locale.current.localizedString(forIdentifier: activeTarget) ?? activeTarget
+                phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
+                return
+            }
+
+            if translation.isEmpty {
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
+                return
+            }
+
+            guard requestGeneration.isCurrent(generation) else { return }
+            if shouldAutoCopy {
+                writeClipboard(response.targetText)
+            }
+
+            let result = TranslatedRegion(
+                original: merged,
+                translation: response.targetText,
+                detectedSource: Locale.Language(identifier: detectedSource.isEmpty ? "en" : detectedSource)
+            )
+            finishTranslation(with: result, generation: generation)
+        } catch {
+            guard requestGeneration.isCurrent(generation) else { return }
+            if let message = TranslationResultView.visibleFailureMessage(for: error) {
+                phase = .failed(message)
+            }
+        }
+    }
+
+    private func buildAppleConfig(generation: UUID) {
+        guard requestGeneration.isCurrent(generation) else { return }
+        let combined = composedSourceText
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(combined)
+        let detected = recognizer.dominantLanguage?.rawValue
+
+        if let detected, detected.lowercased() == target.lowercased() {
+            let name = Locale.current.localizedString(forIdentifier: target) ?? target
+            phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
+            activeAppleGenerationID = nil
+            runConfig = nil
+            return
+        }
+
+        let sourceLanguage = detected.map { Locale.Language(identifier: $0) }
+        let targetLanguage = Locale.Language(identifier: target)
+        activeAppleGenerationID = generation
+#if compiler(>=6.3)
+        if #available(macOS 26.4, *) {
+            runConfig = TranslationSession.Configuration(
+                source: sourceLanguage,
+                target: targetLanguage,
+                preferredStrategy: .highFidelity
+            )
+            return
+        }
+#endif
+        runConfig = TranslationSession.Configuration(
+            source: sourceLanguage,
+            target: targetLanguage
+        )
+    }
+
+    private func runProviderTranslation(generation: UUID) async {
+        let joinedOriginal = composedSourceText
+        let activeTarget = target
+        let activeProvider = provider
+        let activeConfig = providerConfig
+        let shouldAutoCopy = autoCopy
+        guard !joinedOriginal.isEmpty else {
+            guard requestGeneration.isCurrent(generation) else { return }
+            phase = .failed(String(localized: "No text to translate."))
+            return
+        }
+        let merged = TextRegion(
+            text: joinedOriginal,
+            boundingBox: primaryRegion?.boundingBox ?? .zero,
+            confidence: 1.0
+        )
+        do {
+            var response: ProviderTranslationResult?
+            var lastUIUpdateUptime: TimeInterval = 0
+            let streamUpdateInterval: TimeInterval = 1.0 / 30.0
+            for try await update in streamTranslation(
+                joinedOriginal,
+                activeTarget,
+                activeProvider,
+                activeConfig
+            ) {
+                try Task.checkCancellation()
+                guard requestGeneration.isCurrent(generation) else { return }
+                response = update
+                let now = ProcessInfo.processInfo.systemUptime
+                if lastUIUpdateUptime == 0 || now - lastUIUpdateUptime >= streamUpdateInterval {
+                    lastUIUpdateUptime = now
+                    phase = .streaming(TranslatedRegion(
+                        original: merged,
+                        translation: update.text,
+                        detectedSource: Locale.Language(identifier: update.detectedSource ?? "und")
+                    ))
+                }
+            }
+            guard !Task.isCancelled, requestGeneration.isCurrent(generation) else { return }
+            guard let response, !response.text.isEmpty else {
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
+                return
+            }
+
+            if shouldAutoCopy {
+                writeClipboard(response.text)
+            }
+
+            let result = TranslatedRegion(
+                original: merged,
+                translation: response.text,
+                detectedSource: Locale.Language(identifier: response.detectedSource ?? "und")
+            )
+            finishTranslation(with: result, generation: generation)
+        } catch {
+            guard requestGeneration.isCurrent(generation) else { return }
+            if let message = TranslationResultView.visibleFailureMessage(for: error) {
+                phase = .failed(message)
+            }
+        }
+    }
+
+    private func finishTranslation(with result: TranslatedRegion, generation: UUID) {
+        guard requestGeneration.isCurrent(generation) else { return }
+        parsedTranslationBlocks = TranslationTextBlockParser.parse(result.translation)
+        phase = .done([result])
+        guard !completionReported else { return }
+        completionReported = true
+        onTranslationCompleted?()
+    }
 }
 
 struct TranslationResultView: View {
+    typealias Phase = TranslationPanelState.Phase
+
     @Bindable var state: TranslationPanelState
 
     /// Read-only accessors kept for source and test compatibility.
@@ -133,21 +445,8 @@ struct TranslationResultView: View {
     var target: String { state.target }
     var autoCopy: Bool { state.autoCopy }
 
-    enum Phase {
-        case loading
-        case streaming(TranslatedRegion)
-        case done([TranslatedRegion])
-        case failed(String)
-    }
-
     @Environment(\.colorScheme) private var scheme
-    @State private var phase: Phase = .loading
-    @State private var parsedTranslationBlocks: [TranslationTextBlock] = []
-    @State private var runConfig: TranslationSession.Configuration?
     @State private var originalExpanded: Bool = false
-    @State private var manualCopyShown: Bool = false
-    @State private var providerTask: Task<Void, Never>?
-    @State private var completionReported: Bool = false
     @State private var didLoadSupportedLanguages = false
 
     init(state: TranslationPanelState) {
@@ -208,31 +507,43 @@ struct TranslationResultView: View {
         }
         .frame(width: 420, height: state.height)
         .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(
+                    scheme == .light ? CapsoPalette.lightFloatingBorder : Color.white.opacity(0.12),
+                    lineWidth: scheme == .light ? 1 : 0.5
+                )
+                .allowsHitTesting(false)
+        )
+        .shadow(
+            color: scheme == .light ? Color(red: 24 / 255, green: 34 / 255, blue: 48 / 255).opacity(0.14) : .clear,
+            radius: scheme == .light ? 12 : 0,
+            y: scheme == .light ? 4 : 0
         )
         .onAppear {
             if state.mode == .translating {
-                startTranslation()
+                originalExpanded = false
+                state.startTranslationIfNeeded()
             }
         }
         .onChange(of: state.mode) { _, newMode in
             if newMode == .translating {
-                startTranslation()
+                originalExpanded = false
+                state.startTranslationIfNeeded()
             } else {
-                cancelActiveTranslation()
+                state.cancelActiveTranslation(markCancelled: false)
             }
         }
         .onChange(of: state.translationRunID) { _, _ in
             if state.mode == .translating {
-                startTranslation()
+                originalExpanded = false
+                state.startTranslationIfNeeded()
             }
         }
-        .onDisappear { cancelActiveTranslation() }
-        .translationTask(runConfig) { session in
-            await runTranslation(using: session)
+        .onDisappear { state.cancelActiveTranslation(markCancelled: false) }
+        .translationTask(state.runConfig) { session in
+            await state.runAppleTranslation(using: session)
         }
     }
 
@@ -406,7 +717,7 @@ struct TranslationResultView: View {
 
     @ViewBuilder
     private var translationContent: some View {
-        switch phase {
+        switch state.phase {
         case .loading:
             VStack(spacing: 12) {
                 ProgressView().controlSize(.small)
@@ -419,16 +730,52 @@ struct TranslationResultView: View {
         case .done, .streaming:
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if case .done(let regions) = phase {
+                    if case .done(let regions) = state.phase {
                         doneSections(region: regions.first)
-                    } else if case .streaming(let region) = phase {
+                    } else if case .streaming(let region) = state.phase {
                         streamingSection(region: region)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        case .cancelled:
+            VStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text("Translation cancelled.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: 315, alignment: .leading)
+                }
+                HStack(spacing: 8) {
+                    if let onOpenInOCR = state.onOpenInOCR {
+                        Button("Open in OCR", action: onOpenInOCR)
+                            .buttonStyle(RecoveryButtonStyle(primary: false))
+                    }
+                    Button("Retry") {
+                        originalExpanded = false
+                        state.retryTranslation()
+                    }
+                    .buttonStyle(RecoveryButtonStyle())
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            TranslationFailureView(message: message, onRetry: retryTranslation, onSettings: openTranslationSettings)
+            TranslationFailureView(
+                message: message,
+                onOpenInOCR: state.onOpenInOCR,
+                onRetry: {
+                    originalExpanded = false
+                    state.retryTranslation()
+                },
+                onSettings: openTranslationSettings
+            )
         }
     }
 
@@ -437,7 +784,7 @@ struct TranslationResultView: View {
             if let region {
                 sectionLabel("TRANSLATION")
                 renderedBlocks(
-                    parsedTranslationBlocks,
+                    state.parsedTranslationBlocks,
                     bodyFont: .system(size: 15, weight: .medium),
                     bodyColor: .primary,
                     markerColor: .tertiary
@@ -466,7 +813,7 @@ struct TranslationResultView: View {
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
 
-                        Button(action: { copyText(region.original.text) }) {
+                        Button(action: { state.copyText(region.original.text) }) {
                             Image(systemName: "doc.on.doc")
                                 .frame(width: 24, height: 20)
                                 .contentShape(Rectangle())
@@ -579,15 +926,7 @@ struct TranslationResultView: View {
     // MARK: - Header & Footer
 
     var canCopyTranslation: Bool {
-        guard state.mode == .translating else { return false }
-        switch phase {
-        case .streaming(let region):
-            return !region.translation.isEmpty
-        case .done(let regions):
-            return !(regions.first?.translation.isEmpty ?? true)
-        case .loading, .failed:
-            return false
-        }
+        state.canCopyTranslation
     }
 
     private func header(detectedCode: String?) -> some View {
@@ -752,10 +1091,10 @@ struct TranslationResultView: View {
 
     private var currentDetectedCode: String? {
         guard state.mode == .translating else { return nil }
-        if case .done(let regions) = phase {
+        if case .done(let regions) = state.phase {
             return regions.first?.detectedSource.languageCode?.identifier
         }
-        if case .streaming(let region) = phase {
+        if case .streaming(let region) = state.phase {
             return region.detectedSource.languageCode?.identifier
         }
         return nil
@@ -763,93 +1102,19 @@ struct TranslationResultView: View {
 
     private var isDone: Bool {
         guard state.mode == .translating else { return false }
-        if case .done = phase { return true }
+        if case .done = state.phase { return true }
         return false
     }
 
     private var shouldShowCopied: Bool {
         if state.autoCopy && isDone { return true }
-        return manualCopyShown
+        return state.manualCopyShown
     }
 
     // MARK: - Logic
 
-    private func cancelActiveTranslation() {
-        providerTask?.cancel()
-        providerTask = nil
-        runConfig = nil
-    }
-
-    private func buildConfig() {
-        let combined = sourceText
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(combined)
-        let detected = recognizer.dominantLanguage?.rawValue
-
-        if let detected, Self.normalizedCode(detected) == Self.normalizedCode(state.target) {
-            let name = Locale.current.localizedString(forIdentifier: state.target) ?? state.target
-            phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
-            runConfig = nil
-            return
-        }
-
-        let sourceLanguage = detected.map { Locale.Language(identifier: $0) }
-        let targetLanguage = Locale.Language(identifier: state.target)
-#if compiler(>=6.3)
-        if #available(macOS 26.4, *) {
-            runConfig = TranslationSession.Configuration(
-                source: sourceLanguage,
-                target: targetLanguage,
-                preferredStrategy: .highFidelity
-            )
-            return
-        }
-#endif
-        runConfig = TranslationSession.Configuration(
-            source: sourceLanguage,
-            target: targetLanguage
-        )
-    }
-
-    private func startTranslation() {
-        cancelActiveTranslation()
-        originalExpanded = false
-        manualCopyShown = false
-        completionReported = false
-        parsedTranslationBlocks = []
-        phase = .loading
-
-        guard state.provider == .apple else {
-            providerTask = Task { await runProviderTranslation() }
-            return
-        }
-        // Reset runConfig cleanly so re-triggering with the same language pair still fires.
-        Task { @MainActor in
-            await Task.yield()
-            guard state.mode == .translating else { return }
-            buildConfig()
-        }
-    }
-
-    private func retryTranslation() {
-        state.onTranslationStarted?()
-        startTranslation()
-    }
-
     private func openTranslationSettings() {
         NotificationCenter.default.post(name: .openPreferencesTab, object: PreferencesTab.ocr)
-    }
-
-    private func finishTranslation(with result: TranslatedRegion) {
-        parsedTranslationBlocks = TranslationTextBlockParser.parse(result.translation)
-        phase = .done([result])
-        guard !completionReported else { return }
-        completionReported = true
-        state.onTranslationCompleted?()
-    }
-
-    private static func normalizedCode(_ code: String) -> String {
-        code.lowercased()
     }
 
     static func visibleFailureMessage(for error: Error) -> String? {
@@ -862,155 +1127,17 @@ struct TranslationResultView: View {
         return error.localizedDescription
     }
 
-    private func runTranslation(using session: TranslationSession) async {
-        let joinedOriginal = sourceText
-        let activeTarget = state.target
-        guard !joinedOriginal.isEmpty else {
-            phase = .failed(String(localized: "No text to translate."))
-            return
-        }
-
-        nonisolated(unsafe) let s = session
-        do {
-            let response = try await s.translate(joinedOriginal)
-            let translation = response.targetText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let detectedSource = response.sourceLanguage.languageCode?.identifier ?? ""
-
-            if !detectedSource.isEmpty && detectedSource == activeTarget {
-                let name = Locale.current.localizedString(forIdentifier: activeTarget) ?? activeTarget
-                phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
-                return
-            }
-
-            if translation.isEmpty {
-                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
-                return
-            }
-
-            if state.autoCopy {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(response.targetText, forType: .string)
-            }
-
-            let merged = TextRegion(
-                text: joinedOriginal,
-                boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
-                confidence: 1.0
-            )
-            let result = TranslatedRegion(
-                original: merged,
-                translation: response.targetText,
-                detectedSource: Locale.Language(identifier: detectedSource.isEmpty ? "en" : detectedSource)
-            )
-            finishTranslation(with: result)
-        } catch {
-            if let message = Self.visibleFailureMessage(for: error) {
-                phase = .failed(message)
-            }
-        }
-    }
-
-    private func runProviderTranslation() async {
-        let joinedOriginal = sourceText
-        let activeTarget = state.target
-        let activeProvider = state.provider
-        let activeConfig = state.providerConfig
-        guard !joinedOriginal.isEmpty else {
-            phase = .failed(String(localized: "No text to translate."))
-            return
-        }
-        let merged = TextRegion(
-            text: joinedOriginal,
-            boundingBox: firstMeaningfulRegion?.boundingBox ?? .zero,
-            confidence: 1.0
-        )
-        do {
-            var response: ProviderTranslationResult?
-            var lastUIUpdateUptime: TimeInterval = 0
-            let streamUpdateInterval: TimeInterval = 1.0 / 30.0
-            for try await update in ProviderTranslationService.translationUpdates(
-                text: joinedOriginal,
-                target: activeTarget,
-                provider: activeProvider,
-                config: activeConfig
-            ) {
-                try Task.checkCancellation()
-                response = update
-                let now = ProcessInfo.processInfo.systemUptime
-                if now - lastUIUpdateUptime >= streamUpdateInterval {
-                    lastUIUpdateUptime = now
-                    phase = .streaming(TranslatedRegion(
-                        original: merged,
-                        translation: update.text,
-                        detectedSource: Locale.Language(identifier: update.detectedSource ?? "und")
-                    ))
-                }
-            }
-            guard let response, !response.text.isEmpty else {
-                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
-                return
-            }
-
-            if state.autoCopy {
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setString(response.text, forType: .string)
-            }
-
-            let result = TranslatedRegion(
-                original: merged,
-                translation: response.text,
-                detectedSource: Locale.Language(identifier: response.detectedSource ?? "und")
-            )
-            finishTranslation(with: result)
-        } catch {
-            if let message = Self.visibleFailureMessage(for: error) {
-                phase = .failed(message)
-            }
-        }
-    }
-
     private func copyCurrent() {
-        guard canCopyTranslation else { return }
-        switch phase {
-        case .streaming(let region):
-            copyText(region.translation)
-        case .done(let regions):
-            guard let region = regions.first else { return }
-            copyText(region.translation)
-        case .loading, .failed:
-            return
-        }
-    }
-
-    private var sourceText: String {
-        state.composedSourceText
-    }
-
-    private var firstMeaningfulRegion: TextRegion? {
-        state.primaryRegion
-    }
-
-    private func copyText(_ text: String) {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-
-        withAnimation(.easeOut(duration: 0.2)) {
-            manualCopyShown = true
-        }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            withAnimation(.easeOut(duration: 0.3)) {
-                manualCopyShown = false
-            }
-        }
+        guard canCopyTranslation,
+              case .done(let regions) = state.phase,
+              let region = regions.first else { return }
+        state.copyText(region.translation)
     }
 }
 
 struct TranslationFailureView: View {
     let message: String
+    var onOpenInOCR: (() -> Void)? = nil
     let onRetry: () -> Void
     let onSettings: () -> Void
 
@@ -1027,11 +1154,17 @@ struct TranslationFailureView: View {
                     .frame(maxWidth: 315, alignment: .leading)
             }
             HStack(spacing: 8) {
+                if let onOpenInOCR {
+                    Button("Open in OCR", action: onOpenInOCR)
+                        .buttonStyle(RecoveryButtonStyle(primary: false))
+                }
                 Button("Open Settings", action: onSettings)
                     .buttonStyle(RecoveryButtonStyle(primary: false))
                 Button("Retry", action: onRetry)
                     .buttonStyle(RecoveryButtonStyle())
             }
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 16)

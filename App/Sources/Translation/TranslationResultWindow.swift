@@ -313,7 +313,7 @@ final class TranslationResultWindow: NSPanel {
     func setPinned(_ pinned: Bool) {
         isPinned = pinned
         panelState.isPinned = pinned
-        level = pinned ? .screenSaver : .floating
+        level = .floating
         if pinned {
             disarmAutoDismiss()
         } else {
@@ -370,40 +370,24 @@ final class TranslationResultWindow: NSPanel {
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
-            if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            if !handlePinnedCancelOrDismiss(
+                event: event,
+                allowResponderChainForIMEOrPopover: false,
+                discardMarkedTextOnCancelOperation: false
+            ) {
                 super.keyDown(with: event)
-                return
             }
-            if panelState.isLanguagePickerPresented {
-                panelState.isLanguagePickerPresented = false
-                return
-            }
-            guard !event.isARepeat else { return }
-            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
-            dismissPanel()
             return
         }
         super.keyDown(with: event)
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
-            // Let the input context discard marked text natively without calling
-            // `unmarkText()`, which would commit raw pinyin/kana.
-            (firstResponder as? NSTextView)?.inputContext?.discardMarkedText()
-            return
-        }
-        if panelState.isLanguagePickerPresented {
-            panelState.isLanguagePickerPresented = false
-            return
-        }
-        if let event = NSApp.currentEvent,
-           event.type == .keyDown,
-           event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
-            guard !event.isARepeat else { return }
-            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
-        }
-        dismissPanel()
+        _ = handlePinnedCancelOrDismiss(
+            event: NSApp.currentEvent,
+            allowResponderChainForIMEOrPopover: false,
+            discardMarkedTextOnCancelOperation: true
+        )
     }
 
     private func handleEscapeEvent(_ event: NSEvent) -> Bool {
@@ -412,16 +396,51 @@ final class TranslationResultWindow: NSPanel {
         guard modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode else {
             return false
         }
-        // Let active IME composition handle Escape natively without committing raw pinyin/kana.
-        guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else {
+        return handlePinnedCancelOrDismiss(
+            event: event,
+            allowResponderChainForIMEOrPopover: true,
+            discardMarkedTextOnCancelOperation: false
+        )
+    }
+
+    /// Single-owner Escape dispatcher shared by `handleEscapeEvent`, `keyDown`, and `cancelOperation`.
+    /// Checks active IME composition first, then open language picker popover, then pinned in-flight
+    /// cancellation (cancelling without closing), and finally panel dismissal.
+    @discardableResult
+    private func handlePinnedCancelOrDismiss(
+        event: NSEvent?,
+        allowResponderChainForIMEOrPopover: Bool,
+        discardMarkedTextOnCancelOperation: Bool
+    ) -> Bool {
+        if (firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            if discardMarkedTextOnCancelOperation {
+                // Let the input context discard marked text natively without calling
+                // `unmarkText()`, which would commit raw pinyin/kana.
+                (firstResponder as? NSTextView)?.inputContext?.discardMarkedText()
+                return true
+            }
             return false
         }
-        // Let the language picker popover handle Escape without closing the translation panel.
-        guard !panelState.isLanguagePickerPresented else {
-            return false
+
+        if panelState.isLanguagePickerPresented {
+            if allowResponderChainForIMEOrPopover {
+                return false
+            }
+            panelState.isLanguagePickerPresented = false
+            return true
         }
-        guard !event.isARepeat else { return true }
-        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+
+        if let event,
+           event.type == .keyDown,
+           event.keyCode == EscapeKeyPressFilter.escapeKeyCode {
+            guard !event.isARepeat else { return true }
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+        }
+
+        if panelState.cancelInFlightTranslationIfPinned() {
+            return true
+        }
+
         dismissPanel()
         return true
     }
@@ -437,6 +456,7 @@ final class TranslationResultWindow: NSPanel {
     override func close() {
         translationCompleted = false
         disarmAutoDismiss()
+        panelState.cancelActiveTranslation(markCancelled: false)
         panelState.isLanguagePickerPresented = false
         panelState.sourceImage = nil
         onOpenInOCR = nil

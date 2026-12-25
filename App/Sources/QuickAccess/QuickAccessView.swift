@@ -271,7 +271,7 @@ struct QuickAccessView: View {
             overflowMenu(buttonSize: compactSize)
         }
         .padding(2)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .capsoDarkHUDGlass(cornerRadius: 8, shadowRadius: 4, shadowY: 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
     }
@@ -745,7 +745,8 @@ struct QuickAccessView: View {
             isPrimary: isPrimary,
             isSucceeded: kind == .linkCopied,
             buttonSize: buttonSize,
-            helpText: label(kind),
+            helpText: tooltip(kind),
+            accessibilityLabelText: label(kind),
             accessibilityHintText: hintForAccessibility(kind),
             action: action
         )
@@ -772,8 +773,17 @@ struct QuickAccessView: View {
 
     private var toolDivider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.10))
+            .fill(Color.white.opacity(0.14))
             .frame(width: 1, height: 14)
+    }
+
+    private func tooltip(_ kind: HoverAction) -> String {
+        switch kind {
+        case .upload:
+            return String(localized: "Upload to Cloud") + " (⌘U)"
+        default:
+            return label(kind)
+        }
     }
 
     private func label(_ kind: HoverAction) -> String {
@@ -810,6 +820,7 @@ private struct QuickAccessToolButton: View {
     let isSucceeded: Bool
     var buttonSize: CGSize = CGSize(width: 29, height: 28)
     let helpText: String
+    let accessibilityLabelText: String
     let accessibilityHintText: String
     let action: () -> Void
 
@@ -828,7 +839,7 @@ private struct QuickAccessToolButton: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .help(Text(helpText))
-        .accessibilityLabel(Text(helpText))
+        .accessibilityLabel(Text(accessibilityLabelText))
         .accessibilityHint(Text(accessibilityHintText))
     }
 }
