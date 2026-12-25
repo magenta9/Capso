@@ -269,16 +269,24 @@ svg { display: block; flex: 0 0 auto; }
 }
 .rec-btn {
   height: 28px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 7.5px;
   background: var(--record-red);
   color: #fff;
   font-size: 11.5px;
   font-weight: 600;
   gap: 5px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 1px 3px rgba(0, 0, 0, .28);
 }
 .rec-btn i { width: 6.5px; height: 6.5px; border-radius: 50%; background: #fff; }
+.cancel-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7.5px;
+  color: rgba(255, 255, 255, .82);
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
+}
 
 /* Panel 2: Flush-Docked TeleprompterWindow preserved in Camera Only mode (4px seam) */
 .teleprompter-panel {
@@ -754,7 +762,7 @@ svg { display: block; flex: 0 0 auto; }
       <button type="button" aria-pressed="false" title="Area">Area</button>
       <button type="button" aria-pressed="false" title="Window">Window</button>
       <button type="button" aria-pressed="false" aria-label="Fullscreen" title="Fullscreen">Full</button>
-      <button type="button" aria-pressed="true" title="Camera Only">Camera Only</button>
+      <button type="button" aria-pressed="true" aria-label="Camera Only" title="Camera Only">Cam</button>
     </div>
     <span class="divider" aria-hidden="true"></span>
     <button type="button" class="src-btn disabled" disabled aria-label="System Audio disabled in Camera Only" title="System Audio disabled in Camera Only mode">
@@ -773,7 +781,10 @@ svg { display: block; flex: 0 0 auto; }
       MP4
     </span>
     <span class="flex"></span>
-    <button type="button" class="rec-btn"><i></i>Record</button>
+    <button type="button" class="rec-btn" title="Start Recording (Return)"><i></i>Record</button>
+    <button type="button" class="cancel-btn" aria-label="Cancel Setup (Esc)" title="Cancel Setup (Esc)">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+    </button>
   </section>
 
   <!-- Panel 2: Flush-Docked TeleprompterWindow Preserved in Camera Only Mode -->
