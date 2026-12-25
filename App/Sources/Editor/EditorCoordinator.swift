@@ -4449,7 +4449,7 @@ final class EditorCoordinator {
     }
 
     func analyzeAcousticCuts() async {
-        guard !isShutDown else { return }
+        guard !isShutDown, !isExporting else { return }
         let frozenOptions = acousticOptions
         stopAcousticCandidatePreview()
         acousticReanalysisDebounceTask?.cancel()

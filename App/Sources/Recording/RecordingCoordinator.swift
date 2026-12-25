@@ -481,7 +481,9 @@ final class RecordingCoordinator {
     private func requestWindowSelectionOverlay() {
         cancelPendingSelectionTasks()
         let flowToken = selectionFlowToken
-        let fallbackMode = Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode)
+        let fallbackMode = Self.windowEnumerationFallbackMode(
+            activeMode: activeSelectionMode ?? cockpitPanel?.state.selectionMode
+        )
         windowSelectionTask = Task { [weak self] in
             guard let self else { return }
             let excludedWindows: [NSWindow] = self.overlayWindows + self.floatingSelectionPanels
@@ -654,7 +656,9 @@ final class RecordingCoordinator {
     func selectCameraOnlyForRecording() {
         cancelPendingSelectionTasks()
         let flowToken = selectionFlowToken
-        let fallbackMode = Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode)
+        let fallbackMode = Self.windowEnumerationFallbackMode(
+            activeMode: activeSelectionMode ?? cockpitPanel?.state.selectionMode
+        )
         let preferredDeviceID = cameraManager.selectedDeviceID
         let targetScreen = CaptureOverlayWindow.screenUnderPointer ?? NSScreen.main ?? NSScreen.screens.first
 
@@ -1013,10 +1017,11 @@ final class RecordingCoordinator {
             onDelete: { [weak self] in self?.confirmDiscard(.delete) },
             onAddMarker: { [weak self] in self?.addRecordingMarker() }
         )
-        panel.onFrameDidChange = { [weak self] frame in
-            guard let self else { return }
+        panel.onFrameDidChange = { [weak self, weak panel] frame in
+            guard let self, let panel else { return }
             self.teleprompterWindow?.syncToCockpitFrame(frame)
-            if panel.state.phase == .setup,
+            if !isCameraOnly,
+               panel.state.phase == .setup,
                let activeScreen = self.selectedScreen,
                let rect = self.appKitRecordingFrame() {
                 self.updateSelectionDimensionBadge(globalSelectionRect: rect, screen: activeScreen)

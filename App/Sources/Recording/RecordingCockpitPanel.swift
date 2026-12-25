@@ -428,6 +428,7 @@ final class RecordingCockpitPanel: NSPanel {
         state.pendingDiscard = nil
         state.onConfirmDiscard = nil
         state.onCancelDiscard = nil
+        onFrameDidChange = nil
         super.close()
     }
 }

@@ -508,7 +508,7 @@ struct SubtitleCaptureView: View {
                     .frame(height: 28)
                 }
                 .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
-                .disabled(!idle || controller.isConfirmingDiscard)
+                .disabled(!idle || controller.isConfirmingDiscard || controller.isUploading)
                 .help("Use your usual screenshot actions.")
             }
         }
@@ -525,7 +525,7 @@ struct SubtitleCaptureView: View {
                 .frame(height: 28)
         }
         .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
-        .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
+        .disabled(controller.activity == .exporting || controller.activity == .choosingFile || controller.isUploading)
 
         if controller.isConfirmingDiscard {
             base

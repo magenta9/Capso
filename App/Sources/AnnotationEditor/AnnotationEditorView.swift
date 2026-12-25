@@ -121,15 +121,6 @@ struct AnnotationEditorView: View {
         self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
         self._cropZoomScale = State(initialValue: seededZoom)
-        let initialCropDraft = self._cropDraft.wrappedValue
-        studioState.preparePendingCropDrafts = { [weak studioState] in
-            guard initialCropDraft.hasPendingCropDimensionDraft else { return }
-            initialCropDraft.commitPendingDimensionDrafts()
-            studioState?.syncCropDraftState(
-                hasUncommittedChanges: initialCropDraft.hasUncommittedChanges,
-                isTransformingImage: initialCropDraft.isTransformingImage
-            )
-        }
     }
 
     private static func defaultInitialZoomScale(
@@ -427,6 +418,14 @@ struct AnnotationEditorView: View {
             session.ocrLoader.markActive()
             onSessionCreated?(session)
             onCropDraftCreated?(cropDraft)
+            studioState.preparePendingCropDrafts = { [weak studioState, weak cropDraft] in
+                guard let cropDraft, cropDraft.hasPendingCropDimensionDraft else { return }
+                cropDraft.commitPendingDimensionDrafts()
+                studioState?.syncCropDraftState(
+                    hasUncommittedChanges: cropDraft.hasUncommittedChanges,
+                    isTransformingImage: cropDraft.isTransformingImage
+                )
+            }
             onRegisterPresetApplier? { [weak session] in session?.applyPreset($0) }
         }
         .onChange(of: cropDraft.rotateTransformRevision) { _, _ in
@@ -1345,6 +1344,7 @@ struct AnnotationEditorView: View {
                     Self.renderOutputImage(from: latestSnapshot)
                 }.value
                 guard !session.isEditingText, !studioState.hasUncommittedCropDraft,
+                      !studioState.isTransformingImage, !cropDraft.isTransformingImage,
                       NSEvent.pressedMouseButtons == 0,
                       currentExportEditRevision() == latestRevision,
                       latestRendered?.hasSamePixels(as: rendered) == true else { return }

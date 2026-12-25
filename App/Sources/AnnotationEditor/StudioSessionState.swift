@@ -437,21 +437,47 @@ final class StudioCropDraft {
     }
 
     var committedOutputSize: CGSize? {
-        guard resizeOutputEnabled,
-              let width = Int(outputWidthDraft),
-              let height = Int(outputHeightDraft),
-              width > 0,
-              height > 0 else {
+        guard resizeOutputEnabled else { return nil }
+        let trimmedW = outputWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedH = outputHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsedW = Double(trimmedW), parsedW.isFinite, parsedW >= 1,
+              let parsedH = Double(trimmedH), parsedH.isFinite, parsedH >= 1 else {
             return nil
         }
-        return CGSize(width: width, height: height)
+        let clampedW = CGFloat(min(Double(Self.maxDimensionInput), parsedW.rounded()))
+        let clampedH = CGFloat(min(Double(Self.maxDimensionInput), parsedH.rounded()))
+        return CGSize(width: clampedW, height: clampedH)
     }
 
     var hasPendingCropDimensionDraft: Bool {
         let currentW = "\(max(1, Int(cropRect.width.rounded())))"
         let currentH = "\(max(1, Int(cropRect.height.rounded())))"
-        return cropWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentW
-            || cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH
+        if cropWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentW
+            || cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH {
+            return true
+        }
+        if resizeOutputEnabled {
+            let trimmedOutW = outputWidthDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedOutH = outputHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedOutW != outputWidthDraft || trimmedOutH != outputHeightDraft {
+                return true
+            }
+            if let parsedW = Double(trimmedOutW), !parsedW.isFinite || parsedW > Double(Self.maxDimensionInput) || parsedW < 1 {
+                return true
+            }
+            if let parsedH = Double(trimmedOutH), !parsedH.isFinite || parsedH > Double(Self.maxDimensionInput) || parsedH < 1 {
+                return true
+            }
+            if outputAspectLocked, cropRect.width > 0, cropRect.height > 0,
+               let outW = Double(trimmedOutW), let outH = Double(trimmedOutH), outW >= 1, outH >= 1 {
+                let ratio = Double(cropRect.width / cropRect.height)
+                let expectedH = max(1, min(Double(Self.maxDimensionInput), (outW / ratio).rounded()))
+                if abs(outH - expectedH) > 1 {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /// True if crop rect, rotate/flip image transform, pending W×H text draft, OR output-only `W × H` resize differs from baseline.
@@ -576,6 +602,9 @@ final class StudioCropDraft {
         } else if cropHeightDraft.trimmingCharacters(in: .whitespacesAndNewlines) != currentH {
             commitCropDimensionDraft(for: .height)
         }
+        if resizeOutputEnabled {
+            commitOutputDraft(for: .width)
+        }
     }
 
     func commitCropDimensionDraft(for field: CropDimensionField) {
@@ -588,23 +617,23 @@ final class StudioCropDraft {
 
         let (finalW, finalH): (CGFloat, CGFloat)
         if let ratio = activeAspectRatio, ratio > 0, ratio.isFinite {
+            // Jointly bound both axes so locked ratios (e.g. 1:1 on 1920×1080) are never skewed by single-axis clamping.
+            let jointMaxW = max(minEdge, min(maxW, (maxH * ratio).rounded(.down)))
+            let jointMaxH = max(minEdge, min(maxH, (maxW / ratio).rounded(.down)))
             switch field {
             case .width:
-                finalW = rawW
-                finalH = Self.safeScaledDimension(rawW / ratio, maxEdge: maxH)
+                finalW = max(minEdge, min(rawW, jointMaxW))
+                finalH = max(minEdge, min(Self.safeScaledDimension(finalW / ratio, maxEdge: jointMaxH), jointMaxH))
             case .height:
-                finalH = rawH
-                finalW = Self.safeScaledDimension(rawH * ratio, maxEdge: maxW)
+                finalH = max(minEdge, min(rawH, jointMaxH))
+                finalW = max(minEdge, min(Self.safeScaledDimension(finalH * ratio, maxEdge: jointMaxW), jointMaxW))
             }
         } else {
-            finalW = rawW
-            finalH = rawH
+            finalW = max(minEdge, min(rawW, maxW))
+            finalH = max(minEdge, min(rawH, maxH))
         }
 
-        let clampedW = max(minEdge, min(finalW, maxW))
-        let clampedH = max(minEdge, min(finalH, maxH))
-
-        let nextRect = CGRect(x: cropRect.minX, y: cropRect.minY, width: clampedW, height: clampedH)
+        let nextRect = CGRect(x: cropRect.minX, y: cropRect.minY, width: finalW, height: finalH)
         if nextRect != cropRect {
             pushHistory(rect: cropRect, preset: preset)
             cropRect = nextRect

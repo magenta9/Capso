@@ -321,7 +321,7 @@ final class SubtitleCaptureController {
 
     /// Interactive cancel request (shows inline discard confirmation when strips exist).
     func requestCancel() {
-        guard activity != .exporting, activity != .choosingFile else { return }
+        guard activity != .exporting, activity != .choosingFile, !isUploading else { return }
         if isConfirmingDiscard {
             keepEditing()
             return
@@ -340,6 +340,7 @@ final class SubtitleCaptureController {
     }
 
     func confirmDiscard() {
+        guard !isUploading else { return }
         isConfirmingDiscard = false
         closeSessionOrWindow()
     }
