@@ -18,6 +18,7 @@
   --shadow: 0 8px 28px rgba(0, 0, 0, .42);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --mode-well-width: 166px; /* localized 142–244pt */
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure, ol, ul, li { margin: 0; padding: 0; }
@@ -384,7 +385,7 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 166px;
+  width: var(--mode-well-width, 166px);
   height: 30px;
   padding: 2px;
   border-radius: 8.5px;

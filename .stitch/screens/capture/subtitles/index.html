@@ -18,6 +18,7 @@
   --muted: #b3b4bb;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
+  --mode-well-width: 166px; /* localized 142–244pt */
 }
 * { box-sizing: border-box; }
 body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
@@ -55,7 +56,6 @@ svg { display: block; flex: 0 0 auto; }
   --frame-top: 118px;
   --frame-height: 565px;
   --dock-top: calc(var(--frame-top) + var(--frame-height) + 10px);
-  --mode-well-width: 166px; /* measured English 3-mode width; 142–244 pt across 12 locales */
   position: relative;
   width: 1440px;
   height: 900px;
@@ -249,7 +249,7 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   justify-content: center;
   flex: none;
-  width: var(--mode-well-width);
+  width: var(--mode-well-width, 166px);
   height: 30px;
   padding: 2px;
   border-radius: 8.5px;
