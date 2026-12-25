@@ -26,6 +26,186 @@ struct DirectRecordingExporterTests {
         return (channels: asbd.mChannelsPerFrame, sampleRate: asbd.mSampleRate)
     }
 
+    @Test("Every direct export error has a description and preserves external diagnostics")
+    func exportErrorDescriptions() throws {
+        let errors: [DirectRecordingExportError] = [
+            .sourceFileNotFound, .frameExtractionFailed, .gifCreationFailed, .cancelled,
+        ]
+        let descriptions = try errors.map { error in
+            let message = try #require(error.errorDescription)
+            #expect(!message.isEmpty)
+            #expect(error.localizedDescription == message)
+            return message
+        }
+        #expect(Set(descriptions).count == errors.count)
+        for reason in ["disk full", "100% %@\nDisk unavailable"] {
+            let error = DirectRecordingExportError.exportSessionFailed(reason)
+            #expect(error.errorDescription == reason)
+            #expect(error.localizedDescription == reason)
+        }
+    }
+
+    @Test("An audio track load failure or cancellation never exports a silent MP4", arguments: [false, true])
+    func audioLoadFailure(cancel: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "direct-mp4-audio-failure") { dir in
+            let source = try await makeVideoFile(url: dir.url(named: "source.mov"), audioConfig: .stereo())
+            let original = try Data(contentsOf: source)
+            let destination = dir.url(named: "out.mp4")
+            let loadAttempted = AsyncSignal()
+            let expected = cancel ? DirectRecordingExportError.cancelled : .frameExtractionFailed
+            await #expect(throws: expected) {
+                try await DirectMP4Exporter.export(
+                    source: source, quality: .web, codec: .h264, destination: destination,
+                    loadAudioTracks: { _ in
+                        loadAttempted.signal()
+                        if cancel { throw CancellationError() }
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                )
+            }
+            #expect(loadAttempted.isSignaled)
+            #expect(try Data(contentsOf: source) == original)
+            #expect(!FileManager.default.fileExists(atPath: destination.path))
+            #expect(Self.stagingEntries(in: dir.url).isEmpty)
+        }
+    }
+
+    @Test("Cancellation during MP4 sample delivery rolls back the staged file", .timeLimit(.minutes(1)))
+    func midFlightCancellation() async throws {
+        try await withTemporaryDirectory(prefix: "direct-mp4-in-flight") { dir in
+            let source = try await DirectExportDualAudioFixture.make(in: dir.url, audioTrackCount: 2)
+            let destination = dir.url(named: "existing.mp4")
+            let original = Data("original".utf8)
+            try original.write(to: destination)
+            let started = AsyncSignal()
+            let resumeDrain = DispatchSemaphore(value: 0)
+            let task = Task {
+                try await DirectRecordingExporter.export(
+                    source: source, options: .init(format: .mp4, destination: destination),
+                    progress: { fraction in
+                        // The drainer reports PTS on its own serial queue after appending video.
+                        if fraction > 0.08, fraction < 0.96, !started.isSignaled {
+                            started.signal()
+                            resumeDrain.wait()
+                        }
+                    }
+                )
+            }
+            defer {
+                task.cancel()
+                resumeDrain.signal()
+            }
+            try #require(try await started.wait(timeout: .seconds(5)))
+            #expect(Self.stagingEntries(in: dir.url).count == 1)
+            task.cancel()
+            resumeDrain.signal()
+            await #expect(throws: DirectRecordingExportError.cancelled) { try await task.value }
+            #expect(try Data(contentsOf: destination) == original)
+            #expect(Self.stagingEntries(in: dir.url).isEmpty)
+        }
+    }
+
+    // Keep AVFoundation's real status notification, but simulate a write failure without filling the disk.
+    private final class FailingWriter: AVAssetWriter {
+        override var status: AVAssetWriter.Status {
+            super.status == .cancelled ? .failed : super.status
+        }
+
+        override var error: Error? {
+            status == .failed ? CocoaError(.fileWriteOutOfSpace) : super.error
+        }
+    }
+
+    enum DrainInterruption: CaseIterable {
+        case writerFailure, writerCancellation, taskCancellation
+    }
+
+    @Test("Writer KVO and task cancellation wake a backpressured drainer",
+          .timeLimit(.minutes(1)), arguments: DrainInterruption.allCases)
+    func wakeBlockedDrainer(interruption: DrainInterruption) async throws {
+        try await withTemporaryDirectory(prefix: "direct-drainer") { dir in
+            let source = try await makeVideoFile(
+                url: dir.url(named: "source.mov"), duration: 10, audioConfig: .stereo(), frameTimestamps: [0, 9]
+            )
+            let asset = AVURLAsset(url: source)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderAudioMixOutput(
+                audioTracks: try await asset.loadTracks(withMediaType: .audio),
+                audioSettings: DirectExportAudioSettings.pcmMixSettings
+            )
+            reader.add(output)
+            let destination = dir.url(named: "out.mp4")
+            let writer = try interruption == .writerFailure
+                ? FailingWriter(outputURL: destination, fileType: .mp4)
+                : AVAssetWriter(outputURL: destination, fileType: .mp4)
+            let input = AVAssetWriterInput(
+                mediaType: .audio, outputSettings: DirectExportAudioSettings.aacOutputSettings(for: .web)
+            )
+            writer.add(input)
+            // No video is supplied. The writer must stop requesting audio to interleave the tracks.
+            writer.add(AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 120,
+            ]))
+            try #require(reader.startReading())
+            try #require(writer.startWriting())
+            writer.startSession(atSourceTime: .zero)
+            let delivered = AsyncSignal()
+            let finished = AsyncSignal()
+            let media = DirectExportUncheckedSendableBox((reader, writer, output, input))
+            let drain = Task {
+                defer { finished.signal() }
+                let (reader, writer, output, input) = media.value
+                try await DirectExportDrainer.drain(
+                    reader: reader, writer: writer, videoPair: nil, audioPair: (output, input),
+                    totalDuration: 10, tracker: DirectExportProgressTracker { _ in delivered.signal() }
+                )
+            }
+            defer { drain.cancel() }
+            try #require(try await delivered.wait(timeout: .seconds(5)))
+            try #require(try await waitUntil { !input.isReadyForMoreMediaData })
+            try #require(!finished.isSignaled && writer.status == .writing)
+            if interruption == .taskCancellation {
+                drain.cancel()
+            } else {
+                writer.cancelWriting()
+            }
+            try #require(try await finished.wait(timeout: .seconds(5)))
+            let expected: DirectRecordingExportError = interruption == .writerFailure
+                ? .exportSessionFailed(CocoaError(.fileWriteOutOfSpace).localizedDescription) : .cancelled
+            await #expect(throws: expected) { try await drain.value }
+        }
+    }
+
+    @Test("A cancelled queued operation releases its place without taking a permit", .timeLimit(.minutes(1)))
+    func queuedCancellation() async throws {
+        let executor = BoundedBlockingExecutor(maxConcurrentOperations: 1)
+        let started = AsyncSignal()
+        let release = DispatchSemaphore(value: 0)
+        let active = Task {
+            try await executor.run { _ in
+                started.signal()
+                release.wait()
+            }
+        }
+        defer { release.signal() }
+        try #require(try await started.wait(timeout: .seconds(5)))
+        let cancelled = Task {
+            try await executor.run { _ in Issue.record("Cancelled waiter ran") }
+        }
+        try #require(try await waitUntil { await executor.stats().queuedWaiters == 1 })
+        cancelled.cancel()
+        try #require(try await waitUntil { await executor.stats().queuedWaiters == 0 })
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+        let next = Task { try await executor.run { _ in 42 } }
+        try #require(try await waitUntil { await executor.stats().queuedWaiters == 1 })
+        release.signal()
+        try await active.value
+        #expect(try await next.value == 42)
+        #expect(await executor.stats() == .init(
+            activeOperations: 0, peakConcurrentOperations: 1, totalExecutedOperations: 2, queuedWaiters: 0
+        ))
+    }
+
     @Test("Merges dual audio tracks into one stereo AAC track preserving audible energy from both tracks", .timeLimit(.minutes(1)))
     func mergesDualAudioTracksWithAudibleEnergyFromBothTracks() async throws {
         try await withTemporaryDirectory(prefix: "direct-mp4-dual-audio") { dir in

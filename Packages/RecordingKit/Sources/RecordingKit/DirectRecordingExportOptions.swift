@@ -25,12 +25,22 @@ public struct DirectRecordingExportOptions: Sendable {
     }
 }
 
-public enum DirectRecordingExportError: Error, Sendable, Equatable {
+public enum DirectRecordingExportError: LocalizedError, Sendable, Equatable {
     case sourceFileNotFound
     case exportSessionFailed(String)
     case frameExtractionFailed
     case gifCreationFailed
     case cancelled
+
+    public var errorDescription: String? {
+        switch self {
+        case .sourceFileNotFound: String(localized: "The source recording could not be found.")
+        case .exportSessionFailed(let reason): reason
+        case .frameExtractionFailed: String(localized: "Could not read the recording’s media tracks or frames.")
+        case .gifCreationFailed: String(localized: "Could not create the animated GIF.")
+        case .cancelled: String(localized: "Recording export was cancelled.")
+        }
+    }
 }
 
 public enum DirectRecordingExporter {

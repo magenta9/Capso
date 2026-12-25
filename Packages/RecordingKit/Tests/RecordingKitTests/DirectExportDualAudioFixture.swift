@@ -22,6 +22,7 @@ enum DirectExportDualAudioFixture {
         height: Int = 120,
         transform: CGAffineTransform = .identity,
         frameTimes: [Double]? = nil,
+        frameBuffer: CVPixelBuffer? = nil,
         audioRange: ClosedRange<Double>? = nil,
         audioRanges: [ClosedRange<Double>]? = nil,
         color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
@@ -81,7 +82,7 @@ enum DirectExportDualAudioFixture {
         var lanes: [(input: AVAssetWriterInput, pending: ArraySlice<Append>)] = []
         lanes.append((videoInput, times.map { pts in
             {
-                let pb = try makePixelBuffer(width: width, height: height, color: color(pts.seconds))
+                let pb = try frameBuffer ?? makePixelBuffer(width: width, height: height, color: color(pts.seconds))
                 return pbAdaptor.append(pb, withPresentationTime: pts)
             }
         }[...]))

@@ -213,25 +213,6 @@ public struct DirectGIFExportPlan: Sendable, Equatable {
             frameDuration: rationalFrameDuration
         )
     }
-
-    /// Returns a copy with even pixel dimensions (rounded down when >= 2 so it never exceeds
-    /// the memory budget).
-    var evenAligned: DirectGIFExportPlan {
-        let evenW = targetWidth >= 2 ? (targetWidth & ~1) : targetWidth
-        let evenH = targetHeight >= 2 ? (targetHeight & ~1) : targetHeight
-        guard evenW != targetWidth || evenH != targetHeight else { return self }
-        return DirectGIFExportPlan(
-            targetSize: CGSize(width: evenW, height: evenH),
-            targetFps: targetFps,
-            maxFrameCount: maxFrameCount,
-            totalSeconds: totalSeconds,
-            estimatedUncompressedBytes: Self.estimatedRGBA8Bytes(
-                width: evenW, height: evenH, frameCount: maxFrameCount
-            ),
-            wasConstrainedByBudget: wasConstrainedByBudget,
-            frameDuration: frameDuration
-        )
-    }
 }
 
 /// Simplified single-pass animated GIF exporter.

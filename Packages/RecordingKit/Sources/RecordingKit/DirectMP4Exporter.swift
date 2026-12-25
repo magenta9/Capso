@@ -18,6 +18,9 @@ enum DirectMP4Exporter {
         codec: VideoCodec,
         destination: URL,
         hevcEncoderAvailable: () -> Bool = DirectExportVideoCodecSettings.isHEVCEncoderAvailable,
+        loadAudioTracks: (AVAsset) async throws -> [AVAssetTrack] = {
+            try await $0.loadTracks(withMediaType: .audio)
+        },
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         if Task.isCancelled {
@@ -39,7 +42,14 @@ enum DirectMP4Exporter {
         }
 
         let video = try await DirectExportSourceVideo.load(from: asset)
-        let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        let audioTracks: [AVAssetTrack]
+        do {
+            audioTracks = try await loadAudioTracks(asset)
+        } catch is CancellationError {
+            throw DirectRecordingExportError.cancelled
+        } catch {
+            throw DirectRecordingExportError.frameExtractionFailed
+        }
 
         if Task.isCancelled {
             throw DirectRecordingExportError.cancelled

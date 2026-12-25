@@ -165,13 +165,18 @@ struct DirectGIFExporterTests {
         try await withTemporaryDirectory(prefix: "direct-gif-rotated") { dir in
             // 160x120 buffer with 90-degree rotation -> upright portrait 120x160.
             let rotated = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
-            let source = try await makeVideoFile(
-                url: dir.url(named: "rotated.mov"),
-                width: 160,
-                height: 120,
-                duration: 0.4,
-                color: .green,
-                transform: rotated
+            let quadrants = try makeBGRAPixelBuffer(width: 160, height: 120) { context in
+                context.translateBy(x: 0, y: 120)
+                context.scaleBy(x: 1, y: -1)
+                // In buffer row order: red/green above blue/white.
+                for (index, color) in [TestRGBA.red, .green, .blue, .white].enumerated() {
+                    context.setFillColor(color.cgColor)
+                    context.fill(CGRect(x: index % 2 * 80, y: index / 2 * 60, width: 80, height: 60))
+                }
+            }
+            let source = try await DirectExportDualAudioFixture.make(
+                in: dir.url, audioTrackCount: 0, durationSeconds: 0.4,
+                transform: rotated, frameBuffer: quadrants
             )
             let dest = dir.url(named: "portrait.gif")
 
@@ -184,13 +189,120 @@ struct DirectGIFExporterTests {
             #expect(CGImageSourceGetCount(imageSource) >= 2)
 
             let firstFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
-            #expect(firstFrame.width == 120)
-            #expect(firstFrame.height == 160)
+            try #require(firstFrame.width == 120 && firstFrame.height == 160)
 
-            let pixel = sampleCenterRGBA(firstFrame)
-            #expect(pixel.g > 200)
-            #expect(pixel.r < 40)
-            #expect(pixel.b < 40)
+            // A clockwise quarter turn places blue/red above white/green.
+            for (index, color) in [TestRGBA.blue, .red, .white, .green].enumerated() {
+                let pixel = samplePixel(firstFrame, x: index % 2 * 60 + 30, y: index / 2 * 80 + 40)
+                #expect(abs(Int(pixel.r) - Int(color.r)) < 40)
+                #expect(abs(Int(pixel.g) - Int(color.g)) < 40)
+                #expect(abs(Int(pixel.b) - Int(color.b)) < 40)
+            }
+            #expect(Self.stagingEntries(in: dir.url).isEmpty)
+        }
+    }
+
+    @Test("Sparse VFR frames retain the tail and total delay at a fractional GIF frame rate", .timeLimit(.minutes(1)))
+    func preservesSparseTail() async throws {
+        try await withTemporaryDirectory(prefix: "direct-gif-vfr") { dir in
+            let duration = 41.37
+            let plan = DirectGIFExportPlan.make(
+                sourceSize: CGSize(width: 160, height: 120), quality: .web, totalSeconds: duration
+            )
+            #expect(plan.targetFps != plan.targetFps.rounded())
+            let burst = (0..<30).map { 40 + Double($0) * 1001 / 30_000 }
+            let source = try await makeVideoFile(
+                url: dir.url(named: "sparse.mov"), duration: duration,
+                frameColor: { _, time in time >= 41 ? .blue : .red },
+                frameTimestamps: [0, 2.1, 20.4] + burst + [41.2]
+            )
+            let gif = try await DirectRecordingExporter.export(
+                source: source, options: .init(format: .gif, quality: .web, destination: dir.url(named: "out.gif"))
+            )
+            let images = try #require(CGImageSourceCreateWithURL(gif as CFURL, nil))
+            let count = CGImageSourceGetCount(images)
+            try #require(count >= 2 && count <= plan.maxFrameCount)
+            let first = try #require(CGImageSourceCreateImageAtIndex(images, 0, nil))
+            let last = try #require(CGImageSourceCreateImageAtIndex(images, count - 1, nil))
+            #expect(sampleCenterRGBA(first).r > 200)
+            #expect(sampleCenterRGBA(last).b > 200)
+            var elapsed = 0.0
+            for index in 0..<count {
+                let properties = try #require(CGImageSourceCopyPropertiesAtIndex(images, index, nil) as? [CFString: Any])
+                let gifInfo = try #require(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+                let delay = try #require(gifInfo[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+                if index == count - 1 { #expect(abs(elapsed - 41.2) <= 0.01) }
+                elapsed += delay
+            }
+            #expect(abs(elapsed - duration) <= 0.01)
+        }
+    }
+
+    @Test("Median-cut palette and LZW preserve a 1024-color grid through GIF decoding", .timeLimit(.minutes(1)))
+    func quantizesRichPalette() async throws {
+        try await withTemporaryDirectory(prefix: "direct-gif-palette") { dir in
+            let grid = try makeBGRAPixelBuffer(width: 256, height: 256) { context in
+                context.translateBy(x: 0, y: 256)
+                context.scaleBy(x: 1, y: -1)
+                for y in 0..<32 {
+                    for x in 0..<32 {
+                        context.setFillColor(TestRGBA(r: UInt8(x * 8), g: UInt8(y * 8), b: 96).cgColor)
+                        context.fill(CGRect(x: x * 8, y: y * 8, width: 8, height: 8))
+                    }
+                }
+            }
+            let source = try await DirectExportDualAudioFixture.make(
+                in: dir.url, audioTrackCount: 0, durationSeconds: 0.2,
+                width: 256, height: 256, frameTimes: [0, 0.1], frameBuffer: grid
+            )
+            let decodedSource = try await extractFrame(from: source, at: 0)
+            var sourceBins = Set<TestRGBA>()
+            let gif = try await DirectRecordingExporter.export(
+                source: source, options: .init(format: .gif, destination: dir.url(named: "grid.gif"))
+            )
+            let images = try #require(CGImageSourceCreateWithURL(gif as CFURL, nil))
+            let frame = try #require(CGImageSourceCreateImageAtIndex(images, 0, nil))
+            try #require(frame.width == 256 && frame.height == 256)
+            var colors = Set<TestRGBA>()
+            var matchingCells = 0
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let raw = samplePixel(decodedSource, x: x * 8 + 4, y: y * 8 + 4)
+                    sourceBins.insert(TestRGBA(r: raw.r >> 3, g: raw.g >> 3, b: raw.b >> 3))
+                    let pixel = samplePixel(frame, x: x * 8 + 4, y: y * 8 + 4)
+                    colors.insert(TestRGBA(r: pixel.r, g: pixel.g, b: pixel.b))
+                    if abs(Int(pixel.r) - x * 8) < 36, abs(Int(pixel.g) - y * 8) < 36,
+                       abs(Int(pixel.b) - 96) < 36 {
+                        matchingCells += 1
+                    }
+                }
+            }
+            #expect(sourceBins.count > 256)
+            #expect((128...256).contains(colors.count))
+            #expect(matchingCells > 980)
+        }
+    }
+
+    @Test("A failed final write removes the staged GIF and keeps the source", .timeLimit(.minutes(1)))
+    func failedCommitCleansStaging() async throws {
+        try await withTemporaryDirectory(prefix: "direct-gif-failure") { dir in
+            let source = try await makeVideoFile(url: dir.url(named: "source.mov"))
+            let original = try Data(contentsOf: source)
+            // Exceed NAME_MAX only at commit. The sibling staging directory remains writable.
+            let dest = dir.url.appendingPathComponent(String(repeating: "x", count: 300) + ".gif")
+            let staged = AsyncSignal()
+            let folder = dir.url
+            do {
+                _ = try await DirectRecordingExporter.export(
+                    source: source, options: .init(format: .gif, destination: dest),
+                    progress: { value in
+                        if value == 0.98, !Self.stagingEntries(in: folder).isEmpty { staged.signal() }
+                    }
+                )
+                Issue.record("Expected final write to fail")
+            } catch DirectRecordingExportError.exportSessionFailed { }
+            #expect(staged.isSignaled)
+            #expect(try Data(contentsOf: source) == original)
             #expect(Self.stagingEntries(in: dir.url).isEmpty)
         }
     }

@@ -44,8 +44,8 @@ public enum RecordingError: Error, LocalizedError {
 @MainActor
 @Observable
 public final class ScreenRecorder {
-    private static let excludedWindowLookupDelay: Duration = .milliseconds(30)
-    private static let excludedWindowLookupAttempts = 8
+    private static let windowLookupDelay: Duration = .milliseconds(30)
+    private static let windowLookupAttempts = 8
 
     public internal(set) var state: RecordingState = .idle
     public private(set) var elapsedTime: TimeInterval = 0
@@ -63,10 +63,6 @@ public final class ScreenRecorder {
     /// Fires at most once per recording for each kind of audio problem.
     @ObservationIgnored
     public var onAudioIssue: (@MainActor (AudioIssue) -> Void)?
-
-    /// Called off the main thread with the host time, in seconds, of the frame the video starts on.
-    @ObservationIgnored
-    public var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
 
     /// Called when the recording is paused or resumed, with the host time in seconds it happened at.
     @ObservationIgnored
@@ -157,7 +153,8 @@ public final class ScreenRecorder {
 
     public func startRecording(
         config: RecordingConfig,
-        excludeWindowIDs: [CGWindowID] = []
+        excludeWindowIDs: [CGWindowID] = [],
+        includeWindowIDs: [CGWindowID] = []
     ) async throws {
         capsoLog("startRecording target=\(config.target)")
         guard state == .idle else { throw RecordingError.alreadyRecording }
@@ -177,7 +174,9 @@ public final class ScreenRecorder {
             outputFileURL = fileURL
 
             // Set up SCStream first (creates the dispatch queue)
-            let streamSetup = try await setupStream(config: config, excludeWindowIDs: excludeWindowIDs)
+            let streamSetup = try await setupStream(
+                config: config, excludeWindowIDs: excludeWindowIDs, includeWindowIDs: includeWindowIDs
+            )
             recordingSourceSize = streamSetup.sourceSize
 
             // Create writer ON the recording dispatch queue (thread affinity —
@@ -185,14 +184,13 @@ public final class ScreenRecorder {
             let wr = writer
             let cfg = config
             let timeline = pauseTimeline
-            let onFirstFrame = onFirstVideoFrame
             let w = streamSetup.dimensions.w; let h = streamSetup.dimensions.h; let url = fileURL
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 self.recordingQueue!.async {
                     do {
                         try wr.setup(
                             outputURL: url, config: cfg, videoWidth: w, videoHeight: h,
-                            pauseTimeline: timeline, onFirstVideoFrame: onFirstFrame
+                            pauseTimeline: timeline
                         )
                         cont.resume()
                     } catch { cont.resume(throwing: error) }
@@ -292,10 +290,20 @@ public final class ScreenRecorder {
 
     // MARK: - SCStream
 
-    private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
+    private func setupStream(
+        config: RecordingConfig,
+        excludeWindowIDs: [CGWindowID],
+        includeWindowIDs: [CGWindowID] = []
+    ) async throws -> RecordingStreamSetup {
         let excludeSet = Set(excludeWindowIDs)
-        let content = try await shareableContent(excludingWindowIDs: excludeSet)
-        let target = try makeStreamTarget(for: config, content: content, excludeSet: excludeSet)
+        let overlayIDs: [CGWindowID] = switch config.target {
+        case .displayArea: []
+        case .window(let id): includeWindowIDs.filter { $0 != id }
+        }
+        let content = try await shareableContent(excludingWindowIDs: excludeSet, includeWindowIDs: overlayIDs)
+        let target = try resolveTarget(
+            for: config, content: content, excludeSet: excludeSet, includeWindowIDs: overlayIDs
+        )
         let sc = SCStreamConfiguration()
 
         sc.width = target.dimensions.w
@@ -361,10 +369,11 @@ public final class ScreenRecorder {
         return RecordingStreamSetup(dimensions: target.dimensions, sourceSize: target.sourceSize)
     }
 
-    private func makeStreamTarget(
+    private func resolveTarget(
         for config: RecordingConfig,
         content: SCShareableContent,
-        excludeSet: Set<CGWindowID>
+        excludeSet: Set<CGWindowID>,
+        includeWindowIDs: [CGWindowID] = []
     ) throws -> RecordingResolvedTarget {
         switch config.target {
         case .displayArea(let displayID, let rect):
@@ -400,6 +409,27 @@ public final class ScreenRecorder {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
                 throw RecordingError.windowNotFound(windowID)
             }
+            let overlayWindows = includeWindowIDs.isEmpty
+                ? []
+                : content.windows.filter { includeWindowIDs.contains($0.windowID) }
+            if !overlayWindows.isEmpty,
+               let crop = RecordingWindowCaptureGeometry.resolveDisplayLocalSourceRect(
+                   windowFrame: window.frame, displayFrames: content.displays.map(\.frame)
+               ) {
+                let filter = SCContentFilter(
+                    display: content.displays[crop.displayIndex], including: [window] + overlayWindows
+                )
+                return RecordingResolvedTarget(
+                    filter: filter,
+                    sourceRect: crop.sourceRect,
+                    dimensions: RecordingVideoGeometry.dimensions(
+                        for: crop.sourceRect,
+                        pointPixelScale: CGFloat(filter.pointPixelScale),
+                        resolution: config.resolution
+                    ),
+                    sourceSize: crop.sourceRect.size
+                )
+            }
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
@@ -416,17 +446,23 @@ public final class ScreenRecorder {
         }
     }
 
-    private func shareableContent(excludingWindowIDs excludeSet: Set<CGWindowID>) async throws -> SCShareableContent {
+    private func shareableContent(
+        excludingWindowIDs excludeSet: Set<CGWindowID>,
+        includeWindowIDs: [CGWindowID] = []
+    ) async throws -> SCShareableContent {
         var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard !excludeSet.isEmpty else { return content }
+        let requestedIDs = excludeSet.union(includeWindowIDs)
+        guard !requestedIDs.isEmpty,
+              let onScreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        else { return content }
 
         // Only wait for windows that are actually on-screen and shareable.
         // Windows with `sharingType == .none` or ordered out are omitted by ScreenCaptureKit
         // on macOS 14.2+/15+, so retrying on them would burn 8x IPC round-trips + sleeps.
-        let retryableIDs = Self.retryableExcludedWindowIDs(from: excludeSet)
+        let retryableIDs = Self.retryableWindowIDs(from: requestedIDs, onScreenWindows: onScreen)
         guard !retryableIDs.isEmpty else { return content }
 
-        for attempt in 1...Self.excludedWindowLookupAttempts {
+        for attempt in 1...Self.windowLookupAttempts {
             var missingIDs = retryableIDs
             for window in content.windows {
                 if missingIDs.remove(window.windowID) != nil, missingIDs.isEmpty {
@@ -435,38 +471,33 @@ public final class ScreenRecorder {
             }
             if missingIDs.isEmpty {
                 if attempt > 1 {
-                    capsoLog("Excluded windows became visible after \(attempt) attempts")
+                    capsoLog("Requested windows became visible after \(attempt) attempts")
                 }
                 return content
             }
 
-            if attempt == Self.excludedWindowLookupAttempts {
-                capsoLog("Timed out waiting for excluded windows: \(missingIDs)")
+            if attempt == Self.windowLookupAttempts {
+                capsoLog("Timed out waiting for requested windows: \(missingIDs)")
                 return content
             }
 
-            try? await Task.sleep(for: Self.excludedWindowLookupDelay)
+            try await Task.sleep(for: Self.windowLookupDelay)
             content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         }
 
         return content
     }
 
-    /// Filters `excludeSet` down to window IDs that are currently on-screen and shareable
-    /// (`kCGWindowSharingState != .none`), avoiding futile retries for windows ScreenCaptureKit
-    /// never enumerates.
-    static func retryableExcludedWindowIDs(from excludeSet: Set<CGWindowID>) -> Set<CGWindowID> {
-        guard !excludeSet.isEmpty,
-              let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
-            return []
-        }
+    nonisolated static func retryableWindowIDs(
+        from requestedIDs: Set<CGWindowID>, onScreenWindows: [[String: Any]]
+    ) -> Set<CGWindowID> {
         var shareableOnScreen = Set<CGWindowID>()
-        shareableOnScreen.reserveCapacity(excludeSet.count)
+        shareableOnScreen.reserveCapacity(requestedIDs.count)
         let sharingNone = Int(CGWindowSharingType.none.rawValue)
-        for info in infoList {
+        for info in onScreenWindows {
             guard let rawNumber = info[kCGWindowNumber as String] as? NSNumber else { continue }
             let windowID = CGWindowID(rawNumber.uint32Value)
-            guard excludeSet.contains(windowID) else { continue }
+            guard requestedIDs.contains(windowID) else { continue }
             if let sharingState = (info[kCGWindowSharingState as String] as? NSNumber)?.intValue,
                sharingState == sharingNone {
                 continue
@@ -618,6 +649,24 @@ private struct RecordingResolvedTarget {
     let sourceSize: CGSize
 }
 
+enum RecordingWindowCaptureGeometry {
+    static func resolveDisplayLocalSourceRect(
+        windowFrame: CGRect, displayFrames: [CGRect]
+    ) -> (displayIndex: Int, sourceRect: CGRect)? {
+        var best: (displayIndex: Int, sourceRect: CGRect)?
+        var largestArea: CGFloat = 0
+        for (index, display) in displayFrames.enumerated() {
+            let visible = display.intersection(windowFrame)
+            let area = visible.width * visible.height
+            guard area > largestArea else { continue }
+            largestArea = area
+            best = (index, visible.offsetBy(dx: -display.minX, dy: -display.minY))
+        }
+        guard let best, best.sourceRect.width >= 2, best.sourceRect.height >= 2 else { return nil }
+        return best
+    }
+}
+
 public struct RecordingVideoDimensions: Sendable, Equatable {
     public let w: Int
     public let h: Int
@@ -687,8 +736,6 @@ final class RecordingWriter: @unchecked Sendable {
     private var _written = false
     private var _activeCodec: VideoCodec = .h264
     private var pauseTimeline = PauseTimeline()
-    private var onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
-    private var firstVideoPTS: CMTime?
 
     // Protected by `stateLock` (written under `appendLock` + `stateLock`):
     private var sessionStartPTS: CMTime = .invalid
@@ -768,8 +815,7 @@ final class RecordingWriter: @unchecked Sendable {
         videoWidth: Int,
         videoHeight: Int,
         hevcSupported: Bool = VideoCodec.hevc.isHardwareSupported,
-        pauseTimeline: PauseTimeline = PauseTimeline(),
-        onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)? = nil
+        pauseTimeline: PauseTimeline = PauseTimeline()
     ) throws {
         appendLock.lock(); defer { appendLock.unlock() }
         stateLock.lock(); defer { stateLock.unlock() }
@@ -830,7 +876,6 @@ final class RecordingWriter: @unchecked Sendable {
 
         resetTimingLocked()
         self.pauseTimeline = pauseTimeline
-        self.onFirstVideoFrame = onFirstVideoFrame
     }
 
     private func resetTimingLocked() {
@@ -838,8 +883,6 @@ final class RecordingWriter: @unchecked Sendable {
         active = false
         _written = false
         writtenFlag = false
-        firstVideoPTS = nil
-        onFirstVideoFrame = nil
         pauseTimeline = PauseTimeline()
         sessionStartPTS = .invalid
         lastWrittenVideoPTS = .invalid
@@ -862,34 +905,33 @@ final class RecordingWriter: @unchecked Sendable {
     }
 
     func appendVideo(_ buf: CMSampleBuffer) {
-        let firstFrameCallback: ((@Sendable (TimeInterval) -> Void), TimeInterval)? = appendLock.withLock {
+        appendLock.withLock {
             let snapshot: (
                 writer: AVAssetWriter,
                 videoInput: AVAssetWriterInput,
                 sessionStarted: Bool,
                 sessionStartPTS: CMTime,
-                pauseTimeline: PauseTimeline,
-                onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)?
+                pauseTimeline: PauseTimeline
             )? = stateLock.withLock {
                 guard active, let w = assetWriter, let vi = videoInput else { return nil }
-                return (w, vi, sessionStarted, sessionStartPTS, pauseTimeline, onFirstVideoFrame)
+                return (w, vi, sessionStarted, sessionStartPTS, pauseTimeline)
             }
-            guard let snapshot else { return nil }
+            guard let snapshot else { return }
             let w = snapshot.writer
             let vi = snapshot.videoInput
-            guard w.status == .writing, vi.isReadyForMoreMediaData else { return nil }
+            guard w.status == .writing, vi.isReadyForMoreMediaData else { return }
 
             let rawPTS = CMSampleBufferGetPresentationTimeStamp(buf)
-            guard rawPTS.isValid, !rawPTS.isIndefinite else { return nil }
+            guard rawPTS.isValid, !rawPTS.isIndefinite else { return }
 
             guard let adjustedPTS = snapshot.pauseTimeline.adjustedTime(for: rawPTS),
-                  adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return nil }
+                  adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return }
             if snapshot.sessionStarted {
                 if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjustedPTS, snapshot.sessionStartPTS) < 0 {
-                    return nil
+                    return
                 }
                 if lastWrittenVideoPTS.isValid, CMTimeCompare(adjustedPTS, lastWrittenVideoPTS) <= 0 {
-                    return nil
+                    return
                 }
             }
             // Skip CMSampleBufferCreateCopyWithNewTiming when no pause offset shifted PTS.
@@ -897,28 +939,23 @@ final class RecordingWriter: @unchecked Sendable {
             if CMTimeCompare(adjustedPTS, rawPTS) == 0 {
                 bufferToWrite = buf
             } else {
-                guard let retimed = Self.copy(buf, presentationTime: adjustedPTS) else { return nil }
+                guard let retimed = Self.copy(buf, presentationTime: adjustedPTS) else { return }
                 bufferToWrite = retimed
             }
 
-            let startedNow: Bool
             if !snapshot.sessionStarted {
                 let stillActive = stateLock.withLock { () -> Bool in
                     guard active else { return false }
                     sessionStarted = true
                     sessionStartPTS = adjustedPTS
-                    firstVideoPTS = rawPTS
                     return true
                 }
-                guard stillActive else { return nil }
+                guard stillActive else { return }
                 w.startSession(atSourceTime: adjustedPTS)
-                startedNow = true
 
                 if let pb = CMSampleBufferGetImageBuffer(buf) {
                     capsoLog("Session started: \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) at \(adjustedPTS.seconds)s")
                 }
-            } else {
-                startedNow = false
             }
 
             if !vi.append(bufferToWrite) {
@@ -930,15 +967,6 @@ final class RecordingWriter: @unchecked Sendable {
                     stateLock.withLock { _written = true }
                 }
             }
-
-            if startedNow, let cb = snapshot.onFirstVideoFrame {
-                return (cb, rawPTS.seconds)
-            }
-            return nil
-        }
-
-        if let (callback, rawSeconds) = firstFrameCallback {
-            callback(rawSeconds)
         }
     }
 
