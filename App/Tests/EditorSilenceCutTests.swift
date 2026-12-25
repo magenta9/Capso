@@ -265,4 +265,80 @@ final class EditorSilenceCutTests: XCTestCase {
         await cancelledAnalysisTask.value
         XCTAssertEqual(coordinator.acousticCandidates, [staleCandidate])
     }
+
+    func testStartAcousticAnalysisReplacesInFlightRunInsteadOfDropping() async {
+        actor CallGate {
+            private var invocation = 0
+            private var continuations: [Int: CheckedContinuation<[AcousticCutCandidate], Error>] = [:]
+            private var arrived: Set<Int> = []
+            private var waiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+
+            func next() async throws -> [AcousticCutCandidate] {
+                invocation += 1
+                let id = invocation
+                return try await withCheckedThrowingContinuation { continuation in
+                    continuations[id] = continuation
+                    arrived.insert(id)
+                    if let list = waiters.removeValue(forKey: id) {
+                        list.forEach { $0.resume() }
+                    }
+                }
+            }
+
+            func waitForArrival(_ id: Int) async {
+                if arrived.contains(id) { return }
+                await withCheckedContinuation { continuation in
+                    waiters[id, default: []].append(continuation)
+                }
+            }
+
+            func resume(_ id: Int, with result: [AcousticCutCandidate]) {
+                continuations.removeValue(forKey: id)?.resume(returning: result)
+            }
+        }
+
+        let gate = CallGate()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            acousticAnalyzer: { _, _, _ in try await gate.next() },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: video,
+                showsCursor: false,
+                videoDuration: 8,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                backgroundStyle: BackgroundStyle(enabled: false),
+                audioTracks: [AudioTrackMix(id: 0, label: "Audio", isMuted: false)]
+            ),
+            outputFormat: .mp4,
+            services: services
+        )
+
+        let first = AcousticCutCandidate(kind: .silencePause, startTime: 0.5, endTime: 1.5, label: "First", isSelected: true)
+        let replacement = AcousticCutCandidate(kind: .silencePause, startTime: 4.0, endTime: 5.2, label: "Replacement", isSelected: true)
+
+        coordinator.startAcousticAnalysis()
+        await gate.waitForArrival(1)
+        XCTAssertTrue(coordinator.isAnalyzingAcoustics)
+
+        // Triggering a second analysis while the first is in flight must cancel & replace it rather than returning early.
+        coordinator.startAcousticAnalysis()
+        await gate.waitForArrival(2)
+        let latestGeneration = coordinator.currentAcousticOptionsGeneration
+
+        await gate.resume(1, with: [first])
+        await gate.resume(2, with: [replacement])
+
+        for _ in 0..<50 where coordinator.analyzedAcousticGeneration != latestGeneration {
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        XCTAssertEqual(coordinator.acousticCandidates, [replacement])
+        XCTAssertTrue(coordinator.canApplyAcousticCuts)
+        coordinator.shutdown()
+    }
 }
