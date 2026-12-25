@@ -183,6 +183,8 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   display: flex;
   flex-direction: column;
   min-width: 0;
+  container-type: inline-size;
+  container-name: editor-main;
 }
 .video-preview {
   flex: 1 1 0%;
@@ -198,6 +200,9 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 .video-frame {
   width: 848px;
   height: 477px;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 16 / 9;
   position: relative;
   overflow: hidden;
   border-radius: 6px;
@@ -369,7 +374,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   white-space: nowrap;
 }
 
-/* Shared 294px Exact-Height Timeline (Zero Vertical Overflow) */
+/* Shared 294px Exact-Height Timeline (Zero Vertical Overflow; popover anchored above header) */
 .video-timeline {
   height: 294px;
   flex: 0 0 294px;
@@ -378,7 +383,9 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   border-top: 1px solid #131416;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: visible;
+  position: relative;
+  z-index: 4;
 }
 
 /* Shared Transport Bar (P0 #1 Fix: Compact & Stable at 1080x720) */
@@ -493,6 +500,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 .tl-ruler {
   height: 23px;
@@ -774,20 +782,28 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   font-weight: 600;
 }
 
+.sc-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
 .sc-popover {
   position: absolute;
-  left: 239px;
-  bottom: 298px;
-  width: 472px;
+  left: 50%;
+  bottom: calc(100% + 46px);
+  transform: translateX(-50%);
+  width: 372px;
   background: rgba(42, 44, 50, 0.96);
   backdrop-filter: blur(28px) saturate(145%);
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow:
     inset 0 0 0 0.5px rgba(255, 255, 255, 0.24),
     0 20px 56px rgba(0, 0, 0, 0.58);
   display: flex;
   flex-direction: column;
-  z-index: 10;
+  z-index: 20;
+  color: #f5f5f6;
 }
 .sc-popover::after {
   content: "";
@@ -815,52 +831,54 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   z-index: 9;
 }
 .sc-head {
-  padding: 10px 14px;
+  padding: 7px 11px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  gap: 8px;
+  gap: 6px;
 }
-.sc-head h1 { font-size: 13.5px; font-weight: 650; color: #f6f7fa; }
-.sc-head p { font-size: 10px; color: var(--sub); margin-top: 2px; }
+.sc-head h1 { font-size: 12px; font-weight: 650; color: #f6f7fa; line-height: 1.2; }
+.sc-head p { font-size: 9.5px; color: var(--sub); margin-top: 1px; }
 .sc-save-pill {
-  height: 21px;
-  padding: 0 8px;
+  height: 19px;
+  padding: 0 7px;
   border-radius: 99px;
   background: rgba(48, 209, 88, 0.16);
   box-shadow: inset 0 0 0 0.5px rgba(48, 209, 88, 0.45);
   color: #5ee380;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
 }
 .panel-close {
-  width: 24px;
-  height: 24px;
+  width: 21px;
+  height: 21px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.18);
   color: #fff;
 }
 .sc-controls {
-  padding: 8px 14px;
+  padding: 6px 11px;
   background: rgba(255, 255, 255, 0.025);
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  font-size: 10.5px;
+  gap: 5px;
+  font-size: 10px;
 }
 .sc-ctrl-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 10px;
 }
-.sc-ctrl-row { gap: 6px; }
-.sc-ctrl-row .mono { color: #d8dae3; font-weight: 600; min-width: 38px; text-align: right; }
-.ck { font-size: 10.5px; gap: 5px; color: #e2e4ec; }
+.sc-ctrl-row { gap: 5px; }
+.sc-ctrl-row .mono { color: #d8dae3; font-weight: 600; min-width: 34px; text-align: right; font-size: 9.5px; }
+.ck { font-size: 10px; gap: 4px; color: #e2e4ec; }
 .ck i {
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
+  width: 13px;
+  height: 13px;
+  border-radius: 3.5px;
   background: rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.22);
   display: inline-flex;
@@ -871,25 +889,34 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 .sc-list {
   display: flex;
   flex-direction: column;
+  max-height: 108px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
 }
+.sc-list::-webkit-scrollbar { width: 5px; }
+.sc-list::-webkit-scrollbar-track { background: transparent; }
+.sc-list::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.24); border-radius: 99px; }
 .sc-row {
-  padding: 5px 14px;
-  gap: 8px;
-  font-size: 10.5px;
+  padding: 4px 11px;
+  gap: 6px;
+  font-size: 10px;
   border-top: 0.5px solid rgba(255, 255, 255, 0.06);
+  flex: 0 0 auto;
 }
 .sc-row:first-child { border-top: 0; }
 .sc-row.active {
   background: rgba(255, 148, 0, 0.13);
   box-shadow: inset 2.5px 0 0 var(--amber);
 }
-.sc-row .sc-kind { width: 92px; font-weight: 600; color: #f2f3f7; }
-.sc-row .sc-range { color: #c4c7d2; font-size: 10px; }
-.sc-row .sc-dur { color: #ffb340; font-weight: 600; font-size: 10px; min-width: 40px; text-align: right; }
+.sc-row .sc-kind { width: 82px; font-weight: 600; color: #f2f3f7; }
+.sc-row .sc-range { color: #c4c7d2; font-size: 9.5px; }
+.sc-row .sc-dur { color: #ffb340; font-weight: 600; font-size: 9.5px; min-width: 34px; text-align: right; }
 .sc-row .aud-btn {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4.5px;
   background: rgba(255, 255, 255, 0.08);
   color: #e6e8f0;
 }
@@ -899,15 +926,19 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   box-shadow: inset 0 0 0 0.5px rgba(255, 214, 10, 0.55);
 }
 .sc-foot {
-  padding: 9px 14px;
+  padding: 7px 11px;
   border-top: 1px solid rgba(255, 255, 255, 0.10);
   background: rgba(0, 0, 0, 0.12);
-  border-radius: 0 0 13px 13px;
-  gap: 8px;
+  border-radius: 0 0 12px 12px;
+  gap: 6px;
 }
-.sc-foot-meta { font-size: 11px; color: #e2e4ec; font-weight: 550; }
-.sc-foot-meta small { display: block; font-size: 9.5px; color: #5ee380; font-weight: 500; margin-top: 1px; }
-.btn-lg { height: 26px; padding: 0 12px; border-radius: 6px; font-size: 11.5px; font-weight: 550; }
+.sc-foot-meta { font-size: 10.5px; color: #e2e4ec; font-weight: 550; }
+.sc-foot-meta small { display: block; font-size: 9px; color: #5ee380; font-weight: 500; margin-top: 1px; }
+.btn-lg { height: 24px; padding: 0 10px; border-radius: 5.5px; font-size: 11px; font-weight: 550; }
+.seg-bar.pending-cut.chosen {
+  justify-content: center;
+  padding: 0 7px;
+}
 .audition-pill {
   position: absolute;
   top: -1px;
@@ -920,6 +951,34 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   font: 700 8.5px/15px var(--mono);
   white-space: nowrap;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+/* ViewThatFits-ready compact mode for 880x600 minimum window (570px left pane / 538px inner timeline) */
+@container editor-main (max-width: 720px) {
+  .video-preview { padding: 10px; }
+  .video-frame { width: auto; height: 100%; }
+  .transport { gap: 3px; }
+  .transport-left { gap: 2px; }
+  .transport .step-btn { display: none; }
+  .transport .tool { width: 19px; height: 21px; }
+  .transport .divider { margin: 0 1px; }
+  .transport-clock { font-size: 9.5px; }
+  .transport-clock .clock-total { display: none; }
+  .transport-add { padding: 0 5px; height: 21px; gap: 2px; }
+  .transport-add .add-label { display: none; }
+  .export-capsule { gap: 2px; padding: 2px 3px; }
+  .est-pill { padding: 0 4px; font-size: 9.5px; }
+  .fmt-seg button { padding: 0 4px; font-size: 9.5px; }
+  .export-capsule .pop { font-size: 9.5px; padding: 0 2px 0 4px; gap: 2px; }
+  .export-capsule .act-btn { padding: 0 5px; font-size: 9.5px; gap: 3px; }
+  .tl-header { gap: 4px; font-size: 9.5px; }
+  .tl-stat-sec { display: none; }
+  .hbtn { padding: 0 4.5px; font-size: 9.5px; gap: 3px; }
+  .sc-pill { padding: 0 6.5px; font-size: 9.5px; gap: 3px; }
+  .tl-zoom { gap: 3px; }
+  .tl-zoom .sl { width: 28px; }
+  .sc-popover { transform: translateX(-38%); }
+  .sc-popover::after, .sc-anchor-line { left: 38%; }
 }
 </style>
 </head>
@@ -1042,131 +1101,19 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
           </div>
 
         </div>
-<div class="sc-popover" role="dialog" aria-modal="false" aria-label="Smart Cut silence detection popover">
-  <span class="sc-anchor-line" aria-hidden="true"></span>
-  <header class="row sc-head">
-    <div>
-      <h1>Smart Cut — Silence Detection</h1>
-      <p>Click any pause or scrub waveform to audition.</p>
-    </div>
-    <span class="flex"></span>
-    <span class="sc-save-pill mono">7 pauses · saves 14.2 s</span>
-    <button class="panel-close" type="button" aria-label="Close"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"/></svg></button>
-  </header>
-
-  <div class="sc-controls">
-    <div class="sc-ctrl-grid">
-      <div class="row sc-ctrl-row">
-        <span>Threshold</span>
-        <span class="flex"></span>
-        <span class="sl" role="slider" aria-label="Silence Threshold" aria-valuenow="44" style="width:74px;--p:44%"></span>
-        <span class="mono">−38 dB</span>
-      </div>
-      <div class="row sc-ctrl-row">
-        <span>Min Pause</span>
-        <span class="flex"></span>
-        <span class="sl" role="slider" aria-label="Minimum Pause" aria-valuenow="30" style="width:74px;--p:30%"></span>
-        <span class="mono">0.6 s</span>
-      </div>
-    </div>
-    <div class="row" style="gap:10px">
-      <button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i>Silence Pauses (7)</button>
-      <button class="ck" role="checkbox" aria-checked="false" type="button"><i></i>Filler Words</button>
-      <span class="flex"></span>
-      <span style="color:var(--sub)">Buffer: <b class="mono" style="color:#e6e8f0">120 ms</b></span>
-      <button class="btn" style="height:20px;font-size:10px" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"/></svg>Re-analyze</button>
-    </div>
-  </div>
-
-  <div class="sc-list">
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 1" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 1</span>
-      <span class="mono sc-range">00:08.0 → 00:10.4</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−2.4 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 1"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 2" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 2</span>
-      <span class="mono sc-range">00:14.0 → 00:15.9</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−1.9 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 2"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row active">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 3" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--amber)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 3</span>
-      <span class="mono sc-range">00:24.1 → 00:26.9</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−2.8 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 3"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 4" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 4</span>
-      <span class="mono sc-range">00:35.0 → 00:36.8</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−1.8 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 4"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 5" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 5</span>
-      <span class="mono sc-range">00:46.5 → 00:48.9</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−2.4 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 5"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 6" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 6</span>
-      <span class="mono sc-range">00:56.2 → 00:57.9</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−1.7 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 6"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-    <div class="row sc-row">
-      <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 7" type="button"><i><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
-      <svg class="g s12" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
-      <span class="sc-kind">Silence Pause 7</span>
-      <span class="mono sc-range">01:05.4 → 01:06.6</span>
-      <span class="flex"></span>
-      <span class="mono sc-dur">−1.2 s</span>
-      <button class="aud-btn" type="button" aria-label="Preview pause 7"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-    </div>
-  </div>
-
-  <footer class="row sc-foot">
-    <div class="sc-foot-meta">
-      7 pauses selected
-      <small class="mono">Saves 14.2 s · Output 00:57.8</small>
-    </div>
-    <span class="flex"></span>
-    <button class="btn btn-lg" type="button"><svg class="gf s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg>Preview</button>
-    <button class="btn blue btn-lg" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>Apply Cuts</button>
-  </footer>
-</div>
         <div class="video-timeline">
   <div class="row transport">
     <div class="row transport-left">
       <div class="row" style="gap:1px">
-        <button class="tool" type="button" aria-label="Previous Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-prev"/></svg></button>
+        <button class="tool step-btn" type="button" aria-label="Previous Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-prev"/></svg></button>
         <button class="tool" type="button" aria-label="Play"><svg class="gf s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
-        <button class="tool" type="button" aria-label="Next Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-next"/></svg></button>
+        <button class="tool step-btn" type="button" aria-label="Next Frame"><svg class="gf s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-next"/></svg></button>
       </div>
-      <span class="mono transport-clock"><b>00:25.2</b> / 01:12.0</span>
+      <span class="mono transport-clock"><b>00:24.3</b><span class="clock-total"> / 01:12.0</span></span>
       <span class="divider" aria-hidden="true"></span>
       <button class="tool" type="button" aria-label="Undo"><svg class="g s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-undo"/></svg></button>
       <button class="tool" type="button" aria-label="Redo" disabled><svg class="g s13" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-redo"/></svg></button>
-      <button class="btn" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"/></svg>Add<svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-down"/></svg></button>
+      <button class="btn transport-add" type="button" aria-label="Add"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"/></svg><span class="add-label">Add</span><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-down"/></svg></button>
     </div>
     <span class="flex"></span>
     <div class="row export-capsule">
@@ -1186,14 +1133,128 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 
   <div class="row tl-header">
     <div class="row tl-stat"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>7 pauses (−14.2s)</div>
-    <div class="row tl-stat" style="color:var(--yellow)"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>2 markers</div>
-    <div class="row tl-stat" style="color:#62caea"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-speed"/></svg>1 speed · 1 freeze</div>
+    <div class="row tl-stat tl-stat-sec" style="color:var(--yellow)"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>2 markers</div>
+    <div class="row tl-stat tl-stat-sec" style="color:#62caea"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-speed"/></svg>1 speed · 1 freeze</div>
     <span class="flex"></span>
-    <button class="sc-pill active" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#ic-spark"/></svg>Smart Cut…</button>
+    <span class="sc-anchor">
+      <div class="sc-popover" role="dialog" aria-modal="false" aria-label="Smart Cut silence detection popover">
+        <span class="sc-anchor-line" aria-hidden="true"></span>
+        <header class="row sc-head">
+          <div>
+            <h1>Smart Cut — Silence Detection</h1>
+            <p>Click a pause or waveform to audition.</p>
+          </div>
+          <span class="flex"></span>
+          <span class="sc-save-pill mono">7 pauses · −14.2s</span>
+          <button class="panel-close" type="button" aria-label="Close"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"/></svg></button>
+        </header>
+
+        <div class="sc-controls">
+          <div class="sc-ctrl-grid">
+            <div class="row sc-ctrl-row">
+              <span>Threshold</span>
+              <span class="flex"></span>
+              <span class="sl" role="slider" aria-label="Silence Threshold" aria-valuenow="44" style="width:58px;--p:44%"></span>
+              <span class="mono">−38 dB</span>
+            </div>
+            <div class="row sc-ctrl-row">
+              <span>Min Pause</span>
+              <span class="flex"></span>
+              <span class="sl" role="slider" aria-label="Minimum Pause" aria-valuenow="30" style="width:58px;--p:30%"></span>
+              <span class="mono">0.6 s</span>
+            </div>
+          </div>
+          <div class="row" style="gap:6px">
+            <button class="ck" role="checkbox" aria-checked="true" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i>Silence (7)</button>
+            <button class="ck" role="checkbox" aria-checked="false" type="button"><i></i>Filler Words</button>
+            <span class="flex"></span>
+            <span style="color:var(--sub);font-size:9.5px">Buffer <b class="mono" style="color:#e6e8f0">120ms</b></span>
+            <button class="btn" style="height:19px;font-size:9.5px;padding:0 6px" type="button"><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"/></svg>Re-analyze</button>
+          </div>
+        </div>
+
+        <div class="sc-list">
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 1" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 1</span>
+            <span class="mono sc-range">00:08.0 → 00:10.4</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−2.4 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 1"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 2" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 2</span>
+            <span class="mono sc-range">00:14.0 → 00:15.9</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−1.9 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 2"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row active">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 3" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--amber)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 3</span>
+            <span class="mono sc-range">00:24.1 → 00:26.9</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−2.8 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 3"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 4" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 4</span>
+            <span class="mono sc-range">00:35.0 → 00:36.8</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−1.8 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 4"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 5" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 5</span>
+            <span class="mono sc-range">00:46.5 → 00:48.9</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−2.4 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 5"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 6" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 6</span>
+            <span class="mono sc-range">00:56.2 → 00:57.9</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−1.7 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 6"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+          <div class="row sc-row">
+            <button class="ck" role="checkbox" aria-checked="true" aria-label="Cut pause 7" type="button"><i><svg class="g s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"/></svg></i></button>
+            <svg class="g s11" style="color:var(--cyan)" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>
+            <span class="sc-kind">Silence Pause 7</span>
+            <span class="mono sc-range">01:05.4 → 01:06.6</span>
+            <span class="flex"></span>
+            <span class="mono sc-dur">−1.2 s</span>
+            <button class="aud-btn" type="button" aria-label="Preview pause 7"><svg class="gf s9" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg></button>
+          </div>
+        </div>
+
+        <footer class="row sc-foot">
+          <div class="sc-foot-meta">
+            7 pauses selected
+            <small class="mono">Saves 14.2 s · Output 00:57.8</small>
+          </div>
+          <span class="flex"></span>
+          <button class="btn btn-lg" type="button"><svg class="gf s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"/></svg>Preview</button>
+          <button class="btn blue btn-lg" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>Apply Cuts</button>
+        </footer>
+      </div>
+      <button class="sc-pill active" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg><svg class="s10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><use href="#ic-spark"/></svg>Smart Cut…</button>
+    </span>
     <button class="hbtn mark-btn" type="button"><svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-flag"/></svg>Marker</button>
     <button class="hbtn wave-on" type="button"><svg class="g s11" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-wave"/></svg>Waveform</button>
     <span class="flex"></span>
-    <span class="mono" style="color:#d2d4dc">Out: 00:57.8</span>
+    <span class="mono" style="color:#d2d4dc;white-space:nowrap;flex:0 0 auto">Out: 00:57.8</span>
     <span class="divider" style="height:13px" aria-hidden="true"></span>
     <div class="row tl-zoom" aria-label="Timeline Zoom">
       <svg class="g s10" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-minus"/></svg>
@@ -1247,7 +1308,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
       </div>
     </div>
 
-    <span class="playhead" style="left:35.0%" title="Click waveform to audition pause"><span class="audition-pill">00:25.2 · Audition</span></span>
+    <span class="playhead" style="left:33.75%" title="Click waveform to audition pause"><span class="audition-pill">00:24.3 · Audition</span></span>
   </div>
 </div>
       </div>
