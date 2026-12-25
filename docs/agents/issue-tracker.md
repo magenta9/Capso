@@ -16,7 +16,20 @@ Issues and specs for this repo live as GitHub issues in `magenta9/Capso`. Use th
 
 Infer the repo from `git remote -v`; `gh` defaults to `magenta9/Capso` (`gh repo set-default magenta9/Capso`).
 
-File issues only into `magenta9/Capso`. Never file into `lzhgus/Capso` (upstream) or `mattpocock/skills` unless explicitly requested. Before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it is `magenta9/Capso`.
+File issues and pull requests only into `magenta9/Capso`. Never file issues or open PRs into `lzhgus/Capso` (upstream) or `mattpocock/skills` unless explicitly requested. Before the first `gh issue create` or PR creation of a session, check the target with `gh repo view --json nameWithOwner` and confirm it is `magenta9/Capso`.
+
+### Creating Pull Requests (Fork Safety Guardrail)
+
+This workspace is a fork (`origin` = `magenta9/Capso`) that keeps `upstream` (`lzhgus/Capso`) for read-only syncing. Tools that lack an explicit `repository` parameter — including T3 Code's `pull_request_create` — resolve `upstream` even when `remote.origin.gh-resolved = base` is configured.
+
+- **Never call `pull_request_create`** in this repo unless the user explicitly asks to open a PR against `lzhgus/Capso`.
+- Always push to `origin` and open PRs with an explicit `--repo` flag:
+  ```bash
+  git push -u origin <branch>
+  gh pr create --repo magenta9/Capso --base main --head magenta9:<branch> --title "..." --body "..."
+  ```
+- Immediately call `link_pull_request(url="<returned magenta9/Capso PR URL>")` in T3 Code so the thread links and watches the fork PR.
+- Recommended local safety lock: `git remote set-url --push upstream no_push` and `gh repo set-default magenta9/Capso`.
 
 ## Pull requests as a triage surface
 
