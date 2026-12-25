@@ -3,7 +3,6 @@ import AppKit
 import CameraKit
 import CaptureKit
 import RecordingKit
-import ShareKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -197,7 +196,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertTrue(didCancel)
     }
 
-    func testRecordingPreviewWindowCardSizeParityAndUploadGuard() throws {
+    func testRecordingPreviewWindowCardSizeParityAndSaveGuard() throws {
         let suite = "RecordingConsolidationTests.Preview.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -211,21 +210,18 @@ final class RecordingConsolidationTests: XCTestCase {
             duration: "00:05",
             fileSize: "1.2 MB",
             state: state,
-            settings: settings,
-            supportsUpload: true
+            settings: settings
         )
         defer { window.close() }
 
         XCTAssertEqual(window.cardSize, .small)
         XCTAssertEqual(window.frame.size.width, QuickAccessCardSize.small.panelSize.width, accuracy: 1.0)
 
-        // Closing is suppressed while an upload is in flight
-        state.uploadState = .uploading
+        state.delivery.begin(.save)
         window.requestClose()
         XCTAssertFalse(state.isConfirmingDiscard)
 
-        // Once upload settles, closing asks for discard confirmation
-        state.uploadState = .idle
+        state.delivery.finish()
         window.requestClose()
         XCTAssertTrue(state.isConfirmingDiscard)
     }
@@ -496,8 +492,8 @@ final class RecordingConsolidationTests: XCTestCase {
         )
     }
 
-    func testRecordingPreviewBlocksEditSaveSaveAsAndDiscardWhileUploadInProgress() async throws {
-        let suite = "RecordingConsolidationTests.PreviewUploadGuard.\(UUID().uuidString)"
+    func testRecordingPreviewBlocksEditSaveSaveAsAndDiscardWhileCopyInProgress() async throws {
+        let suite = "RecordingConsolidationTests.PreviewCopyGuard.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(suite, isDirectory: true)
@@ -517,17 +513,17 @@ final class RecordingConsolidationTests: XCTestCase {
         let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
         defer { preview.close() }
 
-        preview.state.uploadState = .uploading
+        preview.state.delivery.begin(.copy)
         preview.onEdit?()
         preview.onSave?()
         preview.onSaveAs?()
         preview.requestClose()
         preview.onDiscard?()
 
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open while upload is active")
-        XCTAssertNil(coordinator.editorCoordinator, "Edit must be blocked while upload is active")
-        XCTAssertFalse(preview.state.isSaving, "Save must be blocked while upload is active")
-        XCTAssertFalse(preview.state.isConfirmingDiscard, "Close/Discard must be blocked while upload is active")
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open while copy is active")
+        XCTAssertNil(coordinator.editorCoordinator, "Edit must be blocked while copy is active")
+        XCTAssertEqual(preview.state.delivery.active, .copy, "Save must be blocked while copy is active")
+        XCTAssertFalse(preview.state.isConfirmingDiscard, "Close/Discard must be blocked while copy is active")
     }
 
     func testWarningBannerOrdersSecondaryActionsLeftAndPrimaryActionRight() {

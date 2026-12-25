@@ -92,18 +92,6 @@ final class PreferencesViewModel {
         }
     }
 
-    private func writeCloudShare<T>(
-        _ keyPath: KeyPath<PreferencesViewModel, T>,
-        to setting: ReferenceWritableKeyPath<AppSettings, T>,
-        value: T
-    ) {
-        withMutation(keyPath: keyPath) {
-            withMutation(keyPath: \.isCloudShareConfigured) {
-                settings[keyPath: setting] = value
-            }
-        }
-    }
-
     // MARK: General
 
     var playShutterSound: Bool {
@@ -589,48 +577,6 @@ final class PreferencesViewModel {
         cameraStatus = permissionManager.cameraStatus
         microphoneStatus = permissionManager.microphoneStatus
         speechRecognitionStatus = permissionManager.speechRecognitionStatus
-    }
-
-    // MARK: Cloud Share
-
-    var isCloudShareConfigured: Bool {
-        read(\.isCloudShareConfigured, from: \.isCloudShareConfigured)
-    }
-    var cloudShareProvider: String? {
-        get { read(\.cloudShareProvider, from: \.cloudShareProvider) }
-        set { writeCloudShare(\.cloudShareProvider, to: \.cloudShareProvider, value: newValue) }
-    }
-    var cloudShareURLPrefix: String? {
-        get { read(\.cloudShareURLPrefix, from: \.cloudShareURLPrefix) }
-        set { writeCloudShare(\.cloudShareURLPrefix, to: \.cloudShareURLPrefix, value: newValue) }
-    }
-    var cloudShareAccountID: String? {
-        get { read(\.cloudShareAccountID, from: \.cloudShareAccountID) }
-        set { writeCloudShare(\.cloudShareAccountID, to: \.cloudShareAccountID, value: newValue) }
-    }
-    var cloudShareBucket: String? {
-        get { read(\.cloudShareBucket, from: \.cloudShareBucket) }
-        set { writeCloudShare(\.cloudShareBucket, to: \.cloudShareBucket, value: newValue) }
-    }
-    var cloudShareRegion: String? {
-        get { read(\.cloudShareRegion, from: \.cloudShareRegion) }
-        set { writeCloudShare(\.cloudShareRegion, to: \.cloudShareRegion, value: newValue) }
-    }
-    var cloudShareEndpoint: String? {
-        get { read(\.cloudShareEndpoint, from: \.cloudShareEndpoint) }
-        set { write(\.cloudShareEndpoint, to: \.cloudShareEndpoint, value: newValue) }
-    }
-    var cloudSharePathPrefix: String? {
-        get { read(\.cloudSharePathPrefix, from: \.cloudSharePathPrefix) }
-        set { write(\.cloudSharePathPrefix, to: \.cloudSharePathPrefix, value: newValue) }
-    }
-    var cloudShareCopyLinkWhenUploadStarts: Bool {
-        get { read(\.cloudShareCopyLinkWhenUploadStarts, from: \.cloudShareCopyLinkWhenUploadStarts) }
-        set { write(\.cloudShareCopyLinkWhenUploadStarts, to: \.cloudShareCopyLinkWhenUploadStarts, value: newValue) }
-    }
-    var cloudShareAutoUploadEnabled: Bool {
-        get { read(\.cloudShareAutoUploadEnabled, from: \.cloudShareAutoUploadEnabled) }
-        set { write(\.cloudShareAutoUploadEnabled, to: \.cloudShareAutoUploadEnabled, value: newValue) }
     }
 
     // MARK: Version

@@ -90,7 +90,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
-        onUpload: @escaping (CGImage) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
@@ -219,13 +218,6 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                 }
             },
             beginOCR: beginOCR,
-            onUpload: onUpload,
-            onUploadFinished: { [weak self] in
-                // Closing the editor would cancel a newer export, including OCR.
-                guard let self, self.isVisible || self.isMiniaturized,
-                      !self.exportController.isInteractionLocked else { return }
-                self.close()
-            },
             onDragStarted: { [weak self] in
                 MainActor.assumeIsolated {
                     self?.hideDuringExternalDrag()

@@ -4,15 +4,12 @@ import SharedKit
 @MainActor
 final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
     var onEdit: (() -> Void)?
-    var onUpload: (() -> Void)?
     var onSaveAs: (() -> Void)?
     var onDiscard: (() -> Void)?
     let state: RecordingPreviewState
-    private let supportsUpload: Bool
 
     var isProtectedFromEviction: Bool {
-        if case .failed = state.uploadState { return true }
-        return state.isSaving || state.delivery.failed != nil || state.isUploading
+        state.isSaving || state.delivery.failed != nil
     }
 
     override var canDismissBySwipe: Bool {
@@ -26,11 +23,9 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
         fileSize: String,
         state: RecordingPreviewState,
         settings: AppSettings,
-        screen: NSScreen? = nil,
-        supportsUpload: Bool = false
+        screen: NSScreen? = nil
     ) {
         self.state = state
-        self.supportsUpload = supportsUpload
         super.init(
             settings: settings,
             screen: screen,
@@ -48,7 +43,6 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
             onEdit: { [weak self] in self?.onEdit?() },
-            onUpload: supportsUpload ? { [weak self] in self?.onUpload?() } : nil,
             onClose: { [weak self] in self?.requestClose() },
             onDiscard: { [weak self] in self?.onDiscard?() },
             page: page,
@@ -62,7 +56,7 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
     }
 
     func requestClose() {
-        guard !isClosing, !state.isSaving, !state.isUploading else { return }
+        guard !isClosing, !state.isSaving else { return }
         state.stopPlayback()
         state.isConfirmingDiscard = true
     }
@@ -98,7 +92,6 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
         menu.removeAllItems()
 
         let busy = state.isSaving || state.isConfirmingDiscard
-        let uploading = state.isUploading
 
         let copyItem = makeMenuItem(
             title: String(localized: "Copy"),
@@ -114,7 +107,7 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             action: #selector(menuSave),
             keyEquivalent: "s",
             modifiers: [.command],
-            enabled: !state.isSaving && !uploading
+            enabled: !state.isSaving
         )
         let saveAsItem = makeMenuItem(
             title: String(localized: "Save As…"),
@@ -122,23 +115,11 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             action: #selector(menuSaveAs),
             keyEquivalent: "s",
             modifiers: [.command, .shift],
-            enabled: !state.isSaving && !uploading
+            enabled: !state.isSaving
         )
         menu.addItem(copyItem)
         menu.addItem(saveItem)
         menu.addItem(saveAsItem)
-
-        if supportsUpload {
-            let canUpload = !busy && !uploading && state.uploadState != .succeeded
-            menu.addItem(makeMenuItem(
-                title: String(localized: "Upload to Cloud"),
-                symbol: "icloud.and.arrow.up",
-                action: #selector(menuUpload),
-                keyEquivalent: "u",
-                modifiers: [.command],
-                enabled: canUpload
-            ))
-        }
 
         menu.addItem(.separator())
         menu.addItem(makeMenuItem(
@@ -147,7 +128,7 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             action: #selector(menuEdit),
             keyEquivalent: "e",
             modifiers: [.command],
-            enabled: !busy && !uploading
+            enabled: !busy
         ))
 
         menu.addItem(.separator())
@@ -157,7 +138,7 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             action: #selector(menuClose),
             keyEquivalent: "",
             modifiers: [],
-            enabled: !busy && !uploading
+            enabled: !busy
         ))
     }
 
@@ -178,21 +159,8 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
     }
 
     @objc private func menuCopy() { onCopy?() }
-    @objc private func menuSave() {
-        guard !state.isUploading else { return }
-        onSave?()
-    }
-    @objc private func menuSaveAs() {
-        guard !state.isUploading else { return }
-        onSaveAs?()
-    }
-    @objc private func menuUpload() {
-        guard !state.isUploading, state.uploadState != .succeeded else { return }
-        onUpload?()
-    }
-    @objc private func menuEdit() {
-        guard !state.isUploading else { return }
-        onEdit?()
-    }
+    @objc private func menuSave() { onSave?() }
+    @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuEdit() { onEdit?() }
     @objc private func menuClose() { requestClose() }
 }

@@ -137,7 +137,7 @@ struct SubtitleCaptureView: View {
     }
 
     private var outputActionGroup: some View {
-        let outputsDisabled = !idle || controller.isConfirmingDiscard || controller.isUploading
+        let outputsDisabled = !idle || controller.isConfirmingDiscard
         return HStack(spacing: 6) {
             Button {
                 controller.finish(.annotate)
@@ -172,8 +172,6 @@ struct SubtitleCaptureView: View {
             .keyboardShortcut("c", modifiers: .command)
             .disabled(outputsDisabled)
 
-            uploadOutputControl
-
             Button {
                 controller.savePNG()
             } label: {
@@ -190,61 +188,6 @@ struct SubtitleCaptureView: View {
             .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: true))
             .keyboardShortcut("s", modifiers: .command)
             .disabled(outputsDisabled)
-        }
-    }
-
-    @ViewBuilder
-    private var uploadOutputControl: some View {
-        if controller.isUploading {
-            HStack(spacing: 5) {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-            }
-            .frame(minWidth: 92)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.white.opacity(0.09))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-                    .allowsHitTesting(false)
-            )
-            .accessibilityElement()
-            .accessibilityLabel("Uploading…")
-        } else {
-            Button(action: controller.upload) {
-                HStack(spacing: 5) {
-                    Image(systemName: "icloud.and.arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Upload")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text(verbatim: "⌘U")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.86))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.black.opacity(0.38))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-                                .allowsHitTesting(false)
-                        )
-                }
-                .padding(.horizontal, 8)
-                .frame(minWidth: 92)
-            .frame(height: 28)
-            }
-            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
-            .keyboardShortcut("u", modifiers: .command)
-            .disabled(!controller.canUpload)
-            .help("Upload to Cloud (⌘U)")
         }
     }
 
@@ -508,7 +451,7 @@ struct SubtitleCaptureView: View {
                     .frame(height: 28)
                 }
                 .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
-                .disabled(!idle || controller.isConfirmingDiscard || controller.isUploading)
+                .disabled(!idle || controller.isConfirmingDiscard)
                 .help("Use your usual screenshot actions.")
             }
         }
@@ -525,7 +468,7 @@ struct SubtitleCaptureView: View {
                 .frame(height: 28)
         }
         .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
-        .disabled(controller.activity == .exporting || controller.activity == .choosingFile || controller.isUploading)
+        .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
 
         if controller.isConfirmingDiscard {
             base

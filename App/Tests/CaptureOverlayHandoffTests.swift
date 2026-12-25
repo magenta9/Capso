@@ -1,7 +1,6 @@
 import AppKit
 import CaptureKit
 import QuartzCore
-import ShareKit
 import SharedKit
 import Synchronization
 import XCTest
@@ -247,7 +246,6 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         let card = coordinator.showQuickAccess(
             for: result,
             captureID: UUID(),
-            autoUpload: false,
             animationSourceFrame: NSRect(x: 100, y: 100, width: 400, height: 300)
         )
 
@@ -282,9 +280,7 @@ final class CaptureOverlayHandoffTests: XCTestCase {
                 captureRect: CGRect(x: 100, y: 100, width: 400, height: 300)
             ),
             settings: settings,
-            screen: screen,
-            shareCoordinator: nil,
-            autoUpload: false
+            screen: screen
         )
         defer { card.orderOut(nil) }
         card.shouldReduceMotion = { false }
@@ -765,52 +761,18 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    // MARK: - STD-1 & SPEC-12: Frozen ShareCoordinator snapshot & no retained 5K image in metadata
-
-    private final class RecordingShareDestination: ShareDestination, @unchecked Sendable {
-        let name: String
-        private let uploadedKeys = Mutex<[String]>([])
-
-        init(name: String) {
-            self.name = name
-        }
-
-        var uploadCount: Int {
-            uploadedKeys.withLock { $0.count }
-        }
-
-        func upload(file: URL, key: String, contentType: String) async throws -> URL {
-            uploadedKeys.withLock { $0.append(key) }
-            return publicURL(for: key)
-        }
-
-        nonisolated func publicURL(for key: String) -> URL {
-            URL(string: "https://\(name).example.com/\(key)")!
-        }
-
-        func delete(key: String) async throws {}
-        func validateConfig() async throws {}
-    }
-
-    func testDeliverCaptureResultAsyncFreezesShareCoordinatorSnapshotAndDoesNotRetainImage() async throws {
+    func testDeliverCaptureResultAsyncDoesNotRetainImageInMetadata() async throws {
         let (settings, suiteName) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         settings.playShutterSound = false
         settings.screenshotShowPreview = false
         settings.screenshotAutoSave = false
-        settings.cloudShareAutoUploadEnabled = true
-
-        let destA = RecordingShareDestination(name: "bucket-a")
-        let destB = RecordingShareDestination(name: "bucket-b")
-        let shareA = ShareCoordinator(destination: destA)
-        let shareB = ShareCoordinator(destination: destB)
-
-        let coordinator = CaptureCoordinator(settings: settings)
-        coordinator.shareCoordinator = shareA
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: board)
 
         let screen = try XCTUnwrap(NSScreen.main)
-        let entered = Mutex(false)
-        let gateRelease = DispatchSemaphore(value: 0)
+        let prepared = Mutex(false)
 
         let task: Task<Void, Never>
         weak var weakImage: CGImage?
@@ -825,72 +787,24 @@ final class CaptureOverlayHandoffTests: XCTestCase {
             )
             task = coordinator.deliverCaptureResultAsync(
                 result,
-                action: .share,
+                action: .clipboard,
                 imagePreparation: { input in
-                    entered.withLock { $0 = true }
-                    _ = gateRelease.wait(timeout: .now() + 2)
+                    prepared.withLock { $0 = true }
                     return input
                 }
             )
         }
 
-        // Wait asynchronously (without blocking @MainActor) until Task.detached runs.
-        for _ in 0..<100 where !entered.withLock({ $0 }) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(entered.withLock { $0 }, "Detached imagePreparation task should have started")
-        coordinator.shareCoordinator = shareB
-        gateRelease.signal()
-
         await task.value
 
-        XCTAssertEqual(destA.uploadCount, 1, "In-flight share must upload to the snapshot frozen before await")
-        XCTAssertEqual(destB.uploadCount, 0, "Swapping live shareCoordinator during await must not redirect an in-flight capture")
+        XCTAssertTrue(prepared.withLock { $0 })
+        XCTAssertFalse(board.types?.isEmpty ?? true)
         XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .area)
         XCTAssertEqual(coordinator.lastCaptureMetadata?.pixelSize, CGSize(width: 120, height: 80))
 
         // CaptureCoordinator must not keep the captured CGImage alive via lastCaptureMetadata.
         let imageStillAlive = weakImage != nil
         XCTAssertFalse(imageStillAlive, "CaptureCoordinator must not retain the last captured CGImage")
-    }
-
-    // MARK: - Share error humanization contract (Rule 3)
-
-    func testHumanizeShareErrorPreservesVerbatimUnknownAndExactWording() {
-        let verbatimDiagnostic = "HTTP 502 %@ %1$d 100% failed\nline two: " + String(repeating: "x", count: 240)
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.unknown(verbatimDiagnostic)),
-            verbatimDiagnostic,
-            ".unknown(detail) must return external diagnostics verbatim without localization prefix or format interpolation"
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.notConfigured),
-            String(localized: "Cloud Share is not configured.")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.invalidCredentials),
-            String(localized: "Cloud credentials are invalid.")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.quotaExceeded),
-            String(localized: "Cloud quota exceeded.")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.publicAccessUnreachable),
-            String(localized: "Upload OK but public URL unreachable.")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.offline),
-            String(localized: "Cloud Share is disabled in Offline Mode.")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.network(underlying: "timeout %@ 50%")),
-            String(localized: "Network error: \("timeout %@ 50%")")
-        )
-        XCTAssertEqual(
-            CaptureCoordinator.humanizeShareError(.invalidURLPrefix(reason: "missing https %@")),
-            String(localized: "Invalid URL prefix: \("missing https %@")")
-        )
     }
 
     // MARK: - Constrained drag & pixel alignment edge cases

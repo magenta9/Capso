@@ -709,49 +709,6 @@ struct AppSettingsTests {
         }
     }
 
-    @Test("Cloud Share configuration supports provider-specific fields")
-    func cloudShareProviderFieldsPersist() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.providerFields") { first, defaults in
-            first.cloudShareProvider = "s3"
-            first.cloudShareURLPrefix = "https://cdn.example.com"
-            first.cloudShareBucket = "capso"
-            first.cloudShareRegion = "us-east-1"
-            first.cloudShareEndpoint = "https://s3.us-east-1.amazonaws.com"
-            first.cloudSharePathPrefix = "screenshots"
-
-            let second = AppSettings(defaults: defaults)
-            #expect(second.isCloudShareConfigured == true)
-            #expect(second.cloudShareRegion == "us-east-1")
-            #expect(second.cloudShareEndpoint == "https://s3.us-east-1.amazonaws.com")
-            #expect(second.cloudSharePathPrefix == "screenshots")
-        }
-    }
-
-    @Test("Cloud Share R2 configuration remains compatible with account ID")
-    func cloudShareR2Compatibility() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.r2Compatibility") { settings, _ in
-            settings.cloudShareProvider = "r2"
-            settings.cloudShareURLPrefix = "https://pub.example.com"
-            settings.cloudShareBucket = "capso"
-            settings.cloudShareAccountID = "abc123"
-
-            #expect(settings.isCloudShareConfigured == true)
-            #expect(settings.cloudShareAccountID == "abc123")
-        }
-    }
-
-    @Test("Cloud Share automatic upload is opt-in and persists")
-    func cloudShareAutoUploadPreference() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.autoUpload") { first, defaults in
-            #expect(first.cloudShareAutoUploadEnabled == false)
-
-            first.cloudShareAutoUploadEnabled = true
-
-            let second = AppSettings(defaults: defaults)
-            #expect(second.cloudShareAutoUploadEnabled == true)
-        }
-    }
-
     // MARK: Self-Timer
 
     @Test("Default self-timer duration is 5 seconds")

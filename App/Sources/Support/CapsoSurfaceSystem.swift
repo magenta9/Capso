@@ -7,7 +7,7 @@ enum CapsoMaterialTier: Sendable, Equatable {
     case darkHUD
     /// Tier 2: Unified Locked `.darkAqua` Dark Studio Ramp (`C3` Image/Subtitle Studio, `C4` Video Recording Editor).
     case darkStudio
-    /// Tier 3: Adaptive Light/Dark Utilities (`C5` OCR & Translation, `C6` Settings & Cloud Share).
+    /// Tier 3: Adaptive Light/Dark Utilities (`C5` OCR & Translation, `C6` Settings).
     case adaptiveUtility
 }
 
@@ -15,7 +15,7 @@ enum CapsoMaterialTier: Sendable, Equatable {
 enum ToastSurface: Sendable, Equatable {
     /// Always Dark HUD Glass for C1–C5 overlays and editors.
     case darkHUD
-    /// Adaptive Light/Dark glass for C6 Settings & Cloud Share.
+    /// Adaptive Light/Dark glass for C6 Settings.
     case adaptive
 }
 

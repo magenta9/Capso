@@ -18,7 +18,6 @@ extension KeyboardShortcuts.Name {
     static let captureSubtitles = Self("captureSubtitles")
     static let appendSubtitle = Self("appendSubtitle", initial: .init(.return, modifiers: [.option, .shift]))
     static let captureAreaToClipboard = Self("captureAreaToClipboard")
-    static let captureAreaAndShare = Self("captureAreaAndShare")
     static let captureAreaAndAnnotate = Self("captureAreaAndAnnotate")
     static let captureAreaAndPin = Self("captureAreaAndPin")
     static let pinFromClipboard = Self("pinFromClipboard")
@@ -38,7 +37,7 @@ extension KeyboardShortcuts.Name {
 
     static let allCapso: [Self] = [
         .captureAllInOne, .captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen,
-        .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard, .captureAreaAndShare,
+        .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard,
         .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage,
         .captureAndTranslate, .translateSelectedText, .translateTypedText, .selfTimerCapture, .captureLastArea, .togglePins,
     ]
@@ -176,7 +175,6 @@ struct ShortcutSettingsView: View {
                     )
                     shortcutRow("Self-Timer", name: .selfTimerCapture, showDivider: true)
                     shortcutRow("Capture Area to Clipboard", name: .captureAreaToClipboard, showDivider: true)
-                    shortcutRow("Capture and Share to Cloud", name: .captureAreaAndShare, showDivider: true)
                     shortcutRow("Capture Area & Annotate", name: .captureAreaAndAnnotate, showDivider: true)
                     shortcutRow("Capture Area & Pin", name: .captureAreaAndPin, showDivider: true)
                     shortcutRow(

@@ -22,8 +22,7 @@ final class QuickAccessPreviewWindow {
         onSave: @escaping () -> Void = {},
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
-        onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
-        onUpload: ((CGImage, NSWindow?) -> Void)? = nil
+        onTranslate: ((CGImage, NSScreen?) -> Void)? = nil
     ) {
         let floatingController = PinnedScreenshotController(
             image: image,
@@ -36,7 +35,6 @@ final class QuickAccessPreviewWindow {
             onAnnotate: onAnnotate,
             onOCR: onOCR,
             onTranslate: onTranslate,
-            onUpload: onUpload,
             onDidClose: { [weak self] _ in
                 guard let self else { return }
                 self.controller = nil

@@ -14,7 +14,6 @@ final class PinnedScreenshotController {
     private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
     private let onTranslate: ((CGImage, NSScreen?) -> Void)?
-    private let onUpload: ((CGImage, NSWindow?) -> Void)?
     var onDidClose: (UUID) -> Void
     var onPinChanged: ((Bool) -> Void)?
     private let activatesApp: Bool
@@ -39,7 +38,6 @@ final class PinnedScreenshotController {
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
-        onUpload: ((CGImage, NSWindow?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
@@ -49,7 +47,6 @@ final class PinnedScreenshotController {
         self.onAnnotate = onAnnotate
         self.onOCR = onOCR
         self.onTranslate = onTranslate
-        self.onUpload = onUpload
         self.onDidClose = onDidClose
         self.activatesApp = activatesApp
 
@@ -64,7 +61,6 @@ final class PinnedScreenshotController {
             onAnnotate: onAnnotate,
             onOCR: onOCR,
             onTranslate: onTranslate,
-            onUpload: onUpload,
             onDidClose: { _ in }
         )
         chromeWindow = PinnedScreenshotChromeWindow(
@@ -109,12 +105,6 @@ final class PinnedScreenshotController {
         chromeWindow.chromeView.configureActions(
             onCopy: { [weak self] in self?.onCopy() },
             onSave: { [weak self] in self?.onSave() },
-            onUpload: onUpload.map { handler in
-                { [weak self] in
-                    guard let self else { return }
-                    handler(self.image, self.contentWindow)
-                }
-            },
             onAnnotate: onAnnotate.map { handler in
                 { [weak self] in
                     guard let self else { return }

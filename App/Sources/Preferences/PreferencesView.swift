@@ -7,13 +7,12 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
     case permissions
     case screenshots
     case recording
-    case deliveryAndCloud
+    case delivery
     case ocr
     case shortcuts
 
     // Backward-compatible static aliases for callers that still reference pre-consolidation tabs.
-    static let quickAccess: PreferencesTab = .deliveryAndCloud
-    static let cloudShare: PreferencesTab = .deliveryAndCloud
+    static let quickAccess: PreferencesTab = .delivery
     static let export: PreferencesTab = .screenshots
 
     var rawValue: String {
@@ -22,7 +21,7 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
         case .permissions: "permissions"
         case .screenshots: "screenshots"
         case .recording: "recording"
-        case .deliveryAndCloud: "deliveryAndCloud"
+        case .delivery: "delivery"
         case .ocr: "ocr"
         case .shortcuts: "shortcuts"
         }
@@ -38,8 +37,8 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
             self = .screenshots
         case "recording":
             self = .recording
-        case "deliveryAndCloud", "quickAccess", "cloudShare":
-            self = .deliveryAndCloud
+        case "delivery", "deliveryAndCloud", "quickAccess":
+            self = .delivery
         case "ocr":
             self = .ocr
         case "shortcuts":
@@ -55,7 +54,7 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
         case .permissions: "Permissions"
         case .screenshots: "Screenshots"
         case .recording: "Recording"
-        case .deliveryAndCloud: "Delivery & Cloud"
+        case .delivery: "Delivery"
         case .ocr: "Text & Translation"
         case .shortcuts: "Shortcuts"
         }
@@ -67,7 +66,7 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
         case .permissions: "lock.shield"
         case .screenshots: "camera"
         case .recording: "record.circle"
-        case .deliveryAndCloud: "icloud"
+        case .delivery: "tray.and.arrow.down"
         case .ocr: "text.viewfinder"
         case .shortcuts: "keyboard"
         }
@@ -175,8 +174,8 @@ struct PreferencesView: View {
                     ScreenshotSettingsView(viewModel: viewModel)
                 case .recording:
                     RecordingSettingsView(viewModel: viewModel)
-                case .deliveryAndCloud:
-                    DeliveryAndCloudSettingsView(viewModel: viewModel)
+                case .delivery:
+                    DeliverySettingsView(viewModel: viewModel)
                 case .ocr:
                     TextAndTranslationSettingsView(viewModel: viewModel)
                 case .shortcuts:

@@ -187,7 +187,7 @@ struct DeliveryFailureActionFlowLayout: Layout {
     }
 }
 
-/// Unified inline delivery failure bar shared across Copy, Save, and Cloud Upload errors.
+/// Unified inline delivery failure bar shared across Copy and Save errors.
 struct DeliveryFailureBar: View {
     struct Model {
         let title: String
@@ -196,13 +196,11 @@ struct DeliveryFailureBar: View {
         let onSecondary: (() -> Void)?
         let onRetry: () -> Void
         let dismissLabel: String
-        let usesCloseIconForDismiss: Bool
         let onDismiss: () -> Void
         var retryLabel: String = String(localized: "Retry")
     }
 
     let model: Model
-    var maxReasonHeight: CGFloat = 52
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -224,7 +222,7 @@ struct DeliveryFailureBar: View {
                             .font(.system(size: 11))
                             .foregroundStyle(Color.white.opacity(0.76))
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(maxHeight: maxReasonHeight)
+                            .frame(maxHeight: 52)
                             .help(reason)
                     }
                 }
@@ -241,14 +239,10 @@ struct DeliveryFailureBar: View {
                     .buttonStyle(RecoveryButtonStyle(primary: true, compact: true, surface: .darkHUD))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
-                if model.usesCloseIconForDismiss {
-                    FloatingCloseButton(label: model.dismissLabel, style: .darkHUD, action: model.onDismiss)
-                } else {
-                    Button(model.dismissLabel, action: model.onDismiss)
-                        .buttonStyle(RecoveryButtonStyle(primary: false, compact: true, surface: .darkHUD))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                }
+                Button(model.dismissLabel, action: model.onDismiss)
+                    .buttonStyle(RecoveryButtonStyle(primary: false, compact: true, surface: .darkHUD))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -268,8 +262,6 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     let delivery: CaptureDelivery
     var page: CapturePreviewPage?
     var confirmingDiscard = false
-    var isUploading = false
-    var uploadFailure: UploadFailureToast?
     var onSaveAs: (() -> Void)?
     var onBack: () -> Void = {}
     var onHoverChanged: (Bool) -> Void = { _ in }
@@ -302,47 +294,11 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
             onSecondary: showSaveAs ? onSaveAs : nil,
             onRetry: { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) },
             dismissLabel: String(localized: "Back"),
-            usesCloseIconForDismiss: false,
             onDismiss: {
                 delivery.clearFailure()
                 onBack()
             }
         )
-    }
-
-    private var uploadFailureModel: DeliveryFailureBar.Model? {
-        guard !confirmingDiscard, deliveryFailureModel == nil, let uploadFailure, !delivery.isBusy else {
-            return nil
-        }
-        return DeliveryFailureBar.Model(
-            title: String(localized: "Upload failed"),
-            reason: uploadFailure.message,
-            secondaryTitle: nil,
-            onSecondary: nil,
-            onRetry: uploadFailure.onRetry,
-            dismissLabel: String(localized: "Dismiss upload error"),
-            usesCloseIconForDismiss: true,
-            onDismiss: uploadFailure.onDismiss
-        )
-    }
-
-    private var hasAnyActiveFailure: Bool {
-        deliveryFailureModel != nil || uploadFailureModel != nil
-    }
-
-    private var belowThumbnailFailure: DeliveryFailureBar.Model? {
-        if let deliveryFailureModel {
-            return deliveryFailureModel
-        }
-        if cardSize == .small {
-            return uploadFailureModel
-        }
-        return nil
-    }
-
-    private var overlaidUploadFailure: DeliveryFailureBar.Model? {
-        guard cardSize == .default else { return nil }
-        return uploadFailureModel
     }
 
     var body: some View {
@@ -355,15 +311,11 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .overlay(mediaShape.stroke(Color.white.opacity(0.14), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
                 .overlay(alignment: .bottom) {
-                    if let overlaidUploadFailure {
-                        DeliveryFailureBar(model: overlaidUploadFailure, maxReasonHeight: 34)
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 8)
-                    } else if cardSize == .small && !confirmingDiscard && !delivery.isBusy && !hasAnyActiveFailure {
+                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy && deliveryFailureModel == nil {
                         actions()
                             .padding(.bottom, 3)
-                            .opacity((revealed || isUploading) ? 1 : 0)
-                            .allowsHitTesting(revealed || isUploading)
+                            .opacity(revealed ? 1 : 0)
+                            .allowsHitTesting(revealed)
                     }
                 }
                 .overlay(alignment: .topLeading) {
@@ -374,12 +326,12 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 .overlay(alignment: .topTrailing) {
                     if confirmingDiscard {
                         discardPrompt
-                    } else if revealed && !delivery.isBusy && !isUploading {
+                    } else if revealed && !delivery.isBusy {
                         FloatingCloseButton(overImage: true, style: .darkHUD, action: onClose).padding(7)
                     }
                 }
-            if let belowThumbnailFailure {
-                DeliveryFailureBar(model: belowThumbnailFailure)
+            if let deliveryFailureModel {
+                DeliveryFailureBar(model: deliveryFailureModel)
                     .frame(width: mediaSize.width)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 34)
@@ -412,7 +364,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .background {
-            if !delivery.isBusy && !isUploading {
+            if !delivery.isBusy {
                 Button {
                     EscapeKeyPressSwallower.shared.swallowRemainder(of: NSApp.currentEvent)
                     confirmingDiscard ? onKeep() : onClose()
@@ -545,14 +497,14 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         } else {
             ZStack {
                 caption()
-                    .opacity((revealed || isUploading) ? 0 : 1)
-                    .accessibilityHidden((revealed || isUploading) && !voiceOver)
+                    .opacity(revealed ? 0 : 1)
+                    .accessibilityHidden(revealed && !voiceOver)
                 actions()
                     .padding(.horizontal, 4)
                     .padding(.vertical, 3)
                     .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .opacity((revealed || isUploading) ? 1 : 0)
-                    .allowsHitTesting(revealed || isUploading)
+                    .opacity(revealed ? 1 : 0)
+                    .allowsHitTesting(revealed)
             }
         }
     }
@@ -593,7 +545,6 @@ struct CaptureResultCaption: View {
 struct CaptureResultTool: View {
     let icon: String
     var primary = false
-    var succeeded = false
     var hovered = false
     var buttonSize: CGSize = CGSize(width: 29, height: 28)
 
@@ -601,7 +552,7 @@ struct CaptureResultTool: View {
         Image(systemName: icon)
             .font(.system(size: buttonSize.width < 27 ? 12 : 14, weight: .medium))
             .symbolRenderingMode(.monochrome)
-            .foregroundStyle(primary ? Color.white : succeeded ? Color.green : Color.white.opacity(hovered ? 0.98 : 0.84))
+            .foregroundStyle(primary ? Color.white : Color.white.opacity(hovered ? 0.98 : 0.84))
             .frame(width: buttonSize.width, height: buttonSize.height)
             .background(
                 primary ? CapsoPalette.darkAccent.opacity(hovered ? 1.0 : 0.92) : (hovered ? CapsoPalette.darkHUDControlHover : Color.clear),

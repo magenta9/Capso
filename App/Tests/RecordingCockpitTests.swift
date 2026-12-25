@@ -18,7 +18,6 @@ final class RecordingCockpitTests: XCTestCase {
         settings.hideDesktopIconsWhileRecording = false
         settings.highlightClicks = false
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = false
         return settings
     }
 

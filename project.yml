@@ -56,8 +56,6 @@ packages:
     path: Packages/EffectsKit
   EditorKit:
     path: Packages/EditorKit
-  ShareKit:
-    path: Packages/ShareKit
   SpeechKit:
     path: Packages/SpeechKit
   MotionKit:
@@ -102,7 +100,6 @@ targets:
       - package: ExportKit
       - package: EffectsKit
       - package: EditorKit
-      - package: ShareKit
       - package: SpeechKit
       - package: MotionKit
       - package: KeyboardShortcuts

@@ -107,7 +107,7 @@ struct GeneralSettingsView: View {
                         label: "Offline Mode",
                         sublabel: viewModel.isOfflineModeManaged
                             ? "Managed by your organization"
-                            : "Disable update checks, Cloud Share, and online translation",
+                            : "Disable update checks and online translation",
                         isOn: $viewModel.offlineMode,
                         isDisabled: viewModel.isOfflineModeManaged
                     )

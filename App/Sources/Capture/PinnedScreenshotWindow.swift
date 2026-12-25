@@ -23,7 +23,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
     private let onTranslate: ((CGImage, NSScreen?) -> Void)?
-    private let onUpload: ((CGImage, NSWindow?) -> Void)?
     let activatesAppWhenShown: Bool
     var onDidClose: (UUID) -> Void
     private var screenshotView: PinnedScreenshotContentView!
@@ -145,7 +144,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
-        onUpload: ((CGImage, NSWindow?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
@@ -155,7 +153,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         self.onAnnotate = onAnnotate
         self.onOCR = onOCR
         self.onTranslate = onTranslate
-        self.onUpload = onUpload
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
 
@@ -257,8 +254,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             onSave()
         } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "p" {
             onPinToggled?()
-        } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "u", let onUpload {
-            onUpload(image, self)
         } else if flags.contains(.command), event.charactersIgnoringModifiers == "=" || event.charactersIgnoringModifiers == "+" {
             adjustScale(by: 1.1)
         } else if flags.contains(.command), event.charactersIgnoringModifiers == "-" {
@@ -324,17 +319,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             menu.addItem(translateItem)
         }
 
-        if onUpload != nil {
-            let uploadItem = NSMenuItem(
-                title: String(localized: "Upload to Cloud"),
-                action: #selector(uploadImage),
-                keyEquivalent: "u"
-            )
-            uploadItem.keyEquivalentModifierMask = [.command]
-            uploadItem.target = self
-            menu.addItem(uploadItem)
-        }
-
         let saveItem = NSMenuItem(title: String(localized: "Save"), action: #selector(saveImage), keyEquivalent: "s")
         saveItem.keyEquivalentModifierMask = [.command]
         saveItem.target = self
@@ -385,7 +369,6 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     @objc private func annotateImage() { onAnnotate?(image, screen) }
     @objc private func extractText() { onOCR?(image, screen) }
     @objc private func translateImage() { onTranslate?(image, screen) }
-    @objc private func uploadImage() { onUpload?(image, self) }
     @objc private func saveImage() { onSave() }
     @objc private func closeWindow() { close() }
 

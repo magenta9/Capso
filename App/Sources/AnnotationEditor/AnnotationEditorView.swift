@@ -20,8 +20,6 @@ struct AnnotationEditorView: View {
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
     let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
-    let onUpload: (CGImage) async -> Bool
-    let onUploadFinished: () -> Void
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
@@ -62,8 +60,6 @@ struct AnnotationEditorView: View {
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage) -> Void,
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
-        onUpload: @escaping (CGImage) async -> Bool,
-        onUploadFinished: @escaping () -> Void,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void,
@@ -87,8 +83,6 @@ struct AnnotationEditorView: View {
         self.onCopy = onCopy
         self.onPin = onPin
         self.beginOCR = beginOCR
-        self.onUpload = onUpload
-        self.onUploadFinished = onUploadFinished
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
@@ -155,7 +149,6 @@ struct AnnotationEditorView: View {
         )
     }
 
-    @State private var isUploading = false
     @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var zoomScale: CGFloat
@@ -675,8 +668,6 @@ struct AnnotationEditorView: View {
             onCopy: { copy() },
             onPin: { pin() },
             onOCR: ocrAction,
-            isUploading: isUploading,
-            onUpload: { upload() },
             dragThumbnail: dragFallbackImage,
             dragController: dragController,
             onPrepareDrag: prepareDragIfNeeded,
@@ -998,9 +989,6 @@ struct AnnotationEditorView: View {
         case .pin:
             studioState.mode = .annotate
             performExportAction(onPin)
-        case .upload:
-            studioState.mode = .annotate
-            performUpload()
         case .save:
             studioState.mode = .annotate
             performSave()
@@ -1307,50 +1295,6 @@ struct AnnotationEditorView: View {
     private func pin() {
         guard studioState.requestAction(.pin) == .proceedNow else { return }
         performExportAction(onPin)
-    }
-
-    private func upload() {
-        guard !isUploading, !closePromptState.isShowingDiscardConfirmation else { return }
-        guard studioState.requestAction(.upload) == .proceedNow else { return }
-        performUpload()
-    }
-
-    /// The editor stays usable during the upload, so it only closes when what was
-    /// uploaded is still what it shows.
-    private func performUpload() {
-        guard !isUploading, !closePromptState.isShowingDiscardConfirmation else { return }
-        isUploading = true
-        flushPendingBeautifyChanges()
-        session.commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            let snapshot = makeRenderSnapshot()
-            Task {
-                let rendered = await Task.detached(priority: .userInitiated) {
-                    Self.renderOutputImage(from: snapshot)
-                }.value
-                guard let rendered else {
-                    isUploading = false
-                    return
-                }
-                let uploaded = await onUpload(rendered)
-                isUploading = false
-                guard uploaded, !exportController.isInteractionLocked, !session.isEditingText,
-                      !studioState.hasUncommittedCropDraft, !studioState.isTransformingImage,
-                      // A shape being drawn joins the document only on mouse up.
-                      NSEvent.pressedMouseButtons == 0 else { return }
-                let latestSnapshot = makeRenderSnapshot()
-                let latestRevision = currentExportEditRevision()
-                let latestRendered = await Task.detached(priority: .userInitiated) {
-                    Self.renderOutputImage(from: latestSnapshot)
-                }.value
-                guard !session.isEditingText, !studioState.hasUncommittedCropDraft,
-                      !studioState.isTransformingImage, !cropDraft.isTransformingImage,
-                      NSEvent.pressedMouseButtons == 0,
-                      currentExportEditRevision() == latestRevision,
-                      latestRendered?.hasSamePixels(as: rendered) == true else { return }
-                onUploadFinished()
-            }
-        }
     }
 }
 

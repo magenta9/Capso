@@ -67,8 +67,6 @@ struct StudioTopbarFoldingPlan: Equatable, Sendable {
     let foldedSlots: [AllInOneToolSlot]
     let showsUndoRedoInTopbar: Bool
     let showsPinInTopbar: Bool
-    let showsUploadInTopbar: Bool
-    let showsUploadInlineKeycap: Bool
     let showsDragInTopbar: Bool
     let showsOCRInTopbar: Bool
     let usesCompactLabels: Bool
@@ -78,7 +76,6 @@ struct StudioTopbarFoldingPlan: Equatable, Sendable {
         !foldedSlots.isEmpty
             || !showsUndoRedoInTopbar
             || !showsPinInTopbar
-            || !showsUploadInTopbar
             || !showsDragInTopbar
     }
 
@@ -103,8 +100,6 @@ struct StudioTopbarFoldingPlan: Equatable, Sendable {
         let isVeryNarrow = effectiveWidth < StudioLayoutMetrics.compactFoldThreshold
         let showsUndoRedoInTopbar = !isVeryNarrow
         let showsPinInTopbar = !isVeryNarrow
-        let showsUploadInTopbar = !isVeryNarrow
-        let showsUploadInlineKeycap = effectiveWidth >= 840
         let showsDragInTopbar = effectiveWidth >= 960
         let showsOCRInTopbar = hasOCR && effectiveWidth >= 840
         let usesCompactLabels = effectiveWidth < 740
@@ -114,8 +109,6 @@ struct StudioTopbarFoldingPlan: Equatable, Sendable {
             foldedSlots: foldedSlots,
             showsUndoRedoInTopbar: showsUndoRedoInTopbar,
             showsPinInTopbar: showsPinInTopbar,
-            showsUploadInTopbar: showsUploadInTopbar,
-            showsUploadInlineKeycap: showsUploadInlineKeycap,
             showsDragInTopbar: showsDragInTopbar,
             showsOCRInTopbar: showsOCRInTopbar,
             usesCompactLabels: usesCompactLabels,
@@ -150,7 +143,6 @@ final class StudioSessionState {
         case switchMode(Mode)
         case copy
         case pin
-        case upload
         case save
         case saveAs
         case ocr

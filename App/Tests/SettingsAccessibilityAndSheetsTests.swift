@@ -149,17 +149,13 @@ final class SettingsAccessibilityAndSheetsTests: XCTestCase {
         let (viewModel, _, defaults, suite) = try makeViewModel("voiceOverToggles")
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
-        viewModel.cloudShareProvider = "s3"
-        viewModel.cloudShareRegion = "us-east-1"
-        viewModel.cloudShareBucket = "test-bucket"
-        viewModel.cloudShareURLPrefix = "https://cdn.example.com"
         viewModel.capturePresetsEnabled = true
 
         let hostedChecks: [(String, Int, () -> Int)] = [
             ("GeneralSettingsView", 6, { self.collectSwitches(in: self.hostView(GeneralSettingsView(viewModel: viewModel, updateManager: nil))).count }),
             ("ScreenshotSettingsView", 15, { self.collectSwitches(in: self.hostView(ScreenshotSettingsView(viewModel: viewModel))).count }),
             ("RecordingSettingsView", 9, { self.collectSwitches(in: self.hostView(RecordingSettingsView(viewModel: viewModel))).count }),
-            ("DeliveryAndCloudSettingsView", 7, { self.collectSwitches(in: self.hostView(DeliveryAndCloudSettingsView(viewModel: viewModel))).count }),
+            ("DeliverySettingsView", 5, { self.collectSwitches(in: self.hostView(DeliverySettingsView(viewModel: viewModel))).count }),
             ("TextAndTranslationSettingsView", 4, { self.collectSwitches(in: self.hostView(TextAndTranslationSettingsView(viewModel: viewModel))).count }),
             ("MenuBarItemsSheetView", 5, { self.collectSwitches(in: self.hostView(MenuBarItemsSheetView(isPresented: .constant(true), defaults: defaults), size: NSSize(width: 520, height: 456))).count }),
             ("AnnotateToolbarSheetView", 5, { self.collectSwitches(in: self.hostView(AnnotateToolbarSheetView(isPresented: .constant(true), defaults: defaults), size: NSSize(width: 520, height: 456))).count }),
@@ -259,8 +255,6 @@ final class SettingsAccessibilityAndSheetsTests: XCTestCase {
             includingPropertiesForKeys: nil
         ))
         for case let fileURL as URL in enumerator where fileURL.pathExtension == "swift" {
-            // Exclude CloudShareWizardView.swift owned by slice 1B-Cloud.
-            if fileURL.lastPathComponent == "CloudShareWizardView.swift" { continue }
             let contents = try String(contentsOf: fileURL, encoding: .utf8)
             if contents.contains("ToastPresenter.shared.show(") {
                 XCTAssertTrue(

@@ -3,7 +3,6 @@ import CaptureKit
 import os
 import RecordingKit
 import SharedKit
-import ShareKit
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -53,9 +52,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 defaults.removePersistentDomain(forName: suite)
             }
 
-            let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            let first = coordinator.showQuickAccess(for: result, captureID: UUID())
             settings.quickAccessCardSize = .default
-            let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            let second = coordinator.showQuickAccess(for: result, captureID: UUID())
             settleRunLoop(for: 0.6)
 
             let size = CGSize(width: 180, height: 101)
@@ -81,7 +80,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             XCTAssertEqual(view.captureImage.width, result.image.width)
 
             coordinator.closeAllQuickAccess()
-            let fresh = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            let fresh = coordinator.showQuickAccess(for: result, captureID: UUID())
             settleRunLoop(for: 0.6)
             XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
         }
@@ -112,8 +111,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
                 // Trigger two captures back-to-back with no delay so the first card
                 // is restacked while its entrance scaling animation is still in flight.
-                let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
-                let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+                let first = coordinator.showQuickAccess(for: result, captureID: UUID())
+                let second = coordinator.showQuickAccess(for: result, captureID: UUID())
                 settleRunLoop(for: 0.6)
 
                 for (index, window) in [first, second].enumerated() {
@@ -332,14 +331,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         let animationSourceFrame = source.frame.insetBy(dx: source.frame.width / 4, dy: source.frame.height / 4)
         let stationary = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(stationary.targetScreen.displayID, source.displayID)
         coordinator.closeAllQuickAccess()
 
         settings.quickAccessFollowsPointer = true
         let following = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(following.targetScreen.displayID, destination.displayID)
         XCTAssertTrue(following.isVisible)
@@ -348,7 +347,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         pointer.x = try XCTUnwrap(screens.map(\.frame.minX).min()) - 1
         let fallback = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(fallback.targetScreen.displayID, source.displayID)
     }
@@ -377,8 +376,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             displayID: source.displayID
         )
-        let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
-        let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        let first = coordinator.showQuickAccess(for: result, captureID: UUID())
+        let second = coordinator.showQuickAccess(for: result, captureID: UUID())
         pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
         settleRunLoop(for: 0.7)
         XCTAssertEqual(first.targetScreen.displayID, source.displayID)
@@ -438,21 +437,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.onShowInFinder = nil
         XCTAssertEqual(titles(), groups + [close])
 
-        // Shared action model excludes the redundant Drag button, omits duplicate Upload from
-        // overflow when Upload is already on the toolbar, and keeps Upload in context menu.
-        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: true).contains(.drag))
-        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions(sharingAvailable: false).contains(.drag))
-        let overflowDefault = QuickAccessMenuAction.overflowMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
-        let overflowWithUpload = QuickAccessMenuAction.overflowMenuSections(sharingAvailable: true, canShowInFinder: true, includeUpload: true).flatMap { $0 }
-        let contextWithShare = QuickAccessMenuAction.contextMenuSections(sharingAvailable: true, canShowInFinder: true).flatMap { $0 }
-        XCTAssertFalse(overflowDefault.contains(.upload), "Upload must not be duplicated in overflow when already in the toolbar")
-        XCTAssertTrue(overflowWithUpload.contains(.upload))
+        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions.contains(.drag))
+        let overflowDefault = QuickAccessMenuAction.overflowMenuSections(canShowInFinder: true).flatMap { $0 }
+        let contextActions = QuickAccessMenuAction.contextMenuSections(canShowInFinder: true).flatMap { $0 }
         XCTAssertTrue(overflowDefault.contains(.showInFinder))
-        XCTAssertTrue(contextWithShare.contains(.upload))
-        XCTAssertTrue(contextWithShare.contains(.showInFinder))
+        XCTAssertTrue(contextActions.contains(.showInFinder))
     }
 
-    func testUploadHoldPreventsAutoDismissDuringUploadingAndFailureAndResumesOnClear() throws {
+    func testAutoSaveSuspendsAutoDismissUntilResumed() throws {
         let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
         defer {
             window.orderOut(nil)
@@ -464,15 +456,15 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         window.show()
         settleRunLoop(for: 0.4)
-        window.setUploadAutoDismissHeld(true)
+        window.suspendAutoDismiss()
         XCTAssertFalse(window.canFollowPointer)
         settleRunLoop(for: 1.2)
-        XCTAssertEqual(closeCount, 0, "Auto-dismiss must stay suspended during upload/failure")
+        XCTAssertEqual(closeCount, 0, "Auto-dismiss must stay suspended during auto-save")
         XCTAssertTrue(window.isVisible)
 
-        window.setUploadAutoDismissHeld(false)
+        window.resumeAutoDismiss()
         settleRunLoop(for: 1.2)
-        XCTAssertEqual(closeCount, 1, "Auto-dismiss must resume cleanly once upload completes or error is dismissed")
+        XCTAssertEqual(closeCount, 1, "Auto-dismiss must resume cleanly once auto-save completes")
     }
 
     func testContextClickAnywhereOnTheCardOpensTheMenu() throws {
@@ -623,14 +615,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
         let title = String(localized: "Show in Finder")
         try Data([1]).write(to: url)
-        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false, preferredFileURL: url)
+        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), preferredFileURL: url)
         let menu = try XCTUnwrap(saved.contentView?.menu)
         let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
         menu.performActionForItem(at: index)
         XCTAssertEqual(revealed, [url])
         XCTAssertFalse(coordinator.hasQuickAccess)
 
-        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false, preferredFileURL: url)
+        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), preferredFileURL: url)
         try FileManager.default.removeItem(at: url)
         let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
         deleted.menuNeedsUpdate(deletedMenu)
@@ -639,7 +631,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(revealed, [url])
         for preferredURL in [url, nil] {
             let card = coordinator.showQuickAccess(
-                for: result, captureID: UUID(), autoUpload: false, preferredFileURL: preferredURL
+                for: result, captureID: UUID(), preferredFileURL: preferredURL
             )
             let cardMenu = try XCTUnwrap(card.contentView?.menu)
             XCTAssertNil(cardMenu.item(withTitle: title))
@@ -749,7 +741,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             windows.append(coordinator.showQuickAccess(
                 for: result,
                 captureID: UUID(),
-                autoUpload: false,
                 animationSourceFrame: result.captureRect
             ))
         }
@@ -779,7 +770,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), autoUpload: false,
+            for: result, captureID: UUID(),
             animationSourceFrame: result.captureRect
         )
 
@@ -805,7 +796,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), autoUpload: false,
+            for: result, captureID: UUID(),
             animationSourceFrame: result.captureRect
         )
 
@@ -977,8 +968,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            captureID: UUID(),
-            autoUpload: false
+            captureID: UUID()
         )
         defer {
             coordinator.closeAllQuickAccess()
@@ -1012,8 +1002,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false,
             precomputedThumbnail: precomputed
         )
         defer { window.orderOut(nil) }
@@ -1075,8 +1063,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 ),
                 settings: settings,
                 screen: try XCTUnwrap(NSScreen.main),
-                shareCoordinator: nil,
-                autoUpload: false,
                 preferredFileURL: autoSavedURL,
                 dragFileStore: guardedStore
             )
@@ -1137,8 +1123,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            captureID: UUID(),
-            autoUpload: false
+            captureID: UUID()
         )
         defer {
             coordinator.closeAllQuickAccess()
@@ -1169,8 +1154,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            captureID: UUID(),
-            autoUpload: false
+            captureID: UUID()
         )
         defer {
             coordinator.closeAllQuickAccess()
@@ -1260,8 +1244,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                     mode: .area,
                     captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
                 ),
-                captureID: UUID(),
-                autoUpload: false
+                captureID: UUID()
             )
             return (window, window.isVisible)
         }
@@ -1282,7 +1265,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         settings.quickAccessAutoClose = false
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = false
         let source = try EditorVideoFixture.make(timescale: 24)
         defer {
             UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -1295,7 +1277,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let video = try XCTUnwrap(recording.recordingPreviewWindow)
         let shot = capture.showQuickAccess(
             for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            captureID: UUID(), autoUpload: false
+            captureID: UUID()
         )
         try await Task.sleep(for: .milliseconds(650))
         XCTAssertEqual(video.frame.size, shot.frame.size)
@@ -1316,16 +1298,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(capture.previewStack.panels.isEmpty)
     }
 
-    func testCompactUploadErrorKeepsCopySaveAndMoreActions() async throws {
+    func testCompactSaveErrorKeepsCopySaveAndMoreActions() async throws {
         let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         settings.quickAccessAutoClose = false
-        let share = ShareCoordinator(destination: TestBucketShareDestination(bucket: "offline"),
-                                     networkPolicy: NetworkPolicy(isOffline: true))
         let window = QuickAccessWindow(
             result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            settings: settings, stackCardSize: .small, screen: NSScreen.main, shareCoordinator: share, autoUpload: true
+            settings: settings, stackCardSize: .small, screen: NSScreen.main
         )
         window.shouldReduceMotion = { true }
         var actions = [String]()
@@ -1336,25 +1316,20 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.onClose = { actions.append("close") }
         window.show()
         defer { window.close() }
+        window.delivery.begin(.save)
+        window.delivery.fail("Disk full")
         try await waitUntil { window.frame.height > QuickAccessCardSize.small.panelSize.height }
 
         // While DeliveryFailureBar is active on a Compact card, the compact hover action
         // overlay is suppressed so hovering never overlaps the failure bar.
         XCTAssertNil(window.contentView?.firstSubview(of: NSPopUpButton.self))
 
-        // Dismiss the upload error via the trailing close button in `[Retry] [×]`.
-        let dismiss = NSPoint(x: window.frame.width - 10 - 8 - 12, y: 8 + 6 + 12)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: dismiss, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            )))
-        }
+        window.delivery.clearFailure()
         try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(actions.contains("close"))
 
-        // Once the upload error is dismissed, compact actions and shortcuts are restored.
+        // Once the save error is dismissed, compact actions and shortcuts are restored.
         window.makeKey()
         func command(_ key: String, code: UInt16) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(
@@ -1373,18 +1348,15 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(more.isEnabled)
     }
 
-    func testQuickAccessUploadInProgressGuardsCloseAnnotateAndSwipe() throws {
-        let suite = "QuickAccessUploadGuardTests.\(UUID().uuidString)"
+    func testQuickAccessDeliveryInProgressGuardsCloseAnnotateAndSwipe() throws {
+        let suite = "QuickAccessDeliveryGuardTests.\(UUID().uuidString)"
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         settings.quickAccessAutoClose = false
-        let share = ShareCoordinator(destination: TestBucketShareDestination(bucket: "live"))
         let window = QuickAccessWindow(
             result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
             settings: settings,
-            screen: NSScreen.main,
-            shareCoordinator: share,
-            autoUpload: false
+            screen: NSScreen.main
         )
         defer { window.orderOut(nil) }
 
@@ -1399,21 +1371,20 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.onShowInFinder = { fired.append("finder") }
         window.onClose = { fired.append("close") }
 
-        window.setUploading(true)
-        XCTAssertTrue(window.isUploading)
+        window.delivery.begin(.save)
+        XCTAssertTrue(window.delivery.isBusy)
         XCTAssertFalse(window.canDismissBySwipe)
 
         window.requestClose()
         window.performClose(nil)
         window.requestAnnotate()
-        XCTAssertTrue(fired.isEmpty, "Close and Annotate must be guarded while upload is in progress")
+        XCTAssertTrue(fired.isEmpty, "Close and Annotate must be guarded while delivery is in progress")
 
         let menu = try XCTUnwrap(window.contentView?.menu)
         let guardedTitles = [
             String(localized: "Copy"),
             String(localized: "Save"),
             String(localized: "Save As…"),
-            String(localized: "Upload to Cloud"),
             String(localized: "Annotate"),
             String(localized: "Extract Text"),
             String(localized: "Translate"),
@@ -1421,17 +1392,12 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             String(localized: "Show in Finder"),
             String(localized: "Close"),
         ]
-        for title in guardedTitles {
-            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
-            XCTAssertFalse(item.isEnabled, "\(title) must be disabled while upload is in progress")
-        }
-
-        window.setUploading(false)
-        XCTAssertFalse(window.isUploading)
+        window.delivery.finish(showSuccess: false)
+        XCTAssertFalse(window.delivery.isBusy)
         XCTAssertTrue(window.canDismissBySwipe)
         for title in guardedTitles {
             let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
-            XCTAssertTrue(item.isEnabled, "\(title) must re-enable once upload finishes")
+            XCTAssertTrue(item.isEnabled, "\(title) must re-enable after delivery finishes")
         }
 
         window.requestAnnotate()
@@ -1439,8 +1405,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(fired, ["annotate", "close"])
     }
 
-    func testCaptureCoordinatorGuardsQuickAccessDismissalDuringUpload() throws {
-        let suite = "QuickAccessCoordinatorUploadGuardTests.\(UUID().uuidString)"
+    func testCaptureCoordinatorGuardsQuickAccessDismissalDuringDelivery() throws {
+        let suite = "QuickAccessCoordinatorDeliveryGuardTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
@@ -1454,16 +1420,15 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let window = coordinator.showQuickAccess(
             for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
             captureID: UUID(),
-            autoUpload: false,
             preferredFileURL: tempFile
         )
         defer {
-            window.setUploading(false)
+            window.delivery.finish(showSuccess: false)
             coordinator.closeAllQuickAccess()
             try? FileManager.default.removeItem(at: tempFile)
         }
 
-        window.setUploading(true)
+        window.delivery.begin(.save)
         window.onCopy?()
         window.onSave?()
         window.onSaveAs?()
@@ -1475,11 +1440,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.onClose?()
         coordinator.closeAllQuickAccess()
 
-        XCTAssertTrue(coordinator.hasQuickAccess, "Uploading Quick Access card must not be dismissed mid-upload")
-        XCTAssertFalse(window.delivery.isBusy)
+        XCTAssertTrue(coordinator.hasQuickAccess, "Quick Access card must not be dismissed mid-save")
+        XCTAssertEqual(window.delivery.active, .save)
         XCTAssertTrue(revealed.isEmpty)
 
-        window.setUploading(false)
+        window.delivery.finish(showSuccess: false)
         coordinator.closeAllQuickAccess()
         XCTAssertFalse(coordinator.hasQuickAccess)
     }
@@ -1498,16 +1463,13 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             fileSize: "2.4 MB",
             state: state,
             settings: settings,
-            screen: NSScreen.main,
-            supportsUpload: true
+            screen: NSScreen.main
         )
         window.shouldReduceMotion = { true }
         defer { window.close() }
 
         var saveAsCount = 0
-        var uploadCount = 0
         window.onSaveAs = { saveAsCount += 1 }
-        window.onUpload = { uploadCount += 1 }
         window.show()
 
         // Save As… is exposed normally in the context menu even before any failure.
@@ -1518,25 +1480,18 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         menu.performActionForItem(at: menu.index(of: saveAsItem))
         XCTAssertEqual(saveAsCount, 1)
 
-        // While uploading, Save and Save As… are disabled in the context menu (matching RecordingCoordinator).
-        state.uploadState = .uploading
+        state.delivery.begin(.save)
         window.menuNeedsUpdate(menu)
         XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, false)
         XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, false)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.isEnabled, true)
+        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.isEnabled, false)
 
-        // After upload succeeds, Upload to Cloud is disabled and cannot re-trigger upload.
-        state.uploadState = .succeeded
+        state.delivery.finish()
         window.menuNeedsUpdate(menu)
         XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, true)
         XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, true)
-        let uploadItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Upload to Cloud")))
-        XCTAssertFalse(uploadItem.isEnabled)
-        menu.performActionForItem(at: menu.index(of: uploadItem))
-        XCTAssertEqual(uploadCount, 0)
 
         // Requesting close in .small mode expands the card to render Discard / Keep / Save controls.
-        state.uploadState = .idle
         let baseHeight = QuickAccessCardSize.small.panelSize.height
         window.requestClose()
         XCTAssertTrue(state.isConfirmingDiscard)
@@ -1571,22 +1526,18 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
     }
 
-    func testRegularUploadFailureOverlaysThumbnailWithoutExpandingCardAndCollapsedPillTracksCount() throws {
-        let suite = "RegularUploadOverlay.\(UUID().uuidString)"
+    func testRegularCardSizeAndCollapsedPillTracksCount() throws {
+        let suite = "RegularCard.\(UUID().uuidString)"
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         settings.quickAccessAutoClose = false
 
-        // Regular 288x200 card anchors upload failure 8pt above bottom of 268x142 thumbnail,
-        // keeping panel height at 200pt instead of expanding below the thumbnail.
         let panel = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false, cardSize: .default)
         panel.shouldReduceMotion = { true }
-        let toast = UploadFailureToast(message: "Upload failed: timeout", onRetry: {}, onDismiss: {})
         panel.host(CaptureResultCard(
             cardSize: .default,
             delivery: CaptureDelivery(),
             page: panel.page,
-            uploadFailure: toast,
             onCopy: {},
             onSave: {},
             onClose: {}
@@ -1763,8 +1714,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false,
             dragFileStore: store
         )
         defer { window.orderOut(nil) }
@@ -1934,8 +1883,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false,
             dragFileStore: store
         )
         defer { window1.orderOut(nil) }
@@ -1970,8 +1917,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false,
             preferredFileURL: autoSavedURL,
             dragFileStore: store
         )
@@ -2019,8 +1964,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 ),
                 settings: settings,
                 screen: try XCTUnwrap(NSScreen.main),
-                shareCoordinator: nil,
-                autoUpload: false,
                 dragFileStore: store
             )
             firstWindow.show()
@@ -2043,8 +1986,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false,
             dragFileStore: store
         )
         defer { secondWindow.orderOut(nil) }
@@ -2059,83 +2000,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(
             FileManager.default.isReadableFile(atPath: secondURL.path),
             "Card 1 cleanup must never delete card 2's replacement file"
-        )
-    }
-
-    func testAppDelegateRefreshShareCoordinatorIsolatesOldTargetWhileLoadingAndDeduplicatesWaiter() async throws {
-        let suiteName = "AppDelegateShareIsolationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.cloudShareProvider = ShareProvider.r2.rawValue
-        settings.cloudShareURLPrefix = "https://cdn-a.example.com"
-        settings.cloudShareBucket = "bucket-a"
-        settings.cloudShareAccountID = "account-123"
-
-        let appDelegate = AppDelegate(settings: settings)
-        let capture = CaptureCoordinator(settings: settings)
-        let recording = RecordingCoordinator(settings: settings)
-        appDelegate.setCoordinatorsForTesting(capture: capture, recording: recording)
-
-        let gate = GatedShareDestinationLoader()
-        appDelegate.shareDestinationLoader = { snapshot in
-            await gate.load(bucket: snapshot.bucket)
-        }
-
-        var capturedBuckets: [String?] = []
-        appDelegate.captureAreaAndShareAction = { [weak appDelegate] in
-            let url = appDelegate?.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString
-            capturedBuckets.append(url)
-        }
-
-        // Load initial config A -> ready.
-        appDelegate.refreshShareCoordinator()
-        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
-        await gate.waitUntilRequested(bucket: "bucket-a")
-        await gate.resolve(bucket: "bucket-a", destination: TestBucketShareDestination(bucket: "bucket-a"))
-        try await waitUntil { appDelegate.shareCoordinatorState == .ready }
-        XCTAssertNotNil(appDelegate.shareCoordinator)
-        XCTAssertNotNil(capture.shareCoordinator)
-        XCTAssertNotNil(recording.shareCoordinator)
-
-        // Reconfigure A -> B: entering .loading must immediately clear old A targets.
-        settings.cloudShareBucket = "bucket-b"
-        appDelegate.refreshShareCoordinator()
-        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
-        XCTAssertNil(appDelegate.shareCoordinator, "Old shareCoordinator must be cleared immediately on .loading")
-        XCTAssertNil(capture.shareCoordinator, "CaptureCoordinator must not retain stale share target while .loading")
-        XCTAssertNil(recording.shareCoordinator, "RecordingCoordinator must not retain stale share target while .loading")
-        await gate.waitUntilRequested(bucket: "bucket-b")
-
-        // Press capture-and-share twice while loading B (must deduplicate to a single waiter).
-        appDelegate.performCaptureAreaAndShare()
-        appDelegate.performCaptureAreaAndShare()
-
-        // Switch B -> C before B finishes; resolving stale B must not complete or trigger capture.
-        settings.cloudShareBucket = "bucket-c"
-        appDelegate.refreshShareCoordinator()
-        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
-        await gate.waitUntilRequested(bucket: "bucket-c")
-
-        await gate.resolve(bucket: "bucket-b", destination: TestBucketShareDestination(bucket: "bucket-b"))
-        try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
-        XCTAssertTrue(capturedBuckets.isEmpty, "Stale cancelled load B must not trigger capture-and-share")
-
-        // Resolving latest C triggers capture-and-share exactly once with C's destination.
-        await gate.resolve(bucket: "bucket-c", destination: TestBucketShareDestination(bucket: "bucket-c"))
-        try await waitUntil { !capturedBuckets.isEmpty }
-        try await Task.sleep(for: .milliseconds(30))
-
-        XCTAssertEqual(appDelegate.shareCoordinatorState, .ready)
-        XCTAssertEqual(capturedBuckets, ["https://bucket-c.example.com/shot.png"])
-        XCTAssertEqual(
-            capture.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString,
-            "https://bucket-c.example.com/shot.png"
-        )
-        XCTAssertEqual(
-            recording.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString,
-            "https://bucket-c.example.com/shot.png"
         )
     }
 
@@ -2193,7 +2057,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                     onSecondary: {},
                     onRetry: {},
                     dismissLabel: fixture.back,
-                    usesCloseIconForDismiss: false,
                     onDismiss: {},
                     retryLabel: fixture.retry
                 )
@@ -2279,13 +2142,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     func testCompactCaptureResultCardSuppressesHoverActionsWhenAnyFailureIsActive() {
         func hasActionsProbe(
-            delivery: CaptureDelivery,
-            uploadFailure: UploadFailureToast?
+            delivery: CaptureDelivery
         ) -> Bool {
             let card = CaptureResultCard(
                 cardSize: .small,
                 delivery: delivery,
-                uploadFailure: uploadFailure,
                 onSaveAs: {},
                 onCopy: {},
                 onSave: {},
@@ -2302,29 +2163,22 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         // 1. Idle compact card mounts the hover actions overlay.
         XCTAssertTrue(
-            hasActionsProbe(delivery: CaptureDelivery(), uploadFailure: nil),
+            hasActionsProbe(delivery: CaptureDelivery()),
             "Idle compact card must render its hover actions overlay"
         )
 
-        // 2. Active upload failure must hide the compact hover actions overlay so it never overlaps DeliveryFailureBar.
-        let uploadFailure = UploadFailureToast(message: "Upload failed", onRetry: {}, onDismiss: {})
-        XCTAssertFalse(
-            hasActionsProbe(delivery: CaptureDelivery(), uploadFailure: uploadFailure),
-            "Compact hover actions must be suppressed while uploadFailure is active"
-        )
-
-        // 3. Active save/copy delivery failure must also suppress compact hover actions.
+        // 2. Active save/copy delivery failure must suppress compact hover actions.
         let failedDelivery = CaptureDelivery()
         failedDelivery.begin(.save)
         failedDelivery.fail("Permission denied")
         XCTAssertFalse(
-            hasActionsProbe(delivery: failedDelivery, uploadFailure: nil),
+            hasActionsProbe(delivery: failedDelivery),
             "Compact hover actions must be suppressed while delivery.failed is active"
         )
     }
 
-    func testQuickAccessEvictionProtectsUploadingAndUploadFailedCards() throws {
-        let suiteName = "QuickAccessEvictionUploadProtection.\(UUID().uuidString)"
+    func testQuickAccessEvictionProtectsBusyAndFailedCards() throws {
+        let suiteName = "QuickAccessEvictionDeliveryProtection.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
@@ -2336,45 +2190,46 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         var windows: [QuickAccessWindow] = []
         defer {
+            windows.first?.delivery.finish()
             coordinator.closeAllQuickAccess()
             windows.forEach { $0.orderOut(nil) }
             defaults.removePersistentDomain(forName: suiteName)
         }
 
         for _ in 0..<5 {
-            windows.append(coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false))
+            windows.append(coordinator.showQuickAccess(for: result, captureID: UUID()))
         }
         settleRunLoop(for: 0.2)
 
-        // Protect oldest card (#0) as actively uploading, and #1 as displaying an unresolved upload failure.
-        windows[0].setUploading(true)
-        windows[0].setUploadAutoDismissHeld(true)
-        windows[1].setUploadAutoDismissHeld(true)
+        // Protect oldest card (#0) as actively saving, and #1 as displaying an unresolved save failure.
+        windows[0].delivery.begin(.save)
+        windows[1].delivery.begin(.save)
+        windows[1].delivery.fail("Disk full")
 
         XCTAssertTrue(windows[0].isProtectedFromEviction)
         XCTAssertTrue(windows[1].isProtectedFromEviction)
         XCTAssertFalse(windows[2].isProtectedFromEviction)
 
         // 6th capture must skip #0 and #1 and evict #2 instead.
-        let sixth = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        let sixth = coordinator.showQuickAccess(for: result, captureID: UUID())
         windows.append(sixth)
         settleRunLoop(for: 0.2)
 
-        XCTAssertTrue(windows[0].isVisible, "Actively uploading card must be protected from queue eviction")
-        XCTAssertTrue(windows[1].isVisible, "Card with unresolved upload failure must be protected from queue eviction")
+        XCTAssertTrue(windows[0].isVisible, "Actively saving card must be protected from queue eviction")
+        XCTAssertTrue(windows[1].isVisible, "Card with unresolved save failure must be protected from queue eviction")
         XCTAssertFalse(windows[2].isVisible, "Oldest unprotected card (#2) should be evicted instead")
         XCTAssertTrue(sixth.isVisible)
 
-        // Once upload failure on #1 is dismissed, #1 becomes eligible for eviction on the next capture while #0 stays protected.
-        windows[1].setUploadAutoDismissHeld(false)
+        // Once save failure on #1 is dismissed, #1 becomes eligible for eviction on the next capture while #0 stays protected.
+        windows[1].delivery.clearFailure()
         XCTAssertFalse(windows[1].isProtectedFromEviction)
 
-        let seventh = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        let seventh = coordinator.showQuickAccess(for: result, captureID: UUID())
         windows.append(seventh)
         settleRunLoop(for: 0.2)
 
-        XCTAssertTrue(windows[0].isVisible, "Actively uploading card (#0) must remain protected")
-        XCTAssertFalse(windows[1].isVisible, "Cleared upload-failure card (#1) should now be evicted")
+        XCTAssertTrue(windows[0].isVisible, "Actively saving card (#0) must remain protected")
+        XCTAssertFalse(windows[1].isVisible, "Cleared save-failure card (#1) should now be evicted")
         XCTAssertTrue(seventh.isVisible)
     }
 
@@ -2392,7 +2247,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             onSecondary: {},
             onRetry: {},
             dismissLabel: back,
-            usesCloseIconForDismiss: false,
             onDismiss: {},
             retryLabel: retry
         )
@@ -2520,9 +2374,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
             settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false
+            screen: try XCTUnwrap(NSScreen.main)
         )
         window.shouldReduceMotion = { reduceMotion }
         return (window, suiteName)
@@ -2561,7 +2413,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         weak var closedWindow: QuickAccessWindow?
 
         let fileURL = try autoreleasepool {
-            let window = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            let window = coordinator.showQuickAccess(for: result, captureID: UUID())
             closedWindow = window
             settleRunLoop(for: 0.8)
             let dragSource = try XCTUnwrap(dragSourceView(in: window))
@@ -2623,49 +2475,5 @@ private struct DeliveryFailureButtonProbeView: NSViewRepresentable {
 private final class FailingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
     func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
         // Intentionally fail to supply data so `item.data(forType:)` returns nil.
-    }
-}
-
-private struct TestBucketShareDestination: ShareDestination {
-    let bucket: String
-
-    func upload(file: URL, key: String, contentType: String) async throws -> URL {
-        publicURL(for: key)
-    }
-
-    func delete(key: String) async throws {}
-    func validateConfig() async throws {}
-
-    func publicURL(for key: String) -> URL {
-        URL(string: "https://\(bucket).example.com/\(key)")!
-    }
-}
-
-private actor GatedShareDestinationLoader {
-    private var requestedBuckets: Set<String> = []
-    private var requestWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
-    private var loadContinuations: [String: CheckedContinuation<(any ShareDestination)?, Never>] = [:]
-
-    func load(bucket: String) async -> (any ShareDestination)? {
-        requestedBuckets.insert(bucket)
-        if let waiters = requestWaiters.removeValue(forKey: bucket) {
-            for waiter in waiters {
-                waiter.resume()
-            }
-        }
-        return await withCheckedContinuation { continuation in
-            loadContinuations[bucket] = continuation
-        }
-    }
-
-    func waitUntilRequested(bucket: String) async {
-        if requestedBuckets.contains(bucket) { return }
-        await withCheckedContinuation { continuation in
-            requestWaiters[bucket, default: []].append(continuation)
-        }
-    }
-
-    func resolve(bucket: String, destination: (any ShareDestination)?) {
-        loadContinuations.removeValue(forKey: bucket)?.resume(returning: destination)
     }
 }

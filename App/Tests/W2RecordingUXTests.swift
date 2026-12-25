@@ -9,7 +9,6 @@ import KeyboardShortcuts
 import os
 @testable import RecordingKit
 import SharedKit
-import ShareKit
 import XCTest
 @testable import Capso
 
@@ -561,36 +560,13 @@ final class W2RecordingUXTests: XCTestCase {
 
     // MARK: - 7. Performance Fixes (Single-Flight Export, Border Outset, Camera Menu, KeyPress HUD, Teleprompter)
 
-    func testFinishRecordingSingleFlightExportsOnceAcrossSaveClipboardAndUpload() async throws {
-        final class CountingShareDestination: ShareDestination, @unchecked Sendable {
-            private let state = OSAllocatedUnfairLock<(uploads: Int, uploadedPaths: [String])>(initialState: (0, []))
-            var uploadCount: Int { state.withLock { $0.uploads } }
-            var uploadedPaths: [String] { state.withLock { $0.uploadedPaths } }
-
-            func upload(file: URL, key: String, contentType: String) async throws -> URL {
-                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
-                state.withLock {
-                    $0.uploads += 1
-                    $0.uploadedPaths.append(file.path)
-                }
-                return publicURL(for: key)
-            }
-
-            nonisolated func publicURL(for key: String) -> URL {
-                URL(string: "https://share.example.com/\(key)")!
-            }
-
-            func delete(key: String) async throws {}
-            func validateConfig() async throws {}
-        }
-
+    func testFinishRecordingSingleFlightExportsOnceAcrossSaveAndClipboard() async throws {
         let initialPasteboardChangeCount = NSPasteboard.general.changeCount
         let suite = "W2RecordingUXTests.SingleFlight.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(suite, isDirectory: true)
         let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
-        let uploadLeaseDir = tempDir.appendingPathComponent("upload-leases", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let source = tempDir.appendingPathComponent("source.mov")
         try Data("raw-recording-bytes".utf8).write(to: source)
@@ -603,13 +579,9 @@ final class W2RecordingUXTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         settings.setExportLocation(tempDir)
         settings.recordingAutoCopy = true
-        settings.cloudShareAutoUploadEnabled = true
 
-        let shareDest = CountingShareDestination()
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.shareCoordinator = ShareCoordinator(destination: shareDest)
         coordinator.clipboardExportDirectory = clipboardDir
-        coordinator.uploadLeaseDirectory = uploadLeaseDir
 
         let exportCalls = OSAllocatedUnfairLock(initialState: 0)
         let exportedArtifactPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
@@ -621,26 +593,14 @@ final class W2RecordingUXTests: XCTestCase {
             return options.destination
         }
 
-        var clipboardEvents: [String] = []
-        var clipboardFilePath: String?
+        var clipboardFiles: [URL] = []
         coordinator.copyRecordingFile = { url in
-            clipboardFilePath = url.path
-            clipboardEvents.append("file:\(url.lastPathComponent)")
+            clipboardFiles.append(url)
             // Verify clipboard received its own independent file inside test temp dir, never the shared staging artifact.
             XCTAssertTrue(url.path.hasPrefix(clipboardDir.path))
             let sharedPaths = exportedArtifactPaths.withLock { $0 }
             XCTAssertFalse(sharedPaths.contains(url.path))
             return FileManager.default.fileExists(atPath: url.path)
-        }
-        coordinator.copyCloudShareURL = { url in
-            clipboardEvents.append("url:\(url.absoluteString)")
-        }
-        coordinator.uploadRecordingFile = { shareCoordinator, fileURL, contentType in
-            try await shareCoordinator.destination.upload(
-                file: fileURL,
-                key: "singleflight.mp4",
-                contentType: contentType
-            )
         }
 
         let result = RecordingResult(
@@ -654,21 +614,14 @@ final class W2RecordingUXTests: XCTestCase {
             cursorTelemetryURL: nil,
             completion: .save
         )
-        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
 
         let unwrappedSaved = try XCTUnwrap(savedURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
-        XCTAssertEqual(exportCalls.withLock { $0 }, 1, "Save + auto-copy + auto-upload must share a single export")
-        XCTAssertNotNil(clipboardFilePath)
-        XCTAssertEqual(shareDest.uploadCount, 1)
-        let sharedPath = try XCTUnwrap(exportedArtifactPaths.withLock { $0.first })
-        let uploadedPath = try XCTUnwrap(shareDest.uploadedPaths.first)
-        XCTAssertFalse(shareDest.uploadedPaths.contains(sharedPath), "Upload must use an independent lease copy")
-        XCTAssertTrue(uploadedPath.hasPrefix(uploadLeaseDir.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: uploadedPath), "Upload lease must be cleaned up after upload")
-        XCTAssertEqual(clipboardEvents.count, 2)
-        XCTAssertTrue(clipboardEvents[0].hasPrefix("file:"))
-        XCTAssertEqual(clipboardEvents[1], "url:https://share.example.com/singleflight.mp4")
+        XCTAssertEqual(exportCalls.withLock { $0 }, 1, "Save + auto-copy must share a single export")
+        XCTAssertEqual(clipboardFiles.count, 1)
+        let clipboardFile = try XCTUnwrap(clipboardFiles.first)
+        XCTAssertNotEqual(clipboardFile, unwrappedSaved)
+        XCTAssertEqual(try Data(contentsOf: clipboardFile), try Data(contentsOf: unwrappedSaved))
         XCTAssertEqual(
             NSPasteboard.general.changeCount,
             initialPasteboardChangeCount,
@@ -802,23 +755,6 @@ final class W2RecordingUXTests: XCTestCase {
     }
 
     func testStopRecordingFreezesDeliveryConfigurationBeforeAwaitingRecorderStop() async throws {
-        final class RecordingShareDestination: ShareDestination, @unchecked Sendable {
-            let tag: String
-            private let uploadsLock = OSAllocatedUnfairLock(initialState: 0)
-            var uploadCount: Int { uploadsLock.withLock { $0 } }
-
-            init(tag: String) { self.tag = tag }
-            func upload(file: URL, key: String, contentType: String) async throws -> URL {
-                uploadsLock.withLock { $0 += 1 }
-                return publicURL(for: key)
-            }
-            nonisolated func publicURL(for key: String) -> URL {
-                URL(string: "https://\(tag).example.com/\(key)")!
-            }
-            func delete(key: String) async throws {}
-            func validateConfig() async throws {}
-        }
-
         let initialPasteboardChangeCount = NSPasteboard.general.changeCount
         let suite = "W2RecordingUXTests.FrozenStop.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -827,7 +763,6 @@ final class W2RecordingUXTests: XCTestCase {
         let dirBefore = tempDir.appendingPathComponent("before", isDirectory: true)
         let dirAfter = tempDir.appendingPathComponent("after", isDirectory: true)
         let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
-        let uploadLeaseDir = tempDir.appendingPathComponent("leases", isDirectory: true)
         try FileManager.default.createDirectory(at: dirBefore, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirAfter, withIntermediateDirectories: true)
         let source = tempDir.appendingPathComponent("source.mov")
@@ -843,14 +778,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.recordingCompletion = .save
         settings.recordingVideoCodec = .hevc
         settings.recordingAutoCopy = true
-        settings.cloudShareAutoUploadEnabled = true
 
-        let shareBefore = RecordingShareDestination(tag: "before")
-        let shareAfter = RecordingShareDestination(tag: "after")
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.shareCoordinator = ShareCoordinator(destination: shareBefore)
         coordinator.clipboardExportDirectory = clipboardDir
-        coordinator.uploadLeaseDirectory = uploadLeaseDir
 
         let exportedCodecs = OSAllocatedUnfairLock<[VideoCodec]>(initialState: [])
         coordinator.exportRecordingArtifact = { _, options, progress in
@@ -860,20 +790,9 @@ final class W2RecordingUXTests: XCTestCase {
             return options.destination
         }
         var copiedFiles: [URL] = []
-        var copiedURLs: [URL] = []
         coordinator.copyRecordingFile = { url in
             copiedFiles.append(url)
             return true
-        }
-        coordinator.copyCloudShareURL = { url in
-            copiedURLs.append(url)
-        }
-        coordinator.uploadRecordingFile = { shareCoordinator, fileURL, contentType in
-            try await shareCoordinator.destination.upload(
-                file: fileURL,
-                key: "frozen.mp4",
-                contentType: contentType
-            )
         }
 
         var resumeStop: CheckedContinuation<RecordingResult, Error>?
@@ -895,13 +814,11 @@ final class W2RecordingUXTests: XCTestCase {
         }
         XCTAssertNotNil(resumeStop)
 
-        // Mutate every delivery setting and shareCoordinator WHILE stopRecording() is awaiting writer finalization.
+        // Mutate every delivery setting while stopRecording() is awaiting writer finalization.
         settings.setExportLocation(dirAfter)
         settings.recordingCompletion = .preview
         settings.recordingVideoCodec = .h264
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = false
-        coordinator.shareCoordinator = ShareCoordinator(destination: shareAfter)
 
         resumeStop?.resume(returning: RecordingResult(
             fileURL: source,
@@ -915,7 +832,6 @@ final class W2RecordingUXTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(15))
         }
         XCTAssertTrue(afterStopCalled)
-        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
 
         // Verify ALL delivery outputs used the pre-stop frozen configuration!
         let savedBeforeFiles = try FileManager.default.contentsOfDirectory(atPath: dirBefore.path)
@@ -924,19 +840,15 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertTrue(savedAfterFiles.isEmpty)
         XCTAssertEqual(exportedCodecs.withLock { $0 }, [.hevc])
         XCTAssertEqual(copiedFiles.count, 1, "Pre-stop auto-copy must still run")
-        XCTAssertEqual(shareBefore.uploadCount, 1, "Pre-stop shareCoordinator must receive upload")
-        XCTAssertEqual(shareAfter.uploadCount, 0, "Post-stop shareCoordinator must NOT receive upload")
-        XCTAssertEqual(copiedURLs.map(\.absoluteString), ["https://before.example.com/frozen.mp4"])
         XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
     }
 
-    func testSlowNetworkUploadDoesNotBlockDirectSaveOrSourceCleanup() async throws {
+    func testDirectSaveCleansSourceWithoutAutomaticCopy() async throws {
         let initialPasteboardChangeCount = NSPasteboard.general.changeCount
-        let suite = "W2RecordingUXTests.DecoupledUpload.\(UUID().uuidString)"
+        let suite = "W2RecordingUXTests.DirectSave.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(suite, isDirectory: true)
-        let uploadLeaseDir = tempDir.appendingPathComponent("leases", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         let source = tempDir.appendingPathComponent("source.mov")
         try Data("raw-recording".utf8).write(to: source)
@@ -949,38 +861,11 @@ final class W2RecordingUXTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         settings.setExportLocation(tempDir)
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = true
-
-        final class DummyDestination: ShareDestination, @unchecked Sendable {
-            func upload(file: URL, key: String, contentType: String) async throws -> URL {
-                publicURL(for: key)
-            }
-            nonisolated func publicURL(for key: String) -> URL {
-                URL(string: "https://slow.example.com/\(key)")!
-            }
-            func delete(key: String) async throws {}
-            func validateConfig() async throws {}
-        }
-
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.shareCoordinator = ShareCoordinator(destination: DummyDestination())
-        coordinator.uploadLeaseDirectory = uploadLeaseDir
         coordinator.exportRecordingArtifact = { _, options, progress in
             try Data("exported-mp4".utf8).write(to: options.destination)
             progress?(1.0)
             return options.destination
-        }
-
-        var uploadStarted = false
-        var uploadedLeaseURL: URL?
-        var resumeUpload: CheckedContinuation<URL, Error>?
-        coordinator.uploadRecordingFile = { _, fileURL, _ in
-            uploadStarted = true
-            uploadedLeaseURL = fileURL
-            XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-            return try await withCheckedThrowingContinuation { continuation in
-                resumeUpload = continuation
-            }
         }
 
         let result = RecordingResult(
@@ -989,28 +874,14 @@ final class W2RecordingUXTests: XCTestCase {
             format: .video,
             size: CGSize(width: 640, height: 360)
         )
-        // Direct save MUST complete immediately without waiting for `resumeUpload`.
         let savedURL = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
         let unwrappedSaved = try XCTUnwrap(savedURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
         XCTAssertFalse(
             FileManager.default.fileExists(atPath: source.path),
-            "Source MOV must be deleted as soon as upload lease is ready, even while network upload is still in flight"
+            "Source MOV must be deleted after a successful direct save"
         )
 
-        // Wait briefly for Phase 2 network task to enter uploadRecordingFile.
-        let deadline = Date(timeIntervalSinceNow: 2.0)
-        while !uploadStarted && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(uploadStarted)
-        let leaseURL = try XCTUnwrap(uploadedLeaseURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: leaseURL.path))
-
-        // Unblock slow network upload and verify lease cleanup.
-        resumeUpload?.resume(returning: URL(string: "https://slow.example.com/done.mp4")!)
-        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: leaseURL.path))
         XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
     }
 
@@ -1183,7 +1054,6 @@ final class W2RecordingUXTests: XCTestCase {
 
         let settings = AppSettings(defaults: defaults)
         settings.recordingAutoCopy = true
-        settings.cloudShareAutoUploadEnabled = false
 
         let coordinator = RecordingCoordinator(settings: settings)
         coordinator.clipboardExportDirectory = clipboardDir

@@ -1,7 +1,6 @@
 // App/Sources/AppDelegate.swift
 import AppKit
 import SharedKit
-import ShareKit
 import OCRKit
 import KeyboardShortcuts
 import Sparkle
@@ -20,27 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var captureCoordinator: CaptureCoordinator?
     private(set) var recordingCoordinator: RecordingCoordinator?
     let desktopIconsCover = DesktopIconsCover()
-    enum ShareCoordinatorState: Equatable {
-        case unconfigured
-        case loading
-        case ready
-    }
-
     private(set) var ocrCoordinator: OCRCoordinator?
     private(set) var translationCoordinator: TranslationCoordinator?
-    private(set) var shareCoordinator: ShareCoordinator?
-    private(set) var shareCoordinatorState: ShareCoordinatorState = .unconfigured
-    private var shareCoordinatorGeneration: UInt64 = 0
-    private var shareCoordinatorLoadTask: Task<Void, Never>?
-    private var pendingCaptureAreaAndShareTask: Task<Void, Never>?
-    private var pendingCaptureAreaAndShareGeneration: UInt64 = 0
-    private var shareCoordinatorLoadWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
-    var shareDestinationLoader: @Sendable (ShareConfigSnapshot) async -> (any ShareDestination)? = { snapshot in
-        await Task.detached(priority: .userInitiated) {
-            AppDelegate.loadShareDestination(from: snapshot)
-        }.value
-    }
-    var captureAreaAndShareAction: (@MainActor () -> Void)?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
@@ -109,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.Coordinators") {
-            captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
+            captureCoordinator = CaptureCoordinator(settings: settings)
             recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
             ocrCoordinator = OCRCoordinator(settings: settings, captureCoordinator: captureCoordinator)
             translationCoordinator = TranslationCoordinator(
@@ -152,10 +132,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.GlobalShortcuts") {
             registerGlobalShortcuts()
-        }
-
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.ShareCoordinator") {
-            refreshShareCoordinator()
         }
 
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.PendingOpens") {
@@ -247,9 +223,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaToClipboard) { [weak self] in
             self?.captureCoordinator?.captureAreaToClipboard()
-        }
-        KeyboardShortcuts.onKeyDown(for: .captureAreaAndShare) { [weak self] in
-            self?.performCaptureAreaAndShare()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaAndAnnotate) { [weak self] in
             self?.captureCoordinator?.captureAreaAndAnnotate()
@@ -399,8 +372,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.replayLastCapture()
         case .captureAreaToClipboard:
             captureCoordinator.captureAreaToClipboard()
-        case .captureAreaAndShare:
-            performCaptureAreaAndShare()
         case .captureAreaAndAnnotate:
             captureCoordinator.captureAreaAndAnnotate()
         case .captureAreaAndPin:
@@ -505,206 +476,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 NSApp.terminate(nil)
             }
-        }
-    }
-
-    func performCaptureAreaAndShare() {
-        pendingCaptureAreaAndShareTask?.cancel()
-        pendingCaptureAreaAndShareTask = nil
-        pendingCaptureAreaAndShareGeneration &+= 1
-        let requestGeneration = pendingCaptureAreaAndShareGeneration
-
-        guard shareCoordinatorState == .loading else {
-            invokeCaptureAreaAndShare()
-            return
-        }
-
-        pendingCaptureAreaAndShareTask = Task { @MainActor [weak self] in
-            while let self, !Task.isCancelled, self.shareCoordinatorState == .loading {
-                await self.waitForShareCoordinatorLoadCompletion()
-            }
-            guard let self,
-                  !Task.isCancelled,
-                  self.pendingCaptureAreaAndShareGeneration == requestGeneration else {
-                return
-            }
-            self.pendingCaptureAreaAndShareTask = nil
-            guard self.shareCoordinatorState != .loading else { return }
-            self.invokeCaptureAreaAndShare()
-        }
-    }
-
-    private func invokeCaptureAreaAndShare() {
-        if let captureAreaAndShareAction {
-            captureAreaAndShareAction()
-        } else {
-            captureCoordinator?.captureAreaAndShare()
-        }
-    }
-
-    private func waitForShareCoordinatorLoadCompletion() async {
-        guard shareCoordinatorState == .loading, !Task.isCancelled else { return }
-        let waiterID = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled || self.shareCoordinatorState != .loading {
-                    continuation.resume()
-                    return
-                }
-                self.shareCoordinatorLoadWaiters.append((waiterID, continuation))
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.cancelShareCoordinatorLoadWaiter(id: waiterID)
-            }
-        }
-    }
-
-    private func cancelShareCoordinatorLoadWaiter(id: UUID) {
-        guard let index = shareCoordinatorLoadWaiters.firstIndex(where: { $0.id == id }) else {
-            return
-        }
-        let waiter = shareCoordinatorLoadWaiters.remove(at: index)
-        waiter.continuation.resume()
-    }
-
-    private func resumeShareCoordinatorLoadWaiters() {
-        guard !shareCoordinatorLoadWaiters.isEmpty else { return }
-        let waiters = shareCoordinatorLoadWaiters
-        shareCoordinatorLoadWaiters.removeAll()
-        for waiter in waiters {
-            waiter.continuation.resume()
-        }
-    }
-
-    struct ShareConfigSnapshot: Sendable {
-        let provider: ShareProvider
-        let urlPrefix: String
-        let bucket: String
-        let fields: [String: String]
-    }
-
-    /// Rebuild the live `ShareCoordinator` from current `AppSettings` + Keychain
-    /// off the main thread so startup and settings changes never stall on Keychain I/O.
-    func refreshShareCoordinator() {
-        shareCoordinatorLoadTask?.cancel()
-        shareCoordinatorLoadTask = nil
-        shareCoordinatorGeneration &+= 1
-        let generation = shareCoordinatorGeneration
-
-        // Immediately isolate stale share targets when reconfiguring or loading
-        // so captures/recordings can never upload to a previous bucket.
-        shareCoordinator = nil
-        captureCoordinator?.shareCoordinator = nil
-        recordingCoordinator?.shareCoordinator = nil
-
-        guard let snapshot = makeShareConfigSnapshot(settings: settings) else {
-            shareCoordinatorState = .unconfigured
-            resumeShareCoordinatorLoadWaiters()
-            return
-        }
-
-        shareCoordinatorState = .loading
-        let settings = self.settings
-        let loader = self.shareDestinationLoader
-        shareCoordinatorLoadTask = Task { @MainActor [weak self] in
-            let destination: (any ShareDestination)? = await loader(snapshot)
-
-            guard let self, self.shareCoordinatorGeneration == generation, !Task.isCancelled else {
-                return
-            }
-            self.shareCoordinatorLoadTask = nil
-            if let destination {
-                let coordinator = ShareCoordinator(destination: destination) { [settings] in
-                    settings.cloudShareCopyLinkWhenUploadStarts
-                }
-                self.shareCoordinator = coordinator
-                self.shareCoordinatorState = .ready
-                self.captureCoordinator?.shareCoordinator = coordinator
-                self.recordingCoordinator?.shareCoordinator = coordinator
-            } else {
-                self.shareCoordinator = nil
-                self.shareCoordinatorState = .unconfigured
-                self.captureCoordinator?.shareCoordinator = nil
-                self.recordingCoordinator?.shareCoordinator = nil
-            }
-            self.resumeShareCoordinatorLoadWaiters()
-        }
-    }
-
-    private func makeShareConfigSnapshot(settings: AppSettings) -> ShareConfigSnapshot? {
-        guard !networkPolicy.isOffline else { return nil }
-        guard
-            let providerRaw = settings.cloudShareProvider,
-            let provider = ShareProvider(rawValue: providerRaw),
-            let urlPrefix = settings.cloudShareURLPrefix,
-            let bucket = settings.cloudShareBucket
-        else {
-            return nil
-        }
-
-        var fields: [String: String] = [:]
-        switch providerRaw {
-        case "r2":
-            guard let accountID = settings.cloudShareAccountID else { return nil }
-            fields["accountID"] = accountID
-            if let region = settings.cloudShareRegion {
-                fields["region"] = region
-            }
-        case "s3", "tencentCOS", "aliyunOSS":
-            guard let region = settings.cloudShareRegion else { return nil }
-            fields["region"] = region
-            if let accountID = settings.cloudShareAccountID {
-                fields["accountID"] = accountID
-            }
-        default:
-            return nil
-        }
-        if let endpoint = settings.cloudShareEndpoint {
-            fields["endpoint"] = endpoint
-        }
-        if let pathPrefix = settings.cloudSharePathPrefix {
-            fields["pathPrefix"] = pathPrefix
-        }
-        return ShareConfigSnapshot(
-            provider: provider,
-            urlPrefix: urlPrefix,
-            bucket: bucket,
-            fields: fields
-        )
-    }
-
-    nonisolated private static func loadShareDestination(from snapshot: ShareConfigSnapshot) -> (any ShareDestination)? {
-        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(snapshot.provider.rawValue)")
-        guard
-            let access = AppDelegate.keychainString(keychain, account: "accessKey"),
-            let secret = AppDelegate.keychainString(keychain, account: "secretKey")
-        else {
-            return nil
-        }
-
-        let config = ShareConfig(
-            provider: snapshot.provider,
-            urlPrefix: snapshot.urlPrefix,
-            bucket: snapshot.bucket,
-            fields: snapshot.fields
-        )
-        return try? ShareDestinationFactory.make(config: config, accessKey: access, secretKey: secret)
-    }
-
-    /// Read a string from Keychain. Returns nil on missing entry or known recoverable errors.
-    /// Any unexpected error triggers an assertion failure in debug builds.
-    nonisolated private static func keychainString(_ keychain: KeychainHelper, account: String) -> String? {
-        do {
-            return try keychain.get(account: account)
-        } catch KeychainError.interactionNotAllowed {
-            // Keychain locked (e.g., app launched at login before user logs in).
-            // Returning nil leaves the coordinator nil; the user can re-enter
-            // Settings → Cloud Share to trigger refreshShareCoordinator().
-            return nil
-        } catch {
-            assertionFailure("Unexpected Keychain error reading '\(account)': \(error)")
-            return nil
         }
     }
 }

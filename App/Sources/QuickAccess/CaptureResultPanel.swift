@@ -22,10 +22,9 @@ class CaptureResultPanel: NSPanel {
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
-    private var isUploadAutoDismissHeld = false
     var isContextMenuOpen = false
     private var isAutoDismissHeld: Bool {
-        isAutoDismissSuspended || isUploadAutoDismissHeld || isContextMenuOpen || swipeTracker != nil || isCollapsed
+        isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed
     }
     private var isPointerInside = false
     /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
@@ -474,17 +473,6 @@ class CaptureResultPanel: NSPanel {
     func resumeAutoDismiss() {
         isAutoDismissSuspended = false
         refreshAutoDismissAfterInteraction()
-    }
-
-    /// Holds auto-dismiss across cloud upload activity and failure states without
-    /// clobbering concurrent Save As or auto-save suspension.
-    func setUploadAutoDismissHeld(_ held: Bool) {
-        isUploadAutoDismissHeld = held
-        if held {
-            stopAutoDismissTimer()
-        } else {
-            refreshAutoDismissAfterInteraction()
-        }
     }
 
     func refreshAutoDismissAfterInteraction() {

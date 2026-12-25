@@ -164,21 +164,23 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertEqual(window.frame, restingFrame)
     }
 
-    func testTrackpadScrollOnUploadErrorScrollsOnlyItsReason() throws {
-        try checkScrollingUploadError(String(repeating: "Folder/", count: 100))
+    func testTrackpadScrollOnSaveErrorScrollsOnlyItsReason() throws {
+        try checkScrollingSaveError(String(repeating: "Folder/", count: 100))
     }
 
-    func testNarrowMultilineUploadErrorStillScrollsBelowClose() throws {
-        try checkScrollingUploadError("Upload failed: E: x" + String(repeating: "\nx", count: 20))
+    func testNarrowMultilineSaveErrorStillScrollsBelowClose() throws {
+        try checkScrollingSaveError("Save failed: E: x" + String(repeating: "\nx", count: 20))
     }
 
-    private func checkScrollingUploadError(_ message: String) throws {
+    private func checkScrollingSaveError(_ message: String) throws {
         let settings = try makeSettings(autoCloseInterval: nil)
         settings.quickAccessSwipeGestures = true
         let panel = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false)
         panel.shouldReduceMotion = { true }
-        let toast = UploadFailureToast(message: message, onRetry: {}, onDismiss: {})
-        panel.host(CaptureResultCard(delivery: CaptureDelivery(), page: panel.page, uploadFailure: toast,
+        let delivery = CaptureDelivery()
+        delivery.begin(.save)
+        delivery.fail(message)
+        panel.host(CaptureResultCard(delivery: delivery, page: panel.page,
                                      onCopy: {}, onSave: {}, onClose: {}) {
             Color.gray
         } caption: { Text("Preview") } actions: { EmptyView() })
@@ -351,13 +353,13 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertEqual(window.contentView?.layer?.transform.m41 ?? 1, 0, accuracy: 0.01)
     }
 
-    func testFailedSaveAndFailedUploadCardsLockAgainstSwipeDismissal() throws {
+    func testFailedSaveCardsLockAgainstSwipeDismissal() throws {
         let window = try makeShownWindow(position: .bottomRight)
         let restingFrame = window.frame
         var closeCount = 0
         window.onClose = { closeCount += 1 }
 
-        // 1. Failed save locks against swipe dismissal.
+        // Failed save locks against swipe dismissal.
         window.delivery.begin(.save)
         window.delivery.fail("Disk full")
         XCTAssertTrue(window.isProtectedFromEviction)
@@ -368,23 +370,12 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
         XCTAssertTrue(window.isVisible)
 
+        XCTAssertEqual(window.frame.origin, restingFrame.origin)
+        XCTAssertEqual(window.frame.width, restingFrame.width)
+        XCTAssertGreaterThan(window.frame.height, restingFrame.height, "The error bar expands the card above its anchored edge")
         window.delivery.clearFailure()
         XCTAssertTrue(window.canDismissBySwipe)
 
-        // 2. Unresolved upload failure (upload hold active) also locks against swipe dismissal.
-        window.setUploadAutoDismissHeld(true)
-        XCTAssertTrue(window.isProtectedFromEviction)
-        XCTAssertFalse(window.canDismissBySwipe)
-
-        swipe(window, fingerDx: 20, steps: 10)
-        settleRunLoop(for: 0.4)
-        XCTAssertEqual(closeCount, 0)
-        XCTAssertEqual(window.frame, restingFrame)
-
-        window.setUploadAutoDismissHeld(false)
-        XCTAssertTrue(window.canDismissBySwipe)
-
-        // 3. RecordingPreviewWindow matches 1A swipe lock for failed save & failed upload.
         let settings = try makeSettings(autoCloseInterval: nil)
         let recordingState = RecordingPreviewState()
         let recordingWindow = RecordingPreviewWindow(
@@ -393,8 +384,7 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
             fileSize: "1.2 MB",
             state: recordingState,
             settings: settings,
-            screen: NSScreen.main,
-            supportsUpload: true
+            screen: NSScreen.main
         )
         defer { recordingWindow.orderOut(nil) }
         XCTAssertEqual(recordingWindow.appearance?.name, .darkAqua)
@@ -404,11 +394,6 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         recordingState.delivery.fail("Read-only volume")
         XCTAssertFalse(recordingWindow.canDismissBySwipe)
         recordingState.delivery.clearFailure()
-        XCTAssertTrue(recordingWindow.canDismissBySwipe)
-
-        recordingState.uploadState = .failed(.offline)
-        XCTAssertFalse(recordingWindow.canDismissBySwipe)
-        recordingState.uploadState = .idle
         XCTAssertTrue(recordingWindow.canDismissBySwipe)
     }
 
@@ -425,9 +410,7 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
             settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
-            autoUpload: false
+            screen: try XCTUnwrap(NSScreen.main)
         )
         openWindows.append(window)
         window.show()
@@ -459,8 +442,7 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
             ),
-            captureID: UUID(),
-            autoUpload: false
+            captureID: UUID()
         )
         openWindows.append(window)
         return window

@@ -18,7 +18,6 @@ import SharedKit
 import ExportKit
 import EffectsKit
 import EditorKit
-import ShareKit
 import KeyboardShortcuts
 import UniformTypeIdentifiers
 
@@ -39,7 +38,6 @@ final class RecordingCoordinator {
     private let settings: AppSettings
     let recorder = ScreenRecorder()
     let cameraManager = CameraManager()
-    var shareCoordinator: ShareCoordinator?
     var desktopIconsCover: DesktopIconsCover?
 
     var isRecording: Bool {
@@ -96,23 +94,13 @@ final class RecordingCoordinator {
         self?.cancelActiveDiscardConfirmation()
     }
     private var deliverySessions: [URL: RecordingDeliverySession] = [:]
-    private var automaticUploadLeaseTasks: [URL: Task<URL?, Never>] = [:]
-    private var automaticUploadNetworkTasks: [URL: Task<Void, Never>] = [:]
     private var activeExportCounts: [URL: Int] = [:]
     private var pendingPresentationURLs: Set<URL> = []
     @ObservationIgnored var copyRecordingFile: (URL) -> Bool = { url in
         RecordingClipboard.copy(fileURL: url, cleaningDirectory: url.deletingLastPathComponent())
     }
-    @ObservationIgnored var copyCloudShareURL: @MainActor (URL) -> Void = { cloudURL in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(cloudURL.absoluteString, forType: .string)
-    }
     @ObservationIgnored var clipboardExportDirectory: URL = FileManager.default.temporaryDirectory
         .appendingPathComponent("capso-clipboard-exports", isDirectory: true)
-    @ObservationIgnored var uploadLeaseDirectory: URL = FileManager.default.temporaryDirectory
-    @ObservationIgnored var uploadRecordingFile: @MainActor (ShareCoordinator, URL, String) async throws -> URL = { shareCoordinator, fileURL, contentType in
-        try await shareCoordinator.upload(file: fileURL, contentType: contentType)
-    }
     @ObservationIgnored var cloneOrCopyArtifact: @Sendable (URL, URL) async throws -> Void = { source, destination in
         try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
     }
@@ -160,8 +148,6 @@ final class RecordingCoordinator {
         let quality: ExportQuality
         let exportLocation: URL
         let autoCopyEnabled: Bool
-        let autoUploadEnabled: Bool
-        let shareCoordinator: ShareCoordinator?
     }
 
     private var pendingRestart: RecordedTake?
@@ -1883,7 +1869,7 @@ final class RecordingCoordinator {
             return
         }
         // Freeze immutable delivery configuration synchronously BEFORE awaiting `recorder.stopRecording()`
-        // so concurrent settings or cloud share changes during writer finalization cannot mutate delivery.
+        // so concurrent settings changes during writer finalization cannot mutate delivery.
         let frozenConfig = captureDeliveryConfiguration()
         stopActiveRecording { [self] result in
             // Only merge recorder result, final telemetry snapshot, and recorded markers after stop finishes.
@@ -1941,9 +1927,7 @@ final class RecordingCoordinator {
             codec: resolvedCodec,
             quality: .maximum,
             exportLocation: settings.exportLocation,
-            autoCopyEnabled: settings.recordingAutoCopy,
-            autoUploadEnabled: settings.cloudShareAutoUploadEnabled,
-            shareCoordinator: shareCoordinator
+            autoCopyEnabled: settings.recordingAutoCopy
         )
     }
 
@@ -1997,7 +1981,6 @@ final class RecordingCoordinator {
         }
 
         startAutomaticClipboardCopyIfNeeded(url: url, format: format, configuration: configuration)
-        startAutomaticUploadIfNeeded(url: url, format: format, configuration: configuration)
         var saveFailure: String?
         if configuration.completion == .save {
             do {
@@ -2180,7 +2163,7 @@ final class RecordingCoordinator {
     }
 
     /// A cancelled countdown or failed startup must not destroy the last take.
-    /// Return it to the user without triggering automatic upload or clipboard copy.
+    /// Return it to the user without triggering automatic clipboard copy.
     private func restorePreviousRecording() {
         guard let previous = pendingRestart else { return }
         pendingRestart = nil
@@ -2205,8 +2188,7 @@ final class RecordingCoordinator {
     }
 
     private func cleanupDeliverySessionIfIdle(for sourceURL: URL) {
-        guard automaticUploadLeaseTasks[sourceURL] == nil,
-              automaticClipboardCopyTasks[sourceURL] == nil,
+        guard automaticClipboardCopyTasks[sourceURL] == nil,
               (activeExportCounts[sourceURL] ?? 0) == 0,
               !pendingPresentationURLs.contains(sourceURL) else {
             return
@@ -2693,51 +2675,13 @@ final class RecordingCoordinator {
             fileSize: VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL)),
             state: state,
             settings: settings,
-            screen: previewStack.targetScreen(for: displayID),
-            supportsUpload: shareCoordinator != nil
+            screen: previewStack.targetScreen(for: displayID)
         )
 
         var didClose = false
 
-        window.onUpload = { [weak self] in
-            guard let self, !didClose, !state.isSaving, !state.isUploading, !state.isConfirmingDiscard,
-                  let shareCoordinator = self.shareCoordinator else { return }
-            state.uploadState = .uploading
-            let fileExtension = format == .gif ? "gif" : "mp4"
-            let contentType = format == .gif ? "image/gif" : "video/mp4"
-            let leaseDirectory = self.uploadLeaseDirectory
-            let session = self.deliverySession(for: tempURL)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let uploadLeaseURL = leaseDirectory
-                    .appendingPathComponent("capso_preview_upload_\(UUID().uuidString)")
-                    .appendingPathExtension(fileExtension)
-                defer { try? FileManager.default.removeItem(at: uploadLeaseURL) }
-                do {
-                    try FileManager.default.createDirectory(at: leaseDirectory, withIntermediateDirectories: true)
-                    try await session.materializeSharedArtifact(
-                        format: format,
-                        quality: .maximum,
-                        codec: codec,
-                        to: uploadLeaseURL,
-                        progress: nil
-                    )
-                    _ = try await self.uploadRecordingFile(shareCoordinator, uploadLeaseURL, contentType)
-                    state.uploadState = .succeeded
-                    try? await Task.sleep(for: .seconds(3))
-                    if state.uploadState == .succeeded {
-                        state.uploadState = .idle
-                    }
-                } catch let err as ShareError {
-                    state.uploadState = .failed(err)
-                } catch {
-                    state.uploadState = .failed(.unknown(error.localizedDescription))
-                }
-            }
-        }
-
         window.onEdit = { [weak self, weak window] in
-            guard let self, !didClose, !state.isSaving, !state.isUploading, !state.isConfirmingDiscard else { return }
+            guard let self, !didClose, !state.isSaving, !state.isConfirmingDiscard else { return }
             didClose = true
             state.stopPlayback()
             if let window {
@@ -2750,7 +2694,6 @@ final class RecordingCoordinator {
 
         let deliver: (CaptureDelivery.Action, URL?) -> Void = { [weak self, weak window] action, destination in
             guard let self, let window, !didClose, !window.isClosing,
-                  !(action == .save && state.isUploading),
                   !state.isConfirmingDiscard || action == .save,
                   let attempt = state.delivery.begin(action) else { return }
             state.isConfirmingDiscard = false
@@ -2791,7 +2734,7 @@ final class RecordingCoordinator {
         window.onCopy = { deliver(.copy, nil) }
         window.onSave = { deliver(.save, nil) }
         window.onSaveAs = { [weak self] in
-            guard let self, !didClose, !state.isSaving, !state.isUploading, !SavePanelPresentation.isPresenting else { return }
+            guard let self, !didClose, !state.isSaving, !SavePanelPresentation.isPresenting else { return }
             let output = EditorOutputFormat(recordingFormat: format)
             let panel = NSSavePanel()
             panel.allowedContentTypes = [output.contentType]
@@ -2802,7 +2745,7 @@ final class RecordingCoordinator {
             }
         }
         window.onDiscard = { [weak self, weak window] in
-            guard !didClose, !state.isSaving, !state.isUploading, state.isConfirmingDiscard else { return }
+            guard !didClose, !state.isSaving, state.isConfirmingDiscard else { return }
             didClose = true
             state.stopPlayback()
             if let window {
@@ -2919,10 +2862,6 @@ final class RecordingCoordinator {
     }
 
     private func waitForBackgroundSourceCopiesThenDeleteSource(_ tempURL: URL) async {
-        // Wait only for upload lease preparation (not the network upload itself) and clipboard copy.
-        if let leaseTask = automaticUploadLeaseTasks[tempURL] {
-            _ = await leaseTask.value
-        }
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
             if automaticClipboardCopyTasks[tempURL] == copyTask {
@@ -2938,10 +2877,6 @@ final class RecordingCoordinator {
         for url: URL
     ) {
         automaticClipboardCopyTasks[url] = task
-    }
-
-    func waitForAutomaticUploadNetworkTaskForTesting(for url: URL) async {
-        await automaticUploadNetworkTasks[url]?.value
     }
 
     func waitForAutomaticClipboardCopyTaskForTesting(for url: URL) async {
@@ -3322,95 +3257,6 @@ final class RecordingCoordinator {
             guard let url = urls.first else { return }
             self?.openProjectBundle(at: url)
         }
-    }
-
-    private func startAutomaticUploadIfNeeded(
-        url: URL,
-        format: RecordingKit.RecordingFormat,
-        configuration: RecordingDeliveryConfiguration
-    ) {
-        guard configuration.autoUploadEnabled,
-              let shareCoordinator = configuration.shareCoordinator else {
-            return
-        }
-        let exportCodec = configuration.codec
-        let exportQuality = configuration.quality
-        let session = deliverySession(for: url)
-        let fileExtension = format == .gif ? "gif" : "mp4"
-        let contentType = format == .gif ? "image/gif" : "video/mp4"
-        let leaseDirectory = uploadLeaseDirectory
-        let clipboardCopyTask = automaticClipboardCopyTasks[url]
-        let hadAutoCopy = configuration.autoCopyEnabled
-
-        // Phase 1: Prepare an independent upload file lease on the background file I/O queue.
-        // Direct save and source MOV cleanup wait only on this lease, never on network upload.
-        let leaseTask = Task<URL?, Never> { [weak self] in
-            defer {
-                self?.automaticUploadLeaseTasks[url] = nil
-                self?.cleanupDeliverySessionIfIdle(for: url)
-            }
-            guard self != nil else { return nil }
-
-            let uploadLeaseURL = leaseDirectory
-                .appendingPathComponent("capso_upload_\(UUID().uuidString)")
-                .appendingPathExtension(fileExtension)
-            do {
-                try FileManager.default.createDirectory(at: leaseDirectory, withIntermediateDirectories: true)
-                try await session.materializeSharedArtifact(
-                    format: format,
-                    quality: exportQuality,
-                    codec: exportCodec,
-                    to: uploadLeaseURL,
-                    progress: nil
-                )
-                return uploadLeaseURL
-            } catch {
-                try? FileManager.default.removeItem(at: uploadLeaseURL)
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: error.localizedDescription
-                )
-                return nil
-            }
-        }
-        automaticUploadLeaseTasks[url] = leaseTask
-
-        // Phase 2: Perform network upload independently using the owned lease file.
-        let networkTask = Task<Void, Never> { [weak self] in
-            defer {
-                self?.automaticUploadNetworkTasks[url] = nil
-            }
-            guard let uploadLeaseURL = await leaseTask.value else { return }
-            defer { try? FileManager.default.removeItem(at: uploadLeaseURL) }
-            guard let self else { return }
-
-            do {
-                let cloudURL = try await self.uploadRecordingFile(
-                    shareCoordinator,
-                    uploadLeaseURL,
-                    contentType
-                )
-                if hadAutoCopy {
-                    _ = await clipboardCopyTask?.value
-                    self.copyCloudShareURL(cloudURL)
-                }
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share ready"),
-                    body: String(localized: "Link copied to clipboard.")
-                )
-            } catch let error as ShareError {
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: error.localizedSummary
-                )
-            } catch {
-                CaptureCoordinator.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: error.localizedDescription
-                )
-            }
-        }
-        automaticUploadNetworkTasks[url] = networkTask
     }
 }
 

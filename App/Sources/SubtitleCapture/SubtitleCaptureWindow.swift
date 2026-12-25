@@ -69,7 +69,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if isForceClosing { return true }
-        guard controller.activity != .exporting, controller.activity != .choosingFile, !controller.isUploading else { return false }
+        guard controller.activity != .exporting, controller.activity != .choosingFile else { return false }
         if controller.activity == .scanning { controller.stopCapture() }
         guard !controller.session.stack.strips.isEmpty else { return true }
         controller.requestCancel()

@@ -9,7 +9,6 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
     case copy
     case save
     case saveAs
-    case upload
     case annotate
     case ocr
     case translate
@@ -24,7 +23,6 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
         case .copy: "doc.on.doc"
         case .save: "square.and.arrow.down"
         case .saveAs: "square.and.arrow.down.on.square"
-        case .upload: "icloud.and.arrow.up"
         case .annotate: "pencil.tip.crop.circle"
         case .ocr: "text.viewfinder"
         case .translate: "character.bubble"
@@ -42,8 +40,6 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
             return String(localized: "Save")
         case .saveAs:
             return String(localized: "Save As…")
-        case .upload:
-            return String(localized: "Upload to Cloud")
         case .annotate:
             return String(localized: "Annotate")
         case .ocr:
@@ -67,7 +63,6 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
         case .copy: ("c", false)
         case .save: ("s", false)
         case .saveAs: ("s", true)
-        case .upload: ("u", false)
         case .annotate: ("e", false)
         case .ocr: ("o", true)
         case .translate: ("t", true)
@@ -92,26 +87,14 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
 
     /// Toolbar actions exclude the redundant `.drag` icon button because the
     /// thumbnail itself is already directly draggable.
-    static func visibleToolbarActions(sharingAvailable: Bool) -> [QuickAccessActionKind] {
-        QuickAccessActionLayout
-            .visibleActions(sharingAvailable: sharingAvailable)
-            .filter { $0 != .drag }
-    }
+    static let visibleToolbarActions = QuickAccessActionLayout.visibleActions.filter { $0 != .drag }
 
     /// Sections rendered by the SwiftUI `⋯` overflow menu.
-    /// `Upload to Cloud` is omitted when it is already shown in the main toolbar
-    /// so the action is not duplicated and `⌘U` is not registered twice.
     static func overflowMenuSections(
-        sharingAvailable: Bool,
-        canShowInFinder: Bool,
-        includeUpload: Bool = false
+        canShowInFinder: Bool
     ) -> [[QuickAccessMenuAction]] {
-        var delivery: [QuickAccessMenuAction] = [.saveAs]
-        if sharingAvailable && includeUpload {
-            delivery.append(.upload)
-        }
         var sections: [[QuickAccessMenuAction]] = [
-            delivery,
+            [.saveAs],
             [.ocr, .translate],
         ]
         if canShowInFinder {
@@ -122,15 +105,10 @@ enum QuickAccessMenuAction: String, CaseIterable, Identifiable, Equatable {
 
     /// Sections rendered by the AppKit right-click `NSMenu`.
     static func contextMenuSections(
-        sharingAvailable: Bool,
         canShowInFinder: Bool
     ) -> [[QuickAccessMenuAction]] {
-        var delivery: [QuickAccessMenuAction] = [.copy, .save, .saveAs]
-        if sharingAvailable {
-            delivery.append(.upload)
-        }
         var sections: [[QuickAccessMenuAction]] = [
-            delivery,
+            [.copy, .save, .saveAs],
             [.annotate, .ocr, .translate, .pin],
         ]
         if canShowInFinder {

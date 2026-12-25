@@ -88,8 +88,6 @@ struct SelectionResultActions: View {
     let onSave: () -> Void
     let onCancel: () -> Void
     let onCopy: () -> Void
-    var isUploading: Bool = false
-    var onUpload: (() -> Void)? = nil
 
     @Environment(\.isEnabled) private var isEnabled
     @State private var hoveringCopy = false
@@ -113,18 +111,6 @@ struct SelectionResultActions: View {
                 .padding(.horizontal, 3)
 
             CaptureIconButton(symbol: "pin", title: String(localized: "Pin selected area"), shortcut: "⌘P", action: onPin)
-            if let onUpload {
-                if isUploading {
-                    AnnotationToolbarUploadProgress()
-                } else {
-                    CaptureIconButton(
-                        symbol: "icloud.and.arrow.up",
-                        title: String(localized: "Upload to Cloud"),
-                        shortcut: "⌘U",
-                        action: onUpload
-                    )
-                }
-            }
             CaptureIconButton(symbol: "square.and.arrow.down", title: String(localized: "Save selected area"),
                               shortcut: "⌘S", action: onSave)
             Button(action: onCopy) {

@@ -311,8 +311,8 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             displayID: screen.displayID
         )
 
-        let card1 = coordinator.showQuickAccess(for: result1, captureID: UUID(), autoUpload: false)
-        let card2 = coordinator.showQuickAccess(for: result2, captureID: UUID(), autoUpload: false)
+        let card1 = coordinator.showQuickAccess(for: result1, captureID: UUID())
+        let card2 = coordinator.showQuickAccess(for: result2, captureID: UUID())
         var promotedController: PinnedScreenshotController?
         defer {
             promotedController?.close()
@@ -390,7 +390,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             .compact
         )
         XCTAssertEqual(
-            PinnedScreenshotChromeView.preferredActionBarMode(boundsSize: CGSize(width: 120, height: 140), secondaryCount: 3),
+            PinnedScreenshotChromeView.preferredActionBarMode(boundsSize: CGSize(width: 100, height: 140), secondaryCount: 3),
             .hidden
         )
         XCTAssertEqual(
@@ -407,7 +407,6 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         chromeView.configureActions(
             onCopy: {},
             onSave: {},
-            onUpload: {},
             onAnnotate: {},
             onOCR: {},
             onTranslate: {}
@@ -428,7 +427,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             chromeView.bounds.width - PinnedScreenshotChromeView.horizontalActionBarInset + 1
         )
 
-        // Wide 280pt width promotes back to full 6-button bar without clipping.
+        // Wide 280pt width promotes back to full 5-button bar without clipping.
         chromeView.frame = NSRect(x: 0, y: 0, width: 280, height: 140)
         chromeView.layoutSubtreeIfNeeded()
         XCTAssertEqual(chromeView.actionBarMode, .full)
@@ -438,8 +437,8 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             chromeView.actionBarFittingSizeForTesting.width - 1
         )
 
-        // Too narrow 120pt width hides bar cleanly instead of clipping outer buttons.
-        chromeView.frame = NSRect(x: 0, y: 0, width: 120, height: 140)
+        // Too narrow 100pt width hides bar cleanly instead of clipping outer buttons.
+        chromeView.frame = NSRect(x: 0, y: 0, width: 100, height: 140)
         chromeView.layoutSubtreeIfNeeded()
         XCTAssertEqual(chromeView.actionBarMode, .hidden)
         XCTAssertFalse(chromeView.isActionBarVisible)
@@ -464,7 +463,6 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         chrome.chromeView.configureActions(
             onCopy: {},
             onSave: {},
-            onUpload: {},
             onAnnotate: {},
             onOCR: {},
             onTranslate: {}
@@ -491,8 +489,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(chrome.firstResponder === chrome.chromeView.closeButton)
     }
 
-    func testFloatingPinSupportsSpaceCloseCommandUUploadContextMenuLockAnd75PercentLockedOpacity() throws {
-        var uploads = 0
+    func testFloatingPinSupportsSpaceCloseContextMenuLockAnd75PercentLockedOpacity() throws {
         var closes = 0
         let pin = PinnedScreenshotController(
             image: try makeImage(),
@@ -500,7 +497,6 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
             activatesApp: false,
             onCopy: {},
             onSave: {},
-            onUpload: { _, _ in uploads += 1 },
             onDidClose: { _ in closes += 1 }
         )
         pin.show()
@@ -509,30 +505,6 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let content = pin.contentWindowForTesting
         let chrome = pin.chromeWindowForTesting
         let menu = try XCTUnwrap(content.contentView?.menu)
-
-        // Upload to Cloud (⌘U) and Lock/Unlock are present in context menu.
-        let uploadItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Upload to Cloud")))
-        XCTAssertEqual(uploadItem.keyEquivalent, "u")
-        XCTAssertEqual(uploadItem.keyEquivalentModifierMask, [.command])
-        let uploadIndex = try XCTUnwrap(menu.items.firstIndex { $0 === uploadItem })
-        menu.performActionForItem(at: uploadIndex)
-        XCTAssertEqual(uploads, 1)
-
-        // ⌘U via keyDown triggers upload as well.
-        let cmdU = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: .command,
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: content.windowNumber,
-            context: nil,
-            characters: "u",
-            charactersIgnoringModifiers: "u",
-            isARepeat: false,
-            keyCode: 32
-        ))
-        content.keyDown(with: cmdU)
-        XCTAssertEqual(uploads, 2)
 
         // Lock via context menu caps resting opacity at 0.75 (or 0.08 if mouse happens to be inside frame).
         let lockItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Lock")))

@@ -487,7 +487,7 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertTrue(context.copies.isEmpty)
     }
 
-    func testUploadCompletionDoesNotDismissTheToolbarDuringAnOCRRender() async throws {
+    func testToolbarWaitsForAnnotationRenderBeforeFinishingOCR() async throws {
         let context = try Context()
         defer { context.cleanUp() }
         let capture = CaptureCoordinator(settings: context.settings)
@@ -500,22 +500,11 @@ final class OCRSessionTests: XCTestCase {
         ))
         let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
         let actions = try XCTUnwrap(session.actions)
-        var upload: CheckedContinuation<Bool, Never>?
-        toolbar.onUploadRendered = { _, _ in
-            await withCheckedContinuation { upload = $0 }
-        }
-        defer { upload?.resume(returning: false) }
-        actions.onUpload()
-        try await waitUntil { upload != nil }
-
         let gate = PausedAnnotation()
         defer { gate.resume.signal() }
         session.document.addObject(gate)
         actions.onOCR()
         try await waitUntil { gate.started.withLock { $0 } }
-        upload?.resume(returning: true)
-        upload = nil
-        try await waitUntil { !session.isUploading }
         XCTAssertTrue(session.isExporting)
         gate.resume.signal()
         try await waitUntil { context.coordinator.window?.session.state == .empty }
@@ -779,7 +768,7 @@ final class OCRSessionTests: XCTestCase {
             image: context.image, mode: .area, captureRect: CGRect(x: 0, y: 0, width: 48, height: 24),
             displayID: source.displayID
         )
-        let card = capture.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        let card = capture.showQuickAccess(for: result, captureID: UUID())
         XCTAssertEqual(card.targetScreen, preview)
         card.onOCR?()
         let window = try XCTUnwrap(context.coordinator.window)
@@ -849,9 +838,6 @@ final class OCRSessionTests: XCTestCase {
         try await requireKeyWindow(editor)
         try await press(String(localized: "Extract Text"), in: editor)
         try await waitUntil { gate.started.withLock { $0 } }
-        // A previous upload can finish while the editor is still rendering for OCR.
-        let host = try XCTUnwrap(editor.contentView as? NSHostingView<AnnotationEditorView>)
-        host.rootView.onUploadFinished()
         XCTAssertTrue(editor.isVisible)
         gate.resume.signal()
         try await waitUntil { context.coordinator.window?.firstResponder is NSTextView }

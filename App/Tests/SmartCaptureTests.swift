@@ -434,7 +434,6 @@ final class SmartCaptureTests: XCTestCase {
         let source = try EditorVideoFixture.make()
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = false
         settings.setExportLocation(source)
         let coordinator = RecordingCoordinator(settings: settings)
         var copies: [URL] = []
@@ -1089,7 +1088,6 @@ final class SmartCaptureTests: XCTestCase {
             let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
             settings.showCountdown = outcome == "cancel"
             settings.recordingAutoCopy = false
-            settings.cloudShareAutoUploadEnabled = false
             let source = try EditorVideoFixture.make(timescale: 24)
             let recording = RecordingCoordinator(settings: settings)
             defer {

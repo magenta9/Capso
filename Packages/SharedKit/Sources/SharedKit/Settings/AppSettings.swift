@@ -825,26 +825,6 @@ public final class AppSettings: @unchecked Sendable {
     public func setExportLocation(_ url: URL) { defaults.set(url, forKey: "exportLocation") }
     @Setting("openedImageSaveBehavior", default: .ask) public var openedImageSaveBehavior: OpenedImageSaveBehavior
 
-    // MARK: Cloud Share
-    @Setting("cloudShareProvider") public var cloudShareProvider: String?
-    @Setting("cloudShareURLPrefix") public var cloudShareURLPrefix: String?
-    @Setting("cloudShareAccountID") public var cloudShareAccountID: String?
-    @Setting("cloudShareBucket") public var cloudShareBucket: String?
-    @Setting("cloudShareRegion") public var cloudShareRegion: String?
-    @Setting("cloudShareEndpoint") public var cloudShareEndpoint: String?
-    @Setting("cloudSharePathPrefix") public var cloudSharePathPrefix: String?
-    @Setting("cloudShareAutoUploadEnabled", default: false) public var cloudShareAutoUploadEnabled: Bool
-    @Setting(coerced: "cloudShareCopyLinkWhenUploadStarts") public var cloudShareCopyLinkWhenUploadStarts: Bool
-
-    public var isCloudShareConfigured: Bool {
-        guard let provider = cloudShareProvider, cloudShareURLPrefix != nil, cloudShareBucket != nil else { return false }
-        switch provider {
-        case "r2": return cloudShareAccountID != nil
-        case "s3", "tencentCOS", "aliyunOSS": return cloudShareRegion != nil
-        default: return false
-        }
-    }
-
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let cache = self.codableCache

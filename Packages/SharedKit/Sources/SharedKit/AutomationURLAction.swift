@@ -10,7 +10,6 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
     case captureSelfTimer
     case captureLastArea
     case captureAreaToClipboard
-    case captureAreaAndShare
     case captureAreaAndAnnotate
     case captureAreaAndPin
     case pinFromClipboard
@@ -51,7 +50,6 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
         case "/self-timer": self = .captureSelfTimer
         case "/last-area": self = .captureLastArea
         case "/clipboard", "/area-to-clipboard": self = .captureAreaToClipboard
-        case "/share", "/area-and-share": self = .captureAreaAndShare
         case "/annotate", "/area-and-annotate": self = .captureAreaAndAnnotate
         case "/area-and-pin": self = .captureAreaAndPin
         case "/pin", "/pin-from-clipboard": self = .pinFromClipboard

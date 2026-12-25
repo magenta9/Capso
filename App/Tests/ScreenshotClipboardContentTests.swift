@@ -13,7 +13,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         settings.quickAccessAutoClose = false
         let coordinator = CaptureCoordinator(settings: settings)
         let window = coordinator.showQuickAccess(
-            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false,
+            for: try makeCaptureResult(), captureID: UUID(),
             pasteboard: makePasteboard(), isAutoSavePending: true
         )
         defer { coordinator.closeAllQuickAccess() }
@@ -41,7 +41,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         settings.setExportLocation(blockedDirectory)
         let coordinator = CaptureCoordinator(settings: settings)
         let window = coordinator.showQuickAccess(
-            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false,
+            for: try makeCaptureResult(), captureID: UUID(),
             pasteboard: makePasteboard()
         )
         defer { window.orderOut(nil) }
@@ -79,7 +79,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let destination = root.appendingPathComponent("selected.png")
         let coordinator = CaptureCoordinator(settings: settings)
         let window = coordinator.showQuickAccess(
-            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false, pasteboard: makePasteboard()
+            for: try makeCaptureResult(), captureID: UUID(), pasteboard: makePasteboard()
         )
         defer { window.orderOut(nil) }
         var choices = 0
@@ -287,7 +287,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let window = coordinator.showQuickAccess(
             for: result,
             captureID: captureID,
-            autoUpload: false,
             preferredFileURL: savedFileURL,
             pasteboard: pasteboard
         )
@@ -327,7 +326,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let window = coordinator.showQuickAccess(
             for: result,
             captureID: captureID,
-            autoUpload: false,
             pasteboard: pasteboard
         )
         window.onSave?()

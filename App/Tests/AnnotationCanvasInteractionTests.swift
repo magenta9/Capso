@@ -835,8 +835,6 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             onSaveAs: { _ in },
             onCopy: { _ in },
             onPin: { _ in },
-            onUpload: { _ in false },
-            onUploadFinished: {},
             onDragStarted: {},
             onDragEnded: {},
             onCancel: {},

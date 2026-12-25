@@ -1176,14 +1176,9 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         var copyCount = 0
         var saveCount = 0
         var pinCount = 0
-        var uploadCount = 0
         toolbar.onCopyRendered = { _, _ in copyCount += 1 }
         toolbar.onSaveRendered = { _, _ in saveCount += 1 }
         toolbar.onPinRendered = { _, _ in pinCount += 1 }
-        toolbar.onUploadRendered = { _, _ in
-            uploadCount += 1
-            return false
-        }
 
         overlay.promptDiscardConfirmation()
         XCTAssertTrue(overlay.isConfirmingDiscard)
@@ -1204,14 +1199,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         NSApp.sendEvent(try commandEvent(character: "c", keyCode: 8, modifiers: [.command, .shift], windowNumber: canvasWindow.windowNumber))
         NSApp.sendEvent(try commandEvent(character: "s", keyCode: 1, modifiers: .command, windowNumber: canvasWindow.windowNumber))
         NSApp.sendEvent(try commandEvent(character: "p", keyCode: 35, modifiers: .command, windowNumber: canvasWindow.windowNumber))
-        NSApp.sendEvent(try commandEvent(character: "u", keyCode: 32, modifiers: .command, windowNumber: canvasWindow.windowNumber))
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
 
         XCTAssertEqual(canvasWindow.frame, startFrame)
         XCTAssertEqual(copyCount, 0)
         XCTAssertEqual(saveCount, 0)
         XCTAssertEqual(pinCount, 0)
-        XCTAssertEqual(uploadCount, 0)
         XCTAssertTrue(overlay.isConfirmingDiscard)
 
         try sendEscape()
