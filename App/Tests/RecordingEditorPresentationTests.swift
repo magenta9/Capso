@@ -644,12 +644,12 @@ final class RecordingEditorPresentationTests: XCTestCase {
             editor.addSpeedSegment(at: 15, rate: 2.0)
         }
 
-        // §0 Ruling #1: RecordingEditorView unifies the <= 294pt timeline stack spacing,
-        // 30pt playback controls height, and 8pt vertical padding across BOTH recordings and imported videos.
+        // §0 Ruling #1: RecordingEditorView & EffectsTrackView unify the <= 294pt timeline budget
+        // across BOTH recordings and imported videos.
         XCTAssertEqual(EffectsTrackView.preferredHeight, 136)
-        XCTAssertEqual(EffectsTrackView.preferredHeight(ownsSourceFile: true), 136)
-        XCTAssertEqual(EffectsTrackView.verticalPadding(ownsSourceFile: true), 0)
         for ownsSourceFile in [true, false] {
+            XCTAssertEqual(EffectsTrackView.preferredHeight(ownsSourceFile: ownsSourceFile), 136)
+            XCTAssertEqual(EffectsTrackView.verticalPadding(ownsSourceFile: ownsSourceFile), 0)
             XCTAssertEqual(RecordingEditorView.timelineStackSpacing(ownsSourceFile: ownsSourceFile), 6)
             XCTAssertEqual(RecordingEditorView.playbackControlsHeight(ownsSourceFile: ownsSourceFile), 30)
             XCTAssertEqual(RecordingEditorView.timelineVerticalPadding(ownsSourceFile: ownsSourceFile), 8)
@@ -657,7 +657,10 @@ final class RecordingEditorPresentationTests: XCTestCase {
 
         let recordingTrackHeight = NSHostingController(rootView: EffectsTrackView(coordinator: recording))
             .sizeThatFits(in: CGSize(width: 737, height: 400)).height
+        let importedTrackHeight = NSHostingController(rootView: EffectsTrackView(coordinator: imported))
+            .sizeThatFits(in: CGSize(width: 737, height: 400)).height
         XCTAssertEqual(recordingTrackHeight, 136, accuracy: 0.5)
+        XCTAssertEqual(importedTrackHeight, 136, accuracy: 0.5)
 
         let recordingController = NSHostingController(
             rootView: RecordingEditorView(coordinator: recording).timelineContainerContent
@@ -665,26 +668,20 @@ final class RecordingEditorPresentationTests: XCTestCase {
         let importedController = NSHostingController(
             rootView: RecordingEditorView(coordinator: imported).timelineContainerContent
         )
-        // Account for any remaining EffectsTrackView imported vertical padding until Slice 2A-TimelineSmartCut merges.
-        let pendingEffectsDelta = CGFloat(EffectsTrackView.preferredHeight(ownsSourceFile: false) - EffectsTrackView.preferredHeight)
         for windowWidth in [CGFloat(880), CGFloat(1080), CGFloat(1340)] {
             let timelineWidth = windowWidth - 311
             let measuredRecording = recordingController.sizeThatFits(in: CGSize(width: timelineWidth, height: 1000))
+            let measuredImported = importedController.sizeThatFits(in: CGSize(width: timelineWidth, height: 1000))
             XCTAssertLessThanOrEqual(
                 measuredRecording.height,
                 RecordingEditorView.timelineContainerHeight,
                 "Owned recording timeline height \(measuredRecording.height) must fit within \(RecordingEditorView.timelineContainerHeight)pt at width \(windowWidth)"
             )
-            // At 880pt, EditorTimelineView.timelineHeaderRow (owned by 2A-TimelineSmartCut) still wraps
-            // imported videos onto a 2nd line; verify 1080/1340 here until both slices merge.
-            if windowWidth >= 1080 {
-                let measuredImported = importedController.sizeThatFits(in: CGSize(width: timelineWidth, height: 1000))
-                XCTAssertLessThanOrEqual(
-                    measuredImported.height - pendingEffectsDelta,
-                    RecordingEditorView.timelineContainerHeight,
-                    "Imported video timeline height (normalized for EffectsTrackView) must fit within \(RecordingEditorView.timelineContainerHeight)pt at width \(windowWidth)"
-                )
-            }
+            XCTAssertLessThanOrEqual(
+                measuredImported.height,
+                RecordingEditorView.timelineContainerHeight,
+                "Imported video timeline height \(measuredImported.height) must fit within \(RecordingEditorView.timelineContainerHeight)pt at width \(windowWidth)"
+            )
         }
     }
 

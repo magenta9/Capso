@@ -245,15 +245,11 @@ struct EditorTimelineView: View {
 
     @ViewBuilder private var timelineHeaderRow: some View {
         let outputDuration = coordinator.timelineSlice.effectiveOutputDuration
-        if coordinator.ownsSourceFile {
-            ViewThatFits(in: .horizontal) {
-                timelineHeader(compact: false, outputDuration: outputDuration)
-                timelineHeader(compact: true, outputDuration: outputDuration)
-            }
-            .lineLimit(1)
-        } else {
+        ViewThatFits(in: .horizontal) {
             timelineHeader(compact: false, outputDuration: outputDuration)
+            timelineHeader(compact: true, outputDuration: outputDuration)
         }
+        .lineLimit(1)
     }
 
     @ViewBuilder

@@ -549,9 +549,11 @@ final class CloudShareWizardAsyncTests: XCTestCase {
 
         XCTAssertFalse(saved)
         let errorMessage = try XCTUnwrap(model.saveError)
+        let writeDescription = KeychainError.unexpectedStatus(errSecIO).localizedDescription
+        let rollbackDescription = KeychainError.interactionNotAllowed.localizedDescription
         XCTAssertTrue(
-            errorMessage.localizedCaseInsensitiveContains("restoring"),
-            "Expected explicit rollback-failure message, got: \(errorMessage)"
+            errorMessage.contains(writeDescription) && errorMessage.contains(rollbackDescription),
+            "Expected explicit rollback-failure message containing both write and rollback errors, got: \(errorMessage)"
         )
         XCTAssertEqual(model.testState, .success(roundTripSeconds: 0.20))
         XCTAssertEqual(model.step, .credentials)
