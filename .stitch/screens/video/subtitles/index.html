@@ -7,7 +7,7 @@
 <style>
 :root {
   color-scheme: dark;
-  --blue: #007aff;
+  --blue: #0a84ff;
   --blue-d: #0a84ff;
   --green: #30d158;
   --red: #ff3b30;
@@ -15,8 +15,10 @@
   --yellow: #ffd60a;
   --cyan: #53dbff;
   --trim: #ff9f0a;
-  --preview-bg: #242528;
-  --timeline-bg: #303136;
+  --preview-bg: #1f1f1f;
+  --chrome-bg: #26272b;
+  --timeline-bg: #2c2e33;
+  --divider: rgba(255, 255, 255, 0.09);
   --sub: #b3b4bb;
   --muted: #8b8e99;
   --outline: rgba(255, 255, 255, 0.11);
@@ -118,7 +120,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   height: 856px;
   border-radius: 14px;
   overflow: hidden;
-  background: #292a2e;
+  background: var(--chrome-bg);
   color: #f5f5f6;
   box-shadow:
     inset 0 0.5px 0 rgba(255, 255, 255, 0.34),
@@ -134,9 +136,9 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   position: relative;
   justify-content: center;
   padding: 0 12px;
-  background: #35363b;
+  background: var(--chrome-bg);
   color: #dddde1;
-  border-bottom: 1px solid #141518;
+  border-bottom: 1px solid var(--divider);
 }
 .lights { position: absolute; left: 13px; gap: 8px; }
 .lights i {
@@ -374,7 +376,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   flex: 0 0 294px;
   padding: 7px 16px 6px;
   background: var(--timeline-bg);
-  border-top: 1px solid #131416;
+  border-top: 1px solid var(--divider);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -396,7 +398,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 /* Transport-Exclusive Export Capsule (Never Collapses / Always Keeps Est. Size) */
 .export-capsule {
   gap: 4px;
-  padding: 2.5px 3.5px 2.5px 4.5px;
+  padding: 2px 3.5px 2px 4.5px;
   border-radius: 7px;
   background: rgba(255, 255, 255, 0.05);
   box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.10);
@@ -440,7 +442,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 }
 .export-capsule .pop { height: 22px; font-size: 10px; padding: 0 2.5px 0 5px; gap: 3px; }
 .export-capsule .sep { width: 1px; height: 15px; background: rgba(255, 255, 255, 0.15); margin: 0 1px; }
-.export-capsule .act-btn { height: 22px; padding: 0 6px; font-size: 10.5px; gap: 4px; }
+.export-capsule .act-btn { height: 24px; padding: 0 7px; border-radius: 6px; font-size: 11px; gap: 4px; }
 
 /* Timeline Header Row */
 .tl-header {
@@ -657,13 +659,13 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   flex: 0 0 310px;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid #141518;
-  background: linear-gradient(160deg, #383a40, #2a2b2f);
+  border-left: 1px solid var(--divider);
+  background: var(--chrome-bg);
 }
 .vtabs {
   padding: 6px 8px;
   gap: 2px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid var(--divider);
   flex: 0 0 auto;
 }
 .vtabs button {
@@ -715,7 +717,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 .vbox {
   background: rgba(255, 255, 255, 0.045);
   border-radius: 8px;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  border: 1px solid var(--divider);
   overflow: hidden;
 }
 .vr {

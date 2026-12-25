@@ -7,15 +7,15 @@
 <style>
 :root {
   color-scheme: dark;
-  --blue: #007aff;
+  --blue: #0a84ff;
   --blue-dark: #0a84ff;
   --green: #30d158;
   --amber: #ff9400;
   --red: #ff3b30;
   --canvas-bg: #1f1f1f;
-  --chrome-bg: #25262b;
+  --chrome-bg: #26272b;
   --card-bg: rgba(255, 255, 255, .045);
-  --divider: rgba(255, 255, 255, .08);
+  --divider: rgba(255, 255, 255, .09);
   --divider-strong: rgba(255, 255, 255, .14);
   --text-primary: #f5f5f7;
   --text-secondary: #b3b4bb;
@@ -299,7 +299,7 @@ svg { display: block; flex: 0 0 auto; }
   height: 34px;
   padding: 0 8px;
   border-radius: 999px;
-  background: rgba(37, 38, 43, .95);
+  background: rgba(38, 39, 43, .95);
   border: 1px solid rgba(255, 255, 255, .12);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .44);
   display: flex;
@@ -345,16 +345,28 @@ svg { display: block; flex: 0 0 auto; }
 }
 .insp-title { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
 
+.insp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+}
 .card {
   background: var(--card-bg);
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .09);
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 8px;
   padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.card-head { display: flex; align-items: center; justify-content: space-between; }
 .kicker {
   font-size: 10.5px;
   font-weight: 600;
@@ -415,10 +427,10 @@ svg { display: block; flex: 0 0 auto; }
   font-size: 10px;
 }
 .seg button[aria-pressed="true"] {
-  background: var(--blue-dark);
+  background: rgba(255, 255, 255, .18);
   color: #ffffff;
   font-weight: 600;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), inset 0 0 0 .5px rgba(255, 255, 255, .14);
 }
 
 .gradients {
@@ -675,71 +687,77 @@ svg { display: block; flex: 0 0 auto; }
           <span class="switch on" role="switch" aria-checked="true" aria-label="Enable Beautify"></span>
         </div>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Background Style</span>
           </div>
-          <div class="seg style-seg" role="group" aria-label="Background style">
-            <button type="button" aria-pressed="false">Solid</button>
-            <button type="button" aria-pressed="true">Gradient</button>
-            <button type="button" aria-pressed="false">Liquid Glass</button>
-            <button type="button" aria-pressed="false">None</button>
+          <div class="card">
+            <div class="seg style-seg" role="group" aria-label="Background style">
+              <button type="button" aria-pressed="false">Solid</button>
+              <button type="button" aria-pressed="true">Gradient</button>
+              <button type="button" aria-pressed="false">Liquid Glass</button>
+              <button type="button" aria-pressed="false">None</button>
+            </div>
+            <div class="gradients" role="group" aria-label="Curated gradient presets">
+              <button type="button" aria-label="Linen" title="Linen" aria-pressed="false" style="background:linear-gradient(135deg,#f6f0e6,#dfcfb6)"></button>
+              <button type="button" aria-label="Sunset" title="Sunset" aria-pressed="false" style="background:linear-gradient(135deg,#c98468,#f0cfa6)"></button>
+              <button type="button" aria-label="Ocean" title="Ocean" aria-pressed="false" style="background:linear-gradient(135deg,#5f7f96,#b9ccd6)"></button>
+              <button type="button" aria-label="Forest" title="Forest" aria-pressed="false" style="background:linear-gradient(135deg,#3e5c4b,#a3b899)"></button>
+              <button type="button" aria-label="Dusk" title="Dusk" aria-pressed="true" style="background:linear-gradient(135deg,#5a5c86,#b5a9bc)"></button>
+              <button type="button" aria-label="Obsidian" title="Obsidian" aria-pressed="false" style="background:linear-gradient(135deg,#4a4542,#161413)"></button>
+            </div>
+            <div class="swatch-caption">
+              <span>Selected Gradient</span>
+              <b>Dusk · 135°</b>
+            </div>
           </div>
-          <div class="gradients" role="group" aria-label="Curated gradient presets">
-            <button type="button" aria-label="Linen" title="Linen" aria-pressed="false" style="background:linear-gradient(135deg,#f6f0e6,#dfcfb6)"></button>
-            <button type="button" aria-label="Sunset" title="Sunset" aria-pressed="false" style="background:linear-gradient(135deg,#c98468,#f0cfa6)"></button>
-            <button type="button" aria-label="Ocean" title="Ocean" aria-pressed="false" style="background:linear-gradient(135deg,#5f7f96,#b9ccd6)"></button>
-            <button type="button" aria-label="Forest" title="Forest" aria-pressed="false" style="background:linear-gradient(135deg,#3e5c4b,#a3b899)"></button>
-            <button type="button" aria-label="Dusk" title="Dusk" aria-pressed="true" style="background:linear-gradient(135deg,#5a5c86,#b5a9bc)"></button>
-            <button type="button" aria-label="Obsidian" title="Obsidian" aria-pressed="false" style="background:linear-gradient(135deg,#4a4542,#161413)"></button>
-          </div>
-          <div class="swatch-caption">
-            <span>Selected Gradient</span>
-            <b>Dusk · 135°</b>
-          </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Aspect Ratio</span>
           </div>
-          <div class="seg ratio-seg" role="group" aria-label="Output aspect ratio">
-            <button type="button" aria-pressed="true">Auto</button>
-            <button type="button" aria-pressed="false">1:1</button>
-            <button type="button" aria-pressed="false">4:3</button>
-            <button type="button" aria-pressed="false">16:9</button>
-            <button type="button" aria-pressed="false">4:5</button>
-            <button type="button" aria-pressed="false">9:16</button>
-          </div>
-          <div class="toggle-row">
-            <div>
-              <div>Auto Balance</div>
-              <div class="toggle-sub">Trim uneven borders</div>
+          <div class="card">
+            <div class="seg ratio-seg" role="group" aria-label="Output aspect ratio">
+              <button type="button" aria-pressed="true">Auto</button>
+              <button type="button" aria-pressed="false">1:1</button>
+              <button type="button" aria-pressed="false">4:3</button>
+              <button type="button" aria-pressed="false">16:9</button>
+              <button type="button" aria-pressed="false">4:5</button>
+              <button type="button" aria-pressed="false">9:16</button>
             </div>
-            <span class="switch on" role="switch" aria-checked="true" aria-label="Auto Balance"></span>
+            <div class="toggle-row">
+              <div>
+                <div>Auto Balance</div>
+                <div class="toggle-sub">Trim uneven borders</div>
+              </div>
+              <span class="switch on" role="switch" aria-checked="true" aria-label="Auto Balance"></span>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Frame &amp; Depth</span>
           </div>
-          <div class="slider-row">
-            <div class="slider-meta"><span>Padding</span><b class="mono">40 px</b></div>
-            <span class="slider-track" style="--p:50%"></span>
-          </div>
-          <div class="slider-row">
-            <div class="slider-meta"><span>Corners</span><b class="mono">12 px</b></div>
-            <span class="slider-track" style="--p:50%"></span>
-          </div>
-          <div class="slider-row">
-            <div class="slider-meta">
-              <span>Shadow</span>
-              <span class="row" style="gap:8px"><b class="mono">20 px</b><span class="switch on" role="switch" aria-checked="true" aria-label="Enable Shadow"></span></span>
+          <div class="card">
+            <div class="slider-row">
+              <div class="slider-meta"><span>Padding</span><b class="mono">40 px</b></div>
+              <span class="slider-track" style="--p:50%"></span>
             </div>
-            <span class="slider-track" style="--p:50%"></span>
+            <div class="slider-row">
+              <div class="slider-meta"><span>Corners</span><b class="mono">12 px</b></div>
+              <span class="slider-track" style="--p:50%"></span>
+            </div>
+            <div class="slider-row">
+              <div class="slider-meta">
+                <span>Shadow</span>
+                <span class="row" style="gap:8px"><b class="mono">20 px</b><span class="switch on" role="switch" aria-checked="true" aria-label="Enable Shadow"></span></span>
+              </div>
+              <span class="slider-track" style="--p:50%"></span>
+            </div>
           </div>
-        </div>
+        </section>
 
         <footer class="insp-footer">
           <div class="out-dim mono">

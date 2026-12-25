@@ -7,15 +7,15 @@
 <style>
 :root {
   color-scheme: dark;
-  --blue: #007aff;
+  --blue: #0a84ff;
   --blue-dark: #0a84ff;
   --green: #30d158;
   --amber: #ff9400;
   --red: #ff3b30;
   --canvas-bg: #1f1f1f;
-  --chrome-bg: #25262b;
+  --chrome-bg: #26272b;
   --card-bg: rgba(255, 255, 255, .045);
-  --divider: rgba(255, 255, 255, .08);
+  --divider: rgba(255, 255, 255, .09);
   --divider-strong: rgba(255, 255, 255, .14);
   --text-primary: #f5f5f7;
   --text-secondary: #b3b4bb;
@@ -342,7 +342,7 @@ svg { display: block; flex: 0 0 auto; }
   height: 34px;
   padding: 0 8px;
   border-radius: 999px;
-  background: rgba(37, 38, 43, .95);
+  background: rgba(38, 39, 43, .95);
   border: 1px solid rgba(255, 255, 255, .12);
   box-shadow: 0 8px 24px rgba(0, 0, 0, .44);
   display: flex;
@@ -376,7 +376,7 @@ svg { display: block; flex: 0 0 auto; }
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   overflow: hidden;
 }
 .insp-head {
@@ -384,7 +384,7 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   justify-content: space-between;
   padding: 0 2px;
-  height: 22px;
+  height: 20px;
 }
 .insp-title {
   font-size: 12.5px;
@@ -400,16 +400,29 @@ svg { display: block; flex: 0 0 auto; }
   font: 600 10.5px/20px var(--mono);
 }
 
-.card {
-  background: var(--card-bg);
-  border-radius: 10px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .09);
-  padding: 8px 10px;
+.insp-section {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
 }
-.card-head { display: flex; align-items: center; justify-content: space-between; }
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  min-height: 16px;
+}
+.card {
+  background: var(--card-bg);
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 .kicker {
   font-size: 10.5px;
   font-weight: 600;
@@ -437,8 +450,8 @@ svg { display: block; flex: 0 0 auto; }
   color: rgba(255, 255, 255, .78);
 }
 .seg button[aria-pressed="true"] {
-  background: rgba(10, 132, 255, .52);
-  box-shadow: inset 0 0 0 .7px rgba(10, 132, 255, .82);
+  background: rgba(255, 255, 255, .18);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), inset 0 0 0 .5px rgba(255, 255, 255, .14);
   color: #ffffff;
   font-weight: 600;
 }
@@ -464,7 +477,7 @@ svg { display: block; flex: 0 0 auto; }
 .palette .color-wheel {
   width: 18px;
   height: 18px;
-  background: conic-gradient(#ff3b30, #ff9400, #ffcc00, #33c759, #007aff, #b052de, #ff3b30);
+  background: conic-gradient(#ff3b30, #ff9400, #ffcc00, #33c759, #0a84ff, #b052de, #ff3b30);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .36);
 }
 
@@ -503,19 +516,28 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
 }
 
-.size-chips { display: flex; align-items: center; gap: 4px; }
+.size-chips {
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, .24);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
+}
 .size-chip {
   flex: 1 1 0%;
   height: 22px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, .07);
+  background: transparent;
   font: 500 11px/1 var(--mono);
-  color: rgba(255, 255, 255, .8);
+  color: rgba(255, 255, 255, .78);
 }
 .size-chip[aria-pressed="true"] {
-  background: rgba(10, 132, 255, .34);
-  box-shadow: inset 0 0 0 .7px rgba(10, 132, 255, .78);
+  background: rgba(255, 255, 255, .18);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), inset 0 0 0 .5px rgba(255, 255, 255, .14);
   color: #ffffff;
+  font-weight: 600;
 }
 .slider-track {
   position: relative;
@@ -550,14 +572,15 @@ svg { display: block; flex: 0 0 auto; }
   gap: 5px;
 }
 .preset-pill.active {
-  background: rgba(10, 132, 255, .28);
-  box-shadow: inset 0 0 0 .7px rgba(10, 132, 255, .75);
+  background: rgba(255, 255, 255, .18);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .28), inset 0 0 0 .5px rgba(255, 255, 255, .14);
   color: #ffffff;
+  font-weight: 600;
 }
 .preset-pill i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
 
 .text-preview-well {
-  height: 44px;
+  height: 40px;
   border-radius: 8px;
   background: linear-gradient(135deg, #2b323d, #1c2026);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
@@ -692,7 +715,7 @@ svg { display: block; flex: 0 0 auto; }
   gap: 5px;
   padding: 6px 8px;
   border-radius: 9px;
-  background: rgba(37, 38, 43, .96);
+  background: rgba(38, 39, 43, .96);
   border: 1px solid rgba(10, 132, 255, .46);
   box-shadow: 0 10px 26px rgba(0, 0, 0, .42);
   position: relative;
@@ -706,7 +729,7 @@ svg { display: block; flex: 0 0 auto; }
   left: 183px;
   width: 8px;
   height: 8px;
-  background: rgba(37, 38, 43, .96);
+  background: rgba(38, 39, 43, .96);
   border-top: 1px solid rgba(10, 132, 255, .46);
   border-left: 1px solid rgba(10, 132, 255, .46);
   transform: rotate(45deg);
@@ -959,110 +982,118 @@ svg { display: block; flex: 0 0 auto; }
           <span class="insp-badge">Arrow · A</span>
         </div>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Color</span>
             <div class="seg" role="group" aria-label="Arrow or Line">
               <button type="button" aria-pressed="true">Arrow</button>
               <button type="button" aria-pressed="false">Line</button>
             </div>
           </div>
-          <div class="palette" role="group" aria-label="Capso annotation swatches">
-            <button type="button" aria-label="Red" style="background:#ff3b30" aria-pressed="true"></button>
-            <button type="button" aria-label="Orange" style="background:#ff9400"></button>
-            <button type="button" aria-label="Yellow" style="background:#ffcc00"></button>
-            <button type="button" aria-label="Green" style="background:#33c759"></button>
-            <button type="button" aria-label="Blue" style="background:#007aff"></button>
-            <button type="button" aria-label="Purple" style="background:#b052de"></button>
-            <button type="button" aria-label="White" style="background:#ffffff"></button>
-            <button type="button" aria-label="Black" style="background:#000000"></button>
-            <button type="button" aria-label="Custom color wheel" class="color-wheel"></button>
-          </div>
-          <div class="hex-row">
-            <div class="hex-input">
-              <span class="hex-swatch" aria-hidden="true"></span>
-              <input type="text" value="#FF3B30" aria-label="Hex color value" readonly>
+          <div class="card">
+            <div class="palette" role="group" aria-label="Capso annotation swatches">
+              <button type="button" aria-label="Red" style="background:#ff3b30" aria-pressed="true"></button>
+              <button type="button" aria-label="Orange" style="background:#ff9400"></button>
+              <button type="button" aria-label="Yellow" style="background:#ffcc00"></button>
+              <button type="button" aria-label="Green" style="background:#33c759"></button>
+              <button type="button" aria-label="Blue" style="background:#0a84ff"></button>
+              <button type="button" aria-label="Purple" style="background:#b052de"></button>
+              <button type="button" aria-label="White" style="background:#ffffff"></button>
+              <button type="button" aria-label="Black" style="background:#000000"></button>
+              <button type="button" aria-label="Custom color wheel" class="color-wheel"></button>
             </div>
-            <button type="button" class="mini-btn" title="Eyedropper" aria-label="Pick color from screen">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M14 9 5 18l-2 3 4-1 9-9m-5-4 6 6m-4-5 5-5q3-2 4 2l-6 6"/></svg>
-            </button>
+            <div class="hex-row">
+              <div class="hex-input">
+                <span class="hex-swatch" aria-hidden="true"></span>
+                <input type="text" value="#FF3B30" aria-label="Hex color value" readonly>
+              </div>
+              <button type="button" class="mini-btn" title="Eyedropper" aria-label="Pick color from screen">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M14 9 5 18l-2 3 4-1 9-9m-5-4 6 6m-4-5 5-5q3-2 4 2l-6 6"/></svg>
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Size &amp; Stroke</span>
             <span class="val-mono mono">4 pt</span>
           </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">Weight</span>
-            <span class="slider-track" style="--p:32%"></span>
-          </div>
-          <div class="size-chips" role="group" aria-label="Quick stroke weights">
-            <button type="button" class="size-chip" aria-pressed="false">2 pt</button>
-            <button type="button" class="size-chip" aria-pressed="true">4 pt</button>
-            <button type="button" class="size-chip" aria-pressed="false">8 pt</button>
-          </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">Stroke</span>
-            <div class="seg equal" role="group" aria-label="Stroke pattern">
-              <button type="button" aria-pressed="true" title="Solid">
-                <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18"/></svg>
-              </button>
-              <button type="button" aria-pressed="false" title="Dashed">
-                <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18" stroke-dasharray="4 3"/></svg>
-              </button>
-              <button type="button" aria-pressed="false" title="Dotted">
-                <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18" stroke-dasharray=".1 4.5"/></svg>
-              </button>
+          <div class="card">
+            <div class="row" style="gap:8px">
+              <span class="field-label">Weight</span>
+              <span class="slider-track" style="--p:32%"></span>
+            </div>
+            <div class="size-chips" role="group" aria-label="Quick stroke weights">
+              <button type="button" class="size-chip" aria-pressed="false">2 pt</button>
+              <button type="button" class="size-chip" aria-pressed="true">4 pt</button>
+              <button type="button" class="size-chip" aria-pressed="false">8 pt</button>
+            </div>
+            <div class="row" style="gap:8px">
+              <span class="field-label">Stroke</span>
+              <div class="seg equal" role="group" aria-label="Stroke pattern">
+                <button type="button" aria-pressed="true" title="Solid">
+                  <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18"/></svg>
+                </button>
+                <button type="button" aria-pressed="false" title="Dashed">
+                  <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18" stroke-dasharray="4 3"/></svg>
+                </button>
+                <button type="button" aria-pressed="false" title="Dotted">
+                  <svg width="20" height="12" viewBox="0 0 22 12" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round"><path d="M2 6h18" stroke-dasharray=".1 4.5"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="row" style="gap:8px">
+              <span class="field-label">Head</span>
+              <div class="seg equal" role="group" aria-label="Arrow head style">
+                <button type="button" aria-pressed="true" title="Standard">
+                  <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h17m-4-4 4 4-4 4"/></svg>
+                </button>
+                <button type="button" aria-pressed="false" title="Filled">
+                  <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none"><path d="M2 7h14"/><path d="M14 3l6 4-6 4z" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <button type="button" aria-pressed="false" title="Double">
+                  <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h16M15 3l4 4-4 4M7 3 3 7l4 4"/></svg>
+                </button>
+                <button type="button" aria-pressed="false" title="Tapered">
+                  <svg width="18" height="12" viewBox="0 0 22 14" fill="currentColor"><path d="M2 7 14 4.5V2.5L21 7l-7 4.5v-2z"/></svg>
+                </button>
+              </div>
             </div>
           </div>
-          <div class="row" style="gap:8px">
-            <span class="field-label">Head</span>
-            <div class="seg equal" role="group" aria-label="Arrow head style">
-              <button type="button" aria-pressed="true" title="Standard">
-                <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M2 7h17m-4-4 4 4-4 4"/></svg>
-              </button>
-              <button type="button" aria-pressed="false" title="Filled">
-                <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none"><path d="M2 7h14"/><path d="M14 3l6 4-6 4z" fill="currentColor" stroke="none"/></svg>
-              </button>
-              <button type="button" aria-pressed="false" title="Double">
-                <svg width="18" height="12" viewBox="0 0 22 14" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7h16M15 3l4 4-4 4M7 3 3 7l4 4"/></svg>
-              </button>
-              <button type="button" aria-pressed="false" title="Tapered">
-                <svg width="18" height="12" viewBox="0 0 22 14" fill="currentColor"><path d="M2 7 14 4.5V2.5L21 7l-7 4.5v-2z"/></svg>
-              </button>
-            </div>
-          </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Style Presets</span>
             <button type="button" class="subtle-action" style="height:20px;padding:0 6px;font-size:10.5px">+ Save</button>
           </div>
-          <div class="presets-row">
-            <button type="button" class="preset-pill active"><i style="background:#ff3b30"></i>Red 4pt</button>
-            <button type="button" class="preset-pill"><i style="background:#007aff"></i>Blue Box</button>
-            <button type="button" class="preset-pill"><i style="background:#ffcc00"></i>Mark</button>
+          <div class="card">
+            <div class="presets-row">
+              <button type="button" class="preset-pill active"><i style="background:#ff3b30"></i>Red 4pt</button>
+              <button type="button" class="preset-pill"><i style="background:#0a84ff"></i>Blue Box</button>
+              <button type="button" class="preset-pill"><i style="background:#ffcc00"></i>Mark</button>
+            </div>
           </div>
-        </div>
+        </section>
 
-        <div class="card">
-          <div class="card-head">
+        <section class="insp-section">
+          <div class="section-head">
             <span class="kicker">Text Style Preview</span>
             <span class="mono" style="font-size:11px;color:var(--text-secondary)">28 pt</span>
           </div>
-          <div class="seg equal" role="group" aria-label="Text effect style">
-            <button type="button" aria-pressed="false">Fill</button>
-            <button type="button" aria-pressed="false">Outline</button>
-            <button type="button" aria-pressed="true">Trace</button>
+          <div class="card">
+            <div class="seg equal" role="group" aria-label="Text effect style">
+              <button type="button" aria-pressed="false">Fill</button>
+              <button type="button" aria-pressed="false">Outline</button>
+              <button type="button" aria-pressed="true">Trace</button>
+            </div>
+            <div class="text-preview-well">
+              <span class="preview-sample">Meet here</span>
+              <span class="preview-tag">Trace</span>
+            </div>
           </div>
-          <div class="text-preview-well">
-            <span class="preview-sample">Meet here</span>
-            <span class="preview-tag">Trace</span>
-          </div>
-        </div>
+        </section>
 
         <footer class="insp-footer">
           <span class="row"><i class="status-dot" aria-hidden="true"></i>3 edits · <span class="mono" style="margin-left:4px">1080 × 506</span></span>
