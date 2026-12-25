@@ -953,8 +953,8 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 
-/* ViewThatFits-ready compact mode for 880x600 minimum window (570px left pane / 538px inner timeline) */
-@container editor-main (max-width: 720px) {
+/* ViewThatFits-ready compact mode for <=1125px intermediate & 880x600 minimum windows (<=840px left pane) */
+@container editor-main (max-width: 840px) {
   .video-preview { padding: 10px; }
   .video-frame { width: auto; height: 100%; }
   .transport { gap: 3px; }
