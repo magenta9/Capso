@@ -1706,6 +1706,472 @@ final class W2RecordingUXTests: XCTestCase {
         )
     }
 
+    func testPublishedDestinationMutatedDuringClipboardWaitFailsSaveAndKeepsTempSource() async throws {
+        let suite = "W2RecordingUXTests.PublishedDestReverify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let exportDir = tempDir.appendingPathComponent("exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(exportDir)
+        settings.recordingAutoCopy = false
+
+        func runCase(name: String, mutateDestination: (URL) throws -> Void) async throws {
+            let caseExportDir = exportDir.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: caseExportDir, withIntermediateDirectories: true)
+            settings.setExportLocation(caseExportDir)
+
+            let source = tempDir.appendingPathComponent("\(name)-source.mov")
+            let originalBytes = Data("original-recording-\(name)".utf8)
+            try originalBytes.write(to: source)
+
+            let coordinator = RecordingCoordinator(settings: settings)
+            coordinator.exportRecordingArtifact = { _, options, progress in
+                try Data("exported-payload-\(name)".utf8).write(to: options.destination)
+                progress?(1.0)
+                return options.destination
+            }
+
+            _ = await coordinator.finishRecording(
+                RecordingResult(
+                    fileURL: source,
+                    duration: 1.5,
+                    format: .video,
+                    size: CGSize(width: 320, height: 240)
+                ),
+                completion: .preview
+            )
+            let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+
+            var releaseClipboardCopy: CheckedContinuation<Bool, Never>?
+            let suspendedCopyTask = Task<Bool, Never> {
+                await withCheckedContinuation { continuation in
+                    releaseClipboardCopy = continuation
+                }
+            }
+            coordinator.setAutomaticClipboardCopyTaskForTesting(suspendedCopyTask, for: source)
+
+            preview.onSave?()
+
+            // Wait until the staged file has been moved into its published destination URL
+            // and exportRecording is suspended awaiting automaticClipboardCopyTasks[source].
+            var publishedURL: URL?
+            let publishDeadline = Date(timeIntervalSinceNow: 2.0)
+            while publishedURL == nil && Date() < publishDeadline {
+                let entries = (try? FileManager.default.contentsOfDirectory(
+                    at: caseExportDir,
+                    includingPropertiesForKeys: nil
+                )) ?? []
+                publishedURL = entries.first { !$0.lastPathComponent.hasPrefix(".") }
+                if publishedURL == nil {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            let destination = try XCTUnwrap(publishedURL, "Expected published destination before clipboard wait")
+            let waitContDeadline = Date(timeIntervalSinceNow: 2.0)
+            while releaseClipboardCopy == nil && Date() < waitContDeadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+
+            // Mutate/remove the published destination while waiting on the background clipboard copy.
+            try mutateDestination(destination)
+
+            releaseClipboardCopy?.resume(returning: true)
+
+            let failDeadline = Date(timeIntervalSinceNow: 2.0)
+            while preview.state.delivery.failed == nil && Date() < failDeadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+
+            XCTAssertNotNil(preview.state.delivery.failed, "[\(name)] Save must fail when published destination is invalidated during clipboard wait")
+            XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "[\(name)] Preview must remain open on destination verification failure")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "[\(name)] tempURL must NOT be deleted when published destination is invalidated")
+            XCTAssertEqual(try Data(contentsOf: source), originalBytes)
+
+            preview.close()
+        }
+
+        try await runCase(name: "truncated") { destination in
+            try Data().write(to: destination)
+        }
+        try await runCase(name: "removed") { destination in
+            try FileManager.default.removeItem(at: destination)
+        }
+    }
+
+    func testReplacingSourceMidFlightCancelsDisplacedExportAndInvalidateWaitsBeforeRemovingStaging() async throws {
+        let suite = "W2RecordingUXTests.DisplacedExport.\(UUID().uuidString)"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let source = tempDir.appendingPathComponent("take.mov")
+        try Data("initial-source-bytes".utf8).write(to: source)
+
+        let state = OSAllocatedUnfairLock(initialState: (
+            callCount: 0,
+            t1Started: false,
+            t1Cancelled: false,
+            releaseT1: nil as CheckedContinuation<Void, Never>?
+        ))
+
+        let session = RecordingDeliverySession(
+            sourceURL: source,
+            exporter: { _, options, progress in
+                let invocation = state.withLock { s -> Int in
+                    s.callCount += 1
+                    return s.callCount
+                }
+                if invocation == 1 {
+                    await withTaskCancellationHandler {
+                        await withCheckedContinuation { continuation in
+                            state.withLock { s in
+                                s.t1Started = true
+                                s.releaseT1 = continuation
+                            }
+                        }
+                    } onCancel: {
+                        state.withLock { s in
+                            s.t1Cancelled = true
+                        }
+                    }
+                    throw CancellationError()
+                }
+                try Data("export-v2".utf8).write(to: options.destination)
+                progress?(1.0)
+                return options.destination
+            }
+        )
+
+        let t1Caller = Task<URL, Error> {
+            try await session.sharedArtifactURL(
+                format: .video,
+                quality: .maximum,
+                codec: .h264,
+                progress: nil
+            )
+        }
+
+        let startDeadline = Date(timeIntervalSinceNow: 2.0)
+        while !state.withLock({ $0.t1Started && $0.releaseT1 != nil }) && Date() < startDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(state.withLock { $0.t1Started }, "T1 must be running in-flight before replacing sourceURL")
+
+        // Replace sourceURL atomically (new inode + size + mtime) while T1 is still running.
+        try Data("replaced-source-bytes-with-different-length".utf8).write(to: source, options: .atomic)
+
+        // T2 starts for the new source identity and completes immediately.
+        let artifact2 = try await session.sharedArtifactURL(
+            format: .video,
+            quality: .maximum,
+            codec: .h264,
+            progress: nil
+        )
+        XCTAssertEqual(try Data(contentsOf: artifact2), Data("export-v2".utf8))
+        XCTAssertTrue(
+            state.withLock { $0.t1Cancelled },
+            "Displaced in-flight export T1 must be cancelled when source identity changes"
+        )
+
+        // Calling invalidate() must wait for displaced T1 to exit before deleting stagingDirectory.
+        let stagingDir = session.stagingDirectoryForTesting
+        session.invalidate()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: stagingDir.path),
+            "invalidate() must not remove stagingDirectory while displaced task T1 is still winding down"
+        )
+
+        let releaseT1 = state.withLock { s -> CheckedContinuation<Void, Never>? in
+            let cont = s.releaseT1
+            s.releaseT1 = nil
+            return cont
+        }
+        releaseT1?.resume()
+        _ = await t1Caller.result
+
+        let cleanupDeadline = Date(timeIntervalSinceNow: 2.0)
+        while FileManager.default.fileExists(atPath: stagingDir.path) && Date() < cleanupDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: stagingDir.path),
+            "stagingDirectory must be removed once displaced task T1 finishes"
+        )
+    }
+
+    func testStaleCameraTaskStopsLeakedSessionOnDismissWithoutStoppingNewerSession() async throws {
+        let suite = "W2RecordingUXTests.CameraStaleTask.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        defer { coordinator.hideRecordingUIForTesting() }
+
+        var stopCount = 0
+        coordinator.onCameraStopForTesting = {
+            stopCount += 1
+        }
+
+        // 1. Standalone overlay dismissed during suspended permission prompt must stop late-started session.
+        var standaloneContinuation: CheckedContinuation<Void, Error>?
+        coordinator.requestCameraAccessAndStartForTesting = {
+            try await withCheckedThrowingContinuation { continuation in
+                standaloneContinuation = continuation
+            }
+        }
+
+        coordinator.toggleStandaloneCameraOverlay()
+        let staleStandaloneTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+        let standaloneStartDeadline = Date(timeIntervalSinceNow: 2.0)
+        while standaloneContinuation == nil && Date() < standaloneStartDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNotNil(standaloneContinuation)
+
+        // Dismiss while permission request is still in-flight.
+        coordinator.toggleStandaloneCameraOverlay()
+        let stopsAfterDismiss = stopCount
+        XCTAssertGreaterThanOrEqual(stopsAfterDismiss, 1)
+
+        // Simulate late permission grant returning normally (starting AVCaptureSession after dismiss).
+        standaloneContinuation?.resume()
+        await staleStandaloneTask.value
+
+        XCTAssertEqual(
+            stopCount,
+            stopsAfterDismiss + 1,
+            "Stale standalone camera task must call stopCameraSession() when camera is no longer desired"
+        )
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+        XCTAssertNil(coordinator.standaloneCameraOverlayTaskForTesting)
+
+        // 2. Cockpit toggle ON -> OFF while suspended must stop late-started session.
+        var toggleOffContinuation: CheckedContinuation<Void, Error>?
+        coordinator.requestCameraAccessAndStartForTesting = {
+            try await withCheckedThrowingContinuation { continuation in
+                toggleOffContinuation = continuation
+            }
+        }
+        let staleToggleTask = Task { @MainActor in
+            await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-stale-off")
+        }
+        let toggleOffDeadline = Date(timeIntervalSinceNow: 2.0)
+        while toggleOffContinuation == nil && Date() < toggleOffDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNotNil(toggleOffContinuation)
+
+        let didDisable = await coordinator.handleCameraToggled(enabled: false, deviceID: nil)
+        XCTAssertTrue(didDisable)
+        let stopsAfterToggleOff = stopCount
+
+        toggleOffContinuation?.resume()
+        let staleToggleResult = await staleToggleTask.value
+        XCTAssertFalse(staleToggleResult)
+        XCTAssertEqual(
+            stopCount,
+            stopsAfterToggleOff + 1,
+            "Stale handleCameraToggled(enabled: true) must stop late-started session after toggle OFF"
+        )
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+
+        // 3. Disable then re-enable while stale request is suspended must NOT stop the newer active session.
+        var reenableStaleContinuation: CheckedContinuation<Void, Error>?
+        var requestAttempt = 0
+        coordinator.requestCameraAccessAndStartForTesting = {
+            requestAttempt += 1
+            if requestAttempt == 1 {
+                try await withCheckedThrowingContinuation { continuation in
+                    reenableStaleContinuation = continuation
+                }
+            }
+        }
+
+        let firstEnableTask = Task { @MainActor in
+            await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-1")
+        }
+        let firstEnableDeadline = Date(timeIntervalSinceNow: 2.0)
+        while reenableStaleContinuation == nil && Date() < firstEnableDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertNotNil(reenableStaleContinuation)
+
+        _ = await coordinator.handleCameraToggled(enabled: false, deviceID: nil)
+        let secondEnableResult = await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-2")
+        XCTAssertTrue(secondEnableResult)
+        let activePiP = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let stopsAfterReenable = stopCount
+
+        // Stale request #1 now completes while request #2's session is active and desired.
+        reenableStaleContinuation?.resume()
+        let firstEnableResult = await firstEnableTask.value
+        XCTAssertFalse(firstEnableResult)
+        XCTAssertEqual(
+            stopCount,
+            stopsAfterReenable,
+            "Stale camera task must NOT stop a newer active camera session"
+        )
+        XCTAssertTrue(
+            coordinator.cameraPiPWindowForTesting === activePiP,
+            "Stale camera task must leave newer active CameraPiPWindow untouched"
+        )
+    }
+
+    func testWindowRecordingCreatesKeyPressOverlayAndIncludesItInIncludeWindowIDs() async throws {
+        let suite = "W2RecordingUXTests.windowKeyPressOverlay.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+        settings.highlightClicks = false
+        settings.showKeyPressesWhileRecording = true
+        settings.hideDesktopIconsWhileRecording = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        let screen = try XCTUnwrap(NSScreen.main)
+        let displayBounds = CGDisplayBounds(screen.displayID)
+        let windowFrame = CGRect(
+            x: displayBounds.origin.x + 80,
+            y: displayBounds.origin.y + 80,
+            width: min(640, max(200, displayBounds.width - 160)),
+            height: min(420, max(200, displayBounds.height - 160))
+        )
+        let targetWindowID: CGWindowID = 77_002
+
+        coordinator.preflightKeyPressPermissionForTesting = { .showOverlay }
+        coordinator.inputMonitoringGrantedProviderForTesting = { true }
+        defer {
+            coordinator.hideRecordingUIForTesting()
+            closeAllRecordingWindows()
+        }
+
+        var capturedTarget: RecordingTarget?
+        var capturedExcludeIDs: [CGWindowID] = []
+        var capturedIncludeIDs: [CGWindowID] = []
+        let started = expectation(description: "window recording started with key press overlay ID")
+
+        coordinator.startRecorderWithIncludedWindowsForTesting = { config, excludeIDs, includeIDs in
+            capturedTarget = config.target
+            capturedExcludeIDs = excludeIDs
+            capturedIncludeIDs = includeIDs
+            started.fulfill()
+        }
+
+        coordinator.selectWindowForRecordingForTesting(
+            WindowInfo(
+                id: targetWindowID,
+                title: "Key HUD Window",
+                appName: "Demo",
+                frame: windowFrame
+            )
+        )
+        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        let request = toolbar.toolbarState.request()
+        coordinator.startRecordingForTesting(request)
+
+        await fulfillment(of: [started], timeout: 2.0)
+
+        XCTAssertEqual(capturedTarget, .window(windowID: targetWindowID))
+        let keyHUD = try XCTUnwrap(
+            coordinator.keyPressOverlayWindowForTesting,
+            "Window recording with showKeyPressesWhileRecording = true must create KeyPressOverlayWindow"
+        )
+        let keyHUDWindowID = CGWindowID(keyHUD.windowNumber)
+        XCTAssertGreaterThan(keyHUDWindowID, 0)
+        XCTAssertTrue(
+            capturedIncludeIDs.contains(keyHUDWindowID),
+            "Window recording must pass KeyPressOverlayWindow in includeWindowIDs"
+        )
+        XCTAssertFalse(
+            capturedExcludeIDs.contains(keyHUDWindowID),
+            "KeyPressOverlayWindow must never be excluded from capture"
+        )
+    }
+
+    func testMidRecordingPiPToggleUpdatesActiveWindowRecordingOverlays() async throws {
+        let suite = "W2RecordingUXTests.windowMidRecordingPiP.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+        settings.highlightClicks = false
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        let screen = try XCTUnwrap(NSScreen.main)
+        let displayBounds = CGDisplayBounds(screen.displayID)
+        let windowFrame = CGRect(
+            x: displayBounds.origin.x + 80,
+            y: displayBounds.origin.y + 80,
+            width: min(640, max(200, displayBounds.width - 160)),
+            height: min(420, max(200, displayBounds.height - 160))
+        )
+
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        defer {
+            coordinator.recorder.state = .idle
+            coordinator.hideRecordingUIForTesting()
+            closeAllRecordingWindows()
+        }
+
+        let started = expectation(description: "window recording started")
+        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+            coordinator?.recorder.state = .recording
+            started.fulfill()
+        }
+
+        var overlayUpdates: [[CGWindowID]] = []
+        coordinator.updateWindowRecordingOverlaysForTesting = { ids in
+            overlayUpdates.append(ids)
+        }
+
+        coordinator.selectWindowForRecordingForTesting(
+            WindowInfo(
+                id: 88_002,
+                title: "Demo Window",
+                appName: "Demo",
+                frame: windowFrame
+            )
+        )
+        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        toolbar.toolbarState.cameraEnabled = false
+        coordinator.startRecordingForTesting(toolbar.toolbarState.request())
+        await fulfillment(of: [started], timeout: 2.0)
+
+        // Open PiP mid-recording -> active window recording receives the new PiP window ID.
+        coordinator.toggleStandaloneCameraOverlay()
+        let pipDeadline = Date(timeIntervalSinceNow: 2.0)
+        while coordinator.cameraPiPWindowForTesting == nil && Date() < pipDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pipWindow = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let pipID = CGWindowID(pipWindow.windowNumber)
+        XCTAssertGreaterThan(pipID, 0)
+        XCTAssertEqual(overlayUpdates.last, [pipID])
+
+        // Close PiP mid-recording -> active window recording clears PiP from includeWindowIDs.
+        coordinator.toggleStandaloneCameraOverlay()
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+        XCTAssertEqual(overlayUpdates.last, [])
+    }
+
     // MARK: - Helpers
 
     private func closeAllRecordingWindows() {

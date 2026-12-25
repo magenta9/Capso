@@ -11,8 +11,8 @@ import SharedKit
 /// - Each bezel fades after `fadeDelay` (~2s)
 /// - Resize via AppKit frames only (avoids SwiftUI display-cycle crashes)
 ///
-/// Placement is relative to the active **display/area** recording frame so the HUD
-/// stays inside the capture. Window-target recording is not supported for this overlay.
+/// Placement is relative to the active recording frame (display, area, or window)
+/// so the HUD stays inside the capture.
 @MainActor
 final class KeyPressOverlayWindow: NSPanel {
     private let settings: AppSettings

@@ -54,7 +54,9 @@ final class RecordingCoordinator {
 
     private var cameraPiPWindow: CameraPiPWindow?
     private var standaloneCameraOverlayTask: Task<Void, Never>?
+    private var windowOverlayUpdateTask: Task<Void, Never>?
     private var cameraOverlaySessionToken: UInt64 = 0
+    private var isCameraOverlayDesired = false
     private let previewStack: CaptureResultStack
     private var previewSessions: [PreviewSession] = []
     var recordingPreviewWindow: RecordingPreviewWindow? { previewSessions.last?.window }
@@ -136,6 +138,8 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var startRecorderWithIncludedWindowsForTesting: (@MainActor (RecordingConfig, [CGWindowID], [CGWindowID]) async throws -> Void)?
     @ObservationIgnored
+    var updateWindowRecordingOverlaysForTesting: (@MainActor ([CGWindowID]) -> Void)?
+    @ObservationIgnored
     var stopRecorderForTesting: (@MainActor () async throws -> RecordingResult)?
     @ObservationIgnored
     var preflightLowDiskConfirmationForTesting: (@MainActor () -> Bool)?
@@ -143,6 +147,8 @@ final class RecordingCoordinator {
     var preflightLowDiskConfirmationAsyncForTesting: (@MainActor () async -> Bool)?
     @ObservationIgnored
     var preflightKeyPressPermissionForTesting: (@MainActor () -> KeyPressOverlayPermissionDecision)?
+    @ObservationIgnored
+    var inputMonitoringGrantedProviderForTesting: (@MainActor () -> Bool)?
     @ObservationIgnored
     var deviceCatalogForTesting: CaptureDeviceCatalog?
     @ObservationIgnored
@@ -158,6 +164,7 @@ final class RecordingCoordinator {
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
     var recordingSessionTokenForTesting: UInt64 { recordingSessionToken }
     var cameraPiPWindowForTesting: CameraPiPWindow? { cameraPiPWindow }
+    var keyPressOverlayWindowForTesting: KeyPressOverlayWindow? { keyPressOverlayWindow }
     var standaloneCameraOverlayTaskForTesting: Task<Void, Never>? { standaloneCameraOverlayTask }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
     var selectionModeWindowForTesting: RecordingSelectionModeWindow? { selectionModeWindow }
@@ -227,7 +234,9 @@ final class RecordingCoordinator {
                 return
             }
 
+            isCameraOverlayDesired = true
             pip.show()
+            syncActiveWindowRecordingOverlaysIfNeeded()
             return
         }
 
@@ -238,6 +247,7 @@ final class RecordingCoordinator {
             return
         }
 
+        isCameraOverlayDesired = true
         let token = advanceCameraOverlaySessionToken()
         standaloneCameraOverlayTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -249,17 +259,34 @@ final class RecordingCoordinator {
             do {
                 if let startOverride = self.requestCameraAccessAndStartForTesting {
                     try await startOverride()
+                    if self.cameraOverlaySessionToken != token || Task.isCancelled {
+                        if self.cameraOverlaySessionToken == token {
+                            self.isCameraOverlayDesired = false
+                        }
+                        if !self.isCameraOverlayDesired {
+                            self.stopCameraSession()
+                        }
+                        return
+                    }
                 } else {
-                    try await self.cameraManager.requestAccessAndStart()
-                }
-                guard self.cameraOverlaySessionToken == token else { return }
-                guard !Task.isCancelled else {
-                    self.stopCameraSession()
-                    return
+                    try await self.cameraManager.requestAccess()
+                    if self.cameraOverlaySessionToken != token || Task.isCancelled {
+                        if self.cameraOverlaySessionToken == token {
+                            self.isCameraOverlayDesired = false
+                        }
+                        return
+                    }
+                    try self.cameraManager.start()
                 }
                 self.showCameraPiP(standalone: !self.isRecording)
             } catch {
-                guard self.cameraOverlaySessionToken == token, !Task.isCancelled else { return }
+                if self.cameraOverlaySessionToken != token || Task.isCancelled {
+                    if self.cameraOverlaySessionToken == token {
+                        self.isCameraOverlayDesired = false
+                        self.stopCameraSession()
+                    }
+                    return
+                }
                 self.dismissStandaloneCameraOverlay()
                 if error is CameraError {
                     self.showCameraPermissionDeniedAlert()
@@ -280,6 +307,7 @@ final class RecordingCoordinator {
     }
 
     private func dismissStandaloneCameraOverlay() {
+        isCameraOverlayDesired = false
         advanceCameraOverlaySessionToken()
         standaloneCameraOverlayTask?.cancel()
         standaloneCameraOverlayTask = nil
@@ -287,6 +315,7 @@ final class RecordingCoordinator {
         cameraPiPWindow?.close()
         cameraPiPWindow = nil
         stopCameraSession()
+        syncActiveWindowRecordingOverlaysIfNeeded()
     }
 
     // MARK: - Public API
@@ -969,6 +998,7 @@ final class RecordingCoordinator {
         standaloneCameraOverlayTask?.cancel()
         standaloneCameraOverlayTask = nil
         if enabled {
+            isCameraOverlayDesired = true
             if let deviceID {
                 cameraManager.selectedDeviceID = deviceID
             }
@@ -976,32 +1006,53 @@ final class RecordingCoordinator {
             do {
                 if let startOverride = requestCameraAccessAndStartForTesting {
                     try await startOverride()
+                    if cameraOverlaySessionToken != token || Task.isCancelled {
+                        if cameraOverlaySessionToken == token {
+                            isCameraOverlayDesired = false
+                        }
+                        if !isCameraOverlayDesired {
+                            stopCameraSession()
+                        }
+                        return false
+                    }
                 } else {
-                    try await cameraManager.requestAccessAndStart()
-                }
-                guard cameraOverlaySessionToken == token else { return false }
-                guard !Task.isCancelled else {
-                    stopCameraSession()
-                    return false
+                    try await cameraManager.requestAccess()
+                    if cameraOverlaySessionToken != token || Task.isCancelled {
+                        if cameraOverlaySessionToken == token {
+                            isCameraOverlayDesired = false
+                        }
+                        return false
+                    }
+                    try cameraManager.start()
                 }
                 showCameraPiP()
                 return true
             } catch {
-                guard cameraOverlaySessionToken == token, !Task.isCancelled else { return false }
+                if cameraOverlaySessionToken != token || Task.isCancelled {
+                    if cameraOverlaySessionToken == token {
+                        isCameraOverlayDesired = false
+                        stopCameraSession()
+                    }
+                    return false
+                }
+                isCameraOverlayDesired = false
                 cameraPiPWindow?.orderOut(nil)
                 cameraPiPWindow?.close()
                 cameraPiPWindow = nil
                 stopCameraSession()
+                syncActiveWindowRecordingOverlaysIfNeeded()
                 if error is CameraError {
                     showCameraPermissionDeniedAlert()
                 }
                 return false
             }
         } else {
+            isCameraOverlayDesired = false
             cameraPiPWindow?.orderOut(nil)
             cameraPiPWindow?.close()
             cameraPiPWindow = nil
             stopCameraSession()
+            syncActiveWindowRecordingOverlaysIfNeeded()
             return true
         }
     }
@@ -1305,6 +1356,7 @@ final class RecordingCoordinator {
 
         // Start camera PiP if not already running from toolbar preview.
         if cameraEnabled && cameraPiPWindow == nil {
+            isCameraOverlayDesired = true
             advanceCameraOverlaySessionToken()
             standaloneCameraOverlayTask?.cancel()
             standaloneCameraOverlayTask = nil
@@ -1973,13 +2025,15 @@ final class RecordingCoordinator {
                     suffix += 1
                 }
             }
-            guard RecordingFileIdentity.hasNonEmptyRegularFile(at: result) else {
+            guard let publishedIdentity = RecordingFileIdentity.of(result),
+                  publishedIdentity.fileSize > 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
             decrementActiveExport()
-            await waitForBackgroundSourceCopiesThenDeleteSource(
+            try await waitForBackgroundSourceCopiesThenDeleteSource(
                 tempURL,
-                expectedIdentity: expectedIdentity
+                expectedIdentity: expectedIdentity,
+                publishedDestination: (url: result, expectedIdentity: publishedIdentity)
             )
             return result
         } catch {
@@ -2141,7 +2195,7 @@ final class RecordingCoordinator {
                 window.close()
             }
             Task { [weak self] in
-                await self?.waitForBackgroundSourceCopiesThenDeleteSource(
+                try? await self?.waitForBackgroundSourceCopiesThenDeleteSource(
                     tempURL,
                     expectedIdentity: takeSourceIdentity
                 )
@@ -2264,13 +2318,21 @@ final class RecordingCoordinator {
 
     private func waitForBackgroundSourceCopiesThenDeleteSource(
         _ tempURL: URL,
-        expectedIdentity: RecordingFileIdentity? = nil
-    ) async {
+        expectedIdentity: RecordingFileIdentity? = nil,
+        publishedDestination: (url: URL, expectedIdentity: RecordingFileIdentity)? = nil
+    ) async throws {
         let targetIdentity = expectedIdentity ?? expectedSourceIdentities[tempURL]
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
             if automaticClipboardCopyTasks[tempURL] == copyTask {
                 automaticClipboardCopyTasks[tempURL] = nil
+            }
+        }
+        if let published = publishedDestination {
+            guard RecordingFileIdentity.of(published.url) == published.expectedIdentity,
+                  published.expectedIdentity.fileSize > 0 else {
+                cleanupDeliverySessionIfIdle(for: tempURL)
+                throw CocoaError(.fileWriteUnknown)
             }
         }
         removeSourceFileIfIdentityMatches(tempURL, expectedIdentity: targetIdentity)
@@ -2362,11 +2424,6 @@ final class RecordingCoordinator {
         }
         guard settings.showKeyPressesWhileRecording else { return .continueWithoutOverlay }
 
-        // Window-target recordings don't show or record keystrokes yet.
-        if case .window = selectedTarget {
-            return .continueWithoutOverlay
-        }
-
         let permissions = PermissionManager()
         if permissions.requestInputMonitoringPermission() {
             return .showOverlay
@@ -2377,13 +2434,21 @@ final class RecordingCoordinator {
 
     private func startKeyPressOverlay() {
         guard settings.showKeyPressesWhileRecording else { return }
-        if case .window = selectedTarget { return }
         guard let recordingFrame = appKitRecordingFrame() else { return }
 
         // Permission was preflighted before capture; never create the HUD without access.
-        let permissions = PermissionManager()
-        permissions.checkInputMonitoringPermission()
-        guard permissions.inputMonitoringGranted else { return }
+        let isInputMonitoringGranted: Bool
+        if let inputMonitoringGrantedProviderForTesting {
+            isInputMonitoringGranted = inputMonitoringGrantedProviderForTesting()
+        } else if preflightKeyPressPermissionForTesting != nil {
+            // Preflight hook already returned `.showOverlay` for this attempt.
+            isInputMonitoringGranted = true
+        } else {
+            let permissions = PermissionManager()
+            permissions.checkInputMonitoringPermission()
+            isInputMonitoringGranted = permissions.inputMonitoringGranted
+        }
+        guard isInputMonitoringGranted else { return }
 
         stopKeyPressOverlay()
 
@@ -2476,6 +2541,25 @@ final class RecordingCoordinator {
         pipWindow.suppressQuickPillForUnexcludedRecording = isRecording
         cameraPiPWindow = pipWindow
         pipWindow.show()
+        syncActiveWindowRecordingOverlaysIfNeeded()
+    }
+
+    private func syncActiveWindowRecordingOverlaysIfNeeded() {
+        guard recorder.state.isActive, case .window = selectedTarget else { return }
+        let includeIDs = Self.includedOverlayWindowIDs(for: [
+            cameraPiPWindow,
+            keyPressOverlayWindow,
+            clickHighlightWindow,
+        ])
+        if let updateOverride = updateWindowRecordingOverlaysForTesting {
+            updateOverride(includeIDs)
+            return
+        }
+        windowOverlayUpdateTask?.cancel()
+        windowOverlayUpdateTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.recorder.updateWindowRecordingOverlays(includeWindowIDs: includeIDs)
+        }
     }
 
     func shouldAllowCameraPiPPresentationEscape() -> Bool {
@@ -2493,6 +2577,7 @@ final class RecordingCoordinator {
             return
         }
         if let deviceID {
+            isCameraOverlayDesired = true
             advanceCameraOverlaySessionToken()
             standaloneCameraOverlayTask?.cancel()
             standaloneCameraOverlayTask = nil
@@ -2532,6 +2617,8 @@ final class RecordingCoordinator {
         recordingSessionToken &+= 1
         lowDiskPreflightTask?.cancel()
         lowDiskPreflightTask = nil
+        windowOverlayUpdateTask?.cancel()
+        windowOverlayUpdateTask = nil
         launchedFromSetupCockpit = false
         discardConfirmationEscapeMonitor.stop()
         isConfirmingDiscard = false
@@ -2739,12 +2826,14 @@ final class RecordingDeliverySession {
 
         guard let currentIdentity = RecordingFileIdentity.of(sourceURL) else {
             completedArtifacts.removeAll()
+            cancelAndTrackInFlightTasks()
             sourceIdentity = nil
             throw CocoaError(.fileReadNoSuchFile)
         }
 
         if sourceIdentity != currentIdentity {
             completedArtifacts.removeAll()
+            cancelAndTrackInFlightTasks()
             sourceIdentity = currentIdentity
         }
 
@@ -2757,16 +2846,21 @@ final class RecordingDeliverySession {
             completedArtifacts[key] = nil
         }
 
-        if let running = inFlightTasks[key], running.sourceIdentity == currentIdentity {
-            let observerID = progress.map { running.progress.add($0) }
-            defer {
-                if let observerID {
-                    running.progress.remove(observerID)
+        if let running = inFlightTasks[key] {
+            if running.sourceIdentity == currentIdentity {
+                let observerID = progress.map { running.progress.add($0) }
+                defer {
+                    if let observerID {
+                        running.progress.remove(observerID)
+                    }
                 }
+                let artifact = try await running.task.value
+                guard !isInvalidated else { throw CancellationError() }
+                return artifact
             }
-            let artifact = try await running.task.value
-            guard !isInvalidated else { throw CancellationError() }
-            return artifact
+            running.task.cancel()
+            pendingCleanupTasks.append(running.task)
+            inFlightTasks[key] = nil
         }
 
         try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
@@ -2830,18 +2924,22 @@ final class RecordingDeliverySession {
         }
     }
 
+    private func cancelAndTrackInFlightTasks() {
+        let runningEntries = Array(inFlightTasks.values)
+        inFlightTasks.removeAll()
+        for entry in runningEntries {
+            entry.task.cancel()
+            pendingCleanupTasks.append(entry.task)
+        }
+    }
+
     /// Cancels all in-flight export tasks and deletes `stagingDirectory` only after all
     /// cancelled tasks and active copy leases have finished.
     func invalidate() {
         guard !isInvalidated else { return }
         isInvalidated = true
-        let runningEntries = Array(inFlightTasks.values)
-        inFlightTasks.removeAll()
+        cancelAndTrackInFlightTasks()
         completedArtifacts.removeAll()
-        for entry in runningEntries {
-            entry.task.cancel()
-            pendingCleanupTasks.append(entry.task)
-        }
         scheduleStagingDirectoryRemovalIfReady()
     }
 

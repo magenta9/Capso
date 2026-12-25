@@ -11,7 +11,11 @@ final class CaptureLocalizationTests: XCTestCase {
             "Show links from text and QR codes below the editor",
             "OCR — Text Recognition", "TRANSLATION", "Red", "Hollow", "Capture failed: %@",
             "OCR retry process exited with status %@.", "The translation service reported an error.",
-            "Connection failed: %@", "API key saved"
+            "Connection failed: %@", "API key saved",
+            "The source recording could not be found.",
+            "Could not read the recording’s media tracks or frames.",
+            "Could not create the animated GIF.",
+            "Recording export was cancelled."
         ])
     }
 
