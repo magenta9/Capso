@@ -1,6 +1,7 @@
 // App/Sources/Camera/CameraPiPWindow.swift
 import AppKit
 import QuartzCore
+import SwiftUI
 import CameraKit
 import SharedKit
 
@@ -33,8 +34,13 @@ final class CameraPiPWindow: NSPanel {
     private var isWindowDragging = false
     private var isSuppressingCornerSnap = false
     private var isPointerInside = false
+    private var isPointerInsideQuickPill = false
     private var isOptionModifierHeld = false
     private var isContextMenuOpen = false
+    private var quickPillWindow: CameraPiPQuickPillWindow?
+    /// Stored as `nonisolated(unsafe)` so deinit can cancel without MainActor hops.
+    nonisolated(unsafe) private var quickPillHideGraceWorkItem: DispatchWorkItem?
+    var quickPillHideGraceDuration: TimeInterval = 0.25
     /// Stored as `nonisolated(unsafe)` so deinit can tear monitors down without MainActor hops.
     nonisolated(unsafe) private var globalMouseMonitor: Any?
     nonisolated(unsafe) private var localMouseMonitor: Any?
@@ -56,6 +62,24 @@ final class CameraPiPWindow: NSPanel {
 
     var presentationModeActive: Bool {
         isPresentationMode
+    }
+
+    /// Pre-created non-activating quick pill window (`sharingType = .none`) exposed for
+    /// ScreenCaptureKit `excludeWindowIDs` registration before stream start.
+    var quickPillWindowForExclusion: NSWindow? {
+        quickPillWindow
+    }
+
+    var quickPillWindowForTesting: CameraPiPQuickPillWindow? {
+        quickPillWindow
+    }
+
+    var isQuickPillVisibleForTesting: Bool {
+        quickPillWindow?.isRevealed ?? false
+    }
+
+    var hasPendingQuickPillHideGraceForTesting: Bool {
+        quickPillHideGraceWorkItem != nil
     }
 
     var isExitFullScreenButtonVisibleForTesting: Bool {
@@ -214,6 +238,7 @@ final class CameraPiPWindow: NSPanel {
         }
 
         installContentView()
+        installQuickPillWindow()
         // Start fully solid; fade / click-through only kick in once the pointer enters the PiP.
         isPointerInside = false
         updateHoverInteraction(animated: false)
@@ -237,12 +262,22 @@ final class CameraPiPWindow: NSPanel {
 
     func show() {
         orderFrontRegardless()
+        attachAndOrderQuickPillIfNeeded()
+        repositionQuickPill()
         updateHoverInteraction(animated: false)
     }
 
     override func close() {
+        cancelQuickPillHideGrace()
         stopClickThroughMouseMonitors()
         stopPresentationEscapeMonitors()
+        if let pill = quickPillWindow {
+            if pill.parent === self {
+                removeChildWindow(pill)
+            }
+            pill.orderOut(nil)
+            pill.close()
+        }
         pipView?.detachSession()
         super.close()
     }
@@ -333,7 +368,26 @@ final class CameraPiPWindow: NSPanel {
             updateHoverInteraction(animated: true)
         }
         let menu = makeContextMenu()
+        menu.appearance = NSAppearance(named: .darkAqua)
         menu.popUp(positioning: nil, at: point, in: self.contentView)
+    }
+
+    private func showMoreMenuFromQuickPill() {
+        isContextMenuOpen = true
+        updateHoverInteraction(animated: false)
+        defer {
+            isContextMenuOpen = false
+            isOptionModifierHeld = NSEvent.modifierFlags.contains(.option)
+            updateHoverInteraction(animated: true)
+        }
+        let menu = makeContextMenu()
+        menu.appearance = NSAppearance(named: .darkAqua)
+        if let pill = quickPillWindow, let pillContent = pill.contentView {
+            let anchor = NSPoint(x: max(0, pillContent.bounds.maxX - 18), y: 0)
+            menu.popUp(positioning: nil, at: anchor, in: pillContent)
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: frame.width / 2, y: 0), in: self.contentView)
+        }
     }
 
     func makeContextMenu() -> NSMenu {
@@ -506,6 +560,7 @@ final class CameraPiPWindow: NSPanel {
 
     @objc private func handleWindowMoved() {
         guard !isPresentationMode && !isPresentationTransitioning && !isWindowDragging && !isSuppressingCornerSnap else { return }
+        defer { repositionQuickPill() }
 
         // Skip snap if Cmd is held
         let modifiers = NSEvent.modifierFlags
@@ -560,6 +615,7 @@ final class CameraPiPWindow: NSPanel {
     }
 
     deinit {
+        quickPillHideGraceWorkItem?.cancel()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
         }
@@ -773,6 +829,8 @@ final class CameraPiPWindow: NSPanel {
             isPresentationMode: isPresentationMode,
             canEnterPresentationMode: recordingFrame != nil
         )
+        syncQuickPillState()
+        repositionQuickPill()
         updateOverlayControls()
     }
 
@@ -797,6 +855,33 @@ final class CameraPiPWindow: NSPanel {
 
     func setPointerInsideForTesting(_ inside: Bool) {
         isPointerInside = inside
+        updateHoverInteraction(animated: false)
+    }
+
+    func setPointerInsideQuickPillForTesting(_ inside: Bool) {
+        isPointerInsideQuickPill = inside
+        updateHoverInteraction(animated: false)
+    }
+
+    func expireQuickPillHideGraceForTesting() {
+        guard let workItem = quickPillHideGraceWorkItem else { return }
+        quickPillHideGraceWorkItem = nil
+        workItem.cancel()
+        completeQuickPillHideGrace(animated: false)
+    }
+
+    func setWindowDraggingForTesting(_ dragging: Bool) {
+        isWindowDragging = dragging
+        updateHoverInteraction(animated: false)
+    }
+
+    func setResizingForTesting(_ resizing: Bool) {
+        isResizing = resizing
+        updateHoverInteraction(animated: false)
+    }
+
+    func setContextMenuOpenForTesting(_ open: Bool) {
+        isContextMenuOpen = open
         updateHoverInteraction(animated: false)
     }
 
@@ -838,7 +923,10 @@ final class CameraPiPWindow: NSPanel {
             optionHeld: isOptionModifierHeld,
             isInteracting: isInteractingWithPiP
         )
-        let needsMonitor = clickThroughEnabled && !isPresentationMode && (shouldClickThrough || isPointerInside || isOptionModifierHeld)
+        updateQuickPillVisibility(animated: animated)
+        let quickPillActive = (quickPillWindow?.isRevealed == true) || (quickPillHideGraceWorkItem != nil)
+        let needsMonitor = (clickThroughEnabled && !isPresentationMode && (shouldClickThrough || isPointerInside || isOptionModifierHeld))
+            || (!isPresentationMode && quickPillActive)
         applyClickThrough(shouldClickThrough, keepMonitorActive: needsMonitor)
         updateOverlayControls()
     }
@@ -900,18 +988,175 @@ final class CameraPiPWindow: NSPanel {
     private func syncPointerAndModifiers(optionHeld: Bool) {
         let mouseLocation = NSEvent.mouseLocation
         let localPoint = CGPoint(x: mouseLocation.x - frame.minX, y: mouseLocation.y - frame.minY)
-        let inside = Self.isPointInsideVisibleShape(
+        let insidePiP = Self.isPointInsideVisibleShape(
             localPoint,
             in: frame.size,
             shape: settings.cameraShape,
             isPresentationMode: isPresentationMode
         )
-        let changed = (isPointerInside != inside) || (isOptionModifierHeld != optionHeld)
-        isPointerInside = inside
-        isOptionModifierHeld = optionHeld
+        let insidePill: Bool
+        if let pill = quickPillWindow, pill.isRevealed {
+            insidePill = pill.frame.contains(mouseLocation)
+        } else {
+            insidePill = false
+        }
+        let changed = (isPointerInside != insidePiP)
+            || (isPointerInsideQuickPill != insidePill)
+            || (isOptionModifierHeld != optionHeld)
+        isPointerInside = insidePiP
+        isPointerInsideQuickPill = insidePill
         if changed {
             updateHoverInteraction(animated: true)
         }
+    }
+
+    // MARK: - Minimal Floating Quick Pill
+
+    private var isQuickPillSuppressed: Bool {
+        isPresentationMode || isPresentationTransitioning || isInteractingWithPiP
+    }
+
+    private func installQuickPillWindow() {
+        let pillState = CameraPiPQuickPillState(
+            selectedShape: settings.cameraShape,
+            isMirrored: settings.cameraMirror,
+            canEnterPresentationMode: recordingFrame != nil,
+            isPresentationMode: isPresentationMode
+        )
+        let pill = CameraPiPQuickPillWindow(state: pillState)
+        pill.onSelectShape = { [weak self] shape in
+            self?.selectShapeFromQuickPill(shape)
+        }
+        pill.onToggleMirror = { [weak self] in
+            self?.toggleMirrorFromQuickPill()
+        }
+        pill.onTogglePresentation = { [weak self] in
+            self?.togglePresentationMode()
+        }
+        pill.onOpenMoreMenu = { [weak self] in
+            self?.showMoreMenuFromQuickPill()
+        }
+        pill.onHoverChanged = { [weak self] inside in
+            self?.handleQuickPillHoverChanged(inside)
+        }
+        self.quickPillWindow = pill
+        repositionQuickPill()
+    }
+
+    private func attachAndOrderQuickPillIfNeeded() {
+        guard let pill = quickPillWindow else { return }
+        if pill.parent !== self {
+            addChildWindow(pill, ordered: .above)
+        } else if !pill.isVisible, windowNumber > 0 {
+            pill.order(.above, relativeTo: windowNumber)
+        }
+    }
+
+    private func syncQuickPillState() {
+        guard let pill = quickPillWindow else { return }
+        pill.state.selectedShape = settings.cameraShape
+        pill.state.isMirrored = settings.cameraMirror
+        pill.state.canEnterPresentationMode = recordingFrame != nil
+        pill.state.isPresentationMode = isPresentationMode
+    }
+
+    private func repositionQuickPill() {
+        guard let pill = quickPillWindow else { return }
+        let targetScreen = self.screen
+            ?? Self.placementScreen(for: self.frame)
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        guard let visibleFrame = targetScreen?.visibleFrame else { return }
+        pill.updatePosition(pipFrame: self.frame, visibleFrame: visibleFrame)
+    }
+
+    private func updateQuickPillVisibility(animated: Bool) {
+        guard let pill = quickPillWindow else { return }
+        syncQuickPillState()
+
+        if isQuickPillSuppressed {
+            cancelQuickPillHideGrace()
+            isPointerInsideQuickPill = false
+            pill.setRevealed(false, animated: false)
+            return
+        }
+
+        if isPointerInside || isPointerInsideQuickPill {
+            cancelQuickPillHideGrace()
+            repositionQuickPill()
+            if isVisible {
+                attachAndOrderQuickPillIfNeeded()
+            }
+            pill.setRevealed(true, animated: animated)
+            return
+        }
+
+        guard pill.isRevealed else {
+            cancelQuickPillHideGrace()
+            return
+        }
+
+        if quickPillHideGraceDuration <= 0 {
+            cancelQuickPillHideGrace()
+            pill.setRevealed(false, animated: animated)
+            return
+        }
+
+        scheduleQuickPillHideGraceIfNeeded()
+    }
+
+    private func handleQuickPillHoverChanged(_ inside: Bool) {
+        guard isPointerInsideQuickPill != inside else { return }
+        isPointerInsideQuickPill = inside
+        updateHoverInteraction(animated: true)
+    }
+
+    private func scheduleQuickPillHideGraceIfNeeded() {
+        guard quickPillHideGraceWorkItem == nil else { return }
+        let workItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.quickPillHideGraceWorkItem = nil
+                self.completeQuickPillHideGrace(animated: true)
+            }
+        }
+        quickPillHideGraceWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + quickPillHideGraceDuration,
+            execute: workItem
+        )
+    }
+
+    private func cancelQuickPillHideGrace() {
+        quickPillHideGraceWorkItem?.cancel()
+        quickPillHideGraceWorkItem = nil
+    }
+
+    private func completeQuickPillHideGrace(animated: Bool) {
+        guard !isPointerInside, !isPointerInsideQuickPill else { return }
+        quickPillWindow?.setRevealed(false, animated: animated)
+        let shouldClickThrough = Self.effectiveShouldClickThrough(
+            clickThroughEnabled: settings.cameraPiPClickThrough,
+            presentationModeActive: isPresentationMode,
+            pointerInside: isPointerInside,
+            optionHeld: isOptionModifierHeld,
+            isInteracting: isInteractingWithPiP
+        )
+        let needsMonitor = settings.cameraPiPClickThrough
+            && !isPresentationMode
+            && (shouldClickThrough || isPointerInside || isOptionModifierHeld)
+        applyClickThrough(shouldClickThrough, keepMonitorActive: needsMonitor)
+    }
+
+    private func selectShapeFromQuickPill(_ shape: CameraShape) {
+        guard settings.cameraShape != shape else { return }
+        settings.cameraShape = shape
+        applySettings()
+    }
+
+    private func toggleMirrorFromQuickPill() {
+        settings.cameraMirror.toggle()
+        applySettings()
     }
 
     // MARK: - Fullscreen Presentation Escape Handling
@@ -1274,5 +1519,144 @@ private final class CameraPiPContainerView: NSView {
 
     @objc private func handleExitClicked() {
         onExitPresentation?()
+    }
+}
+
+// MARK: - Minimal Floating Quick Pill Panel
+
+@MainActor
+final class CameraPiPQuickPillWindow: NSPanel {
+    let state: CameraPiPQuickPillState
+    var onSelectShape: ((CameraShape) -> Void)?
+    var onToggleMirror: (() -> Void)?
+    var onTogglePresentation: (() -> Void)?
+    var onOpenMoreMenu: (() -> Void)?
+    var onHoverChanged: ((Bool) -> Void)?
+
+    private(set) var isRevealed = false
+    private(set) var lastPlacement: CameraPiPQuickPillLayout.Placement = .below
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    var preferredPillSize: CGSize {
+        CameraPiPQuickPillView.preferredSize(canEnterPresentationMode: state.canEnterPresentationMode)
+    }
+
+    init(state: CameraPiPQuickPillState) {
+        self.state = state
+        let initialSize = CameraPiPQuickPillView.preferredSize(
+            canEnterPresentationMode: state.canEnterPresentationMode
+        )
+
+        super.init(
+            contentRect: NSRect(origin: .zero, size: initialSize),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        self.level = CameraPiPWindow.defaultWindowLevel
+        self.isOpaque = false
+        self.backgroundColor = .clear
+        self.hasShadow = true
+        self.sharingType = .none
+        self.ignoresMouseEvents = true
+        self.alphaValue = 0
+        self.hidesOnDeactivate = false
+        self.isReleasedWhenClosed = false
+        self.animationBehavior = .none
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        applyCapsoTier(.darkHUD)
+
+        let rootView = CameraPiPQuickPillView(
+            state: state,
+            onSelectShape: { [weak self] shape in self?.triggerShape(shape) },
+            onToggleMirror: { [weak self] in self?.triggerMirrorToggle() },
+            onTogglePresentation: { [weak self] in self?.triggerPresentationToggle() },
+            onOpenMoreMenu: { [weak self] in self?.triggerMoreMenu() }
+        )
+        let host = CameraPiPQuickPillHostingView(rootView: rootView)
+        host.onHoverChanged = { [weak self] inside in
+            self?.onHoverChanged?(inside)
+        }
+        installContent(host)
+    }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    func updatePosition(pipFrame: CGRect, visibleFrame: CGRect) {
+        let result = CameraPiPQuickPillLayout.layout(
+            pipFrame: pipFrame,
+            pillSize: preferredPillSize,
+            visibleFrame: visibleFrame
+        )
+        lastPlacement = result.placement
+        if result.frame != frame {
+            setFrame(result.frame, display: false)
+        }
+    }
+
+    func setRevealed(_ revealed: Bool, animated: Bool) {
+        isRevealed = revealed
+        ignoresMouseEvents = !revealed
+        let targetAlpha: CGFloat = revealed ? 1.0 : 0.0
+        guard abs(alphaValue - targetAlpha) > 0.001 else { return }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                self.animator().alphaValue = targetAlpha
+            }
+        } else {
+            alphaValue = targetAlpha
+        }
+    }
+
+    func triggerShape(_ shape: CameraShape) {
+        onSelectShape?(shape)
+    }
+
+    func triggerMirrorToggle() {
+        onToggleMirror?()
+    }
+
+    func triggerPresentationToggle() {
+        onTogglePresentation?()
+    }
+
+    func triggerMoreMenu() {
+        onOpenMoreMenu?()
+    }
+}
+
+private final class CameraPiPQuickPillHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverChanged: ((Bool) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+        )
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+        super.mouseEntered(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
+        super.mouseExited(with: event)
     }
 }

@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Observation
 import QuartzCore
+import SwiftUI
 import CameraKit
 import SharedKit
 
@@ -292,6 +293,174 @@ final class CameraPiPView: NSView {
             CATransaction.setDisableActions(true)
             self.applyMirroring()
             CATransaction.commit()
+        }
+    }
+}
+
+// MARK: - Minimal Floating Quick Pill View
+
+@MainActor
+@Observable
+final class CameraPiPQuickPillState {
+    var selectedShape: CameraShape
+    var isMirrored: Bool
+    var canEnterPresentationMode: Bool
+    var isPresentationMode: Bool
+
+    init(
+        selectedShape: CameraShape,
+        isMirrored: Bool,
+        canEnterPresentationMode: Bool,
+        isPresentationMode: Bool
+    ) {
+        self.selectedShape = selectedShape
+        self.isMirrored = isMirrored
+        self.canEnterPresentationMode = canEnterPresentationMode
+        self.isPresentationMode = isPresentationMode
+    }
+}
+
+struct CameraPiPQuickPillView: View {
+    static let pillHeight: CGFloat = 34
+    static let buttonSize: CGFloat = 26
+    static let buttonSpacing: CGFloat = 2
+    static let horizontalPadding: CGFloat = 5
+    static let dividerTotalWidth: CGFloat = 7
+    static let cornerRadius: CGFloat = 10
+
+    let state: CameraPiPQuickPillState
+    let onSelectShape: (CameraShape) -> Void
+    let onToggleMirror: () -> Void
+    let onTogglePresentation: () -> Void
+    let onOpenMoreMenu: () -> Void
+
+    static func preferredSize(canEnterPresentationMode: Bool) -> CGSize {
+        let shapeCount = CGFloat(CameraShape.allCases.count)
+        let shapesWidth = shapeCount * buttonSize + max(0, shapeCount - 1) * buttonSpacing
+        let togglesWidth = canEnterPresentationMode
+            ? (buttonSize * 2 + buttonSpacing)
+            : buttonSize
+        let width = horizontalPadding * 2
+            + shapesWidth
+            + dividerTotalWidth
+            + togglesWidth
+            + dividerTotalWidth
+            + buttonSize
+        return CGSize(width: width, height: pillHeight)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: Self.buttonSpacing) {
+                ForEach(CameraShape.allCases, id: \.self) { shape in
+                    QuickPillIconButton(
+                        symbol: shape.quickPillSymbolName,
+                        title: shape.quickPillTitle,
+                        isActive: state.selectedShape == shape,
+                        action: { onSelectShape(shape) }
+                    )
+                }
+            }
+
+            pillDivider
+
+            HStack(spacing: Self.buttonSpacing) {
+                QuickPillIconButton(
+                    symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                    title: String(localized: "Mirror"),
+                    isActive: state.isMirrored,
+                    action: onToggleMirror
+                )
+
+                if state.canEnterPresentationMode {
+                    QuickPillIconButton(
+                        symbol: "arrow.up.left.and.arrow.down.right",
+                        title: String(localized: "Enter Full Screen"),
+                        isActive: state.isPresentationMode,
+                        action: onTogglePresentation
+                    )
+                }
+            }
+
+            pillDivider
+
+            QuickPillIconButton(
+                symbol: "ellipsis",
+                title: String(localized: "More"),
+                isActive: false,
+                action: onOpenMoreMenu
+            )
+        }
+        .padding(.horizontal, Self.horizontalPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .capsoDarkHUDGlass(cornerRadius: Self.cornerRadius, shadowRadius: 0, shadowY: 0)
+        .tint(CapsoPalette.darkAccent)
+    }
+
+    private var pillDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.16))
+            .frame(width: 1, height: 16)
+            .padding(.horizontal, 3)
+    }
+}
+
+private struct QuickPillIconButton: View {
+    let symbol: String
+    let title: String
+    let isActive: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(isActive ? Color.white : Color.white.opacity(isHovered ? 0.96 : 0.82))
+                .frame(width: CameraPiPQuickPillView.buttonSize, height: CameraPiPQuickPillView.buttonSize)
+                .background(
+                    shape.fill(
+                        isActive
+                            ? CapsoPalette.darkAccent.opacity(0.45)
+                            : (isHovered ? CapsoPalette.darkHUDControlHover : Color.clear)
+                    )
+                )
+                .overlay(
+                    shape.stroke(
+                        isActive ? CapsoPalette.darkAccent.opacity(0.75) : Color.clear,
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { isHovered = $0 }
+        .help(title)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+}
+
+private extension CameraShape {
+    var quickPillSymbolName: String {
+        switch self {
+        case .circle: return "circle"
+        case .square: return "square"
+        case .landscape: return "rectangle"
+        case .portrait: return "rectangle.portrait"
+        }
+    }
+
+    var quickPillTitle: String {
+        switch self {
+        case .circle: return String(localized: "Circle")
+        case .square: return String(localized: "Square")
+        case .landscape: return String(localized: "Landscape (16:9)")
+        case .portrait: return String(localized: "Portrait (9:16)")
         }
     }
 }
