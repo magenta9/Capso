@@ -13,18 +13,32 @@ final class OpenedImageSaveTests: XCTestCase {
         let originalURL = try writePNG(width: 5, height: 5, in: exportDir)
         let originalData = try Data(contentsOf: originalURL)
         let rendered = try makeTestImage(width: 9, height: 3)
+        let editorWindow = makeTestEditorWindow(image: rendered, settings: settings)
+        defer { editorWindow.close() }
+        let overwriteState = CaptureCoordinator.OverwriteOperationState()
+        overwriteState.editorWindow = editorWindow
 
         let before = try FileManager.default.contentsOfDirectory(
             at: exportDir,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )
-        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didSave) = try await performAsyncSave(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL,
+            overwriteState: overwriteState
         )
-        let after = try await waitForDirectoryCount(before.count + 1, in: exportDir)
+        let after = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
 
-        XCTAssertTrue(shouldCloseImmediately)
+        XCTAssertFalse(shouldCloseImmediately, "Save as New Copy must await disk persistence before closing editor")
+        XCTAssertTrue(didSave)
+        XCTAssertFalse(overwriteState.isSavingCopy)
+        XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
         XCTAssertEqual(after.count, before.count + 1)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
         let newFiles = after.filter { $0.lastPathComponent != originalURL.lastPathComponent }
@@ -33,6 +47,36 @@ final class OpenedImageSaveTests: XCTestCase {
         let copiedImage = try XCTUnwrap(ImageFileReader.image(at: copiedURL))
         XCTAssertEqual(copiedImage.width, 9)
         XCTAssertEqual(copiedImage.height, 3)
+    }
+
+    func testHandleOpenedFileSaveWithCopyBehaviorReportsFailureAndKeepsEditorOpenAndUnlocked() async throws {
+        let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+        settings.openedImageSaveBehavior = .copy
+
+        let originalURL = try writePNG(width: 5, height: 5, in: exportDir)
+        let rendered = try makeTestImage(width: 9, height: 3)
+        let editorWindow = makeTestEditorWindow(image: rendered, settings: settings)
+        defer { editorWindow.close() }
+        let overwriteState = CaptureCoordinator.OverwriteOperationState()
+        overwriteState.editorWindow = editorWindow
+
+        // Point exportLocation at an existing regular file so directory creation / write fails deterministically.
+        let blockingFileURL = exportDir.appendingPathComponent("not-a-directory")
+        try Data("blocker".utf8).write(to: blockingFileURL)
+        settings.setExportLocation(blockingFileURL.appendingPathComponent("nested"))
+
+        let (shouldCloseImmediately, didSave) = try await performAsyncSave(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL,
+            overwriteState: overwriteState
+        )
+
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertFalse(didSave, "Write failure must report false so the editor stays open")
+        XCTAssertFalse(overwriteState.isSavingCopy)
+        XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
     }
 
     func testHandleOpenedFileSaveWithOverwriteBehaviorRewritesOriginalFileInPlace() async throws {
@@ -93,12 +137,19 @@ final class OpenedImageSaveTests: XCTestCase {
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )
-        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didSave) = try await performAsyncSave(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL
         )
-        let after = try await waitForDirectoryCount(before.count + 1, in: exportDir)
+        let after = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
 
-        XCTAssertTrue(shouldCloseImmediately)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertTrue(didSave)
         XCTAssertEqual(after.count, before.count + 1)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
         let newFiles = after.filter { $0.lastPathComponent != originalURL.lastPathComponent }
@@ -206,6 +257,7 @@ final class OpenedImageSaveTests: XCTestCase {
             options: [.skipsHiddenFiles]
         )
 
+        let saveDone = expectation(description: "sheet save-as-copy completed")
         var completionResults: [Bool] = []
         let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
             rendered,
@@ -216,6 +268,7 @@ final class OpenedImageSaveTests: XCTestCase {
             overwriteState: overwriteState
         ) { didFinish in
             completionResults.append(didFinish)
+            saveDone.fulfill()
         }
 
         XCTAssertFalse(shouldCloseImmediately, "Sheet presentation must keep editor open until user responds")
@@ -238,17 +291,108 @@ final class OpenedImageSaveTests: XCTestCase {
         XCTAssertFalse(reentrantResult)
         XCTAssertEqual(presentedCount, 1)
 
-        // Choosing "Save as New Copy" unlocks editor, writes new file, and notifies completion.
+        // Choosing "Save as New Copy" keeps editor locked during disk write, then unlocks and reports completion.
         let respond = try XCTUnwrap(capturedHandler)
         respond(.alertFirstButtonReturn)
 
         XCTAssertFalse(overwriteState.isPromptingSaveChoice)
+        XCTAssertTrue(overwriteState.isSavingCopy)
+        XCTAssertTrue(editorWindow.exportController.isInteractionLocked)
+        XCTAssertTrue(completionResults.isEmpty, "Editor must not close before Save as New Copy finishes writing")
+
+        await fulfillment(of: [saveDone], timeout: 5.0)
+        XCTAssertFalse(overwriteState.isSavingCopy)
         XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
         XCTAssertEqual(completionResults, [true])
 
-        let after = try await waitForDirectoryCount(before.count + 1, in: exportDir)
+        let after = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
         XCTAssertEqual(after.count, before.count + 1)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
+    }
+
+    func testHandleOpenedFileSaveWithAskBehaviorSheetSaveAsCopyFailureKeepsEditorOpen() async throws {
+        let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+        settings.openedImageSaveBehavior = .ask
+
+        let originalURL = try writePNG(width: 5, height: 5, in: exportDir)
+        let rendered = try makeTestImage(width: 8, height: 4)
+        let editorWindow = makeTestEditorWindow(image: rendered, settings: settings)
+        defer { editorWindow.close() }
+
+        let blockingFileURL = exportDir.appendingPathComponent("not-a-directory")
+        try Data("blocker".utf8).write(to: blockingFileURL)
+        settings.setExportLocation(blockingFileURL.appendingPathComponent("nested"))
+
+        let overwriteState = CaptureCoordinator.OverwriteOperationState()
+        overwriteState.editorWindow = editorWindow
+
+        var capturedHandler: (@MainActor (NSApplication.ModalResponse) -> Void)?
+        coordinator.presentSaveChoiceSheet = { _, _, completion in
+            capturedHandler = completion
+        }
+
+        let saveDone = expectation(description: "sheet save-as-copy failure completed")
+        var didSaveResult: Bool?
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: originalURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: overwriteState
+        ) { didSave in
+            didSaveResult = didSave
+            saveDone.fulfill()
+        }
+
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertTrue(editorWindow.exportController.isInteractionLocked)
+
+        try XCTUnwrap(capturedHandler)(.alertFirstButtonReturn)
+        XCTAssertTrue(overwriteState.isSavingCopy)
+        XCTAssertTrue(editorWindow.exportController.isInteractionLocked)
+
+        await fulfillment(of: [saveDone], timeout: 5.0)
+        XCTAssertEqual(didSaveResult, false, "Save as New Copy failure must keep editor open")
+        XCTAssertFalse(overwriteState.isSavingCopy)
+        XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
+    }
+
+    func testResolveSaveChoiceHostWindowDoesNotHijackUnrelatedAnnotationWindow() throws {
+        let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
+        defer {
+            coordinator.annotationWindow?.close()
+            try? FileManager.default.removeItem(at: exportDir)
+        }
+
+        // Open File B in coordinator.annotationWindow so it is visible.
+        let fileBURL = try writePNG(width: 6, height: 6, in: exportDir)
+        XCTAssertTrue(coordinator.openImageFiles([fileBURL]))
+        let fileBWindow = try XCTUnwrap(coordinator.annotationWindow)
+        XCTAssertTrue(fileBWindow.isVisible)
+
+        // File A has its own editorWindow that is NOT visible (hidden/closed).
+        let fileAImage = try makeTestImage(width: 4, height: 4)
+        let fileAWindow = makeTestEditorWindow(image: fileAImage, settings: settings)
+        defer { fileAWindow.close() }
+        XCTAssertFalse(fileAWindow.isVisible)
+
+        let fileAState = CaptureCoordinator.OverwriteOperationState()
+        fileAState.editorWindow = fileAWindow
+
+        XCTAssertNil(
+            coordinator.resolveSaveChoiceHostWindow(for: fileAState),
+            "Non-visible owning editorWindow must return nil instead of attaching File A's sheet to File B's annotationWindow"
+        )
+
+        // When no owning editorWindow is bound, fallback to visible coordinator.annotationWindow is preserved.
+        let unboundState = CaptureCoordinator.OverwriteOperationState()
+        XCTAssertTrue(coordinator.resolveSaveChoiceHostWindow(for: unboundState) === fileBWindow)
     }
 
     func testHandleOpenedFileSaveWithAskBehaviorSheetHandlesOverwriteAndCancel() async throws {
@@ -340,21 +484,40 @@ final class OpenedImageSaveTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) async throws -> (shouldCloseImmediately: Bool, didOverwrite: Bool) {
+        let (shouldCloseImmediately, didSave) = try await performAsyncSave(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL,
+            file: file,
+            line: line
+        )
+        return (shouldCloseImmediately, didSave)
+    }
+
+    private func performAsyncSave(
+        coordinator: CaptureCoordinator,
+        rendered: CGImage,
+        originalURL: URL,
+        overwriteState: CaptureCoordinator.OverwriteOperationState = CaptureCoordinator.OverwriteOperationState(),
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> (shouldCloseImmediately: Bool, didSave: Bool) {
         let completed = expectation(description: "onOverwriteCompleted")
-        var didOverwrite: Bool?
+        var didSave: Bool?
         let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
             rendered,
             originalURL: originalURL,
             sourceAppName: nil,
             sourceWindowTitle: nil,
-            date: Date()
+            date: Date(),
+            overwriteState: overwriteState
         ) { result in
-            didOverwrite = result
+            didSave = result
             completed.fulfill()
         }
         await fulfillment(of: [completed], timeout: 5.0)
         let resolvedResult = try XCTUnwrap(
-            didOverwrite,
+            didSave,
             "onOverwriteCompleted did not fire before timeout",
             file: file,
             line: line

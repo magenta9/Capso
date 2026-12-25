@@ -2126,38 +2126,75 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                     )
                 }
 
-                // Verify button order is [Save As…] [Retry] [Back] in reading order
-                // and every button stays within bounds without overlapping siblings.
-                hosting.frame = NSRect(origin: .zero, size: CGSize(width: targetWidth, height: size.height))
-                hosting.layoutSubtreeIfNeeded()
-                let buttons = collectButtons(in: hosting)
-                if buttons.count == 3 {
-                    let ordered = buttons.sorted { lhs, rhs in
-                        let lf = lhs.convert(lhs.bounds, to: hosting)
-                        let rf = rhs.convert(rhs.bounds, to: hosting)
-                        if abs(lf.maxY - rf.maxY) > 4 {
-                            return lf.maxY > rf.maxY // AppKit unflipped: higher Y is top row
-                        }
-                        return lf.minX < rf.minX
+                // Verify DeliveryFailureBar declares the 3 action buttons in [Save As…] [Retry] [Back] order
+                // and DeliveryFailureActionFlowLayout places all 3 RecoveryButtonStyle buttons within bounds
+                // without overlapping siblings. (Custom SwiftUI ButtonStyle does not emit AppKit NSButton
+                // subviews, so we probe each laid-out button via an attached NSViewRepresentable.)
+                let model = DeliveryFailureBar.Model(
+                    title: fixture.title,
+                    reason: nil,
+                    secondaryTitle: fixture.saveAs,
+                    onSecondary: {},
+                    onRetry: {},
+                    dismissLabel: fixture.back,
+                    usesCloseIconForDismiss: false,
+                    onDismiss: {},
+                    retryLabel: fixture.retry
+                )
+                let expectedOrder = [fixture.saveAs, fixture.retry, fixture.back]
+                let declaredOrder = extractMatchingStrings(
+                    in: DeliveryFailureBar(model: model).body,
+                    matching: Set(expectedOrder)
+                )
+                XCTAssertEqual(
+                    declaredOrder,
+                    expectedOrder,
+                    "DeliveryFailureBar must declare actions in [Save As…] [Retry] [Back] order for \(fixture.locale)"
+                )
+
+                let flowHosting = makeDeliveryFailureActionFlowHosting(
+                    width: targetWidth,
+                    saveAs: fixture.saveAs,
+                    retry: fixture.retry,
+                    back: fixture.back
+                )
+                let flowSize = flowHosting.fittingSize
+                flowHosting.frame = NSRect(origin: .zero, size: CGSize(width: targetWidth, height: flowSize.height))
+                flowHosting.layoutSubtreeIfNeeded()
+
+                let buttons = collectViews(ofType: DeliveryFailureButtonProbeNSView.self, in: flowHosting)
+                XCTAssertEqual(
+                    buttons.count,
+                    3,
+                    "Expected 3 laid-out action buttons in DeliveryFailureBar for \(fixture.locale) in \(cardSize)"
+                )
+                let ordered = buttons.sorted { lhs, rhs in
+                    let lf = lhs.convert(lhs.bounds, to: flowHosting)
+                    let rf = rhs.convert(rhs.bounds, to: flowHosting)
+                    if abs(lf.midY - rf.midY) > 4 {
+                        return flowHosting.isFlipped ? (lf.minY < rf.minY) : (lf.maxY > rf.maxY)
                     }
-                    let titles = ordered.map(\.title)
-                    XCTAssertEqual(
-                        titles,
-                        [fixture.saveAs, fixture.retry, fixture.back],
-                        "Button order must be [Save As…] [Retry] [Back] for \(fixture.locale) in \(cardSize)"
-                    )
-                    let frames = ordered.map { $0.convert($0.bounds, to: hosting) }
-                    for frame in frames {
-                        XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
-                        XCTAssertLessThanOrEqual(frame.maxX, targetWidth + 0.5)
-                    }
-                    for i in 0..<frames.count {
-                        for j in (i + 1)..<frames.count {
-                            XCTAssertFalse(
-                                frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j].insetBy(dx: 1, dy: 1)),
-                                "Buttons must not overlap for \(fixture.locale) in \(cardSize)"
-                            )
-                        }
+                    return lf.minX < rf.minX
+                }
+                let titles = ordered.map(\.buttonTitle)
+                XCTAssertEqual(
+                    titles,
+                    expectedOrder,
+                    "Button order must be [Save As…] [Retry] [Back] for \(fixture.locale) in \(cardSize)"
+                )
+                let frames = ordered.map { $0.convert($0.bounds, to: flowHosting) }
+                for frame in frames {
+                    XCTAssertGreaterThan(frame.width, 0)
+                    XCTAssertGreaterThan(frame.height, 0)
+                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
+                    XCTAssertLessThanOrEqual(frame.maxX, targetWidth + 0.5)
+                }
+                for i in 0..<frames.count {
+                    for j in (i + 1)..<frames.count {
+                        XCTAssertFalse(
+                            frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j].insetBy(dx: 1, dy: 1)),
+                            "Buttons must not overlap for \(fixture.locale) in \(cardSize)"
+                        )
                     }
                 }
             }
@@ -2313,16 +2350,73 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         return hosting
     }
 
-    private func collectButtons(in root: NSView) -> [NSButton] {
-        var result: [NSButton] = []
+    private func makeDeliveryFailureActionFlowHosting(
+        width: CGFloat,
+        saveAs: String,
+        retry: String,
+        back: String
+    ) -> NSHostingView<AnyView> {
+        let view = AnyView(
+            DeliveryFailureActionFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
+                Button(saveAs, action: {})
+                    .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .background(DeliveryFailureButtonProbeView(title: saveAs))
+                Button(retry, action: {})
+                    .buttonStyle(RecoveryButtonStyle(compact: true))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .background(DeliveryFailureButtonProbeView(title: retry))
+                Button(back, action: {})
+                    .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .background(DeliveryFailureButtonProbeView(title: back))
+            }
+            .frame(width: width)
+            .fixedSize(horizontal: false, vertical: true)
+        )
+        let hosting = NSHostingView(rootView: view)
+        hosting.layoutSubtreeIfNeeded()
+        return hosting
+    }
+
+    private func collectViews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
+        var result: [T] = []
         var stack: [NSView] = [root]
         while let current = stack.popLast() {
-            if let button = current as? NSButton {
-                result.append(button)
+            if let match = current as? T {
+                result.append(match)
             }
             stack.append(contentsOf: current.subviews)
         }
         return result
+    }
+
+    private func extractMatchingStrings(in value: Any, matching targets: Set<String>) -> [String] {
+        var results: [String] = []
+        var visited = Set<ObjectIdentifier>()
+
+        func walk(_ current: Any) {
+            if let string = current as? String {
+                if targets.contains(string), !results.contains(string) {
+                    results.append(string)
+                }
+                return
+            }
+            let mirror = Mirror(reflecting: current)
+            if mirror.displayStyle == .class {
+                let id = ObjectIdentifier(current as AnyObject)
+                guard visited.insert(id).inserted else { return }
+            }
+            for child in mirror.children {
+                walk(child.value)
+            }
+        }
+
+        walk(value)
+        return results
     }
 
     private func containsView<T: NSView>(ofType type: T.Type, in root: NSView) -> Bool {
@@ -2446,6 +2540,28 @@ private final class CompactActionsProbeNSView: NSView {}
 private struct CompactActionsProbeView: NSViewRepresentable {
     func makeNSView(context: Context) -> CompactActionsProbeNSView { CompactActionsProbeNSView() }
     func updateNSView(_ nsView: CompactActionsProbeNSView, context: Context) {}
+}
+
+private final class DeliveryFailureButtonProbeNSView: NSView {
+    let buttonTitle: String
+
+    init(title: String) {
+        self.buttonTitle = title
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+}
+
+private struct DeliveryFailureButtonProbeView: NSViewRepresentable {
+    let title: String
+
+    func makeNSView(context: Context) -> DeliveryFailureButtonProbeNSView {
+        DeliveryFailureButtonProbeNSView(title: title)
+    }
+
+    func updateNSView(_ nsView: DeliveryFailureButtonProbeNSView, context: Context) {}
 }
 
 private final class FailingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {

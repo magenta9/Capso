@@ -205,5 +205,166 @@ final class AppSupportHelpersTests: XCTestCase {
         XCTAssertEqual(performDragCount, 2)
         XCTAssertEqual(draggedOrigins.count, 2)
         XCTAssertEqual(tapCount, 1)
+        XCTAssertFalse(handle.hasActiveDragTracking)
+    }
+
+    @MainActor
+    func testWindowDragHandleWaitsForDelayedMovementAfterPerformDragReturns() throws {
+        let initialOrigin = NSPoint(x: 120, y: 180)
+        let window = NSWindow(
+            contentRect: NSRect(origin: initialOrigin, size: NSSize(width: 240, height: 120)),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let handle = WindowDragHandle.HandleView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        window.contentView = handle
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        var draggedOrigins: [NSPoint] = []
+        var tapCount = 0
+        var performDragCount = 0
+
+        handle.onDragEnded = { draggedOrigins.append($0) }
+        handle.onTap = { tapCount += 1 }
+        // Real AppKit `NSWindow.performDrag(with:)` returns immediately while
+        // WindowServer moves the window asynchronously until `leftMouseUp`.
+        handle.performWindowDrag = { _, _ in
+            performDragCount += 1
+        }
+
+        func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint, windowNumber: Int? = nil) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber ?? window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+
+        // 1. Start drag: performWindowDrag returns immediately with stale pre-drag origin.
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 40, y: 40)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 52, y: 40)))
+
+        XCTAssertEqual(performDragCount, 1)
+        XCTAssertTrue(handle.hasActiveDragTracking)
+        XCTAssertTrue(draggedOrigins.isEmpty, "onDragEnded must not fire synchronously with stale pre-drag origin")
+
+        // 2. Window moves asynchronously after performDrag returns.
+        window.setFrameOrigin(NSPoint(x: 260, y: 310))
+        window.setFrameOrigin(NSPoint(x: 480, y: 520))
+        XCTAssertTrue(draggedOrigins.isEmpty, "onDragEnded must wait until leftMouseUp concludes the drag")
+
+        // 3. Releasing left mouse button (caught by the local event monitor even outside handle) finalizes drag.
+        NSApp.sendEvent(try mouseEvent(.leftMouseUp, at: NSPoint(x: 52, y: 40), windowNumber: 0))
+
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(draggedOrigins[0].x, 480, accuracy: 0.5)
+        XCTAssertEqual(draggedOrigins[0].y, 520, accuracy: 0.5)
+        XCTAssertFalse(handle.hasActiveDragTracking, "Observers and local event monitor must be removed on drag end")
+        XCTAssertEqual(tapCount, 0)
+
+        // 4. Stray mouseUp delivered to the handle must not double-fire onDragEnded or trigger onTap.
+        handle.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 52, y: 40)))
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(tapCount, 0)
+
+        // 5. Subsequent delayed drag finalized via direct handle.mouseUp(with:) also reports the final moved origin.
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 20, y: 20)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 20, y: 32)))
+        XCTAssertTrue(handle.hasActiveDragTracking)
+        window.setFrameOrigin(NSPoint(x: 540, y: 600))
+        handle.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 20, y: 32)))
+
+        XCTAssertEqual(performDragCount, 2)
+        XCTAssertEqual(draggedOrigins.count, 2)
+        XCTAssertEqual(draggedOrigins[1].x, 540, accuracy: 0.5)
+        XCTAssertEqual(draggedOrigins[1].y, 600, accuracy: 0.5)
+        XCTAssertFalse(handle.hasActiveDragTracking)
+        XCTAssertEqual(tapCount, 0)
+    }
+
+    @MainActor
+    func testWindowDragHandleCleansUpDragTrackingOnRemovalAndWindowClose() throws {
+        func makeMouseEvent(_ type: NSEvent.EventType, at point: NSPoint, windowNumber: Int) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+
+        // A. View removal from window (viewWillMove(toWindow: nil)) tears down tracking.
+        do {
+            let window = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 200, height: 100),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            let handle = WindowDragHandle.HandleView(frame: container.bounds)
+            container.addSubview(handle)
+            window.contentView = container
+            window.orderFront(nil)
+            defer { window.orderOut(nil) }
+
+            var draggedOrigins: [NSPoint] = []
+            handle.onDragEnded = { draggedOrigins.append($0) }
+            handle.performWindowDrag = { _, _ in }
+
+            handle.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 30, y: 30), windowNumber: window.windowNumber))
+            handle.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 42, y: 30), windowNumber: window.windowNumber))
+            XCTAssertTrue(handle.hasActiveDragTracking)
+
+            handle.removeFromSuperview()
+            XCTAssertFalse(handle.hasActiveDragTracking)
+
+            window.setFrameOrigin(NSPoint(x: 300, y: 300))
+            NSApp.sendEvent(try makeMouseEvent(.leftMouseUp, at: NSPoint(x: 42, y: 30), windowNumber: 0))
+            XCTAssertTrue(draggedOrigins.isEmpty)
+        }
+
+        // B. Window close (NSWindow.willCloseNotification) tears down tracking.
+        do {
+            let window = NSWindow(
+                contentRect: NSRect(x: 100, y: 100, width: 200, height: 100),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let handle = WindowDragHandle.HandleView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+            window.contentView = handle
+            window.orderFront(nil)
+
+            var draggedOrigins: [NSPoint] = []
+            handle.onDragEnded = { draggedOrigins.append($0) }
+            handle.performWindowDrag = { _, _ in }
+
+            handle.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 30, y: 30), windowNumber: window.windowNumber))
+            handle.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 42, y: 30), windowNumber: window.windowNumber))
+            XCTAssertTrue(handle.hasActiveDragTracking)
+
+            window.close()
+            XCTAssertFalse(handle.hasActiveDragTracking)
+
+            NSApp.sendEvent(try makeMouseEvent(.leftMouseUp, at: NSPoint(x: 42, y: 30), windowNumber: 0))
+            XCTAssertTrue(draggedOrigins.isEmpty)
+        }
     }
 }
