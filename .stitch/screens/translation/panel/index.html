@@ -94,7 +94,7 @@ svg { display: block; flex: 0 0 auto; }
 
 .board-header {
   position: absolute;
-  top: 42px;
+  top: 44px;
   left: 44px;
   right: 44px;
   display: flex;
@@ -279,7 +279,7 @@ svg { display: block; flex: 0 0 auto; }
   scrollbar-color: rgba(44, 53, 64, .28) transparent;
   border-radius: 12px;
   background: var(--paper);
-  padding: 15px 17px;
+  padding: 17px 18px;
   font: 400 14px/24px var(--font);
   letter-spacing: .005em;
   color: var(--paper-ink);
@@ -353,11 +353,24 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: 0 1px 2px rgba(0, 82, 185, .28), inset 0 0 0 .5px rgba(255, 255, 255, .18);
 }
 .kbd-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font: 600 10px/1 var(--mono);
   padding: 2px 5px;
   border-radius: 4px;
-  background: rgba(0, 0, 0, .16);
-  color: #fff;
+  background: rgba(255, 255, 255, .18);
+  color: #ffffff;
+}
+.foot-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 10px/1 var(--mono);
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, .06);
+  color: #555c66;
 }
 
 /* Anchored SwiftUI Popover directly beneath Language-Pair Button */
@@ -398,7 +411,8 @@ svg { display: block; flex: 0 0 auto; }
   z-index: 1;
   width: 252px;
   border-radius: 11px;
-  background: rgba(255, 255, 255, .98);
+  background: rgba(255, 255, 255, .94);
+  backdrop-filter: blur(24px) saturate(145%);
   box-shadow: 0 14px 36px rgba(10, 20, 38, .32), 0 0 0 .5px rgba(20, 32, 48, .18);
   overflow: hidden;
   color: var(--ink);
@@ -425,7 +439,7 @@ svg { display: block; flex: 0 0 auto; }
 }
 .lang-row {
   width: 100%;
-  height: 23px;
+  height: 24px;
   padding: 0 14px 0 9px;
   border-radius: 6px;
   display: flex;
@@ -775,7 +789,7 @@ Meet at the north entrance.<span class="caret" aria-hidden="true"></span></div>
             <kbd class="kbd-in">⇧⌘C</kbd>
             <span>Copy</span>
           </button>
-          <span class="mono" style="font-size:11px">Esc</span>
+          <kbd class="foot-kbd">Esc</kbd>
         </footer>
       </section>
 
