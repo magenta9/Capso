@@ -367,4 +367,84 @@ final class AppSupportHelpersTests: XCTestCase {
             XCTAssertTrue(draggedOrigins.isEmpty)
         }
     }
+
+    @MainActor
+    func testWindowDragHandleFinalizesDelayedAsyncDragWithoutLeftMouseUp() throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 120, y: 180, width: 240, height: 120),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        let handle = WindowDragHandle.HandleView(frame: NSRect(x: 0, y: 0, width: 240, height: 120))
+        window.contentView = handle
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+
+        var isButtonPressed = true
+        var draggedOrigins: [NSPoint] = []
+        var tapCount = 0
+        let dragEnded = expectation(description: "onDragEnded fires via button-release fallback without leftMouseUp")
+
+        handle.buttonReleasePollInterval = 0.01
+        handle.isPrimaryMouseButtonPressed = { isButtonPressed }
+        handle.onTap = { tapCount += 1 }
+        handle.onDragEnded = { origin in
+            draggedOrigins.append(origin)
+            dragEnded.fulfill()
+        }
+        // Simulate AppKit returning immediately and omitting `.leftMouseUp` on completion.
+        handle.performWindowDrag = { _, _ in }
+
+        func mouseEvent(_ type: NSEvent.EventType, at point: NSPoint, windowNumber: Int? = nil) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber ?? window.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+        }
+
+        // 1. Begin drag while the primary mouse button remains held.
+        handle.mouseDown(with: try mouseEvent(.leftMouseDown, at: NSPoint(x: 40, y: 40)))
+        handle.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: NSPoint(x: 52, y: 40)))
+
+        XCTAssertTrue(handle.hasActiveDragTracking)
+        XCTAssertTrue(draggedOrigins.isEmpty)
+
+        // 2. Move the window asynchronously while the primary button is still pressed;
+        // fallback polling must stay armed and NOT prematurely finalize the drag.
+        window.setFrameOrigin(NSPoint(x: 260, y: 310))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+        XCTAssertTrue(draggedOrigins.isEmpty)
+        XCTAssertTrue(handle.hasActiveDragTracking)
+
+        window.setFrameOrigin(NSPoint(x: 510, y: 560))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.04))
+        XCTAssertTrue(draggedOrigins.isEmpty)
+        XCTAssertTrue(handle.hasActiveDragTracking)
+
+        // 3. Release the primary mouse button WITHOUT delivering `.leftMouseUp`.
+        isButtonPressed = false
+        wait(for: [dragEnded], timeout: 1.0)
+
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(draggedOrigins[0].x, 510, accuracy: 0.5)
+        XCTAssertEqual(draggedOrigins[0].y, 560, accuracy: 0.5)
+        XCTAssertFalse(handle.hasActiveDragTracking, "Fallback finalization must tear down observers, monitors, and timers")
+        XCTAssertEqual(tapCount, 0)
+
+        // 4. A late/stray leftMouseUp must neither double-fire onDragEnded nor trigger onTap.
+        NSApp.sendEvent(try mouseEvent(.leftMouseUp, at: NSPoint(x: 52, y: 40), windowNumber: 0))
+        handle.mouseUp(with: try mouseEvent(.leftMouseUp, at: NSPoint(x: 52, y: 40)))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.03))
+        XCTAssertEqual(draggedOrigins.count, 1)
+        XCTAssertEqual(tapCount, 0)
+    }
 }

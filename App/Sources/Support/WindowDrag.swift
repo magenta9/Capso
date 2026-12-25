@@ -16,6 +16,14 @@ struct WindowDragHandle: NSViewRepresentable {
         var performWindowDrag: (NSWindow, NSEvent) -> Void = { window, event in
             window.performDrag(with: event)
         }
+        /// Seam for unit tests to observe or simulate primary mouse button state
+        /// during asynchronous `performDrag(with:)` tracking.
+        var isPrimaryMouseButtonPressed: () -> Bool = {
+            (NSEvent.pressedMouseButtons & 1) != 0
+        }
+        /// Poll interval for the cancellable button-release fallback when AppKit
+        /// completes `performDrag(with:)` without delivering `.leftMouseUp`.
+        var buttonReleasePollInterval: TimeInterval = 0.05
         /// Exposed for unit tests to verify observers and event monitors are
         /// torn down once a drag finishes or the view/window tears down.
         private(set) var hasActiveDragTracking = false
@@ -23,11 +31,15 @@ struct WindowDragHandle: NSViewRepresentable {
         private var mouseDownEvent: NSEvent?
         private var isDragging = false
         private var didWindowMoveDuringDrag = false
+        private var dragStartOrigin: NSPoint?
+        private var dragTrackingGeneration: UInt64 = 0
         nonisolated(unsafe) private var didMoveObserver: NSObjectProtocol?
         nonisolated(unsafe) private var willCloseObserver: NSObjectProtocol?
         nonisolated(unsafe) private var mouseUpMonitor: Any?
+        nonisolated(unsafe) private var buttonReleaseWorkItem: DispatchWorkItem?
 
         deinit {
+            buttonReleaseWorkItem?.cancel()
             if let didMoveObserver {
                 NotificationCenter.default.removeObserver(didMoveObserver)
             }
@@ -64,12 +76,13 @@ struct WindowDragHandle: NSViewRepresentable {
 
             isDragging = true
             let originBeforeDrag = window.frame.origin
+            dragStartOrigin = originBeforeDrag
             didWindowMoveDuringDrag = false
             installDragTracking(for: window)
 
             // `NSWindow.performDrag(with:)` returns immediately while WindowServer
             // tracks the drag asynchronously, posting `didMoveNotification` as the
-            // window moves and delivering `.leftMouseUp` once the drag concludes.
+            // window moves and optionally omitting `.leftMouseUp` once the drag ends.
             performWindowDrag(window, mouseDownEvent)
 
             // If `performWindowDrag` completed synchronously (e.g. a unit-test seam
@@ -77,8 +90,10 @@ struct WindowDragHandle: NSViewRepresentable {
             // `leftMouseUp`, or a synchronous drag after mouse release), finalize
             // now instead of waiting for a `mouseUp` that will not arrive.
             let movedSynchronously = didWindowMoveDuringDrag || window.frame.origin != originBeforeDrag
-            if isDragging, movedSynchronously, (NSEvent.pressedMouseButtons & 1) == 0 {
+            if isDragging, movedSynchronously, !isPrimaryMouseButtonPressed() {
                 finishDrag(reportOrigin: true)
+            } else if isDragging {
+                scheduleButtonReleaseFallback()
             }
         }
 
@@ -108,11 +123,13 @@ struct WindowDragHandle: NSViewRepresentable {
                     MainActor.assumeIsolated {
                         guard let self, self.isDragging else { return }
                         self.didWindowMoveDuringDrag = true
+                        self.scheduleButtonReleaseFallback()
                     }
                 } else {
                     Task { @MainActor [weak self] in
                         guard let self, self.isDragging else { return }
                         self.didWindowMoveDuringDrag = true
+                        self.scheduleButtonReleaseFallback()
                     }
                 }
             }
@@ -142,12 +159,36 @@ struct WindowDragHandle: NSViewRepresentable {
             }
         }
 
+        private func scheduleButtonReleaseFallback() {
+            buttonReleaseWorkItem?.cancel()
+            dragTrackingGeneration &+= 1
+            let generation = dragTrackingGeneration
+            let interval = max(buttonReleasePollInterval, 0.005)
+            let workItem = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.isDragging,
+                          self.dragTrackingGeneration == generation else { return }
+                    if self.isPrimaryMouseButtonPressed() {
+                        self.scheduleButtonReleaseFallback()
+                        return
+                    }
+                    let moved = self.didWindowMoveDuringDrag
+                        || self.window.map { $0.frame.origin != self.dragStartOrigin } == true
+                    self.finishDrag(reportOrigin: moved)
+                }
+            }
+            buttonReleaseWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: workItem)
+        }
+
         private func finishDrag(reportOrigin: Bool) {
             let targetWindow = window
             removeDragTrackingObservers()
             isDragging = false
             mouseDownEvent = nil
             didWindowMoveDuringDrag = false
+            dragStartOrigin = nil
             guard reportOrigin, let targetWindow, targetWindow.isVisible else { return }
             onDragEnded?(targetWindow.frame.origin)
         }
@@ -157,9 +198,13 @@ struct WindowDragHandle: NSViewRepresentable {
             isDragging = false
             mouseDownEvent = nil
             didWindowMoveDuringDrag = false
+            dragStartOrigin = nil
         }
 
         private func removeDragTrackingObservers() {
+            dragTrackingGeneration &+= 1
+            buttonReleaseWorkItem?.cancel()
+            buttonReleaseWorkItem = nil
             if let didMoveObserver {
                 NotificationCenter.default.removeObserver(didMoveObserver)
                 self.didMoveObserver = nil

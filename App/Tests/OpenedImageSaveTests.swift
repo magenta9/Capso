@@ -1,3 +1,4 @@
+import AnnotationKit
 import AppKit
 import XCTest
 import SharedKit
@@ -461,6 +462,139 @@ final class OpenedImageSaveTests: XCTestCase {
         let overwritten = try XCTUnwrap(ImageFileReader.image(at: originalURL))
         XCTAssertEqual(overwritten.width, 10)
         XCTAssertEqual(overwritten.height, 6)
+    }
+
+    func testMutationShortcutsAreBlockedDuringPendingCopySave() async throws {
+        let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+        settings.openedImageSaveBehavior = .ask
+
+        let originalURL = try writePNG(width: 20, height: 20, in: exportDir)
+        let rendered = try makeTestImage(width: 20, height: 20)
+        let editorWindow = makeTestEditorWindow(image: rendered, settings: settings)
+        defer { editorWindow.close() }
+
+        let initialRect = RectangleObject(rect: CGRect(x: 2, y: 2, width: 10, height: 10))
+        editorWindow.document.addObject(initialRect)
+        editorWindow.document.selectObject(id: initialRect.id)
+        editorWindow.show()
+        editorWindow.contentView?.layoutSubtreeIfNeeded()
+
+        let canvas = try XCTUnwrap(editorWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let clipboard = AnnotationClipboard()
+        XCTAssertTrue(clipboard.copySelection(from: editorWindow.document))
+        canvas.annotationClipboard = clipboard
+        XCTAssertTrue(editorWindow.makeFirstResponder(canvas))
+
+        let overwriteState = CaptureCoordinator.OverwriteOperationState()
+        overwriteState.editorWindow = editorWindow
+
+        var capturedHandler: (@MainActor (NSApplication.ModalResponse) -> Void)?
+        coordinator.presentSaveChoiceSheet = { _, _, completion in
+            capturedHandler = completion
+        }
+
+        let saveDone = expectation(description: "copy save completed")
+        var didSaveResult: Bool?
+        _ = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: originalURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: overwriteState
+        ) { didSave in
+            didSaveResult = didSave
+            saveDone.fulfill()
+        }
+
+        // Start async Save as New Copy; editor must stay locked while the write is in flight.
+        try XCTUnwrap(capturedHandler)(.alertFirstButtonReturn)
+        XCTAssertTrue(overwriteState.isSavingCopy)
+        XCTAssertTrue(editorWindow.exportController.isInteractionLocked)
+
+        func makeKeyEvent(
+            _ char: String,
+            keyCode: UInt16,
+            modifiers: NSEvent.ModifierFlags
+        ) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: editorWindow.windowNumber,
+                context: nil,
+                characters: char,
+                charactersIgnoringModifiers: char,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        let undoEvent = try makeKeyEvent("z", keyCode: 6, modifiers: .command)
+        let pasteEvent = try makeKeyEvent("v", keyCode: 9, modifiers: .command)
+        let duplicateEvent = try makeKeyEvent("d", keyCode: 2, modifiers: .command)
+        let deleteEvent = try makeKeyEvent("\u{7F}", keyCode: 51, modifiers: [])
+
+        // All window and canvas mutation paths must be blocked while isInteractionLocked == true.
+        for event in [undoEvent, pasteEvent, duplicateEvent] {
+            XCTAssertTrue(editorWindow.performKeyEquivalent(with: event))
+            editorWindow.sendEvent(event)
+            XCTAssertFalse(canvas.performAnnotationClipboardShortcut(with: event))
+            XCTAssertFalse(editorWindow.handleAnnotationKeyEquivalent(event))
+            XCTAssertFalse(editorWindow.handleAnnotationSendEvent(event))
+        }
+        editorWindow.sendEvent(deleteEvent)
+        canvas.keyDown(with: deleteEvent)
+
+        XCTAssertEqual(editorWindow.document.objects.count, 1)
+        XCTAssertEqual(editorWindow.document.objects.first?.id, initialRect.id)
+        XCTAssertTrue(editorWindow.document.canUndo)
+
+        await fulfillment(of: [saveDone], timeout: 5.0)
+        XCTAssertEqual(didSaveResult, true)
+        XCTAssertFalse(overwriteState.isSavingCopy)
+        XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
+
+        // Once unlocked, editing shortcuts work normally again.
+        XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: duplicateEvent))
+        XCTAssertEqual(editorWindow.document.objects.count, 2)
+        XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: undoEvent))
+        XCTAssertEqual(editorWindow.document.objects.count, 1)
+    }
+
+    func testClosingEarlierEditorDoesNotClearConcurrentEditorReference() throws {
+        let (coordinator, _, exportDir) = try makeCoordinatorWithTempExport()
+        defer {
+            coordinator.annotationWindow?.close()
+            try? FileManager.default.removeItem(at: exportDir)
+        }
+
+        let fileAURL = try writePNG(width: 6, height: 6, in: exportDir)
+        let fileBURL = try writePNG(width: 8, height: 8, in: exportDir)
+
+        XCTAssertTrue(coordinator.openImageFiles([fileAURL]))
+        let editorA = try XCTUnwrap(coordinator.annotationWindow)
+        defer { editorA.close() }
+
+        XCTAssertTrue(coordinator.openImageFiles([fileBURL]))
+        let editorB = try XCTUnwrap(coordinator.annotationWindow)
+        defer { editorB.close() }
+
+        XCTAssertFalse(editorA === editorB)
+        XCTAssertTrue(coordinator.annotationWindow === editorB)
+
+        // Closing Editor A (e.g. after its async save finishes) must not clear Editor B's reference.
+        editorA.close()
+        XCTAssertTrue(
+            coordinator.annotationWindow === editorB,
+            "Closing an earlier AnnotationEditorWindow must not clear a newer concurrent editor's reference"
+        )
+
+        // Closing the currently tracked Editor B clears the reference as expected.
+        editorB.close()
+        XCTAssertNil(coordinator.annotationWindow)
     }
 
     // MARK: - Helpers

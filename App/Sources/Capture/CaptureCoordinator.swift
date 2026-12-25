@@ -4327,6 +4327,12 @@ final class CaptureCoordinator {
         let screen = anchorScreen ?? screenFor(result: result)
 
         let overwriteState = OverwriteOperationState()
+        let clearIfOwningEditor: () -> Void = { [weak self] in
+            guard let self, let editorWindow = overwriteState.editorWindow else { return }
+            if self.annotationWindow === editorWindow {
+                self.annotationWindow = nil
+            }
+        }
         let editorWindow = AnnotationEditorWindow(
             image: result.image,
             initialDocument: initialDocument,
@@ -4347,17 +4353,15 @@ final class CaptureCoordinator {
                         sourceWindowTitle: result.windowName,
                         date: result.timestamp,
                         overwriteState: overwriteState
-                    ) { [weak self] didOverwrite in
+                    ) { didOverwrite in
                         guard didOverwrite, let editorWindow = overwriteState.editorWindow else { return }
-                        if self?.annotationWindow === editorWindow {
-                            self?.annotationWindow = nil
-                        }
+                        clearIfOwningEditor()
                         if editorWindow.isVisible {
                             editorWindow.close()
                         }
                     }
                     if shouldCloseImmediately {
-                        self.annotationWindow = nil
+                        clearIfOwningEditor()
                     }
                     return shouldCloseImmediately
                 } else {
@@ -4368,13 +4372,13 @@ final class CaptureCoordinator {
                         date: result.timestamp,
                         pixelScale: result.pixelScale
                     )
-                    self.annotationWindow = nil
+                    clearIfOwningEditor()
                     return true
                 }
             },
             onCopy: { [weak self] (rendered: CGImage) in
                 self?.copyRenderedImageAsync(rendered, pixelScale: result.pixelScale)
-                self?.annotationWindow = nil
+                clearIfOwningEditor()
             },
             onPin: { [weak self] (rendered: CGImage, anchor: CGRect?) in
                 self?.pinRenderedImage(
@@ -4385,15 +4389,19 @@ final class CaptureCoordinator {
                     date: result.timestamp,
                     pixelScale: result.pixelScale
                 )
-                self?.annotationWindow = nil
+                clearIfOwningEditor()
             },
             beginOCR: ocrCoordinator?.beginImageOCR(anchorScreen:),
             onUpload: { [weak self] rendered in
                 guard let self else { return false }
-                return await self.uploadEditedImage(rendered, from: result, editor: self.annotationWindow)
+                return await self.uploadEditedImage(
+                    rendered,
+                    from: result,
+                    editor: overwriteState.editorWindow ?? self.annotationWindow
+                )
             },
-            onClose: { [weak self] in
-                self?.annotationWindow = nil
+            onClose: {
+                clearIfOwningEditor()
             }
         )
         overwriteState.editorWindow = editorWindow
