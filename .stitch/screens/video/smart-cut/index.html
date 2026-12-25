@@ -178,6 +178,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   min-height: 0;
 }
 .video-main {
+  position: relative;
   flex: 1 1 0%;
   display: flex;
   flex-direction: column;
@@ -494,8 +495,8 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   flex-direction: column;
 }
 .tl-ruler {
-  height: 18px;
-  flex: 0 0 18px;
+  height: 23px;
+  flex: 0 0 23px;
   margin-bottom: 3px;
   border-radius: 3px;
   background:
@@ -507,13 +508,14 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   justify-content: space-between;
   padding: 1px 4px 0;
   font-size: 9px;
+  line-height: 10px;
   color: #a6a9b4;
 }
 .tl-ruler b.mk {
   position: absolute;
   bottom: 2px;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   background: var(--yellow);
   transform: translateX(-50%) rotate(45deg);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
@@ -576,7 +578,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 4px 6px;
+  padding: 4px 0;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.035);
   flex: 0 0 auto;
@@ -631,7 +633,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 }
 .playhead {
   position: absolute;
-  top: 1px;
+  top: 13px;
   bottom: 2px;
   width: 2px;
   background: var(--yellow);
@@ -642,10 +644,10 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 .playhead::before {
   content: "";
   position: absolute;
-  top: -1px;
+  top: 0;
   left: -5px;
   width: 12px;
-  height: 11px;
+  height: 9px;
   background: var(--yellow);
   clip-path: polygon(0 0, 100% 0, 100% 52%, 50% 100%, 0 52%);
 }
@@ -780,8 +782,8 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 }
 .sc-popover {
   position: absolute;
-  right: 118px;
-  bottom: 14px;
+  right: 16px;
+  bottom: 262px;
   width: 560px;
   background: rgba(44, 46, 52, 0.96);
   backdrop-filter: blur(28px) saturate(145%);
@@ -791,19 +793,20 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
     0 22px 60px rgba(0, 0, 0, 0.62);
   display: flex;
   flex-direction: column;
-  z-index: 6;
+  z-index: 10;
 }
 .sc-popover::after {
   content: "";
   position: absolute;
-  bottom: -8px;
-  right: 78px;
-  width: 16px;
-  height: 16px;
-  background: #2c2e34;
+  bottom: -7px;
+  right: 182px;
+  width: 14px;
+  height: 14px;
+  background: #27292e;
   transform: rotate(45deg);
-  box-shadow: 1px 1px 0 rgba(255, 255, 255, 0.16);
-  z-index: -1;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  box-shadow: 0.75px 0.75px 0 rgba(255, 255, 255, 0.20);
+  z-index: 1;
 }
 .sc-head {
   padding: 12px 15px;
@@ -1015,6 +1018,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
           </div>
 
 <div class="sc-backdrop" aria-hidden="true"></div>
+        </div>
 <div class="sc-popover" role="dialog" aria-label="Smart Cut silence detection popover">
   <header class="row sc-head">
     <div>
@@ -1126,8 +1130,6 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
     <button class="btn blue btn-lg" type="button"><svg class="g s12" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cut"/></svg>Apply Cuts</button>
   </footer>
 </div>
-
-        </div>
         <div class="video-timeline">
   <div class="row transport">
     <div class="row transport-left">

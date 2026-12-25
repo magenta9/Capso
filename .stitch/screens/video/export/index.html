@@ -494,8 +494,8 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   flex-direction: column;
 }
 .tl-ruler {
-  height: 18px;
-  flex: 0 0 18px;
+  height: 23px;
+  flex: 0 0 23px;
   margin-bottom: 3px;
   border-radius: 3px;
   background:
@@ -507,13 +507,14 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   justify-content: space-between;
   padding: 1px 4px 0;
   font-size: 9px;
+  line-height: 10px;
   color: #a6a9b4;
 }
 .tl-ruler b.mk {
   position: absolute;
   bottom: 2px;
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   background: var(--yellow);
   transform: translateX(-50%) rotate(45deg);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65);
@@ -576,7 +577,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 4px 6px;
+  padding: 4px 0;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.035);
   flex: 0 0 auto;
@@ -631,7 +632,7 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 }
 .playhead {
   position: absolute;
-  top: 1px;
+  top: 13px;
   bottom: 2px;
   width: 2px;
   background: var(--yellow);
@@ -642,10 +643,10 @@ svg.gf { fill: currentColor; stroke: currentColor; stroke-width: 1.6; stroke-lin
 .playhead::before {
   content: "";
   position: absolute;
-  top: -1px;
+  top: 0;
   left: -5px;
   width: 12px;
-  height: 11px;
+  height: 9px;
   background: var(--yellow);
   clip-path: polygon(0 0, 100% 0, 100% 52%, 50% 100%, 0 52%);
 }

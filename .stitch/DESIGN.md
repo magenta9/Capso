@@ -187,12 +187,14 @@ spacing:
 
 ## 1. Visual Theme & Atmosphere
 
-Capso is organized around **four cohesive spatial containers** across a flat, single-level 11-item menu bar (zero submenus):
+Capso is organized around **six spatial product container rows** in the canvas index (plus Row 0 for `DESIGN.md` and the flat, single-level 11-item menu bar with zero submenus):
 
-1. **One Smart Screenshot Box · Three Modes (`Still | Scroll | Subtitles`)**. The selection stays in place as the user switches modes. A single-row `44 px` dark-glass dock anchors to its leading edge. When live capture begins, a locked status pill replaces the mode switcher in the same space. Scroll and Subtitles share a Stitched Preview beside the selection. Both OCR and Translation docks include a `Pin` button to detach as standalone floating panels, and `Translate Text…` reuses the exact same panel component in `.compose` mode without a capture box.
+1. **Smart Screenshot Stage (`Still | Scroll | Subtitles`)**: One selection box stays in place as the user switches modes. A B1 leading-anchored single-row `44 px` dark-glass dock sits below its leading edge. When live capture begins, a locked status pill replaces the mode switcher in the same space. Scroll and Subtitles share a Stitched Preview beside the selection.
 2. **Smart Recording Cockpit & Minimal PiP**: Setup, active/paused controls, inline yellow marker badges, fused amber mic warnings, and the docked teleprompter live in one top-center Dynamic Island cockpit directly under the webcam, paired with a minimal hover-pill camera PiP.
-3. **Unified Studio Workspaces (Image Studio & Video Editor)**: Single-row zero-scroll toolbars paired with persistent `286–310 px` right-hand inspectors (`Annotate | Crop | Beautify` for images; single-source `Frame | Effects | Audio | Subtitles | Motion` + timeline-header `Smart Cut…` + transport-exclusive export for video; local video subtitle stitching shares the same dark Studio chrome).
-4. **Settings (7-Tab) + Adaptive Cloud Share (3-Step) + 3-Tier Feedback**: Vertically resizable `720 × 560` translucent Settings with seven sidebar destinations, a native light/dark adaptive three-step Cloud Share sheet, and a strict Toast / Inline Recovery / Window-Attached Sheet feedback contract.
+3. **Image & Subtitle Studio**: Unified `#1F1F1F` dark Studio shell with a single-row zero-scroll toolbar and a persistent `286 px` right-hand inspector (`Annotate | Crop | Beautify`, plus local video subtitle stitching).
+4. **Video Recording Editor**: Dedicated dark editor with a persistent `310 px` single-source inspector (`Frame | Effects | Audio | Subtitles | Motion`), a `294 px` 5-lane timeline, timeline-header `Smart Cut…`, and transport-exclusive export.
+5. **Post-Capture: Quick Access, Floating Pin, OCR & Translation**: Unified `Quick Access` cards with `DeliveryFailureBar`, unpinned/pinned `FloatingScreenshotWindow`, dual-pane OCR Window, and the single `420 px` `TranslationPanel` (with `Pin` support and `.compose` mode reused by `Translate Text…` without a capture box).
+6. **Settings (7-Tab), Adaptive Cloud Share (3-Step) & 3-Tier Feedback**: Vertically resizable `720 × 560` translucent Settings with seven sidebar destinations, a native light/dark adaptive three-step Cloud Share sheet, and a strict Toast / Inline Recovery / Window-Attached Sheet feedback contract.
 
 Redundant intermediate shells (the standalone inline editor, live fallback toolbar, bare preview window, pre-flight guide modals, and separate typed-translation dialog) are retired. The illustrated workshop, desktop, presenter, water, and sunset are sample content.
 
@@ -284,9 +286,10 @@ Use one amber warning triangle and a readable reason. Use #C76600 on light surfa
 
 Keep Re-test the same size after success and failure. Use 12 px type with a 6 px gap between the icon and label. Use #007AFF after failure and a neutral fill after success.
 
-**Upload failure.** Place the message 8 px above the bottom of the 268 × 142 px thumbnail. A short message fits a 36 px capsule with 10 px left padding, 6 px on the other sides and a 24 px circular Dismiss button. Wrap longer reasons within the capsule. Keep Retry and Dismiss together, moving them to the next line as needed. Let only the reason scroll. Leave the preview’s upper-right Close button unobstructed.
+**Unified `DeliveryFailureBar` (Save & Upload failures).** Save, copy, and upload failures share one wrapping `DeliveryFailureBar` (amber warning triangle, bounded scrollable error reason, and a wrapping action flow layout that grows card height naturally in compact and verbose locales while pausing auto-dismiss and leaving the preview’s upper-right Close button unobstructed).
 
-**Save failure.** Keep a 288 × 200 px card, a 268 × 142 px preview and a 34 px footer for short labels. Place the reason on a dark label up to 222 px wide over the image, clear of Close. Wrap long paths and let the label scroll vertically. Below the image, group Save As…, Retry and Back in that order. If the translated labels need more room, move the group below the status, wrap the buttons as needed and increase the card height. Preserve the font size and preview dimensions.
+- **Save failure:** On the `288 × 200 px` (or compact `180 × 101 px`) card, group actions in canonical order **`[Save As…] [Retry] [Back]`** (`Save As…` omitted for copy-only failures), preserving font size and the `268 × 142 px` thumbnail dimensions while wrapping actions onto additional rows as needed.
+- **Upload failure:** Anchor `DeliveryFailureBar` `8 px` above the bottom of the `268 × 142 px` thumbnail (hiding compact hover overlays) with a scrollable error reason and **`[Retry] [Dismiss]`** (using a 24 px circular Dismiss button; unified recovery may include `Save As…` alongside when offering local fallback). Keep Retry and Dismiss grouped so they wrap cleanly together without obstructing Close.
 
 **OCR and translation failures.** Break long paths within the error column. Scroll only the error text. Keep the source image visible at the 600 × 400 px OCR minimum. In a 420 × 240 px translation panel, keep Retry, Open Settings and the footer visible.
 
@@ -419,7 +422,7 @@ Open as a standard `NSWindow` at `1080 × 720` (`min 880 × 600`) with a `310 px
 
 - **`Smart Cut…`** is promoted to the timeline header beside `Marker` and `Waveform`, replacing legacy one-click `Cut Silences`.
 - **Single-source inspector tabs**: `Frame` keeps one `Aspect Ratio` (zero duplicate Export section); `Effects` keeps one `Cursor Size` slider (transport bar owns the canonical `Add` menu); `Audio` renders only `Track Mix` (`0–200%`), `Voice Ducking`, and `Loudness`; `Subtitles` renders only the canonical transcription/bilingual/SRT/style/cues panel; `Motion` lists built-in and custom HTML templates.
-- **Transport-exclusive export**: The transport bar exclusively owns `Estimated Size`, `MP4 / GIF / M4A`, `Codec`, `Quality`, and standardized `[Copy] [Save]`. During export, only the 24%-dimmed preview shows progress (`Exporting MP4 · 64%` + `Cancel`) while the transport bar stays cleanly disabled without a second progress bar; completion appears as a non-blocking top-right banner (`Reveal in Finder` + `Dismiss`).
+- **Transport-exclusive export**: The transport bar exclusively owns `Estimated Size`, `MP4 / GIF / M4A`, `Codec`, `Quality`, and standardized `[Copy] [Save]`. During export, only the 24%-dimmed preview shows progress (`Exporting MP4 · 64%` + `Cancel`) while the transport bar stays cleanly disabled without a second progress bar; completion appears as a non-blocking top-right banner (`Reveal in Finder` + `Dismiss` for file exports; `Reveal in Finder` is hidden when exported to clipboard, leaving `Dismiss` only).
 
 ### Notifications and 3-tier recovery
 
@@ -447,7 +450,7 @@ Center the capture, align the transcript to the leading edge and align the actio
 
 ### Responsive Behavior & Touch
 
-Keep both OCR panes at the 600 × 400 minimum. The native window can grow with the available display. Controls target desktop pointers and keyboards. On narrower screens scroll the annotation tools while keeping the output group visible. Long capture uses compact spacing below 840 px of available width and moves the subtitle mode picker to a second row below 560 px.
+Keep both OCR panes at the 600 × 400 minimum. The native window can grow with the available display. Controls target desktop pointers and keyboards. Both the capture HUD and Annotation Studio follow the B1 single-row zero-scroll contract: the anchored leading mode well and trailing output group stay visible while narrow widths (`< 840 px` for long capture, `< 960 px` for Studio) tighten spacing, collapse the Studio right-hand inspector, or fold secondary actions into `⋯` More rather than scrolling horizontally or stacking a second row.
 
 ## 6. Design System Notes for Stitch Generation
 
@@ -466,7 +469,7 @@ Use paper white #FFFFFF over #EDEFF2 for multiline editing, material gray #F1F1F
 - Keep the window size fixed. Replace the transcript with an amber warning triangle, a short explanation and a blue Retry button.
 - Place the selection toolbar outside a frozen screenshot. Activate the Arrow slot and attach its stroke and color controls below.
 - Show the captured card in its hover state. Keep the image fixed and replace the caption with the action row.
-- Open the editor with Beautify expanded. Keep output actions visible while the main tool group scrolls.
+- Open the editor with Beautify active in the right-hand `286 px` inspector. Keep the single-row top toolbar (`Annotate | Crop | Beautify`, eight-slot tool group, and pinned output actions) zero-scroll, folding secondary tools into `⋯` More on narrow windows.
 - Show the Permissions pane with the six access rows. Give each row a readable state and direct action.
 - Show Smart Recording with MP4 selected and the camera and microphone enabled. Keep the red recording button separate from the source selectors.
 - Place a selected blur segment under the video playhead and show the matching adjustable region in the preview.
