@@ -64,13 +64,15 @@ enum MoreAppsCatalog {
 }
 
 struct MoreAppsSection: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         SettingGroup(title: "More Apps") {
             SettingCard {
                 ForEach(MoreAppsCatalog.items) { item in
                     if item.id != MoreAppsCatalog.items.first?.id {
                         Divider()
-                            .background(Color.white.opacity(0.06))
+                            .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
                     }
                     MoreAppRow(item: item)
                 }

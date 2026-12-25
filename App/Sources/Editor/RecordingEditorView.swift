@@ -32,8 +32,11 @@ struct RecordingEditorView: View {
 
     static let timelineContainerHeight: CGFloat = 294
 
-    static func showsRevealInFinder(for banner: EditorCoordinator.ExportCompletionBanner) -> Bool {
-        !banner.copiedToClipboard
+    static func showsRevealInFinder(
+        for banner: EditorCoordinator.ExportCompletionBanner,
+        ownsSourceFile: Bool = true
+    ) -> Bool {
+        !ownsSourceFile || !banner.copiedToClipboard
     }
 
     private var animate: Bool { !coordinator.ownsSourceFile || !reduceMotion }
@@ -128,7 +131,7 @@ struct RecordingEditorView: View {
                     .lineLimit(1)
             }
 
-            if Self.showsRevealInFinder(for: banner) {
+            if Self.showsRevealInFinder(for: banner, ownsSourceFile: coordinator.ownsSourceFile) {
                 Button {
                     coordinator.revealLastExportInFinder()
                 } label: {

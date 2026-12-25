@@ -6,6 +6,7 @@ import KeyboardShortcuts
 import SharedKit
 
 struct GeneralSettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
     @State private var showHideMenuBarConfirmation = false
@@ -115,7 +116,7 @@ struct GeneralSettingsView: View {
                     }
                     if viewModel.offlineModeRequiresRelaunch {
                         Divider()
-                            .background(Color.white.opacity(0.06))
+                            .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
                         HStack(spacing: 10) {
                             Image(systemName: "arrow.clockwise.circle")
                                 .font(.system(size: 13))

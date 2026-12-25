@@ -618,4 +618,75 @@ final class RecordingEditorPresentationTests: XCTestCase {
             "Clipboard export banner must hide Reveal in Finder button"
         )
     }
+
+    func testImportedVideoClipboardExportSetsCopiedFromResultAndRetainsRevealInFinder() async throws {
+        let source = try EditorVideoFixture.make()
+        let failedDestination = source.deletingLastPathComponent().appendingPathComponent("imported-copy-failed.mp4")
+        let succeededDestination = source.deletingLastPathComponent().appendingPathComponent("imported-copy-ok.mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: failedDestination)
+            try? FileManager.default.removeItem(at: succeededDestination)
+        }
+
+        let imported = makeEditor(source: source, duration: 0.4, recording: false)
+        defer { imported.closeEditor() }
+
+        // When clipboard write fails on an imported video, banner must reflect copiedToClipboard == false
+        // and retain Reveal in Finder.
+        _ = try await imported.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: failedDestination,
+            copyToClipboard: { _ in false }
+        )
+        let failedBanner = try XCTUnwrap(imported.lastExportBanner)
+        XCTAssertFalse(failedBanner.copiedToClipboard)
+        XCTAssertEqual(imported.completionMessage(for: failedBanner), "Exported \(failedDestination.lastPathComponent)")
+        XCTAssertTrue(RecordingEditorView.showsRevealInFinder(for: failedBanner, ownsSourceFile: false))
+
+        // When clipboard write succeeds on an imported video, copiedToClipboard == true, and
+        // recording-only Reveal-in-Finder hiding stays gated behind ownsSourceFile.
+        _ = try await imported.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: succeededDestination,
+            copyToClipboard: { _ in true }
+        )
+        let succeededBanner = try XCTUnwrap(imported.lastExportBanner)
+        XCTAssertTrue(succeededBanner.copiedToClipboard)
+        XCTAssertTrue(RecordingEditorView.showsRevealInFinder(for: succeededBanner, ownsSourceFile: false))
+        XCTAssertFalse(RecordingEditorView.showsRevealInFinder(for: succeededBanner, ownsSourceFile: true))
+
+        // Render the imported editor banner to confirm Reveal in Finder is visibly laid out.
+        var renderedSnapshot = EditorBannerLayoutSnapshot()
+        let root = RecordingEditorView(coordinator: imported)
+            .environment(\.locale, Locale(identifier: "en"))
+            .onPreferenceChange(EditorBannerLayoutSnapshotKey.self) { snapshot in
+                renderedSnapshot = snapshot
+            }
+        let host = NSHostingView(rootView: root)
+        host.sizingOptions = []
+        let panel = NSPanel(
+            contentRect: NSRect(x: -6000, y: -6000, width: 1080, height: 720),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        for _ in 0..<20 where renderedSnapshot.revealButtonFrame.width == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+            host.layoutSubtreeIfNeeded()
+            panel.displayIfNeeded()
+        }
+        XCTAssertGreaterThan(
+            renderedSnapshot.revealButtonFrame.width,
+            0,
+            "Imported video export banner must retain Reveal in Finder button"
+        )
+    }
 }

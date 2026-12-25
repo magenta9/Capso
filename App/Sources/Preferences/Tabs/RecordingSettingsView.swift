@@ -3,6 +3,7 @@ import SwiftUI
 import SharedKit
 
 struct RecordingSettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: PreferencesViewModel
 
     var body: some View {
@@ -115,7 +116,7 @@ struct RecordingSettingsView: View {
                         .frame(width: 140)
                     }
                     Divider()
-                        .background(Color.white.opacity(0.06))
+                        .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
                     VStack(alignment: .leading, spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Export Quality")

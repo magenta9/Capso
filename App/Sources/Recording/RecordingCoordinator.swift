@@ -181,6 +181,8 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var availableCameraDeviceIDsProviderForTesting: (() -> [String])?
     @ObservationIgnored
+    var deviceCatalogForTesting: CaptureDeviceCatalog?
+    @ObservationIgnored
     var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var discardConfirmationEscapeMonitorForTesting: RecordingEscapeMonitor { discardConfirmationEscapeMonitor }
@@ -940,6 +942,7 @@ final class RecordingCoordinator {
             initialCameraDeviceID: resolvedInitialCameraID,
             teleprompterEnabled: teleprompterWindow != nil,
             initialDraft: initialDraft,
+            deviceCatalog: deviceCatalogForTesting ?? .shared,
             onRecord: { [weak self] request in
                 self?.handleToolbarRecord(request, isCameraOnly: isCameraOnly)
             },
@@ -3363,10 +3366,18 @@ final class RecordingEscapeMonitor {
         NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
     }
 
+    /// Evaluates whether the supplied key window's active text input has marked (uncommitted IME) text.
+    static func hasActiveIMEComposition(in keyWindow: NSWindow?) -> Bool {
+        (keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    }
+
+    /// Injectable key-window lookup used by the default `isIMEComposing` predicate.
+    var keyWindowProvider: @MainActor () -> NSWindow? = { NSApp.keyWindow }
+
     /// Injectable IME composition check: while the key window's active text input has marked
     /// (uncommitted CJK) text, Escape must pass through untouched so the IME can cancel composition.
-    var isIMEComposing: @MainActor () -> Bool = {
-        (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+    lazy var isIMEComposing: @MainActor () -> Bool = { [weak self] in
+        Self.hasActiveIMEComposition(in: self?.keyWindowProvider())
     }
 
     /// Safety timeout for post-consumption held-Escape suppression if `keyUp` is ever lost.

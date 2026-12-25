@@ -1472,7 +1472,8 @@ final class W2RecordingUXTests: XCTestCase {
         await Task.yield()
         XCTAssertEqual(cancelCount, 1)
 
-        // Verify the default NSTextInputClient check accurately detects marked text on an NSTextView.
+        // Verify the default NSTextInputClient key-window predicate deterministically detects marked text
+        // on a real NSTextView without depending on app activation / window.isKeyWindow in headless tests.
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 240, height: 120),
             styleMask: [.titled],
@@ -1484,18 +1485,56 @@ final class W2RecordingUXTests: XCTestCase {
         window.contentView = textView
         defer { window.close() }
         XCTAssertTrue(window.makeFirstResponder(textView))
+
+        var defaultCancelCount = 0
+        let defaultMonitor = RecordingEscapeMonitor {
+            defaultCancelCount += 1
+        }
+        defaultMonitor.isModalOrSheetActive = { false }
+        defaultMonitor.keyWindowProvider = { window }
+        defaultMonitor.start()
+        defer { defaultMonitor.stop() }
+
         textView.setMarkedText(
             "nihao",
             selectedRange: NSRange(location: 5, length: 0),
             replacementRange: NSRange(location: NSNotFound, length: 0)
         )
-        XCTAssertTrue((window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true)
-        if window.isKeyWindow {
-            let defaultMonitor = RecordingEscapeMonitor {}
-            XCTAssertTrue(defaultMonitor.isIMEComposing())
-        }
+        XCTAssertTrue(RecordingEscapeMonitor.hasActiveIMEComposition(in: window))
+        XCTAssertTrue(defaultMonitor.isIMEComposing())
+        XCTAssertEqual(
+            defaultMonitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .passThrough
+        )
+        await Task.yield()
+        XCTAssertEqual(defaultCancelCount, 0)
+
         textView.unmarkText()
-        XCTAssertFalse((window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true)
+        XCTAssertFalse(RecordingEscapeMonitor.hasActiveIMEComposition(in: window))
+        XCTAssertFalse(defaultMonitor.isIMEComposing())
+        XCTAssertEqual(
+            defaultMonitor.handleKeyEvent(
+                isKeyDown: true,
+                keyCode: RecordingEscapeMonitor.escapeKeyCode,
+                isRepeat: false
+            ),
+            .consumeAndCancel
+        )
+        _ = defaultMonitor.handleKeyEvent(
+            isKeyDown: false,
+            keyCode: RecordingEscapeMonitor.escapeKeyCode,
+            isRepeat: false
+        )
+        await Task.yield()
+        XCTAssertEqual(defaultCancelCount, 1)
+
+        defaultMonitor.keyWindowProvider = { nil }
+        XCTAssertFalse(RecordingEscapeMonitor.hasActiveIMEComposition(in: nil))
+        XCTAssertFalse(defaultMonitor.isIMEComposing())
     }
 
     func testChangeAreaPreservesUnsavedToolbarStateAndCameraOnlyKeepsTeleprompter() throws {
@@ -1585,6 +1624,108 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(freshToolbar.toolbarState.format, .mp4)
         XCTAssertEqual(freshToolbar.toolbarState.completion, .preview)
         XCTAssertTrue(freshToolbar.toolbarState.systemAudioEnabled)
+    }
+
+    func testColdMicDiscoveryPlaceholderIsNotCapturedAsAuthoritativeDraftAcrossChangeArea() async throws {
+        let suite = "W2RecordingUXTests.ColdMicDraft.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "mic-usb"
+
+        let discoveryGate = DispatchSemaphore(value: 0)
+        defer { discoveryGate.signal() }
+        let expectedSnapshot = CaptureDeviceSnapshot(
+            microphones: [
+                CaptureDeviceDescriptor(id: "mic-builtin", name: "Built-in", isBuiltIn: true),
+                CaptureDeviceDescriptor(id: "mic-usb", name: "USB Mic", isBuiltIn: false),
+            ],
+            defaultMicrophoneID: "mic-builtin",
+            cameras: [],
+            camerasIncludingContinuity: []
+        )
+        let catalog = CaptureDeviceCatalog(
+            notificationCenter: NotificationCenter(),
+            defaultMicrophoneIDProvider: { "mic-builtin" }
+        ) {
+            _ = discoveryGate.wait(timeout: .now() + 5)
+            return expectedSnapshot
+        }
+
+        // 1. Cold start before discovery finishes: initial toolbar holds a disabled placeholder.
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.deviceCatalogForTesting = catalog
+        defer { coordinator.cancelPendingRecordingFlowForTesting() }
+
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
+            screen: screen
+        )
+        let coldToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertFalse(coldToolbar.toolbarState.micEnabled, "Cold start placeholder starts disabled until discovery completes")
+        XCTAssertNil(coldToolbar.toolbarState.selectedMicID)
+        XCTAssertFalse(coldToolbar.toolbarState.draftSnapshot().hasResolvedMicSelection)
+
+        // 2. User triggers Change Area while discovery is STILL pending; discovery completes DURING reselection.
+        coordinator.triggerChangeAreaForTesting()
+        discoveryGate.signal()
+        let warmed = await catalog.snapshotAsync()
+        XCTAssertEqual(warmed.microphones.map(\.id), ["mic-builtin", "mic-usb"])
+
+        // 3. Rebuilt toolbar after area selection must restore the user's saved enabled microphone,
+        // NOT the cold disabled placeholder.
+        let overlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        overlay.onAreaSelected?(CGRect(x: 120, y: 120, width: 420, height: 320), screen)
+        let rebuiltToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertTrue(rebuiltToolbar.toolbarState.micEnabled)
+        XCTAssertEqual(rebuiltToolbar.toolbarState.selectedMicID, "mic-usb")
+        XCTAssertTrue(rebuiltToolbar.toolbarState.draftSnapshot().hasResolvedMicSelection)
+
+        // 4. Discovery completing AFTER rebuild (still cold when rebuilt) also restores saved mic intent.
+        let stillColdGate = DispatchSemaphore(value: 0)
+        defer { stillColdGate.signal() }
+        let stillColdCatalog = CaptureDeviceCatalog(
+            notificationCenter: NotificationCenter(),
+            defaultMicrophoneIDProvider: { "mic-builtin" }
+        ) {
+            _ = stillColdGate.wait(timeout: .now() + 5)
+            return expectedSnapshot
+        }
+        let firstColdState = RecordingToolbarState(settings: settings, deviceCatalog: stillColdCatalog)
+        let coldDraft = firstColdState.draftSnapshot()
+        XCTAssertFalse(coldDraft.hasResolvedMicSelection)
+        let rebuiltColdState = RecordingToolbarState(
+            settings: settings,
+            initialDraft: coldDraft,
+            deviceCatalog: stillColdCatalog
+        )
+        XCTAssertFalse(rebuiltColdState.micEnabled)
+        rebuiltColdState.applyInitialDeviceSnapshotIfNeeded(expectedSnapshot)
+        XCTAssertTrue(rebuiltColdState.micEnabled)
+        XCTAssertEqual(rebuiltColdState.selectedMicID, "mic-usb")
+
+        // 5. Conversely, if the user explicitly disables the microphone during cold discovery,
+        // that explicit choice IS authoritative and survives Change Area even after discovery completes.
+        let explicitOffState = RecordingToolbarState(settings: settings, deviceCatalog: stillColdCatalog)
+        explicitOffState.markUserModifiedMicSelection()
+        explicitOffState.micEnabled = false
+        explicitOffState.selectedMicID = nil
+        let explicitOffDraft = explicitOffState.draftSnapshot()
+        XCTAssertTrue(explicitOffDraft.userModifiedMicSelection)
+        XCTAssertTrue(explicitOffDraft.hasResolvedMicSelection)
+
+        let rebuiltAfterExplicitOff = RecordingToolbarState(
+            settings: settings,
+            initialDraft: explicitOffDraft,
+            deviceCatalog: catalog
+        )
+        XCTAssertFalse(rebuiltAfterExplicitOff.micEnabled)
+        XCTAssertNil(rebuiltAfterExplicitOff.selectedMicID)
     }
 
     // MARK: - Helpers

@@ -46,6 +46,7 @@ struct RecordingToolbarDraft: Equatable {
     let micEnabled: Bool
     let selectedMicID: String?
     let userModifiedMicSelection: Bool
+    let hasResolvedMicSelection: Bool
 }
 
 @Observable
@@ -120,36 +121,48 @@ final class RecordingToolbarState {
         }
         let availableMics: [String]
         let defaultMic: String?
+        let hasMicCatalogSnapshot: Bool
         if let availableMicDeviceIDs {
             availableMics = availableMicDeviceIDs
             defaultMic = defaultMicDeviceID
-            hasAppliedInitialMicCatalog = true
+            hasMicCatalogSnapshot = true
         } else if let cached = deviceCatalog.cachedSnapshot() {
             availableMics = cached.microphones.map(\.id)
             defaultMic = defaultMicDeviceID ?? cached.defaultMicrophoneID
-            hasAppliedInitialMicCatalog = true
+            hasMicCatalogSnapshot = true
             deviceCatalog.prewarm()
         } else {
             availableMics = []
             defaultMic = defaultMicDeviceID
-            hasAppliedInitialMicCatalog = false
+            hasMicCatalogSnapshot = false
             deviceCatalog.prewarm()
         }
-        let micSourceEnabled = initialDraft?.micEnabled ?? settings.recordingMicEnabled
-        let micSourceDeviceID = initialDraft != nil ? initialDraft?.selectedMicID : settings.recordingMicDeviceID
-        let mic = RecordingMicSelection.restored(
-            enabled: micSourceEnabled,
-            storedDeviceID: micSourceDeviceID,
-            availableDeviceIDs: availableMics,
-            defaultDeviceID: defaultMic
-        )
-        if let initialDraft, !hasAppliedInitialMicCatalog {
+        // Only treat a Change Area draft's microphone state as authoritative if either the user
+        // explicitly changed it or the initial device catalog had already resolved; otherwise a
+        // cold-discovery placeholder must not override the user's saved microphone intent.
+        let hasAuthoritativeDraftMic = initialDraft.map {
+            $0.hasResolvedMicSelection || $0.userModifiedMicSelection
+        } ?? false
+        let micSourceEnabled = hasAuthoritativeDraftMic
+            ? (initialDraft?.micEnabled ?? settings.recordingMicEnabled)
+            : settings.recordingMicEnabled
+        let micSourceDeviceID = hasAuthoritativeDraftMic
+            ? initialDraft?.selectedMicID
+            : settings.recordingMicDeviceID
+        if let initialDraft, hasAuthoritativeDraftMic, !hasMicCatalogSnapshot {
             micEnabled = initialDraft.micEnabled
             selectedMicID = initialDraft.selectedMicID
         } else {
+            let mic = RecordingMicSelection.restored(
+                enabled: micSourceEnabled,
+                storedDeviceID: micSourceDeviceID,
+                availableDeviceIDs: availableMics,
+                defaultDeviceID: defaultMic
+            )
             micEnabled = mic.enabled
             selectedMicID = mic.deviceID
         }
+        hasAppliedInitialMicCatalog = hasMicCatalogSnapshot || (initialDraft?.hasResolvedMicSelection == true)
         if let initialDraft, initialDraft.userModifiedMicSelection {
             userModifiedMicSelection = true
         }
@@ -165,7 +178,8 @@ final class RecordingToolbarState {
             systemAudioEnabled: isCameraOnly ? nonCameraOnlySystemAudioEnabled : systemAudioEnabled,
             micEnabled: micEnabled,
             selectedMicID: selectedMicID,
-            userModifiedMicSelection: userModifiedMicSelection
+            userModifiedMicSelection: userModifiedMicSelection,
+            hasResolvedMicSelection: hasAppliedInitialMicCatalog || userModifiedMicSelection
         )
     }
 
@@ -255,6 +269,7 @@ final class RecordingToolbarWindow: NSPanel {
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
         initialDraft: RecordingToolbarDraft? = nil,
+        deviceCatalog: CaptureDeviceCatalog = .shared,
         onRecord: @escaping (RecordingRequest) -> Void,
         onCameraToggled: @escaping (Bool, String?) async -> Bool,
         onChangeArea: @escaping () -> Void,
@@ -269,7 +284,8 @@ final class RecordingToolbarWindow: NSPanel {
             initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
             teleprompterEnabled: teleprompterEnabled,
-            initialDraft: initialDraft
+            initialDraft: initialDraft,
+            deviceCatalog: deviceCatalog
         )
         self.toolbarState = state
         self.onCancelAction = onCancel

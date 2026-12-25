@@ -5413,11 +5413,13 @@ final class EditorCoordinator {
             case .gif: resolvedFormat = .gif
             case .m4a: resolvedFormat = .m4a
             }
+            var didCopyToClipboard = false
             if let copyToClipboard {
                 let copied = copyToClipboard(exportedURL)
                 if exportedProject.ownsSourceFile, !copied {
                     throw EditorServiceError.serviceUnavailable(String(localized: "Copy failed"))
                 }
+                didCopyToClipboard = copied
             } else if let staging {
                 // Another editor can publish to the same path before this task resumes.
                 // Take the identity from our private output, never from the shared destination.
@@ -5439,7 +5441,7 @@ final class EditorCoordinator {
             lastExportBanner = ExportCompletionBanner(
                 url: exportedURL,
                 format: resolvedFormat,
-                copiedToClipboard: copyToClipboard != nil
+                copiedToClipboard: didCopyToClipboard
             )
             return exportedURL
         }
