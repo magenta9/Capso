@@ -43,6 +43,12 @@ final class RecordingBorderWindow: NSPanel {
         orderFrontRegardless()
     }
     func hide() { orderOut(nil) }
+
+    func updateCaptureFrame(_ frame: CGRect) {
+        let outsetFrame = frame.insetBy(dx: -Self.outset, dy: -Self.outset)
+        guard outsetFrame != self.frame else { return }
+        setFrame(outsetFrame, display: true)
+    }
 }
 
 /// Pure GPU 4-strip border (zero full-screen CPU RGBA backing store allocation).

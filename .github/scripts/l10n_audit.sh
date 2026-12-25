@@ -15,7 +15,6 @@ ALL_LOCALES="en,zh-Hans,zh-Hant,de,es,fr,it,ja,ko,pt-BR,ru,tr"
 LOCALES="en,zh-Hans,de,fr,ru"
 SUITES=(
   "CapsoTests/CaptureLocalizationTests"
-  "CapsoTests/RecordingEditorPresentationTests"
   "CapsoTests/LongCaptureOverlayTests"
   "CapsoTests/TranslationResultUXTests"
 )

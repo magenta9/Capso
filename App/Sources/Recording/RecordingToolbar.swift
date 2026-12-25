@@ -7,6 +7,7 @@ import SharedKit
 import SwiftUI
 
 import enum RecordingKit.RecordingVideoGeometry
+import struct RecordingKit.RecordingVideoDimensions
 
 struct RecordingRequest {
     let profile: RecordingProfile
@@ -52,6 +53,11 @@ struct RecordingToolbarDraft: Equatable {
     let hasResolvedMicSelection: Bool
 }
 
+struct RecordingCameraSelection: Equatable {
+    let enabled: Bool
+    let deviceID: String?
+}
+
 @Observable
 @MainActor
 final class RecordingToolbarState {
@@ -59,14 +65,23 @@ final class RecordingToolbarState {
     private var video: RecordingProfile
     private var gif: RecordingProfile
     var sourceSize: CGSize
+    var displayScale: CGFloat
     let isHEVCSupported: Bool
     var format: RecordingFormat
+    @ObservationIgnored private var isSyncingExternalCodec = false
+    @ObservationIgnored private var reconciledCameraSyncTarget: RecordingCameraSelection?
     var codec: VideoCodec {
-        didSet { settings.recordingVideoCodec = codec }
+        didSet {
+            guard !isSyncingExternalCodec else { return }
+            settings.recordingVideoCodec = codec
+        }
     }
     var completion: RecordingCompletion
     var cameraEnabled = false
     var selectedCameraID: String?
+    var cameraSelection: RecordingCameraSelection {
+        RecordingCameraSelection(enabled: cameraEnabled, deviceID: selectedCameraID)
+    }
     var micEnabled: Bool
     var selectedMicID: String?
     var systemAudioEnabled: Bool
@@ -77,6 +92,7 @@ final class RecordingToolbarState {
     init(
         settings: AppSettings,
         sourceSize: CGSize = .zero,
+        displayScale: CGFloat = 1,
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
@@ -88,6 +104,7 @@ final class RecordingToolbarState {
     ) {
         self.settings = settings
         self.sourceSize = sourceSize
+        self.displayScale = displayScale
         self.isHEVCSupported = isHEVCSupported
         self.teleprompterEnabled = teleprompterEnabled
         video = initialDraft?.videoProfile ?? settings.recordingProfile(for: .mp4)
@@ -189,6 +206,14 @@ final class RecordingToolbarState {
         }
     }
 
+    var displayedOutputDimensions: RecordingVideoDimensions {
+        RecordingVideoGeometry.dimensions(
+            for: CGRect(origin: .zero, size: sourceSize),
+            pointPixelScale: displayScale,
+            resolution: profile.resolution
+        )
+    }
+
     /// Unplugging an input disarms this take without changing the saved preference.
     func removeDisconnectedInputs(microphoneIDs: [String], cameraIDs: [String]) {
         if microphoneIDs.isEmpty || selectedMicID.map({ !microphoneIDs.contains($0) }) == true {
@@ -206,11 +231,45 @@ final class RecordingToolbarState {
         return String(localized: "Return to record the selected format · ⌥Return for GIF")
     }
 
+    func syncCameraSelectionFromLiveState(enabled: Bool, deviceID: String?) {
+        let target = RecordingCameraSelection(enabled: enabled, deviceID: deviceID)
+        guard cameraSelection != target else {
+            reconciledCameraSyncTarget = nil
+            return
+        }
+        reconciledCameraSyncTarget = target
+        cameraEnabled = enabled
+        selectedCameraID = deviceID
+    }
+
+    func setCameraSelectionFromAction(enabled: Bool, deviceID: String?) {
+        reconciledCameraSyncTarget = nil
+        cameraEnabled = enabled
+        selectedCameraID = deviceID
+    }
+
+    func consumeReconciledCameraSyncIfMatching(_ selection: RecordingCameraSelection) -> Bool {
+        guard reconciledCameraSyncTarget == selection else {
+            reconciledCameraSyncTarget = nil
+            return false
+        }
+        reconciledCameraSyncTarget = nil
+        return true
+    }
+
+    func syncCodecFromSettings() {
+        let storedCodec = settings.recordingVideoCodec
+        let resolved: VideoCodec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
+        guard codec != resolved else { return }
+        isSyncingExternalCodec = true
+        defer { isSyncingExternalCodec = false }
+        codec = resolved
+    }
+
     func request(forceGIF: Bool = false) -> RecordingRequest {
         let chosen = forceGIF ? gif : profile
         let withAudio = chosen.format == .mp4
         settings.saveRecordingProfile(chosen)
-        settings.recordingVideoCodec = codec
         settings.recordingCompletion = completion
         if withAudio {
             settings.recordingSystemAudioEnabled = systemAudioEnabled
@@ -334,7 +393,6 @@ private extension View {
 
 /// Compact `<= 560 pt` single-row setup strip hosted inside `RecordingCockpitPanel`.
 struct RecordingToolbarView: View {
-    let displayScale: CGFloat
     let settings: AppSettings
     @Bindable var state: RecordingToolbarState
     var deviceCatalog: CaptureDeviceCatalog = .shared
@@ -384,13 +442,10 @@ struct RecordingToolbarView: View {
         .frame(height: RecordingCockpitLayout.barHeight)
         .disabled(controlsDisabled)
         .opacity(controlsDisabled ? 0.65 : 1.0)
-        .onChange(of: state.cameraEnabled) { _, enabled in
-            updateCamera(enabled: enabled, deviceID: state.selectedCameraID)
-        }
-        .onChange(of: state.selectedCameraID) { _, deviceID in
-            if state.cameraEnabled {
-                updateCamera(enabled: true, deviceID: deviceID)
-            }
+        .onChange(of: state.cameraSelection) { oldSelection, newSelection in
+            guard !state.consumeReconciledCameraSyncIfMatching(newSelection) else { return }
+            guard newSelection.enabled || oldSelection.enabled else { return }
+            updateCamera(enabled: newSelection.enabled, deviceID: newSelection.deviceID)
         }
         .onChange(of: controlsDisabled) { _, disabled in
             if disabled {
@@ -441,11 +496,7 @@ struct RecordingToolbarView: View {
             HStack(spacing: 5) {
                 Image(systemName: selectionMode.systemImage)
                     .font(.system(size: 12, weight: .semibold))
-                let size = RecordingVideoGeometry.dimensions(
-                    for: CGRect(origin: .zero, size: state.sourceSize),
-                    pointPixelScale: displayScale,
-                    resolution: state.profile.resolution
-                )
+                let size = state.displayedOutputDimensions
                 Text(verbatim: "\(size.w)×\(size.h)")
                     .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
@@ -705,11 +756,9 @@ struct RecordingToolbarView: View {
             selectedCameraID: state.cameraEnabled ? state.selectedCameraID : nil,
             onCameraSelected: { deviceID in
                 if let deviceID {
-                    state.cameraEnabled = true
-                    state.selectedCameraID = deviceID
+                    state.setCameraSelectionFromAction(enabled: true, deviceID: deviceID)
                 } else {
-                    state.cameraEnabled = false
-                    state.selectedCameraID = nil
+                    state.setCameraSelectionFromAction(enabled: false, deviceID: nil)
                 }
             },
             onCameraSettingsChanged: onCameraSettingsChanged
@@ -784,8 +833,7 @@ struct RecordingToolbarView: View {
             let didApply = await onCameraToggled(enabled, deviceID)
             guard !Task.isCancelled else { return }
             if enabled && !didApply {
-                state.cameraEnabled = false
-                state.selectedCameraID = nil
+                state.syncCameraSelectionFromLiveState(enabled: false, deviceID: nil)
             }
         }
     }

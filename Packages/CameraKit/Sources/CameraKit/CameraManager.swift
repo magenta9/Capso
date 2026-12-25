@@ -505,25 +505,35 @@ public final class CameraManager {
         coordinator.captureSession
     }
 
+    /// Invoked on the MainActor when the currently active start generation fails to reach
+    /// a running `AVCaptureSession` (stale generations never fire this callback).
+    @ObservationIgnored
+    public var onSessionStartFailed: (@MainActor () -> Void)?
+
     @ObservationIgnored
     private let coordinator: CameraSessionCoordinator
+    @ObservationIgnored
+    private let deviceCatalog: CaptureDeviceCatalog
     private let authorizationStatus: () -> AVAuthorizationStatus
     private let requestVideoAccess: () async -> Bool
 
     @ObservationIgnored
     private var activeGeneration: UInt64 = 0
     @ObservationIgnored
+    private var completionEpoch: UInt64 = 0
+    @ObservationIgnored
     private var deviceRefreshGeneration: UInt64 = 0
 
     @ObservationIgnored
     private var deviceRefreshTask: Task<Void, Never>?
 
-    public convenience init() {
-        self.init(backend: AVCaptureSessionController())
+    public convenience init(deviceCatalog: CaptureDeviceCatalog = .shared) {
+        self.init(backend: AVCaptureSessionController(), deviceCatalog: deviceCatalog)
     }
 
     init(
         backend: any CameraSessionControlling,
+        deviceCatalog: CaptureDeviceCatalog = .shared,
         sessionQueue: DispatchQueue = DispatchQueue(
             label: "com.capso.camera.session",
             qos: .userInitiated
@@ -535,6 +545,7 @@ public final class CameraManager {
             await AVCaptureDevice.requestAccess(for: .video)
         }
     ) {
+        self.deviceCatalog = deviceCatalog
         self.authorizationStatus = authorizationStatus
         self.requestVideoAccess = requestVideoAccess
         self.coordinator = CameraSessionCoordinator(
@@ -548,19 +559,20 @@ public final class CameraManager {
     }
 
     public func refreshDevices(force: Bool = false) {
-        if let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
+        if let cached = deviceCatalog.cachedSnapshot() {
             applyDiscoveredCameras(cached.cameras)
             if !force {
-                CaptureDeviceCatalog.shared.prewarm()
+                deviceCatalog.prewarm()
                 return
             }
         }
         deviceRefreshGeneration &+= 1
         let generation = deviceRefreshGeneration
         deviceRefreshTask?.cancel()
+        let catalog = deviceCatalog
         deviceRefreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            let discovered = await CaptureDeviceCatalog.shared.camerasAsync(
+            let discovered = await catalog.camerasAsync(
                 includeContinuity: false,
                 forceRefresh: force
             )
@@ -574,7 +586,7 @@ public final class CameraManager {
         let generation = deviceRefreshGeneration
         deviceRefreshTask?.cancel()
         deviceRefreshTask = nil
-        let discovered = await CaptureDeviceCatalog.shared.camerasAsync(
+        let discovered = await deviceCatalog.camerasAsync(
             includeContinuity: false,
             forceRefresh: force
         )
@@ -584,7 +596,8 @@ public final class CameraManager {
 
     private func applyDiscoveredCameras(_ discovered: [CaptureDeviceDescriptor]) {
         availableDevices = discovered.map(\.asCameraDevice)
-        if selectedDeviceID == nil {
+        if selectedDeviceID == nil
+            || !availableDevices.contains(where: { $0.id == selectedDeviceID }) {
             selectedDeviceID = availableDevices.first?.id
         }
     }
@@ -619,6 +632,8 @@ public final class CameraManager {
         guard let generation = coordinator.commitIntent(desired) else { return }
 
         activeGeneration = generation
+        completionEpoch &+= 1
+        let startEpoch = completionEpoch
         isRunning = true
         isSessionRunning = false
 
@@ -627,10 +642,13 @@ public final class CameraManager {
             desired: desired
         ) { [weak self] completedGeneration, sessionRunning in
             Task { @MainActor [weak self] in
-                guard let self, self.activeGeneration == completedGeneration else { return }
+                guard let self,
+                      self.activeGeneration == completedGeneration,
+                      self.completionEpoch == startEpoch else { return }
                 self.isSessionRunning = sessionRunning
                 if !sessionRunning {
                     self.isRunning = false
+                    self.onSessionStartFailed?()
                 }
             }
         }
@@ -647,6 +665,9 @@ public final class CameraManager {
     public func stop() {
         isRunning = false
         isSessionRunning = false
+        // Advance the MainActor-only completion epoch so any queued start completion
+        // from before this stop is rejected without mutating hardware generation.
+        completionEpoch &+= 1
 
         guard let generation = coordinator.commitIntent(.stopped) else { return }
         activeGeneration = generation

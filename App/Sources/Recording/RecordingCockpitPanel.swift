@@ -99,7 +99,7 @@ final class RecordingCockpitPanel: NSPanel {
     let onPauseForTesting: () -> Void
     let onResumeForTesting: () -> Void
 
-    private let targetScreen: NSScreen
+    private var targetScreen: NSScreen
     private let onCancelAction: () -> Void
     private let onRecordAction: (RecordingRequest) -> Void
     private let hostingView: NSHostingView<RecordingCockpitView>
@@ -139,6 +139,7 @@ final class RecordingCockpitPanel: NSPanel {
         let toolbarState = RecordingToolbarState(
             settings: settings,
             sourceSize: windowSize ?? selectionRect.size,
+            displayScale: screen.backingScaleFactor,
             initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
             teleprompterEnabled: teleprompterEnabled,
@@ -159,7 +160,6 @@ final class RecordingCockpitPanel: NSPanel {
         self.onResumeForTesting = onResume
 
         let rootView = RecordingCockpitView(
-            displayScale: screen.backingScaleFactor,
             settings: settings,
             recorder: recorder,
             deviceCatalog: deviceCatalog,
@@ -266,11 +266,27 @@ final class RecordingCockpitPanel: NSPanel {
     }
 
     func updateSelectionRect(_ selectionRect: CGRect, screen: NSScreen) {
+        targetScreen = screen
         if state.toolbarState.sourceSize != selectionRect.size {
             state.toolbarState.sourceSize = selectionRect.size
         }
+        if state.toolbarState.displayScale != screen.backingScaleFactor {
+            state.toolbarState.displayScale = screen.backingScaleFactor
+        }
         if state.phase == .setup {
             resizeToFitContent(recenterTop: false)
+        }
+    }
+
+    func updateDisplayScale(_ scale: CGFloat, screen: NSScreen? = nil) {
+        if let screen {
+            targetScreen = screen
+        }
+        if state.toolbarState.displayScale != scale {
+            state.toolbarState.displayScale = scale
+            if state.phase == .setup {
+                resizeToFitContent(recenterTop: false)
+            }
         }
     }
 
@@ -279,8 +295,7 @@ final class RecordingCockpitPanel: NSPanel {
     }
 
     func setCameraSelection(enabled: Bool, deviceID: String?) {
-        state.toolbarState.cameraEnabled = enabled
-        state.toolbarState.selectedCameraID = deviceID
+        state.toolbarState.setCameraSelectionFromAction(enabled: enabled, deviceID: deviceID)
     }
 
     /// Shows an in-panel trailing horizontal silence/audio warning extension (`0 pt` vertical shift).
@@ -403,7 +418,6 @@ final class RecordingCockpitPanel: NSPanel {
 // MARK: - SwiftUI Cockpit Surface
 
 private struct RecordingCockpitView: View {
-    let displayScale: CGFloat
     let settings: AppSettings
     let recorder: ScreenRecorder
     let deviceCatalog: CaptureDeviceCatalog
@@ -426,7 +440,6 @@ private struct RecordingCockpitView: View {
             switch state.phase {
             case .setup, .preflighting:
                 RecordingToolbarView(
-                    displayScale: displayScale,
                     settings: settings,
                     state: state.toolbarState,
                     deviceCatalog: deviceCatalog,

@@ -35,6 +35,137 @@ struct CameraManagerTests {
         #expect(backend.snapshotEvents().isEmpty)
     }
 
+    @Test("onSessionStartFailed fires for active generation failure and ignores stale generations")
+    @MainActor
+    func startFailureCallbackRespectsActiveGeneration() async throws {
+        let backend = MockSessionController()
+        backend.startRunningSucceeds = false
+        let manager = CameraManager(backend: backend)
+        var failureCount = 0
+        manager.onSessionStartFailed = { failureCount += 1 }
+        manager.selectedDeviceID = "cam-broken"
+
+        try manager.start()
+        await flush(manager)
+
+        #expect(!manager.isRunning)
+        #expect(!manager.isSessionRunning)
+        #expect(failureCount == 1)
+
+        // If a newer stop supersedes a failing start, the stale failure must not fire the callback.
+        let enteredConfigure = AsyncSignal()
+        let releaseConfigure = DispatchSemaphore(value: 0)
+        var released = false
+        defer { if !released { releaseConfigure.signal() } }
+        backend.onConfigureHook = {
+            enteredConfigure.signal()
+            _ = releaseConfigure.wait(timeout: .now() + 5)
+        }
+        try manager.start()
+        try #require(await enteredConfigure.wait(timeout: .seconds(5)))
+        manager.stop()
+        releaseConfigure.signal()
+        released = true
+        await flush(manager)
+
+        #expect(failureCount == 1, "Stale failed start superseded by stop must not invoke onSessionStartFailed")
+    }
+
+    @Test("Explicit stop after background failure already reset desired state still rejects queued failure callback")
+    @MainActor
+    func queuedStartFailureIsRejectedAfterExplicitStop() async throws {
+        let queue = DispatchQueue(label: "test.camera.queued-failure")
+        let backend = MockSessionController()
+        backend.startRunningSucceeds = false
+        let manager = CameraManager(backend: backend, sessionQueue: queue)
+        var failureCount = 0
+        manager.onSessionStartFailed = { failureCount += 1 }
+        manager.selectedDeviceID = "cam-broken"
+
+        try manager.start()
+        // Drain `sessionQueue` synchronously while holding MainActor so `reconcile` runs
+        // `resetDesiredToStoppedIfCurrent` and queues the MainActor failure task BEFORE `stop()`.
+        queue.sync {}
+
+        // Explicit stop runs while desired state is already `.stopped` and failure task is still queued.
+        manager.stop()
+
+        // Let queued MainActor tasks drain: the stale failure must be rejected.
+        await Task.yield()
+        await Task.yield()
+        #expect(failureCount == 0, "Queued failure callback must not fire after explicit stop()")
+    }
+
+    @Test("Calling stop() twice while sessionQueue is suspended still executes queued hardware teardown")
+    @MainActor
+    func repeatedStopWhileSessionQueueSuspendedStillStopsHardware() async throws {
+        let queue = DispatchQueue(label: "test.camera.repeated-stop")
+        let backend = MockSessionController()
+        let manager = CameraManager(backend: backend, sessionQueue: queue)
+        manager.selectedDeviceID = "cam-1"
+
+        try manager.start()
+        await flush(manager)
+        #expect(backend.isRunningSnapshot == true)
+
+        // Suspend sessionQueue so both stop() calls run before queued teardown executes.
+        let gate = DispatchSemaphore(value: 0)
+        let enteredBlocker = AsyncSignal()
+        var released = false
+        defer { if !released { gate.signal() } }
+        queue.async {
+            enteredBlocker.signal()
+            _ = gate.wait(timeout: .now() + 5)
+        }
+        try #require(await enteredBlocker.wait(timeout: .seconds(5)))
+
+        manager.stop()
+        manager.stop()
+
+        gate.signal()
+        released = true
+        await flush(manager)
+
+        #expect(manager.isRunning == false)
+        #expect(manager.isSessionRunning == false)
+        #expect(backend.isRunningSnapshot == false, "Second stop() must not invalidate the first stop()'s hardware teardown")
+    }
+
+    @Test("refreshDevicesAsync resolves hot-plugged camera and replaces disconnected selection")
+    @MainActor
+    func refreshDevicesAsyncRecoversAfterHotPlug() async {
+        let camerasState = OSAllocatedUnfairLock<[CaptureDeviceDescriptor]>(initialState: [])
+        let center = NotificationCenter()
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            let cams = camerasState.withLock { $0 }
+            return CaptureDeviceSnapshot(
+                microphones: [],
+                defaultMicrophoneID: nil,
+                cameras: cams,
+                camerasIncludingContinuity: cams
+            )
+        }
+        let manager = CameraManager(backend: MockSessionController(), deviceCatalog: catalog)
+
+        await manager.refreshDevicesAsync(force: true)
+        #expect(manager.availableDevices.isEmpty)
+        #expect(manager.selectedDeviceID == nil)
+
+        // Hot-plug a USB camera after launch.
+        camerasState.withLock {
+            $0 = [CaptureDeviceDescriptor(id: "usb-cam-1", name: "USB Cam 1", isBuiltIn: false)]
+        }
+        await manager.refreshDevicesAsync(force: true)
+        #expect(manager.selectedDeviceID == "usb-cam-1")
+
+        // Unplug usb-cam-1 and plug usb-cam-2.
+        camerasState.withLock {
+            $0 = [CaptureDeviceDescriptor(id: "usb-cam-2", name: "USB Cam 2", isBuiltIn: false)]
+        }
+        await manager.refreshDevicesAsync(force: true)
+        #expect(manager.selectedDeviceID == "usb-cam-2")
+    }
+
     @Test("Checking permission alone never starts capture", arguments: [true, false])
     @MainActor
     func permissionOnly(granted: Bool) async throws {

@@ -103,6 +103,12 @@ public final class ClickHighlightWindow: NSPanel {
         self.orderFrontRegardless()
     }
 
+    public func updateScreenFrame(_ newFrame: CGRect) {
+        guard newFrame.width > 0, newFrame.height > 0, newFrame != self.frame else { return }
+        self.setFrame(newFrame, display: false)
+        self.contentView?.frame = NSRect(origin: .zero, size: newFrame.size)
+    }
+
     public func hideWindow() {
         self.orderOut(nil)
     }
