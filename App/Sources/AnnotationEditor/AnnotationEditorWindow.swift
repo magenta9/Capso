@@ -42,10 +42,12 @@ final class AnnotationEditorClosePromptState {
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// Internal (not private) so tests can assert on document state.
     let document: AnnotationDocument
+    /// Shared Container 3 (`3B`) studio session state owned jointly with `AnnotationEditorView`.
+    let studioState: StudioSessionState
     private(set) lazy var autoRedactor = AutoRedactor(screen: { [weak self] in self?.screen })
-    /// Centered frame for this capture, resolved once the SwiftUI tree's own
-    /// minimum size is known. Re-applied on first `show()` because AppKit can
-    /// still nudge `.titled` panels between init and presentation.
+    /// Centered frame for this capture, resolved deterministically from `StudioLayoutMetrics`.
+    /// Re-applied on first `show()` because AppKit can still nudge `.titled` panels between
+    /// init and presentation.
     private var preferredFrame: NSRect
     /// `visibleFrame` of the screen the editor was sized against.
     private let anchorVisibleFrame: NSRect
@@ -54,17 +56,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private let onCloseCallback: () -> Void
     /// Non-modal in-window discard confirmation banner state.
     let closePromptState = AnnotationEditorClosePromptState()
+    /// Injectable IME composition hook for deterministic unit tests.
+    var hasActiveMarkedTextProvider: (() -> Bool)?
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
-    private static let chromeHeight: CGFloat = 110
-
-    private struct ToolbarWidthCacheKey: Equatable {
-        let localeIdentifier: String
-        let toolOrderRaw: String
-        let hiddenToolsRaw: String
-        let showsOCR: Bool
-    }
-    private static var cachedRedactionToolbarWidth: (key: ToolbarWidthCacheKey, width: CGFloat)?
 
     /// Shared export/save lock controller passed to `AnnotationEditorView` so
     /// asynchronous post-render saves (e.g. Overwrite Original) can keep
@@ -109,20 +104,24 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // came from a secondary one.
         let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first!
         let visibleFrame = screen.visibleFrame
-        let imageContentSize = AnnotationEditorWindowGeometry.contentSize(
+        let initialInspectorVisible = visibleFrame.width >= StudioLayoutMetrics.inspectorAutoCollapseThreshold
+        let metrics = StudioLayoutMetrics(isInspectorVisible: initialInspectorVisible)
+        let resolvedContentSize = AnnotationEditorWindowGeometry.studioContentSize(
             imagePixelSize: CGSize(width: imgW, height: imgH),
             backingScaleFactor: screen.backingScaleFactor,
             visibleSize: visibleFrame.size,
-            chromeHeight: Self.chromeHeight
+            metrics: metrics
         )
-        // Provisional frame. The final one is resolved after the SwiftUI tree is
-        // installed, once it can report how much width the toolbar needs.
         let initialFrame = Self.centeredFrame(
-            contentSize: imageContentSize,
+            contentSize: resolvedContentSize,
             in: visibleFrame
         )
         self.anchorVisibleFrame = visibleFrame
         self.preferredFrame = initialFrame
+        self.studioState = StudioSessionState(
+            initialWindowWidth: resolvedContentSize.width,
+            isInspectorVisible: resolvedContentSize.width >= StudioLayoutMetrics.inspectorAutoCollapseThreshold
+        )
 
         super.init(
             contentRect: Self.contentRect(forFrameRect: initialFrame, styleMask: Self.style),
@@ -131,6 +130,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             defer: false
         )
         identifier = DockPresenceController.windowIdentifier
+
+        // Lock Tier 2 Unified Dark Studio appearance (`.darkAqua` + flat `#26272B`).
+        applyCapsoTier(.darkStudio)
+        backgroundColor = CapsoPalette.nsStudioChrome
 
         self.title = String(localized: "Annotate")
         self.isReleasedWhenClosed = false
@@ -154,9 +157,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let previewContentPixelSize = initialBeautify.isEnabled
             ? CGSize(width: imgW + initialBeautify.outerInset * 2, height: imgH + initialBeautify.outerInset * 2)
             : CGSize(width: imgW, height: imgH)
+        let effectiveInspectorW = studioState.isInspectorVisible ? StudioLayoutMetrics.inspectorWidth : 0
         let initialCanvasViewport = CGSize(
-            width: max(imageContentSize.width, 1),
-            height: max(imageContentSize.height - Self.chromeHeight, 1)
+            width: max(resolvedContentSize.width - effectiveInspectorW, 1),
+            height: max(resolvedContentSize.height - metrics.chromeHeight, 1)
         )
         let initialZoomScale = AnnotationEditorWindowGeometry.fitZoomScale(
             contentPixelSize: previewContentPixelSize,
@@ -175,6 +179,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             screenshotFilenameTemplate: screenshotFilenameTemplate,
             exportController: exportController,
             closePromptState: closePromptState,
+            studioState: studioState,
             initialZoomScale: initialZoomScale,
             onSave: { [weak self] rendered in
                 // `onSave` may cancel (e.g. the user dismisses an "overwrite
@@ -245,62 +250,25 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // dragging the panel off-center on a subsequent layout pass.
         hostingView.sizingOptions = []
         self.contentView = hostingView
-        let defaults = UserDefaults.standard
-        let widthCacheKey = ToolbarWidthCacheKey(
-            localeIdentifier: Locale.current.identifier,
-            toolOrderRaw: defaults.string(forKey: AppSettings.annotationToolOrderKey) ?? "",
-            hiddenToolsRaw: defaults.string(forKey: AppSettings.annotationHiddenToolsKey) ?? "",
-            showsOCR: beginOCR != nil
-        )
-        let minimumToolbarWidth: CGFloat
-        if let cached = Self.cachedRedactionToolbarWidth, cached.key == widthCacheKey {
-            minimumToolbarWidth = cached.width
-        } else {
-            var redactionToolbar = view
-            redactionToolbar.measuresRedactionToolbar = true
-            let measured = NSHostingView(rootView: redactionToolbar).fittingSize.width
-            Self.cachedRedactionToolbarWidth = (widthCacheKey, measured)
-            minimumToolbarWidth = measured
-        }
         resizeAndCenter(
-            preferredContentSize: imageContentSize,
-            minimumToolbarWidth: minimumToolbarWidth,
+            contentSize: resolvedContentSize,
             hostingView: hostingView
         )
     }
 
-    /// Grows the window to whatever the SwiftUI tree wants before centering it.
-    ///
-    /// The toolbar is a row of fixed-width controls, so the hosting view has a
-    /// wide fitting size that AppKit applies on a later runloop pass — widening
-    /// the window from its existing origin and dragging it off-center. Sizing
-    /// to it up front means the frame we center is the frame that survives
-    /// (issue #236).
-    ///
-    /// The toolbar's width follows the current tool, and the window doesn't grow when
-    /// the tool changes. `minimumToolbarWidth` leaves room for the Pixelate options.
+    /// Sizes and centers the window using deterministic `StudioLayoutMetrics`
+    /// without constructing a throwaway toolbar view.
     private func resizeAndCenter(
-        preferredContentSize: CGSize,
-        minimumToolbarWidth: CGFloat,
+        contentSize: CGSize,
         hostingView: NSHostingView<AnnotationEditorView>
     ) {
-        // `contentMinSize` is still zero at this point; the hosting view's own
-        // fitting size is what AppKit will eventually derive the window's
-        // preferred width from.
-        hostingView.layoutSubtreeIfNeeded()
-        var fittingSize = hostingView.fittingSize
-        fittingSize.width = max(fittingSize.width, minimumToolbarWidth)
-        let resolvedContentSize = AnnotationEditorWindowGeometry.resolvedContentSize(
-            preferred: preferredContentSize,
-            fitting: fittingSize,
-            visibleSize: anchorVisibleFrame.size
-        )
         contentMinSize = NSSize(
-            width: min(480, resolvedContentSize.width),
-            height: min(320, resolvedContentSize.height)
+            width: min(StudioLayoutMetrics.minimumWindowWidth, contentSize.width),
+            height: min(StudioLayoutMetrics.minimumWindowHeight, contentSize.height)
         )
-        preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
+        preferredFrame = Self.centeredFrame(contentSize: contentSize, in: anchorVisibleFrame)
         setFrame(preferredFrame, display: false)
+        studioState.updateForWindowWidth(contentSize.width)
         hostingView.layoutSubtreeIfNeeded()
     }
 
@@ -315,10 +283,10 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         return AnnotationEditorWindowGeometry.centeredFrame(size: frameSize, in: visibleFrame)
     }
 
-    /// Closes if there's nothing to lose, otherwise shows the non-modal
-    /// in-window discard confirmation banner. Used by the toolbar's Close
-    /// button and the red titlebar button — never by Save/Copy/Pin, which call
-    /// `close()` directly and should never prompt.
+    /// Closes if there's nothing to lose, otherwise gates through `StudioSessionState`
+    /// dirty-crop guard or shows the non-modal in-window discard confirmation banner.
+    /// Used by the Close action and the red titlebar button — never by Save/Copy/Pin,
+    /// which call `close()` directly and should never prompt.
     func requestClose() {
         guard canCloseOrPromptDiscard() else { return }
         close()
@@ -326,10 +294,20 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
     func discardAndClose() {
         closePromptState.isShowingDiscardConfirmation = false
+        studioState.clearCropDraftFlags()
         close()
     }
 
     private func canCloseOrPromptDiscard() -> Bool {
+        switch studioState.requestAction(.close) {
+        case .blockedTransforming:
+            return false
+        case .promptDirtyCrop:
+            makeFirstResponder(nil)
+            return false
+        case .proceedNow:
+            break
+        }
         guard document.hasUnsavedChanges else {
             closePromptState.isShowingDiscardConfirmation = false
             return true
@@ -345,8 +323,29 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         closePromptState.isShowingDiscardConfirmation = false
+        studioState.clearCropDraftFlags()
         autoRedactor.cancel()
         onCloseCallback()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        let width = contentLayoutRect.width
+        if width > 0 {
+            studioState.updateForWindowWidth(width)
+        }
+    }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let result = super.makeFirstResponder(responder)
+        syncInspectorTextInputFocus()
+        return result
+    }
+
+    func syncInspectorTextInputFocus() {
+        let focused = StudioTextInputFocus.isInspectorTextInputFocused(in: self)
+        if studioState.isInspectorTextInputFocused != focused {
+            studioState.isInspectorTextInputFocused = focused
+        }
     }
 
     private func hideDuringExternalDrag() {
@@ -375,9 +374,17 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Handles Escape at window priority so held key repeats never bleed across
-    /// state transitions and an open discard confirmation banner always dismisses
-    /// before Crop or Annotation escape handlers run.
+    private func hasActiveMarkedText() -> Bool {
+        if let provider = hasActiveMarkedTextProvider {
+            return provider()
+        }
+        return StudioTextInputFocus.hasActiveMarkedText(in: self)
+    }
+
+    /// Handles Escape at window priority so IME composition is respected, held
+    /// key repeats never bleed across state transitions, and open confirmation /
+    /// dirty-crop guard banners always dismiss before Crop or Annotation escape
+    /// handlers run.
     private func handleEscapeKeyEventIfNeeded(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown,
               event.keyCode == 53,
@@ -385,11 +392,22 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
               attachedSheet == nil else {
             return false
         }
+        if hasActiveMarkedText() {
+            return false
+        }
         if event.isARepeat {
             return true
         }
         if closePromptState.isShowingDiscardConfirmation {
             closePromptState.isShowingDiscardConfirmation = false
+            return true
+        }
+        if studioState.isShowingCropGuard {
+            studioState.cancelPendingCropGuard()
+            return true
+        }
+        if StudioTextInputFocus.isInspectorTextInputFocused(in: self) {
+            makeFirstResponder(nil)
             return true
         }
         return false
@@ -403,19 +421,36 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        studioState.activeKeyEquivalentModifiers = event.modifierFlags
+        defer { studioState.activeKeyEquivalentModifiers = nil }
+        syncInspectorTextInputFocus()
         if handleEscapeKeyEventIfNeeded(event) {
             return true
         }
         if exportController.isInteractionLocked {
             return !isAppNavigationKeyEquivalent(event)
         }
-        if closePromptState.isShowingDiscardConfirmation {
+        if closePromptState.isShowingDiscardConfirmation || studioState.isShowingCropGuard {
             return super.performKeyEquivalent(with: event)
+        }
+        if StudioTextInputFocus.isInspectorTextInputFocused(in: self) {
+            let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            // Never let Copy-and-Close hidden Return / ⌘C hijack an active inspector TextField.
+            if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76) {
+                return false
+            }
+            if mods == .command && event.keyCode == 8 {
+                _ = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
+                return true
+            }
         }
         return handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown || event.type == .leftMouseDown {
+            syncInspectorTextInputFocus()
+        }
         if handleEscapeKeyEventIfNeeded(event) {
             return
         }
@@ -429,7 +464,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             super.sendEvent(event)
             return
         }
-        if !closePromptState.isShowingDiscardConfirmation, handleAnnotationSendEvent(event) {
+        if !closePromptState.isShowingDiscardConfirmation,
+           !studioState.isShowingCropGuard,
+           handleAnnotationSendEvent(event) {
             return
         }
         super.sendEvent(event)

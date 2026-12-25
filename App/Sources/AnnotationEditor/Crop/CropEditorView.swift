@@ -287,7 +287,7 @@ struct CropEditorView: View {
                         alignment: .center
                     )
                 }
-                .background(Color(white: 0.12))
+                .background(CapsoPalette.studioCanvas)
                 .onAppear {
                     viewportSize = geo.size
                     fitToWindow(available: geo.size)
@@ -319,21 +319,24 @@ struct CropEditorView: View {
             Divider()
             bottomBar
         }
-        .background(Color(white: 0.12))
+        .background(CapsoPalette.studioCanvas)
         .focusable()
         .focusEffectDisabled()
         .onKeyPress(keys: ["r"]) { press in
+            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
             guard !isTransformingImage else { return .handled }
             cyclePreset(forward: !press.modifiers.contains(.shift))
             return .handled
         }
         .onKeyPress(keys: ["1", "2", "3", "4", "5", "6"]) { press in
+            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
             guard !isTransformingImage else { return .handled }
             selectPreset(byDigit: press.characters)
             return .handled
         }
         .onKeyPress(keys: ["z"]) { press in
             guard press.modifiers.contains(.command) else { return .ignored }
+            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
             guard !isTransformingImage else { return .handled }
             if press.modifiers.contains(.shift) {
                 redo(); return .handled
@@ -443,7 +446,7 @@ struct CropEditorView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(.bar)
+        .background(CapsoPalette.studioChrome)
     }
 
     private var outputResizeControls: some View {

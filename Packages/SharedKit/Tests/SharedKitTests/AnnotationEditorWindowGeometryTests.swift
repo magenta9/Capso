@@ -194,4 +194,54 @@ struct AnnotationEditorWindowGeometryTests {
         )
         #expect(hugeImageScale == 0.1)
     }
+
+    @Test("StudioLayoutMetrics uses deterministic 48pt topbar, 28pt zoomBar, and collapsible 286pt inspector")
+    func studioLayoutMetricsValues() {
+        let open = StudioLayoutMetrics(isInspectorVisible: true)
+        #expect(open.topbarHeight == 48)
+        #expect(open.zoomBarHeight == 28)
+        #expect(open.chromeHeight == 76)
+        #expect(open.inspectorWidth == 286)
+
+        let collapsed = StudioLayoutMetrics(isInspectorVisible: false)
+        #expect(collapsed.topbarHeight == 48)
+        #expect(collapsed.zoomBarHeight == 28)
+        #expect(collapsed.chromeHeight == 76)
+        #expect(collapsed.inspectorWidth == 0)
+    }
+
+    @Test("studioContentSize expands small captures to Studio minimum width and clamps to narrow displays")
+    func studioContentSizeSizingAndClamping() {
+        let openMetrics = StudioLayoutMetrics(isInspectorVisible: true)
+
+        // Small 600×400 @2x (300×200 pt) on 1440×900 expands to 960×460 Studio minimum.
+        let small = AnnotationEditorWindowGeometry.studioContentSize(
+            imagePixelSize: CGSize(width: 600, height: 400),
+            backingScaleFactor: 2,
+            visibleSize: CGSize(width: 1440, height: 900),
+            metrics: openMetrics
+        )
+        #expect(small.width == 960)
+        #expect(small.height == 460)
+
+        // Wide 6000×1500 @2x (3000×750 pt) fits within 80% of 1440×900 (1152pt width).
+        let wide = AnnotationEditorWindowGeometry.studioContentSize(
+            imagePixelSize: CGSize(width: 6000, height: 1500),
+            backingScaleFactor: 2,
+            visibleSize: CGSize(width: 1440, height: 900),
+            metrics: openMetrics
+        )
+        #expect(wide.width <= 1152 + 0.001)
+        #expect(wide.height <= 900)
+
+        // Narrow 800×600 display clamps cleanly to 800×600 without overflowing.
+        let narrow = AnnotationEditorWindowGeometry.studioContentSize(
+            imagePixelSize: CGSize(width: 600, height: 400),
+            backingScaleFactor: 2,
+            visibleSize: CGSize(width: 800, height: 600),
+            metrics: StudioLayoutMetrics(isInspectorVisible: false)
+        )
+        #expect(narrow.width == 800)
+        #expect(narrow.height == 460)
+    }
 }

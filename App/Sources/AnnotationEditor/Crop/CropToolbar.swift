@@ -36,7 +36,7 @@ struct CropToolbar: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor))
+                .background(RoundedRectangle(cornerRadius: 6).fill(CapsoPalette.darkAccent))
 
             ratioMenu
                 .frame(width: 180)

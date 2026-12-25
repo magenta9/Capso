@@ -27,13 +27,13 @@ struct AnnotationEditorView: View {
     let onCancel: () -> Void
     var onConfirmDiscard: (() -> Void)? = nil
     let closePromptState: AnnotationEditorClosePromptState
+    let studioState: StudioSessionState
     /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
     var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
     /// Internal test seam exposing the created session without retaining it.
     var onSessionCreated: ((AnnotationToolSession) -> Void)? = nil
-    /// Shows only the toolbar, with the Pixelate options, so the window can measure
-    /// the width they need whatever tool it opens with.
-    var measuresRedactionToolbar = false
+    /// Internal test seam exposing the live crop draft state without retaining it.
+    var onCropDraftCreated: ((StudioCropDraft) -> Void)? = nil
 
     /// The working image shown in the canvas. Starts equal to the incoming
     /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
@@ -41,6 +41,7 @@ struct AnnotationEditorView: View {
     @State private var sourceImage: CGImage
     @State private var cachedDragFallbackImage: NSImage
     @State private var session: AnnotationToolSession
+    @State private var cropDraft: StudioCropDraft
 
     init(
         sourceImage: CGImage,
@@ -54,6 +55,7 @@ struct AnnotationEditorView: View {
         screenshotFilenameTemplate: String,
         exportController: AnnotationExportController? = nil,
         closePromptState: AnnotationEditorClosePromptState = AnnotationEditorClosePromptState(),
+        studioState: StudioSessionState = StudioSessionState(),
         initialZoomScale: CGFloat? = nil,
         onSave: @escaping (CGImage) -> Void,
         onSaveAs: @escaping (CGImage) -> Void,
@@ -67,7 +69,8 @@ struct AnnotationEditorView: View {
         onCancel: @escaping () -> Void,
         onConfirmDiscard: (() -> Void)? = nil,
         onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil,
-        onSessionCreated: ((AnnotationToolSession) -> Void)? = nil
+        onSessionCreated: ((AnnotationToolSession) -> Void)? = nil,
+        onCropDraftCreated: ((StudioCropDraft) -> Void)? = nil
     ) {
         self.document = document
         self.autoRedactor = autoRedactor
@@ -78,6 +81,7 @@ struct AnnotationEditorView: View {
         self.screenshotOutput = screenshotOutput
         self.screenshotFilenameTemplate = screenshotFilenameTemplate
         self.closePromptState = closePromptState
+        self.studioState = studioState
         self.onSave = onSave
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
@@ -91,6 +95,7 @@ struct AnnotationEditorView: View {
         self.onConfirmDiscard = onConfirmDiscard
         self.onRegisterPresetApplier = onRegisterPresetApplier
         self.onSessionCreated = onSessionCreated
+        self.onCropDraftCreated = onCropDraftCreated
         self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
             initialValue: NSImage(size: NSSize(width: 1, height: 1))
@@ -99,31 +104,40 @@ struct AnnotationEditorView: View {
         let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
             imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
             cropRect: document.cropRect,
-            beautifySettings: initialBeautify
+            beautifySettings: initialBeautify,
+            isInspectorVisible: studioState.isInspectorVisible
         )
         let toolSession = AnnotationToolSession(document: document, sourceImage: sourceImage)
         toolSession.zoomScale = seededZoom
         self._session = State(initialValue: toolSession)
+        self._cropDraft = State(initialValue: StudioCropDraft(
+            sourceImage: sourceImage,
+            initialCropRect: document.cropRect,
+            initialOutputSize: nil,
+            canTransformImage: document.objects.isEmpty
+        ))
         self._activeCropRect = State(initialValue: document.cropRect)
         self._exportController = State(initialValue: exportController ?? AnnotationExportController())
         self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
+        self._cropZoomScale = State(initialValue: seededZoom)
     }
 
     private static func defaultInitialZoomScale(
         imageSize: CGSize,
         cropRect: CGRect?,
-        beautifySettings: BeautifySettings
+        beautifySettings: BeautifySettings,
+        isInspectorVisible: Bool
     ) -> CGFloat {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let backingScale = screen?.backingScaleFactor ?? 2
         let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
-        let chromeHeight: CGFloat = 110
-        let contentSize = AnnotationEditorWindowGeometry.contentSize(
+        let metrics = StudioLayoutMetrics(isInspectorVisible: isInspectorVisible)
+        let contentSize = AnnotationEditorWindowGeometry.studioContentSize(
             imagePixelSize: imageSize,
             backingScaleFactor: backingScale,
             visibleSize: visibleSize,
-            chromeHeight: chromeHeight
+            metrics: metrics
         )
         let effectiveSize = cropRect?.size ?? imageSize
         let previewPixelSize = beautifySettings.isEnabled
@@ -135,8 +149,8 @@ struct AnnotationEditorView: View {
         return AnnotationEditorWindowGeometry.fitZoomScale(
             contentPixelSize: previewPixelSize,
             availableViewportSize: CGSize(
-                width: max(contentSize.width, 1),
-                height: max(contentSize.height - chromeHeight, 1)
+                width: max(contentSize.width - metrics.inspectorWidth, 1),
+                height: max(contentSize.height - metrics.chromeHeight, 1)
             )
         )
     }
@@ -144,10 +158,10 @@ struct AnnotationEditorView: View {
     @State private var isUploading = false
     @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
-    @State private var showBeautifyPanel = false
     @State private var zoomScale: CGFloat
+    @State private var cropZoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
-    @State private var isCropMode = false
+    @State private var cropViewportSize: CGSize = .zero
     @State private var outputSize: CGSize?
     @State private var dragController = AnnotationDragController()
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
@@ -300,36 +314,97 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private var isEditorLocked: Bool {
+        exportController.isInteractionLocked
+            || closePromptState.isShowingDiscardConfirmation
+            || studioState.isShowingCropGuard
+    }
+
     var body: some View {
-        Group {
-            if measuresRedactionToolbar {
-                toolbar(currentTool: .constant(.pixelate), redactionMode: .constant(.pixelate))
-            } else if isCropMode {
+        @Bindable var bindableSession = session
+        return VStack(spacing: 0) {
+            toolbar(areActionShortcutsEnabled: !isEditorLocked)
+                .disabled(isEditorLocked)
+
+            if closePromptState.isShowingDiscardConfirmation {
+                discardConfirmationBanner
+            }
+
+            if studioState.isShowingCropGuard {
+                dirtyCropGuardBanner
+            }
+
+            HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    if closePromptState.isShowingDiscardConfirmation {
-                        discardConfirmationBanner
+                    if studioState.isCropMode {
+                        cropCanvasArea
+                            .allowsHitTesting(!isEditorLocked)
+                    } else {
+                        canvasArea
+                            .allowsHitTesting(!isEditorLocked)
                     }
-                    cropEditor
-                        .disabled(closePromptState.isShowingDiscardConfirmation)
-                        .allowsHitTesting(!closePromptState.isShowingDiscardConfirmation)
+                    zoomBar
+                        .disabled(isEditorLocked)
                 }
-            } else {
-                editorContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if studioState.isInspectorVisible {
+                    AnnotationInspectorView(
+                        mode: studioState.mode,
+                        session: session,
+                        cropDraft: cropDraft,
+                        beautifySettings: beautifySettingsBinding,
+                        isAutoRedacting: autoRedactor.isRunning,
+                        onAutoRedact: autoRedact,
+                        onApplyCrop: applyCropFromInspector,
+                        onRevertCrop: { cropDraft.revertToOriginal() },
+                        isDisabled: isEditorLocked
+                    )
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(CapsoPalette.studioCanvas)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        studioState.updateForWindowWidth(geo.size.width)
+                    }
+                    .onChange(of: geo.size.width) { _, newWidth in
+                        studioState.updateForWindowWidth(newWidth)
+                    }
+            }
+        )
+        .annotationToolShortcuts(
+            currentTool: $bindableSession.currentTool,
+            isEnabled: studioState.mode == .annotate
+                && !session.isEditingText
+                && !studioState.isInspectorTextInputFocused
+                && !isEditorLocked
+        )
         .background {
-            if !closePromptState.isShowingDiscardConfirmation && !isCropMode {
+            if !closePromptState.isShowingDiscardConfirmation
+                && !studioState.isShowingCropGuard
+                && !studioState.isInspectorTextInputFocused {
                 AnnotationEscapeKeyHandler {
-                    session.handleEscape(isCropMode: false)
+                    guard !StudioTextInputFocus.isInspectorTextInputFocused(),
+                          !StudioTextInputFocus.hasActiveMarkedText() else { return }
+                    if studioState.isCropMode {
+                        selectMode(.annotate)
+                    } else {
+                        session.handleEscape(isCropMode: false)
+                    }
                 }
             }
         }
-        .background(saveAsKeyHandler)
+        .overlay(saveAsKeyHandler)
         .background(
             AnnotationWindowAccessor { window in
                 exportController.attachWindow(window)
             }
         )
+        .environment(\.colorScheme, .dark)
         .task(id: liquidGlassPreviewTaskID) {
             await refreshLiquidGlassBackdropIfNeeded()
         }
@@ -342,7 +417,13 @@ struct AnnotationEditorView: View {
             session.zoomScale = zoomScale
             session.ocrLoader.markActive()
             onSessionCreated?(session)
+            onCropDraftCreated?(cropDraft)
             onRegisterPresetApplier? { [weak session] in session?.applyPreset($0) }
+        }
+        .onChange(of: cropDraft.rotateTransformRevision) { _, _ in
+            if cropViewportSize.width > 0, cropViewportSize.height > 0 {
+                fitCropToWindow(available: cropViewportSize)
+            }
         }
         .onChange(of: zoomScale) { _, newZoom in
             session.zoomScale = newZoom
@@ -351,6 +432,7 @@ struct AnnotationEditorView: View {
             if activeCropRect != document.cropRect {
                 activeCropRect = document.cropRect
             }
+            cropDraft.canTransformImage = document.objects.isEmpty
             invalidateDragCache()
         }
         .onChange(of: session.isEditingText) { _, isEditing in
@@ -358,13 +440,35 @@ struct AnnotationEditorView: View {
                 invalidateDragCache()
             }
         }
+        .onChange(of: cropDraft.hasUncommittedChanges) { _, isDirty in
+            if studioState.isCropMode {
+                studioState.syncCropDraftState(
+                    hasUncommittedChanges: isDirty,
+                    isTransformingImage: cropDraft.isTransformingImage
+                )
+            }
+        }
+        .onChange(of: cropDraft.isTransformingImage) { _, isTransforming in
+            if studioState.isCropMode {
+                studioState.syncCropDraftState(
+                    hasUncommittedChanges: cropDraft.hasUncommittedChanges,
+                    isTransformingImage: isTransforming
+                )
+            }
+        }
         .onChange(of: closePromptState.isShowingDiscardConfirmation) { _, isShowing in
             if isShowing {
                 exportController.hostWindow?.makeFirstResponder(nil)
             }
         }
+        .onChange(of: studioState.pendingCropGuardAction) { _, pending in
+            if pending != nil {
+                exportController.hostWindow?.makeFirstResponder(nil)
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
+                cropDraft.cancelPendingTransform()
                 flushPendingBeautifyChanges()
                 session.stopObservingDefaults()
                 session.ocrLoader.cancel()
@@ -372,6 +476,7 @@ struct AnnotationEditorView: View {
             }
         }
         .onDisappear {
+            cropDraft.cancelPendingTransform()
             exportController.cancel()
             session.handleDisappear()
             flushPendingBeautifyChanges()
@@ -381,177 +486,285 @@ struct AnnotationEditorView: View {
 
     private var saveAsKeyHandler: some View {
         Group {
-            if !exportController.isInteractionLocked && !closePromptState.isShowingDiscardConfirmation {
-                Button(action: saveAs) { EmptyView() }
-                    .buttonStyle(.plain)
-                    .frame(width: 0, height: 0)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
+            if !isEditorLocked && !studioState.isTransformingImage {
+                Button {
+                    let mods = studioState.activeKeyEquivalentModifiers
+                        ?? NSApp.currentEvent?.modifierFlags
+                        ?? NSEvent.modifierFlags
+                    if mods.contains(.shift) {
+                        saveAs()
+                    } else {
+                        save()
+                    }
+                } label: {
+                    EmptyView()
+                }
+                .buttonStyle(.plain)
+                .frame(width: 0, height: 0)
+                .opacity(0)
+                .accessibilityHidden(true)
+                .keyboardShortcut("s", modifiers: [.command, .shift])
             }
         }
     }
 
-    private var cropEditor: some View {
-        let initialCropZoom: CGFloat = if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
-            CropEditorView.fitScale(
-                imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
-                available: canvasViewportSize
-            )
-        } else {
-            zoomScale
-        }
-        return CropEditorView(
-            sourceImage: sourceImage,
-            initialCropRect: document.cropRect,
-            initialOutputSize: outputSize,
-            initialZoomScale: initialCropZoom,
-            canTransformImage: document.objects.isEmpty,
-            onCancel: { isCropMode = false },
-            onCommit: commitCrop
-        )
-    }
-
-    private static let canvasBackground = Color(white: 0.12)
-
-    private var editorContent: some View {
-        @Bindable var bindableSession = session
-        let isConfirmingDiscard = closePromptState.isShowingDiscardConfirmation
-        let isEditorLocked = exportController.isInteractionLocked || isConfirmingDiscard
-        return VStack(spacing: 0) {
-            toolbar(
-                currentTool: $bindableSession.currentTool,
-                redactionMode: $bindableSession.style.redactionMode,
-                areActionShortcutsEnabled: !isEditorLocked
-            )
-            .background(Self.canvasBackground)
-            .disabled(isEditorLocked)
-
-            if isConfirmingDiscard {
-                discardConfirmationBanner
-            }
-
-            if showBeautifyPanel {
-                BeautifyPanel(settings: beautifySettingsBinding)
-                    .environment(\.colorScheme, .dark)
-                    .disabled(isEditorLocked)
-                Divider()
-            }
-
-            canvasArea
-                .allowsHitTesting(!isEditorLocked)
-            zoomBar
-                .disabled(isEditorLocked)
-        }
-        .annotationToolShortcuts(
-            currentTool: $bindableSession.currentTool,
-            isEnabled: !session.isEditingText && !isEditorLocked
-        )
-    }
+    // MARK: - Banners
 
     private var discardConfirmationBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .foregroundStyle(CapsoPalette.darkWarning)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Discard your edits?")
                     .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
                 Text("Your annotations haven't been saved and will be lost.")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(CapsoPalette.studioMutedText)
             }
             Spacer(minLength: 8)
-            Button("Keep Editing") {
+            Button {
                 closePromptState.isShowingDiscardConfirmation = false
+            } label: {
+                Text("Keep Editing")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Keep Editing")
             .keyboardShortcut(.cancelAction)
-            Button("Discard", role: .destructive) {
+
+            Button(role: .destructive) {
                 closePromptState.isShowingDiscardConfirmation = false
                 if let onConfirmDiscard {
                     onConfirmDiscard()
                 } else {
                     onCancel()
                 }
+            } label: {
+                Text("Discard")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(CapsoPalette.destructiveRed, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Discard")
             .keyboardShortcut(.delete, modifiers: .command)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color(white: 0.16))
+        .padding(.vertical, 9)
+        .background(CapsoPalette.studioChrome)
         .overlay(alignment: .bottom) {
-            Divider()
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(height: 1)
         }
         .environment(\.colorScheme, .dark)
     }
 
-    private func toolbar(
-        currentTool: Binding<AnnotationTool>,
-        redactionMode: Binding<RedactionMode>,
-        areActionShortcutsEnabled: Bool = true
-    ) -> some View {
+    private var dirtyCropGuardBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(CapsoPalette.darkWarning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("You have unapplied crop changes.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("Apply or discard your crop changes before continuing.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(CapsoPalette.studioMutedText)
+            }
+            Spacer(minLength: 8)
+            Button {
+                studioState.cancelPendingCropGuard()
+            } label: {
+                Text("Cancel")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel")
+            .keyboardShortcut(.cancelAction)
+
+            Button(role: .destructive) {
+                resolveDirtyCropGuard(apply: false)
+            } label: {
+                Text("Discard Crop")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(CapsoPalette.destructiveRed, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Discard Crop")
+
+            Button {
+                resolveDirtyCropGuard(apply: true)
+            } label: {
+                Text("Apply Crop")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(CapsoPalette.darkAccent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Apply Crop")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(CapsoPalette.studioChrome)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(height: 1)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Topbar
+
+    private func toolbar(areActionShortcutsEnabled: Bool = true) -> some View {
         @Bindable var bindableSession = session
         _ = session.editRevision
-        let extract: (() -> Void)? = beginOCR.map { begin in
-            {
-                guard !exportController.isInteractionLocked,
-                      !exportController.isClosed,
-                      !closePromptState.isShowingDiscardConfirmation else { return }
-                performExportAction(begin(exportController.hostWindow?.screen))
-            }
-        }
+        let ocrAction: (() -> Void)? = beginOCR != nil ? { requestOCR() } : nil
         return AnnotationToolbar(
-            currentTool: currentTool,
-            currentColor: $bindableSession.style.color,
-            lineWidth: $bindableSession.sliderValue,
-            strokePattern: $bindableSession.style.strokePattern,
-            arrowHead: $bindableSession.style.arrowHead,
-            filled: $bindableSession.style.filled,
-            textFillEnabled: $bindableSession.style.textFillEnabled,
-            textOutlineEnabled: $bindableSession.style.textOutlineEnabled,
-            textStrokeEnabled: $bindableSession.style.textStrokeEnabled,
-            redactionMode: redactionMode,
-            loupeMagnification: session.loupeMagnificationBinding,
-            showsLoupeMagnification: session.showsLoupeMagnification(for: currentTool.wrappedValue),
-            isAutoRedacting: autoRedactor.isRunning,
-            onAutoRedact: autoRedact,
-            showBeautifyPanel: $showBeautifyPanel,
+            mode: studioState.mode,
+            onSelectMode: { selectMode($0) },
+            currentTool: $bindableSession.currentTool,
+            isInspectorVisible: studioState.isInspectorVisible,
+            onToggleInspector: { studioState.toggleInspector() },
+            availableWidth: studioState.windowWidth,
             isEditingText: session.isEditingText,
-            canUndo: document.canUndo,
-            canRedo: document.canRedo,
-            onUndo: { session.undo() },
-            onRedo: { session.redo() },
+            isInspectorTextInputFocused: studioState.isInspectorTextInputFocused,
+            canUndo: studioState.isCropMode ? cropDraft.canUndo : document.canUndo,
+            canRedo: studioState.isCropMode ? cropDraft.canRedo : document.canRedo,
+            onUndo: {
+                if studioState.isCropMode {
+                    cropDraft.undo()
+                } else {
+                    session.undo()
+                }
+            },
+            onRedo: {
+                if studioState.isCropMode {
+                    cropDraft.redo()
+                } else {
+                    session.redo()
+                }
+            },
             onSave: { save() },
+            onSaveAs: { saveAs() },
             onCopy: { copy() },
             onPin: { pin() },
-            onOCR: extract,
+            onOCR: ocrAction,
             isUploading: isUploading,
-            onUpload: upload,
+            onUpload: { upload() },
             dragThumbnail: dragFallbackImage,
             dragController: dragController,
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: session.isEditingText || closePromptState.isShowingDiscardConfirmation,
-            onSizeSliderEditingChanged: { session.handleSizeSliderEditingChanged($0) },
-            onCancel: {
-                flushPendingBeautifyChanges()
-                onCancel()
-            },
-            onCrop: {
-                // A crop can rotate or flip the image, which must not happen under new objects.
-                autoRedactor.cancel()
-                isCropMode = true
-            },
-            presets: session.presets,
-            onApplyPreset: { session.applyPreset($0) },
-            onSavePreset: { session.saveCurrentStyleAsPreset() },
-            onRemovePreset: { session.removePreset($0) },
-            selectedObject: document.selectedObject,
+            isDragDisabled: session.isEditingText
+                || closePromptState.isShowingDiscardConfirmation
+                || studioState.isCropMode
+                || studioState.isShowingCropGuard,
+            isTransformingImage: studioState.isTransformingImage,
             areActionShortcutsEnabled: areActionShortcutsEnabled
         )
+    }
+
+    // MARK: - Canvases
+
+    private var cropCanvasArea: some View {
+        @Bindable var draft = cropDraft
+        let imageSize = draft.imageSize
+        return GeometryReader { geo in
+            ScrollView([.horizontal, .vertical]) {
+                ZStack {
+                    Image(decorative: draft.displayImage, scale: 1.0)
+                        .resizable()
+                        .frame(
+                            width: imageSize.width * cropZoomScale,
+                            height: imageSize.height * cropZoomScale
+                        )
+                    CropAreaView(
+                        cropRect: $draft.cropRect,
+                        imageSize: imageSize,
+                        zoomScale: cropZoomScale,
+                        aspectRatio: draft.activeAspectRatio,
+                        snapEnabled: draft.snapEnabled,
+                        isInteractionDisabled: draft.isTransformingImage || isEditorLocked,
+                        onDragEnded: { oldRect in
+                            guard !draft.isTransformingImage else { return }
+                            draft.pushHistory(rect: oldRect, preset: draft.preset)
+                        },
+                        onCommit: applyCropFromInspector,
+                        onCancel: { selectMode(.annotate) }
+                    )
+                    .allowsHitTesting(!draft.isTransformingImage && !isEditorLocked)
+                    .frame(
+                        width: imageSize.width * cropZoomScale,
+                        height: imageSize.height * cropZoomScale
+                    )
+                }
+                .frame(
+                    width: imageSize.width * cropZoomScale,
+                    height: imageSize.height * cropZoomScale
+                )
+                .frame(
+                    minWidth: geo.size.width,
+                    minHeight: geo.size.height,
+                    alignment: .center
+                )
+            }
+            .background(CapsoPalette.studioCanvas)
+            .onAppear {
+                cropViewportSize = geo.size
+                fitCropToWindow(available: geo.size)
+            }
+            .onChange(of: geo.size) { _, newSize in
+                cropViewportSize = newSize
+                fitCropToWindow(available: newSize)
+            }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .onKeyPress(keys: ["r"]) { press in
+            guard !StudioTextInputFocus.isTextInputFocused(),
+                  !studioState.isInspectorTextInputFocused else { return .ignored }
+            guard !cropDraft.isTransformingImage else { return .handled }
+            cropDraft.cyclePreset(forward: !press.modifiers.contains(.shift))
+            return .handled
+        }
+        .onKeyPress(keys: ["1", "2", "3", "4", "5", "6"]) { press in
+            guard !StudioTextInputFocus.isTextInputFocused(),
+                  !studioState.isInspectorTextInputFocused else { return .ignored }
+            guard !cropDraft.isTransformingImage else { return .handled }
+            cropDraft.selectPreset(byDigit: press.characters)
+            return .handled
+        }
+        .onKeyPress(keys: ["z"]) { press in
+            guard press.modifiers.contains(.command) else { return .ignored }
+            guard !StudioTextInputFocus.isTextInputFocused(),
+                  !studioState.isInspectorTextInputFocused else { return .ignored }
+            guard !cropDraft.isTransformingImage else { return .handled }
+            if press.modifiers.contains(.shift) {
+                cropDraft.redo()
+            } else {
+                cropDraft.undo()
+            }
+            return .handled
+        }
     }
 
     private var canvasArea: some View {
@@ -575,7 +788,7 @@ struct AnnotationEditorView: View {
                     scaledPreviewSize: scaledPreviewSize
                 )
             }
-            .background(Self.canvasBackground)
+            .background(CapsoPalette.studioCanvas)
             .onAppear {
                 canvasViewportSize = geo.size
                 fitToWindow(availableSize: geo.size)
@@ -639,36 +852,160 @@ struct AnnotationEditorView: View {
         ))
     }
 
+    // MARK: - Bottom 28pt Dark Zoom Bar
+
     private var zoomBar: some View {
-        HStack(spacing: 8) {
+        let activeZoom = studioState.isCropMode ? cropZoomScale : zoomScale
+        return HStack(spacing: 8) {
             Button(action: zoomOut) {
                 Image(systemName: "minus.magnifyingglass")
+                    .foregroundStyle(CapsoPalette.studioMutedText)
             }
             .buttonStyle(.borderless)
             .keyboardShortcut("-", modifiers: .command)
 
-            Text("\(Int(zoomScale * 100))%")
+            Text("\(Int(activeZoom * 100))%")
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(CapsoPalette.studioMutedText)
                 .frame(width: 44)
 
             Button(action: zoomIn) {
                 Image(systemName: "plus.magnifyingglass")
+                    .foregroundStyle(CapsoPalette.studioMutedText)
             }
             .buttonStyle(.borderless)
             .keyboardShortcut("=", modifiers: .command)
 
             Button("Fit", action: refitToCurrentWindow)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
                 .buttonStyle(.borderless)
                 .keyboardShortcut("0", modifiers: .command)
 
             Spacer()
+
+            if studioState.isCropMode && !studioState.isInspectorVisible {
+                HStack(spacing: 6) {
+                    Button("Cancel") {
+                        selectMode(.annotate)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .buttonStyle(.plain)
+
+                    Button("Apply Crop", action: applyCropFromInspector)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background(CapsoPalette.darkAccent, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .buttonStyle(.plain)
+                        .disabled(cropDraft.isTransformingImage)
+                }
+            }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 4)
-        .background(.bar)
+        .frame(height: StudioLayoutMetrics.zoomBarHeight)
+        .background(CapsoPalette.studioChrome)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(height: 1)
+        }
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Mode Switching & Dirty-Crop Guard
+
+    private func selectMode(_ target: StudioSessionState.Mode) {
+        guard !isEditorLocked else { return }
+        switch studioState.requestAction(.switchMode(target)) {
+        case .blockedTransforming, .promptDirtyCrop:
+            return
+        case .proceedNow:
+            transitionToMode(target)
+        }
+    }
+
+    private func transitionToMode(_ target: StudioSessionState.Mode) {
+        if target == .crop {
+            autoRedactor.cancel()
+            session.commitEditingTrigger += 1
+            cropDraft.reset(
+                sourceImage: sourceImage,
+                initialCropRect: document.cropRect,
+                initialOutputSize: outputSize,
+                canTransformImage: document.objects.isEmpty
+            )
+            studioState.syncCropDraftState(
+                hasUncommittedChanges: cropDraft.hasUncommittedChanges,
+                isTransformingImage: cropDraft.isTransformingImage
+            )
+            studioState.mode = .crop
+            if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+                fitCropToWindow(available: canvasViewportSize)
+            }
+        } else {
+            cropDraft.cancelPendingTransform()
+            studioState.clearCropDraftFlags()
+            studioState.mode = target
+        }
+    }
+
+    private func applyCropFromInspector() {
+        guard !cropDraft.isTransformingImage else { return }
+        let payload = cropDraft.commitPayload()
+        commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+        studioState.clearCropDraftFlags()
+        studioState.mode = .annotate
+    }
+
+    private func resolveDirtyCropGuard(apply: Bool) {
+        guard !cropDraft.isTransformingImage else { return }
+        guard let pendingAction = studioState.consumePendingCropGuardAction() else { return }
+        if apply {
+            let payload = cropDraft.commitPayload()
+            commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+        } else {
+            cropDraft.reset(
+                sourceImage: sourceImage,
+                initialCropRect: document.cropRect,
+                initialOutputSize: outputSize,
+                canTransformImage: document.objects.isEmpty
+            )
+        }
+        studioState.clearCropDraftFlags()
+
+        switch pendingAction {
+        case .switchMode(let target):
+            transitionToMode(target)
+        case .copy:
+            studioState.mode = .annotate
+            performExportAction(onCopy)
+        case .pin:
+            studioState.mode = .annotate
+            performExportAction(onPin)
+        case .upload:
+            studioState.mode = .annotate
+            performUpload()
+        case .save:
+            studioState.mode = .annotate
+            performSave()
+        case .saveAs:
+            studioState.mode = .annotate
+            performExportAction(onSaveAs)
+        case .ocr:
+            studioState.mode = .annotate
+            performOCR()
+        case .close:
+            studioState.mode = .annotate
+            flushPendingBeautifyChanges()
+            onCancel()
+        }
     }
 
     private var canvasCornerRadius: CGFloat {
@@ -746,7 +1083,6 @@ struct AnnotationEditorView: View {
         }
         activeCropRect = document.cropRect
         outputSize = newOutputSize
-        isCropMode = false
         session.handleDocumentChanged()
     }
 
@@ -761,18 +1097,32 @@ struct AnnotationEditorView: View {
     }
 
     private func refitToCurrentWindow() {
+        if studioState.isCropMode {
+            let viewport = cropViewportSize.width > 0 ? cropViewportSize : canvasViewportSize
+            if viewport.width > 0, viewport.height > 0 {
+                fitCropToWindow(available: viewport)
+            }
+            return
+        }
         if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
             fitToWindow(availableSize: canvasViewportSize)
             return
         }
         if let window = NSApp.keyWindow {
-            let toolbarH: CGFloat = 90
+            let metrics = StudioLayoutMetrics(isInspectorVisible: studioState.isInspectorVisible)
             let available = CGSize(
-                width: window.contentView?.bounds.width ?? 800,
-                height: (window.contentView?.bounds.height ?? 600) - toolbarH
+                width: max(1, (window.contentView?.bounds.width ?? 800) - metrics.inspectorWidth),
+                height: max(1, (window.contentView?.bounds.height ?? 600) - metrics.chromeHeight)
             )
             fitToWindow(availableSize: available)
         }
+    }
+
+    private func fitCropToWindow(available: CGSize) {
+        let size = cropDraft.imageSize
+        guard size.width > 0, size.height > 0,
+              available.width > 0, available.height > 0 else { return }
+        cropZoomScale = CropEditorView.fitScale(imageSize: size, available: available)
     }
 
     private func fitScale(for size: CGSize) -> CGFloat {
@@ -787,11 +1137,19 @@ struct AnnotationEditorView: View {
     }
 
     private func zoomIn() {
-        zoomScale = CanvasZoom.clampScale(zoomScale * 1.25, min: 0.1, max: 4.0)
+        if studioState.isCropMode {
+            cropZoomScale = CanvasZoom.clampScale(cropZoomScale * 1.25, min: 0.1, max: 4.0)
+        } else {
+            zoomScale = CanvasZoom.clampScale(zoomScale * 1.25, min: 0.1, max: 4.0)
+        }
     }
 
     private func zoomOut() {
-        zoomScale = CanvasZoom.clampScale(zoomScale / 1.25, min: 0.1, max: 4.0)
+        if studioState.isCropMode {
+            cropZoomScale = CanvasZoom.clampScale(cropZoomScale / 1.25, min: 0.1, max: 4.0)
+        } else {
+            zoomScale = CanvasZoom.clampScale(zoomScale / 1.25, min: 0.1, max: 4.0)
+        }
     }
 
     private func makeRenderSnapshot() -> RenderSnapshot {
@@ -837,7 +1195,7 @@ struct AnnotationEditorView: View {
     }
 
     private func prepareDragIfNeeded() {
-        guard !session.isEditingText else { return }
+        guard !session.isEditingText, !studioState.isCropMode else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
             makeSnapshot: { makeRenderSnapshot() },
@@ -879,7 +1237,8 @@ struct AnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        guard !closePromptState.isShowingDiscardConfirmation else { return }
+        guard !closePromptState.isShowingDiscardConfirmation,
+              !studioState.isShowingCropGuard else { return }
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
@@ -895,30 +1254,61 @@ struct AnnotationEditorView: View {
         )
     }
 
+    private func requestOCR() {
+        guard !exportController.isInteractionLocked,
+              !exportController.isClosed,
+              !closePromptState.isShowingDiscardConfirmation else { return }
+        guard studioState.requestAction(.ocr) == .proceedNow else { return }
+        performOCR()
+    }
+
+    private func performOCR() {
+        guard let beginOCR else { return }
+        performExportAction(beginOCR(exportController.hostWindow?.screen))
+    }
+
     private func save() {
-        if NSEvent.modifierFlags.contains(.option) {
-            saveAs()
-            return
+        let eventMods = studioState.activeKeyEquivalentModifiers
+            ?? NSApp.currentEvent?.modifierFlags
+            ?? NSEvent.modifierFlags
+        let wantsSaveAs = eventMods.contains(.option) || eventMods.contains(.shift)
+        let action: StudioSessionState.PendingAction = wantsSaveAs ? .saveAs : .save
+        guard studioState.requestAction(action) == .proceedNow else { return }
+        if action == .saveAs {
+            performExportAction(onSaveAs)
+        } else {
+            performSave()
         }
+    }
+
+    private func performSave() {
         performExportAction(onSave)
     }
 
     private func saveAs() {
-        guard !isCropMode else { return }
+        guard studioState.requestAction(.saveAs) == .proceedNow else { return }
         performExportAction(onSaveAs)
     }
 
     private func copy() {
+        guard studioState.requestAction(.copy) == .proceedNow else { return }
         performExportAction(onCopy)
     }
 
     private func pin() {
+        guard studioState.requestAction(.pin) == .proceedNow else { return }
         performExportAction(onPin)
+    }
+
+    private func upload() {
+        guard !isUploading, !closePromptState.isShowingDiscardConfirmation else { return }
+        guard studioState.requestAction(.upload) == .proceedNow else { return }
+        performUpload()
     }
 
     /// The editor stays usable during the upload, so it only closes when what was
     /// uploaded is still what it shows.
-    private func upload() {
+    private func performUpload() {
         guard !isUploading, !closePromptState.isShowingDiscardConfirmation else { return }
         isUploading = true
         flushPendingBeautifyChanges()
@@ -935,7 +1325,8 @@ struct AnnotationEditorView: View {
                 }
                 let uploaded = await onUpload(rendered)
                 isUploading = false
-                guard uploaded, !exportController.isInteractionLocked, !session.isEditingText, !isCropMode,
+                guard uploaded, !exportController.isInteractionLocked, !session.isEditingText,
+                      !studioState.hasUncommittedCropDraft, !studioState.isTransformingImage,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0 else { return }
                 let latestSnapshot = makeRenderSnapshot()
@@ -943,7 +1334,7 @@ struct AnnotationEditorView: View {
                 let latestRendered = await Task.detached(priority: .userInitiated) {
                     Self.renderOutputImage(from: latestSnapshot)
                 }.value
-                guard !session.isEditingText, !isCropMode,
+                guard !session.isEditingText, !studioState.hasUncommittedCropDraft,
                       NSEvent.pressedMouseButtons == 0,
                       currentExportEditRevision() == latestRevision,
                       latestRendered?.hasSamePixels(as: rendered) == true else { return }

@@ -182,4 +182,73 @@ final class CropAreaCreationRectTests: XCTestCase {
         XCTAssertEqual(cancelCount, 0, "CropAreaNSView must not exit Crop while discard confirmation is active")
         XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
     }
+
+    func testKeyDownIgnoresReturnAndEscapeWhenInspectorTextFieldIsFocused() throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 8,
+            height: 8,
+            bitsPerComponent: 8,
+            bytesPerRow: 32,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try XCTUnwrap(context.makeImage())
+        let window = AnnotationEditorWindow(
+            image: image,
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in true },
+            onCopy: { _ in },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        let cropView = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        var cancelCount = 0
+        var commitCount = 0
+        cropView.onCancelRequested = { cancelCount += 1 }
+        cropView.onCommitRequested = { commitCount += 1 }
+        let inspectorField = NSTextField(frame: NSRect(x: 120, y: 10, width: 80, height: 24))
+        window.contentView?.addSubview(cropView)
+        window.contentView?.addSubview(inspectorField)
+        defer {
+            cropView.removeFromSuperview()
+            inspectorField.removeFromSuperview()
+        }
+
+        XCTAssertTrue(window.makeFirstResponder(inspectorField))
+        XCTAssertTrue(StudioTextInputFocus.isInspectorTextInputFocused(in: window))
+
+        let returnEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        let escapeEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+
+        cropView.keyDown(with: returnEvent)
+        cropView.keyDown(with: escapeEvent)
+        XCTAssertEqual(commitCount, 0, "CropAreaNSView must not commit crop while an inspector TextField holds focus")
+        XCTAssertEqual(cancelCount, 0, "CropAreaNSView must not cancel crop while an inspector TextField holds focus")
+    }
 }

@@ -590,7 +590,9 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
         syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
-        window?.makeFirstResponder(self)
+        if !StudioTextInputFocus.isInspectorTextInputFocused(in: window) {
+            window?.makeFirstResponder(self)
+        }
     }
 
     // Trackpad pinch. Two-finger magnify is a distinct event stream from the
@@ -2945,7 +2947,9 @@ final class AnnotationCanvasNSView: NSView {
         if !dynamicDirtyRect.isNull && !dynamicDirtyRect.isEmpty {
             invalidateDynamicRect(dynamicDirtyRect)
         }
-        window?.makeFirstResponder(self)
+        if !StudioTextInputFocus.isInspectorTextInputFocused(in: window) {
+            window?.makeFirstResponder(self)
+        }
         onDocumentChanged?()
         onTextEditingEnded?()
 
