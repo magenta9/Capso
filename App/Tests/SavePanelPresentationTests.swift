@@ -7,6 +7,20 @@ import XCTest
 @MainActor
 final class SavePanelPresentationTests: XCTestCase {
     override func tearDown() {
+        ToastPresenter.shared.dismissCurrent()
+        ToastPresenter.shared.shouldReduceMotion = {
+            NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        }
+        ToastPresenter.shared.announceAccessibility = { message in
+            NSAccessibility.post(
+                element: NSApp as Any,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: message,
+                    .priority: NSAccessibilityPriorityLevel.high.rawValue,
+                ]
+            )
+        }
         // A request left pending would make every later present() a no-op.
         XCTAssertFalse(SavePanelPresentation.isPresenting)
         super.tearDown()
@@ -158,6 +172,7 @@ final class SavePanelPresentationTests: XCTestCase {
     }
 
     func testScreenshotSaveFailureDoesNotAlsoSignalCancellation() throws {
+        ToastPresenter.shared.dismissCurrent()
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("missing/shot.png")
@@ -173,6 +188,50 @@ final class SavePanelPresentationTests: XCTestCase {
             }
         ) { _ in XCTFail("A failed write must not complete twice") }
         wait(for: [done], timeout: 2)
+        XCTAssertNil(ToastPresenter.shared.activeToast)
+    }
+
+    func testScreenshotSaveFailureWithoutFailureHandlerPresentsRecoveryWarningToast() throws {
+        let presenter = ToastPresenter.shared
+        presenter.dismissCurrent()
+        presenter.shouldReduceMotion = { true }
+        var announced: [String] = []
+        presenter.announceAccessibility = { announced.append($0) }
+
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("missing/shot.png")
+
+        let done = expectation(description: "Fallback toast presented and completion called with nil")
+        var completionCount = 0
+        var completedURL: URL?
+
+        ScreenshotSavePanel.save(
+            try makeImage(width: 3, height: 3),
+            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            date: Date(),
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            template: "Shot",
+            presentation: .init(schedule: { $0() }, chooseURL: { _ in target }),
+            onFailure: nil
+        ) { url in
+            completionCount += 1
+            completedURL = url
+            done.fulfill()
+        }
+
+        wait(for: [done], timeout: 2)
+
+        XCTAssertEqual(completionCount, 1)
+        XCTAssertNil(completedURL)
+        let toast = try XCTUnwrap(presenter.activeToast, "Expected fallback Toast instead of modal NSAlert")
+        XCTAssertTrue(toast.isVisible)
+        XCTAssertEqual(toast.resolvedIconColor, .recoveryWarning)
+        XCTAssertEqual(toast.surface, .darkHUD)
+        XCTAssertEqual(toast.appearance?.name, .darkAqua)
+        XCTAssertFalse(toast.toastMessage.isEmpty)
+        XCTAssertEqual(announced, [toast.toastMessage])
     }
 
     private func makeDirectory() throws -> URL {

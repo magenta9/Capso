@@ -6,8 +6,9 @@ import SharedKit
 enum ScreenshotSavePanel {
     /// Each accepted panel request has one outcome. Success and cancellation
     /// call completion with the written file or nil. A failed write calls
-    /// onFailure with the chosen destination, or shows an alert and completes
-    /// with nil if no error handler was supplied. Pending panels suppress new requests.
+    /// onFailure with the chosen destination, or shows a recovery-warning toast
+    /// and completes with nil if no error handler was supplied. Pending panels
+    /// suppress new requests.
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
@@ -50,7 +51,13 @@ enum ScreenshotSavePanel {
                     if let onFailure {
                         onFailure(error, url)
                     } else {
-                        NSAlert(error: error).runModal()
+                        ToastPresenter.shared.show(
+                            message: error.localizedDescription,
+                            icon: "exclamationmark.triangle.fill",
+                            iconColor: .recoveryWarning,
+                            surface: .darkHUD,
+                            autoDismissAfter: 4.0
+                        )
                         completion(nil)
                     }
                 }
