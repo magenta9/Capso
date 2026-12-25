@@ -588,6 +588,18 @@ final class StreamingGIFWriter: @unchecked Sendable {
         emittedCount + (hasPendingFrame ? 1 : 0) >= plan.maxFrameCount
     }
 
+    var bufferedPayloadCount: Int {
+        state.withLock { $0.readyPayloads.count }
+    }
+
+    var bufferedDelayCount: Int {
+        state.withLock { $0.readyDelays.count }
+    }
+
+    var hasWriteError: Bool {
+        state.withLock { $0.writeError != nil }
+    }
+
     func dequeueFrameBuffer() -> GIFRawBGRAFrame? {
         if let reused = framePoolLock.withLock({ $0.popLast() }) {
             return reused

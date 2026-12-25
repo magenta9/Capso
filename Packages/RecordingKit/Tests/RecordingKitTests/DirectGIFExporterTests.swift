@@ -83,6 +83,103 @@ struct DirectGIFExporterTests {
         return names.filter { $0.hasPrefix(".capso-export-") }
     }
 
+    @Test("StreamingGIFWriter clears buffered payloads and rejects further appends on terminal write failure or cancellation")
+    func streamingGIFWriterStopsAndClearsBuffersOnTerminalWriteFailure() async throws {
+        final class FailingWriteCookie {
+            var remainingHeaderWrites = 1
+            let framesSubmitted = DispatchGroup()
+        }
+        let cookie = FailingWriteCookie()
+        let cookiePtr = Unmanaged.passRetained(cookie).toOpaque()
+
+        guard let fp = funopen(
+            cookiePtr,
+            nil,
+            { rawCookie, _, len -> Int32 in
+                guard let rawCookie else { return -1 }
+                let state = Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).takeUnretainedValue()
+                if state.remainingHeaderWrites > 0 {
+                    state.remainingHeaderWrites -= 1
+                    return len
+                }
+                state.framesSubmitted.wait()
+                errno = ENOSPC
+                return -1
+            },
+            nil,
+            { rawCookie -> Int32 in
+                if let rawCookie {
+                    Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).release()
+                }
+                return 0
+            }
+        ) else {
+            Unmanaged<FailingWriteCookie>.fromOpaque(cookiePtr).release()
+            Issue.record("Failed to open funopen FILE*")
+            return
+        }
+
+        let plan = DirectGIFExportPlan.make(
+            sourceSize: CGSize(width: 64, height: 64),
+            quality: .web,
+            totalSeconds: 1.0,
+            maxFrames: 20
+        )
+        // Unbuffered I/O makes the first frame write fail instead of deferring the failure to fclose.
+        let writer = try StreamingGIFWriter(file: fp, plan: plan, totalSeconds: 1.0, bufferSize: 0)
+        defer { writer.discard() }
+
+        // Hold the I/O callback until a duplicate payload and a delay are queued behind the failing write.
+        cookie.framesSubmitted.enter()
+        do {
+            defer { cookie.framesSubmitted.leave() }
+            for (index, byte) in [Int32(10), 90, 90].enumerated() {
+                let frame = try #require(writer.dequeueFrameBuffer())
+                memset(frame.bytes, byte, frame.byteCount)
+                #expect(writer.append(frame, at: Double(index) * 0.1))
+            }
+            #expect(writer.bufferedPayloadCount > 0)
+            #expect(writer.bufferedDelayCount > 0)
+        }
+
+        // Wait briefly for encode + ioQueue to observe ENOSPC and clear ready buffers.
+        let sawWriteError = try await waitUntil(timeout: .seconds(5), pollInterval: .milliseconds(5)) {
+            writer.hasWriteError
+        }
+        #expect(sawWriteError && writer.hasWriteError, "Expected ioQueue write failure to set writeError")
+        #expect(writer.bufferedPayloadCount == 0, "Expected readyPayloads to be cleared on write failure")
+        #expect(writer.bufferedDelayCount == 0, "Expected readyDelays to be cleared on write failure")
+
+        // Subsequent append (unique and duplicate) and appendPixelBuffer must immediately return false
+        // without buffering additional frames.
+        let f2 = try #require(writer.dequeueFrameBuffer())
+        memset(f2.bytes, 180, f2.byteCount)
+        #expect(writer.append(f2, at: 0.3) == false)
+
+        let fDup = try #require(writer.dequeueFrameBuffer())
+        memset(fDup.bytes, 90, fDup.byteCount)
+        #expect(writer.append(fDup, at: 0.4) == false)
+
+        let pb = try makeBGRAPixelBuffer(width: 64, height: 64)
+        #expect(writer.appendPixelBuffer(pb, at: 0.5) == false)
+        #expect(writer.bufferedPayloadCount == 0)
+        #expect(writer.bufferedDelayCount == 0)
+
+        #expect(throws: DirectRecordingExportError.gifCreationFailed) {
+            try writer.finalize()
+        }
+
+        // Cancelled / discarded writer also immediately returns false on append & appendPixelBuffer.
+        let cancelURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fastgif-reject-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: cancelURL) }
+        let cancelledWriter = try StreamingGIFWriter(url: cancelURL, plan: plan, totalSeconds: 1.0)
+        cancelledWriter.discard()
+        let fAfterCancel = try #require(cancelledWriter.dequeueFrameBuffer())
+        #expect(cancelledWriter.append(fAfterCancel, at: 0.0) == false)
+        #expect(cancelledWriter.appendPixelBuffer(pb, at: 0.1) == false)
+    }
+
     @Test("Exports unscaled GIF preserving red RGB channel order and frame count", .timeLimit(.minutes(1)))
     func exportsUnscaledGIFWithAccurateRedColors() async throws {
         try await withTemporaryDirectory(prefix: "direct-gif-unscaled") { dir in

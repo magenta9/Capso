@@ -5,6 +5,86 @@ import Testing
 @Suite("Recording window capture")
 struct RecordingWindowCaptureTests {
     private let main = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    private let initial = CGRect(x: 100, y: 150, width: 800, height: 500)
+    private var displays: [RecordingWindowCaptureGeometry.Display] {
+        [(11, main), (42, CGRect(x: -1920, y: -200, width: 1920, height: 1080))]
+    }
+
+    private func move(to frame: CGRect) -> RecordingWindowCaptureGeometry.TrackingUpdate {
+        RecordingWindowCaptureGeometry.trackingUpdate(
+            from: initial, to: frame, displays: displays, displayID: 11, sourceRect: initial
+        )
+    }
+
+    @Test("Moving or resizing on the same display updates only the source rectangle")
+    func sameDisplayMovement() {
+        let moved = initial.offsetBy(dx: 80, dy: -50)
+        #expect(move(to: moved) == .updateSourceRect(moved))
+        let resized = CGRect(x: 100, y: 150, width: 800, height: 600)
+        #expect(move(to: resized) == .updateSourceRect(resized))
+        #expect(move(to: initial.offsetBy(dx: 700, dy: 0)) == .updateSourceRect(
+            CGRect(x: 800, y: 150, width: 640, height: 500)
+        ))
+    }
+
+    @Test("Crossing displays rebuilds the filter even when the new local rectangle is identical")
+    func crossDisplayMovement() throws {
+        let moved = initial.offsetBy(dx: -1920, dy: -200)
+        #expect(move(to: moved) == .rebuildFilter)
+        let crop = try #require(RecordingWindowCaptureGeometry.overlayCrop(
+            windowFrame: moved, displays: displays, hasOverlays: true
+        ))
+        #expect(crop.displayID == 42)
+        #expect(crop.sourceRect == initial)
+    }
+
+    @Test("Tracking tolerates half-point jitter and measures accumulated motion from the last applied frame")
+    func jitter() {
+        let jittered = CGRect(x: 99.5, y: 150.5, width: 800.25, height: 499.5)
+        #expect(move(to: initial) == .unchanged)
+        #expect(move(to: jittered) == .unchanged)
+        let moved = initial.offsetBy(dx: 0, dy: 0.75)
+        #expect(move(to: moved) == .updateSourceRect(moved))
+    }
+
+    @Test("Moving a clipped window without changing the visible rectangle skips the stream update")
+    func unchangedVisibleCrop() {
+        let update = RecordingWindowCaptureGeometry.trackingUpdate(
+            from: CGRect(x: 0, y: -100, width: 1440, height: 1200),
+            to: CGRect(x: 0, y: -120, width: 1440, height: 1200),
+            displays: displays, displayID: 11, sourceRect: main
+        )
+        #expect(update == .unchanged)
+    }
+
+    @Test("A newly installed display filter retries an unapplied crop even when the window stays still")
+    func pendingCrop() {
+        let update = RecordingWindowCaptureGeometry.trackingUpdate(
+            from: initial, to: initial, displays: displays, displayID: 11, sourceRect: nil
+        )
+        #expect(update == .updateSourceRect(initial))
+    }
+
+    @Test("Adding and removing shareable overlays switches between display crop and native window tracking")
+    func overlayTransitions() throws {
+        let frame = initial.offsetBy(dx: -1800, dy: -200)
+        func crop(hasOverlays: Bool) -> RecordingWindowCaptureGeometry.Crop? {
+            RecordingWindowCaptureGeometry.overlayCrop(
+                windowFrame: frame, displays: displays, hasOverlays: hasOverlays
+            )
+        }
+        #expect(crop(hasOverlays: false) == nil)
+        let included = try #require(crop(hasOverlays: true))
+        #expect(included.displayID == 42)
+        #expect(included.sourceRect == initial.offsetBy(dx: 120, dy: 0))
+        #expect(crop(hasOverlays: false) == nil)
+
+        let offscreen = initial.offsetBy(dx: 2000, dy: 0)
+        #expect(move(to: offscreen) == .rebuildFilter)
+        #expect(RecordingWindowCaptureGeometry.overlayCrop(
+            windowFrame: offscreen, displays: displays, hasOverlays: true
+        ) == nil)
+    }
 
     @Test("ScreenCaptureKit can share the live click highlight")
     @MainActor

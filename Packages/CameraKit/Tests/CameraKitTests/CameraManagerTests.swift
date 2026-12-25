@@ -8,6 +8,51 @@ import Testing
 
 @Suite("CameraManager")
 struct CameraManagerTests {
+    @Test("Cancelling while camera access is pending ignores a late grant")
+    @MainActor
+    func cancelledPermissionRequestDoesNotStartCapture() async throws {
+        let backend = MockSessionController()
+        let permission = AsyncGate()
+        defer { permission.open() }
+        let manager = CameraManager(
+            backend: backend,
+            authorizationStatus: { .notDetermined },
+            requestVideoAccess: {
+                await permission.waitIgnoringCancellation()
+                return true
+            }
+        )
+        manager.selectedDeviceID = "cam-1"
+        let pending = Task { try await manager.requestAccessAndStart() }
+        try #require(await permission.waitUntilWaiting())
+        pending.cancel()
+        permission.open()
+
+        await #expect(throws: CancellationError.self) { try await pending.value }
+        await flush(manager)
+        #expect(!manager.isRunning)
+        #expect(!manager.isSessionRunning)
+        #expect(backend.snapshotEvents().isEmpty)
+    }
+
+    @Test("Checking permission alone never starts capture", arguments: [true, false])
+    @MainActor
+    func permissionOnly(granted: Bool) async throws {
+        let backend = MockSessionController()
+        let manager = CameraManager(
+            backend: backend, authorizationStatus: { .notDetermined }, requestVideoAccess: { granted }
+        )
+        manager.selectedDeviceID = "cam-1"
+        if granted {
+            try await manager.requestAccess()
+        } else {
+            await #expect(throws: CameraError.permissionDenied) { try await manager.requestAccess() }
+        }
+        await flush(manager)
+        #expect(!manager.isRunning)
+        #expect(backend.snapshotEvents().isEmpty)
+    }
+
     @Test("start and stop execute off the main thread and keep state synchronized")
     @MainActor
     func startAndStopRunOnBackgroundQueueAndSyncState() async throws {

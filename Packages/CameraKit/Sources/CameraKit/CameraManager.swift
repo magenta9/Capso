@@ -507,6 +507,8 @@ public final class CameraManager {
 
     @ObservationIgnored
     private let coordinator: CameraSessionCoordinator
+    private let authorizationStatus: () -> AVAuthorizationStatus
+    private let requestVideoAccess: () async -> Bool
 
     @ObservationIgnored
     private var activeGeneration: UInt64 = 0
@@ -525,8 +527,16 @@ public final class CameraManager {
         sessionQueue: DispatchQueue = DispatchQueue(
             label: "com.capso.camera.session",
             qos: .userInitiated
-        )
+        ),
+        authorizationStatus: @escaping () -> AVAuthorizationStatus = {
+            AVCaptureDevice.authorizationStatus(for: .video)
+        },
+        requestVideoAccess: @escaping () async -> Bool = {
+            await AVCaptureDevice.requestAccess(for: .video)
+        }
     ) {
+        self.authorizationStatus = authorizationStatus
+        self.requestVideoAccess = requestVideoAccess
         self.coordinator = CameraSessionCoordinator(
             backend: backend,
             sessionQueue: sessionQueue
@@ -579,21 +589,24 @@ public final class CameraManager {
         }
     }
 
-    /// Request camera permission (if not yet determined) and start the
-    /// capture session. Shows the system prompt on first use. Throws
-    /// ``CameraError/permissionDenied`` if the user declines or has
-    /// previously denied access.
-    public func requestAccessAndStart() async throws {
-        let status = AVCaptureDevice.authorizationStatus(for: .video)
-        switch status {
+    /// Requests camera permission without starting a capture session.
+    public func requestAccess() async throws {
+        try Task.checkCancellation()
+        switch authorizationStatus() {
         case .authorized:
-            break
+            return
         case .notDetermined:
-            let granted = await AVCaptureDevice.requestAccess(for: .video)
+            let granted = await requestVideoAccess()
+            try Task.checkCancellation()
             guard granted else { throw CameraError.permissionDenied }
         default:
             throw CameraError.permissionDenied
         }
+    }
+
+    public func requestAccessAndStart() async throws {
+        try await requestAccess()
+        try Task.checkCancellation()
         try start()
     }
 

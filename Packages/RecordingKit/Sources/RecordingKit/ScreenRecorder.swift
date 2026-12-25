@@ -128,6 +128,12 @@ public final class ScreenRecorder {
     private var diskSpaceLowReported = false
 
     private var stream: SCStream?
+    @ObservationIgnored private var activeIncludedOverlayWindowIDs: [CGWindowID] = []
+    @ObservationIgnored private var activeWindowCaptureDisplayID: CGDirectDisplayID?
+    @ObservationIgnored private var activeWindowSourceRect: CGRect?
+    @ObservationIgnored private var windowStreamConfiguration: SCStreamConfiguration?
+    @ObservationIgnored private var windowTrackingTask: Task<Void, Never>?
+    @ObservationIgnored private var windowUpdateTask: Task<Void, Never>?
     private var streamOutput: StreamOutput?
     private var recordingQueue: DispatchQueue?
     private let writer = RecordingWriter()
@@ -210,6 +216,7 @@ public final class ScreenRecorder {
             )
 
             state = .recording
+            setWindowTracking(streamSetup.windowCrop, appliedSourceRect: streamSetup.windowCrop?.sourceRect)
             startElapsedTimer()
             capsoLog("Recording started")
         } catch {
@@ -244,6 +251,7 @@ public final class ScreenRecorder {
         guard state == .recording || state == .paused else { throw RecordingError.notRecording }
 
         state = .stopping
+        resetWindowCapture()
         stopElapsedTimer()
         writer.deactivate()
         if let s = stream, !streamInterrupted {
@@ -366,7 +374,13 @@ public final class ScreenRecorder {
         }
 
         self.stream = captureStream; self.streamOutput = output
-        return RecordingStreamSetup(dimensions: target.dimensions, sourceSize: target.sourceSize)
+        if case .window = config.target {
+            activeIncludedOverlayWindowIDs = overlayIDs
+            windowStreamConfiguration = sc
+        }
+        return RecordingStreamSetup(
+            dimensions: target.dimensions, sourceSize: target.sourceSize, windowCrop: target.windowCrop
+        )
     }
 
     private func resolveTarget(
@@ -412,10 +426,10 @@ public final class ScreenRecorder {
             let overlayWindows = includeWindowIDs.isEmpty
                 ? []
                 : content.windows.filter { includeWindowIDs.contains($0.windowID) }
-            if !overlayWindows.isEmpty,
-               let crop = RecordingWindowCaptureGeometry.resolveDisplayLocalSourceRect(
-                   windowFrame: window.frame, displayFrames: content.displays.map(\.frame)
-               ) {
+            if let crop = RecordingWindowCaptureGeometry.overlayCrop(
+                windowFrame: window.frame, displays: content.displays.map { ($0.displayID, $0.frame) },
+                hasOverlays: !overlayWindows.isEmpty
+            ) {
                 let filter = SCContentFilter(
                     display: content.displays[crop.displayIndex], including: [window] + overlayWindows
                 )
@@ -427,7 +441,8 @@ public final class ScreenRecorder {
                         pointPixelScale: CGFloat(filter.pointPixelScale),
                         resolution: config.resolution
                     ),
-                    sourceSize: crop.sourceRect.size
+                    sourceSize: crop.sourceRect.size,
+                    windowCrop: crop
                 )
             }
             let filter = SCContentFilter(desktopIndependentWindow: window)
@@ -444,6 +459,103 @@ public final class ScreenRecorder {
                 sourceSize: sourceSize
             )
         }
+    }
+
+    /// Switches between native window capture and a display crop containing the window and its overlays.
+    public func updateWindowRecordingOverlays(includeWindowIDs: [CGWindowID]) async {
+        guard state.isActive, !streamInterrupted, let stream, let config = recordingConfig,
+              case .window(let windowID) = config.target else { return }
+        let ids = includeWindowIDs.filter { $0 != windowID }
+        activeIncludedOverlayWindowIDs = ids
+
+        // A filter change and its matching crop must finish together, even if another toggle arrives.
+        while let pending = windowUpdateTask, self.stream === stream {
+            await pending.value
+        }
+        guard self.stream === stream, state.isActive, !streamInterrupted,
+              activeIncludedOverlayWindowIDs == ids else { return }
+        await performWindowUpdate(on: stream) {
+            let content = try await self.shareableContent(excludingWindowIDs: [], includeWindowIDs: ids)
+            try Task.checkCancellation()
+            guard self.activeIncludedOverlayWindowIDs == ids else { return }
+            let target = try self.resolveTarget(for: config, content: content, excludeSet: [], includeWindowIDs: ids)
+            try await stream.updateContentFilter(target.filter)
+            try Task.checkCancellation()
+            // The filter has changed. If configuration fails, tracking must retry even for a stationary window.
+            self.setWindowTracking(target.windowCrop, appliedSourceRect: nil)
+            try await self.updateWindowSourceRect(target.sourceRect ?? .zero, on: stream)
+        }
+    }
+
+    private func performWindowUpdate(on stream: SCStream, _ update: @escaping @MainActor () async throws -> Void) async {
+        let task = Task {
+            defer {
+                if self.stream === stream { windowUpdateTask = nil }
+            }
+            do {
+                try Task.checkCancellation()
+                try await update()
+            } catch {
+                if !Task.isCancelled { capsoLog("Window capture update failed: \(error)") }
+            }
+        }
+        windowUpdateTask = task
+        await task.value
+    }
+
+    private func updateWindowSourceRect(_ rect: CGRect, on stream: SCStream) async throws {
+        guard let configuration = windowStreamConfiguration else { throw RecordingError.notRecording }
+        // Only the input crop changes. The writer requires the original output dimensions for every frame.
+        configuration.sourceRect = rect
+        try await stream.updateConfiguration(configuration)
+        try Task.checkCancellation()
+        activeWindowSourceRect = rect == .zero ? nil : rect
+    }
+
+    private func setWindowTracking(_ crop: RecordingWindowCaptureGeometry.Crop?, appliedSourceRect: CGRect?) {
+        windowTrackingTask?.cancel()
+        windowTrackingTask = nil
+        activeWindowCaptureDisplayID = crop?.displayID
+        activeWindowSourceRect = appliedSourceRect
+        guard let crop, case .window(let windowID) = recordingConfig?.target else { return }
+        windowTrackingTask = Task { [weak self] in
+            var lastFrame = crop.windowFrame
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { return }
+                let frame = await Self.windowFrame(windowID)
+                guard !Task.isCancelled, let self, self.state.isActive, let stream = self.stream,
+                      let displayID = self.activeWindowCaptureDisplayID else { return }
+                guard let frame, self.windowUpdateTask == nil else { continue }
+                switch RecordingWindowCaptureGeometry.trackingUpdate(
+                    from: lastFrame, to: frame, displays: crop.displays,
+                    displayID: displayID, sourceRect: self.activeWindowSourceRect
+                ) {
+                case .unchanged:
+                    continue
+                case .updateSourceRect(let rect):
+                    await self.performWindowUpdate(on: stream) {
+                        try await self.updateWindowSourceRect(rect, on: stream)
+                        lastFrame = frame
+                    }
+                case .rebuildFilter:
+                    await self.updateWindowRecordingOverlays(includeWindowIDs: self.activeIncludedOverlayWindowIDs)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func windowFrame(_ id: CGWindowID) async -> CGRect? {
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let bounds = info.first?[kCGWindowBounds as String] as? [String: Any] else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
+    private func resetWindowCapture() {
+        windowUpdateTask?.cancel()
+        windowUpdateTask = nil
+        setWindowTracking(nil, appliedSourceRect: nil)
+        windowStreamConfiguration = nil
+        activeIncludedOverlayWindowIDs = []
     }
 
     private func shareableContent(
@@ -514,6 +626,7 @@ public final class ScreenRecorder {
         }
         capsoLog("Stream stopped unexpectedly: \(error)")
         streamInterrupted = true
+        resetWindowCapture()
         writer.deactivate()
         stopElapsedTimer()
         onStreamInterrupted?(error)
@@ -623,6 +736,7 @@ public final class ScreenRecorder {
 
     private func cleanup(removeOutputFile: Bool = false) async {
         recordingSessionID &+= 1
+        resetWindowCapture()
         diskSpaceCheckInFlight = false
         if removeOutputFile, let url = outputFileURL {
             try? FileManager.default.removeItem(at: url)
@@ -640,6 +754,7 @@ public final class ScreenRecorder {
 private struct RecordingStreamSetup: Sendable {
     let dimensions: RecordingVideoDimensions
     let sourceSize: CGSize
+    let windowCrop: RecordingWindowCaptureGeometry.Crop?
 }
 
 private struct RecordingResolvedTarget {
@@ -647,9 +762,47 @@ private struct RecordingResolvedTarget {
     let sourceRect: CGRect?
     let dimensions: RecordingVideoDimensions
     let sourceSize: CGSize
+    var windowCrop: RecordingWindowCaptureGeometry.Crop?
 }
 
 enum RecordingWindowCaptureGeometry {
+    typealias Display = (id: CGDirectDisplayID, frame: CGRect)
+
+    struct Crop: Sendable {
+        let windowFrame: CGRect
+        let displays: [Display]
+        let displayIndex: Int
+        let sourceRect: CGRect
+        var displayID: CGDirectDisplayID { displays[displayIndex].id }
+    }
+
+    enum TrackingUpdate: Equatable {
+        case unchanged
+        case updateSourceRect(CGRect)
+        case rebuildFilter
+    }
+
+    static func overlayCrop(windowFrame: CGRect, displays: [Display], hasOverlays: Bool) -> Crop? {
+        guard hasOverlays, let crop = resolveDisplayLocalSourceRect(
+            windowFrame: windowFrame, displayFrames: displays.map(\.frame)
+        ) else { return nil }
+        return Crop(
+            windowFrame: windowFrame, displays: displays,
+            displayIndex: crop.displayIndex, sourceRect: crop.sourceRect
+        )
+    }
+
+    static func trackingUpdate(
+        from previous: CGRect, to frame: CGRect, displays: [Display], displayID: CGDirectDisplayID, sourceRect: CGRect?
+    ) -> TrackingUpdate {
+        guard sourceRect == nil || abs(frame.minX - previous.minX) > 0.5 || abs(frame.minY - previous.minY) > 0.5 ||
+              abs(frame.width - previous.width) > 0.5 || abs(frame.height - previous.height) > 0.5
+        else { return .unchanged }
+        guard let crop = overlayCrop(windowFrame: frame, displays: displays, hasOverlays: true),
+              crop.displayID == displayID else { return .rebuildFilter }
+        return crop.sourceRect == sourceRect ? .unchanged : .updateSourceRect(crop.sourceRect)
+    }
+
     static func resolveDisplayLocalSourceRect(
         windowFrame: CGRect, displayFrames: [CGRect]
     ) -> (displayIndex: Int, sourceRect: CGRect)? {
