@@ -32,6 +32,22 @@ struct RecordingEditorView: View {
 
     static let timelineContainerHeight: CGFloat = 294
 
+    static func bannerAlignment(ownsSourceFile: Bool) -> Alignment {
+        ownsSourceFile ? .topTrailing : .top
+    }
+
+    static func timelineStackSpacing(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 6 : 8
+    }
+
+    static func playbackControlsHeight(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 30 : 32
+    }
+
+    static func timelineVerticalPadding(ownsSourceFile: Bool) -> CGFloat {
+        ownsSourceFile ? 8 : 10
+    }
+
     static func showsRevealInFinder(
         for banner: EditorCoordinator.ExportCompletionBanner,
         ownsSourceFile: Bool = true
@@ -39,13 +55,14 @@ struct RecordingEditorView: View {
         !ownsSourceFile || !banner.copiedToClipboard
     }
 
+    private var usesCompactRecordingLayout: Bool { coordinator.ownsSourceFile }
     private var animate: Bool { !coordinator.ownsSourceFile || !reduceMotion }
 
     var body: some View {
         let canvas = coordinator.canvasSlice
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                ZStack(alignment: .topTrailing) {
+                ZStack(alignment: Self.bannerAlignment(ownsSourceFile: usesCompactRecordingLayout)) {
                     EditorPreviewView(coordinator: coordinator)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -104,17 +121,18 @@ struct RecordingEditorView: View {
     }
 
     var timelineContainerContent: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Self.timelineStackSpacing(ownsSourceFile: usesCompactRecordingLayout)) {
             EditorPlaybackControls(coordinator: coordinator)
-                .frame(height: 30)
+                .frame(height: Self.playbackControlsHeight(ownsSourceFile: usesCompactRecordingLayout))
             EditorTimelineView(coordinator: coordinator)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, Self.timelineVerticalPadding(ownsSourceFile: usesCompactRecordingLayout))
     }
 
     func exportCompletionBanner(_ banner: EditorCoordinator.ExportCompletionBanner) -> some View {
-        HStack(spacing: 10) {
+        let compact = usesCompactRecordingLayout
+        let bannerContent = HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.green)
@@ -123,12 +141,16 @@ struct RecordingEditorView: View {
                 Text(coordinator.completionMessage(for: banner))
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(compact ? .middle : .tail)
 
                 Text(coordinator.recordingText("You can continue editing or export another format."))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(compact ? 1 : nil)
+            }
+
+            if !compact {
+                Spacer(minLength: 8)
             }
 
             if Self.showsRevealInFinder(for: banner, ownsSourceFile: coordinator.ownsSourceFile) {
@@ -163,7 +185,15 @@ struct RecordingEditorView: View {
                 .strokeBorder(Color.green.opacity(0.3), lineWidth: 0.75)
         )
         .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
-        .fixedSize(horizontal: false, vertical: true)
+
+        return Group {
+            if compact {
+                bannerContent
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                bannerContent
+            }
+        }
         .background(
             GeometryReader { geo in
                 Color.clear.preference(

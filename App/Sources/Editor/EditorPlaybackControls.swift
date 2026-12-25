@@ -31,21 +31,90 @@ struct EditorPlaybackLayoutSnapshotKey: PreferenceKey {
 }
 
 struct EditorPlaybackControls: View {
+    struct LayoutMetrics: Equatable {
+        let outerSpacing: CGFloat
+        let transportGroupSpacing: CGFloat
+        let stepButtonMinWidth: CGFloat
+        let playButtonWidth: CGFloat
+        let undoRedoSpacing: CGFloat
+        let undoRedoButtonMinWidth: CGFloat
+        let spacerMinLength: CGFloat
+        let timecodeSpacing: CGFloat
+        let timecodeFontSize: CGFloat
+        let timecodeSlashFontSize: CGFloat
+        let estimatedSizeFontSize: CGFloat
+        let inlineExportSpacing: CGFloat
+        let compactExportSpacing: CGFloat
+        let compactIconOnlyExportSpacing: CGFloat
+        let showsEstimatedSizeInCompactMenu: Bool
+        let formatPickerWidth: CGFloat
+        let codecPickerWidth: CGFloat
+        let qualityPickerWidth: CGFloat
+
+        static func forMode(ownsSourceFile: Bool) -> LayoutMetrics {
+            if ownsSourceFile {
+                LayoutMetrics(
+                    outerSpacing: 5,
+                    transportGroupSpacing: 1,
+                    stepButtonMinWidth: 20,
+                    playButtonWidth: 24,
+                    undoRedoSpacing: 1,
+                    undoRedoButtonMinWidth: 20,
+                    spacerMinLength: 2,
+                    timecodeSpacing: 3,
+                    timecodeFontSize: 11,
+                    timecodeSlashFontSize: 10.5,
+                    estimatedSizeFontSize: 10.5,
+                    inlineExportSpacing: 4,
+                    compactExportSpacing: 5,
+                    compactIconOnlyExportSpacing: 4,
+                    showsEstimatedSizeInCompactMenu: true,
+                    formatPickerWidth: 54,
+                    codecPickerWidth: 62,
+                    qualityPickerWidth: 74
+                )
+            } else {
+                LayoutMetrics(
+                    outerSpacing: 8,
+                    transportGroupSpacing: 2,
+                    stepButtonMinWidth: 24,
+                    playButtonWidth: 28,
+                    undoRedoSpacing: 2,
+                    undoRedoButtonMinWidth: 24,
+                    spacerMinLength: 8,
+                    timecodeSpacing: 4,
+                    timecodeFontSize: 12,
+                    timecodeSlashFontSize: 11,
+                    estimatedSizeFontSize: 11,
+                    inlineExportSpacing: 6,
+                    compactExportSpacing: 6,
+                    compactIconOnlyExportSpacing: 6,
+                    showsEstimatedSizeInCompactMenu: false,
+                    formatPickerWidth: 68,
+                    codecPickerWidth: 72,
+                    qualityPickerWidth: 86
+                )
+            }
+        }
+    }
+
     @Bindable var coordinator: EditorCoordinator
 
     private var isRecording: Bool { coordinator.ownsSourceFile }
+    private var usesCompactRecordingLayout: Bool { coordinator.ownsSourceFile }
+    private var layout: LayoutMetrics { .forMode(ownsSourceFile: usesCompactRecordingLayout) }
 
     var body: some View {
         let playback = coordinator.playbackSlice
-        HStack(spacing: 5) {
+        HStack(spacing: layout.outerSpacing) {
             // Transport Controls
-            HStack(spacing: 1) {
+            HStack(spacing: layout.transportGroupSpacing) {
                 Button {
                     coordinator.stepFrame(forward: false)
                 } label: {
                     Image(systemName: "backward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(minWidth: 20, minHeight: 24)
+                        .frame(minWidth: layout.stepButtonMinWidth, minHeight: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -54,7 +123,7 @@ struct EditorPlaybackControls: View {
                 Button(action: { coordinator.togglePlayback() }) {
                     Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 14, weight: .medium))
-                        .frame(width: 24, height: 24)
+                        .frame(width: layout.playButtonWidth, height: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -65,7 +134,7 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Image(systemName: "forward.frame.fill")
                         .font(.system(size: 11))
-                        .frame(minWidth: 20, minHeight: 24)
+                        .frame(minWidth: layout.stepButtonMinWidth, minHeight: 24)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -94,7 +163,7 @@ struct EditorPlaybackControls: View {
             } else {
                 addMenu(compact: false)
             }
-            Spacer(minLength: 2)
+            Spacer(minLength: layout.spacerMinLength)
 
             ViewThatFits(in: .horizontal) {
                 exportInlineBar
@@ -108,7 +177,7 @@ struct EditorPlaybackControls: View {
     }
 
     var exportInlineBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: layout.inlineExportSpacing) {
             estimatedSizeBadge
             exportPickers
             copyButton
@@ -123,8 +192,10 @@ struct EditorPlaybackControls: View {
     }
 
     func exportMenuBar(iconOnlyActions: Bool) -> some View {
-        HStack(spacing: iconOnlyActions ? 4 : 5) {
-            estimatedSizeBadge
+        HStack(spacing: iconOnlyActions ? layout.compactIconOnlyExportSpacing : layout.compactExportSpacing) {
+            if layout.showsEstimatedSizeInCompactMenu {
+                estimatedSizeBadge
+            }
             exportMenu
             if iconOnlyActions {
                 copyButton.labelStyle(.iconOnly).help("Copy")
@@ -145,25 +216,25 @@ struct EditorPlaybackControls: View {
     }
 
     private var timecode: some View {
-        HStack(spacing: 3) {
-            PlaybackCurrentTimeText(coordinator: coordinator)
+        HStack(spacing: layout.timecodeSpacing) {
+            PlaybackCurrentTimeText(coordinator: coordinator, fontSize: layout.timecodeFontSize)
             Text("/")
-                .font(.system(size: 10.5))
+                .font(.system(size: layout.timecodeSlashFontSize))
                 .foregroundStyle(.tertiary)
             Text(coordinator.formatTime(coordinator.playbackDuration))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .font(.system(size: layout.timecodeFontSize, weight: .medium, design: .monospaced))
                 .foregroundStyle(isRecording ? .secondary : .tertiary)
         }
     }
 
     private var undoRedo: some View {
-        HStack(spacing: 1) {
+        HStack(spacing: layout.undoRedoSpacing) {
             Button {
                 coordinator.undo()
             } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(minWidth: 20, minHeight: 24)
+                    .frame(minWidth: layout.undoRedoButtonMinWidth, minHeight: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -176,7 +247,7 @@ struct EditorPlaybackControls: View {
             } label: {
                 Image(systemName: "arrow.uturn.forward")
                     .font(.system(size: 11, weight: .medium))
-                    .frame(minWidth: 20, minHeight: 24)
+                    .frame(minWidth: layout.undoRedoButtonMinWidth, minHeight: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -274,7 +345,7 @@ struct EditorPlaybackControls: View {
 
     private var estimatedSizeBadge: some View {
         Text(verbatim: coordinator.estimatedExportSizeText)
-            .font(.system(size: 10.5, design: .monospaced))
+            .font(.system(size: layout.estimatedSizeFontSize, design: .monospaced))
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .fixedSize()
@@ -300,7 +371,7 @@ struct EditorPlaybackControls: View {
         .labelsHidden()
         .pickerStyle(.menu)
         .controlSize(.small)
-        .frame(width: 54)
+        .frame(width: layout.formatPickerWidth)
         .help(coordinator.recordingText("Output format"))
 
         if coordinator.outputFormat.supportsVideoCodecSelection {
@@ -310,7 +381,7 @@ struct EditorPlaybackControls: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .controlSize(.small)
-            .frame(width: 62)
+            .frame(width: layout.codecPickerWidth)
             .help(coordinator.recordingText("Video codec"))
         }
 
@@ -321,7 +392,7 @@ struct EditorPlaybackControls: View {
             .labelsHidden()
             .pickerStyle(.menu)
             .controlSize(.small)
-            .frame(width: 74)
+            .frame(width: layout.qualityPickerWidth)
             .help(coordinator.gifBudgetAdjustmentNotice ?? coordinator.recordingText("Export quality preset"))
         }
     }
@@ -463,10 +534,11 @@ extension EditorCoordinator {
 
 private struct PlaybackCurrentTimeText: View {
     let coordinator: EditorCoordinator
+    let fontSize: CGFloat
 
     var body: some View {
         Text(coordinator.formatTime(coordinator.playbackSlice.currentTime))
-            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .font(.system(size: fontSize, weight: .medium, design: .monospaced))
             .foregroundStyle(.secondary)
     }
 }
