@@ -223,10 +223,10 @@ svg { display: block; flex: 0 0 auto; }
 }
 .pip svg { width: 100%; height: 100%; display: block; }
 
-/* Top-Center Dynamic Island Cockpit — Compact Countdown State */
-.cockpit {
+/* Panel 1: Compact 44px RecordingCockpitPanel — Countdown State (notch-safe clearance) */
+.cockpit-panel {
   position: absolute;
-  top: 36px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
   height: 44px;
@@ -234,11 +234,11 @@ svg { display: block; flex: 0 0 auto; }
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  z-index: 25;
+  z-index: 26;
   color: #fff;
   background: var(--glass);
   backdrop-filter: blur(28px) saturate(150%);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: var(--edge), var(--shadow);
 }
 .status-well {
@@ -293,6 +293,77 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
   color: rgba(255, 255, 255, .90);
 }
+
+/* Panel 2: Flush-Docked, Detachable TeleprompterWindow (ready state, 4px seam) */
+.teleprompter-panel {
+  position: absolute;
+  top: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 520px;
+  z-index: 25;
+  color: #fff;
+  background: rgba(18, 22, 30, .85);
+  backdrop-filter: blur(28px) saturate(145%);
+  border-radius: 13px;
+  box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .36), 0 2px 6px rgba(0, 0, 0, .20);
+  overflow: hidden;
+}
+.tp-chrome {
+  height: 24px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 255, 255, .045);
+  border-bottom: .5px solid rgba(255, 255, 255, .11);
+  font-size: 10px;
+  color: rgba(255, 255, 255, .74);
+}
+.drag-grip {
+  color: rgba(255, 255, 255, .52);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.dock-pill {
+  height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(255, 115, 115, .18);
+  box-shadow: inset 0 0 0 .5px rgba(255, 115, 115, .42);
+  color: #ffb0b0;
+  font: 600 9px/15px var(--mono);
+}
+.opacity-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .72);
+}
+.opacity-track {
+  width: 40px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .20);
+  position: relative;
+}
+.opacity-track i {
+  display: block;
+  width: 85%;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, .86);
+}
+.tp-preview-lines {
+  padding: 9px 16px 10px;
+  font-size: 18px;
+  line-height: 24px;
+  color: rgba(255, 255, 255, .90);
+}
+.tp-preview-lines .dim { opacity: .52; }
 
 /* Centered (visible-frame-clamped) 112x116 dark-glass countdown card */
 .countdown-anchor {
@@ -493,8 +564,8 @@ svg { display: block; flex: 0 0 auto; }
     </div>
   </div>
 
-  <!-- Top-Center Dynamic Island Cockpit (Compact Starting State) -->
-  <section class="cockpit" role="status" aria-label="Recording starting countdown">
+  <!-- Panel 1: Compact 44px RecordingCockpitPanel (Countdown State, notch-safe clearance) -->
+  <section class="cockpit-panel" role="status" aria-label="RecordingCockpitPanel starting countdown">
     <div class="status-well">
       <i class="pulse-dot" aria-hidden="true"></i>
       <span>Starting…</span>
@@ -507,6 +578,26 @@ svg { display: block; flex: 0 0 auto; }
     <button type="button" class="cockpit-cancel" aria-label="Cancel countdown" title="Cancel (Esc)">
       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
     </button>
+  </section>
+
+  <!-- Panel 2: Flush-Docked, Detachable TeleprompterWindow (Ready to Scroll on 0) -->
+  <section class="teleprompter-panel" role="region" aria-label="Docked TeleprompterWindow ready">
+    <div class="tp-chrome">
+      <span class="drag-grip" title="Drag to detach TeleprompterWindow">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.3"/><circle cx="10" cy="4" r="1.3"/><circle cx="4" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="4" cy="12" r="1.3"/><circle cx="10" cy="12" r="1.3"/></svg>
+        Teleprompter
+      </span>
+      <span class="dock-pill">AUTO-SCROLL AT 0</span>
+      <span class="flex"></span>
+      <div class="opacity-ctl" title="TeleprompterWindow opacity (85%)">
+        <span class="opacity-track" aria-hidden="true"><i></i></span>
+        <span class="mono" style="color:#fff;font-weight:600">85%</span>
+      </div>
+    </div>
+    <div class="tp-preview-lines">
+      Welcome to the City Photo Walk.<br>
+      <span class="dim">Meet us at the north entrance at 9:30 AM.</span>
+    </div>
   </section>
 
   <!-- Centered 112x116 Dark-Glass Countdown Card (visible-frame-clamped) -->

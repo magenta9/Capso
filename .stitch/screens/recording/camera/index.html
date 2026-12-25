@@ -180,39 +180,41 @@ svg { display: block; flex: 0 0 auto; }
   z-index: 5;
 }
 
-/* Top-Center Dynamic Island Cockpit in Camera Only Mode (preserving Teleprompter) */
-.cockpit {
+/* Panel 1: Compact 44px RecordingCockpitPanel in Camera Only Mode (<= 560px, notch-safe) */
+.cockpit-panel {
   position: absolute;
-  top: 36px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
+  width: 556px;
   height: 44px;
-  padding: 6px 8px;
-  display: inline-flex;
+  padding: 6px 7px;
+  display: flex;
   align-items: center;
-  gap: 6px;
-  z-index: 25;
+  gap: 4px;
+  z-index: 26;
   color: #fff;
   background: var(--glass);
   backdrop-filter: blur(28px) saturate(150%);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: var(--edge), var(--shadow);
 }
 .mode-well {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   height: 30px;
   padding: 2px;
   border-radius: 8.5px;
-  background: rgba(0, 0, 0, .28);
+  background: rgba(0, 0, 0, .30);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+  flex: none;
 }
 .mode-well button {
   height: 26px;
-  padding: 0 9px;
+  padding: 0 6.5px;
   border-radius: 6.5px;
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, .74);
 }
@@ -222,47 +224,174 @@ svg { display: block; flex: 0 0 auto; }
   font-weight: 600;
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
 }
-.divider { width: 1px; height: 19px; background: rgba(255, 255, 255, .15); margin: 0 2px; flex: none; }
+.divider { width: 1px; height: 18px; background: rgba(255, 255, 255, .15); margin: 0 1px; flex: none; }
 .src-btn {
   position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 7.5px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   color: #fff;
   background: rgba(255, 255, 255, .13);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
 }
-.src-btn.script-kept {
-  width: auto;
-  padding: 0 9px;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(10, 132, 255, .42);
+.src-btn.disabled {
+  color: rgba(255, 255, 255, .36);
+  background: rgba(255, 255, 255, .04);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .08);
+  cursor: not-allowed;
+}
+.src-btn.active {
+  background: rgba(10, 132, 255, .44);
   box-shadow: inset 0 0 0 1px rgba(10, 132, 255, .78);
 }
 .level-dot {
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   background: var(--green);
   box-shadow: 0 0 0 1.5px rgba(24, 28, 36, .92);
 }
+.mp4-lock {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .15);
+  color: rgba(255, 255, 255, .92);
+  font: 600 10.5px/1 var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
 .rec-btn {
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7.5px;
   background: var(--record-red);
   color: #fff;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  gap: 6px;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  gap: 5px;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 1px 3px rgba(0, 0, 0, .28);
 }
-.rec-btn i { width: 7px; height: 7px; border-radius: 50%; background: #fff; }
+.rec-btn i { width: 6.5px; height: 6.5px; border-radius: 50%; background: #fff; }
+.cancel-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7.5px;
+  color: rgba(255, 255, 255, .82);
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
+}
+
+/* Panel 2: Flush-Docked TeleprompterWindow preserved in Camera Only mode (4px seam) */
+.teleprompter-panel {
+  position: absolute;
+  top: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 556px;
+  z-index: 25;
+  color: #fff;
+  background: rgba(18, 22, 30, .86);
+  backdrop-filter: blur(28px) saturate(145%);
+  border-radius: 13px;
+  box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .22);
+  overflow: hidden;
+}
+.tp-chrome {
+  height: 24px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(255, 255, 255, .045);
+  border-bottom: .5px solid rgba(255, 255, 255, .11);
+  font-size: 10px;
+  color: rgba(255, 255, 255, .76);
+}
+.drag-grip {
+  color: rgba(255, 255, 255, .52);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.dock-pill {
+  height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, .22);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .48);
+  color: #93c8ff;
+  font: 600 9px/15px var(--mono);
+}
+.opacity-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .72);
+}
+.opacity-track {
+  width: 38px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .20);
+  position: relative;
+}
+.opacity-track i {
+  display: block;
+  width: 85%;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, .86);
+}
+.tp-lines {
+  padding: 8px 14px 7px;
+  font-size: 16.5px;
+  line-height: 22px;
+  color: rgba(255, 255, 255, .94);
+}
+.tp-callout {
+  height: 26px;
+  padding: 0 10px;
+  background: rgba(255, 255, 255, .04);
+  border-top: .5px solid rgba(255, 255, 255, .10);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 10px;
+  color: rgba(226, 236, 250, .86);
+}
+.callout-tag {
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font: 600 9.5px/17px var(--mono);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.callout-tag.mp4 {
+  background: rgba(10, 132, 255, .20);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .44);
+  color: #98ccff;
+}
+.callout-tag.sys-off {
+  background: rgba(255, 148, 0, .16);
+  box-shadow: inset 0 0 0 .5px rgba(255, 148, 0, .38);
+  color: #ffc980;
+}
+.callout-tag.script {
+  background: rgba(48, 209, 88, .15);
+  box-shadow: inset 0 0 0 .5px rgba(48, 209, 88, .36);
+  color: #8df0a4;
+}
 
 /* Comparison Shelf for the Other 3 Framing Shapes */
 .shapes-tray {
@@ -352,54 +481,34 @@ svg { display: block; flex: 0 0 auto; }
   background: rgba(255, 255, 255, .10);
 }
 
-/* Hero Active Presenter PiP + Minimal Hover Quick Pill */
+/* Hero Bottom-Docked Presenter PiP + Bottom-Edge-Aware Hover Quick Pill Flipped ABOVE */
 .hero-badge {
   position: absolute;
-  left: 1132px;
+  left: 1206px;
   transform: translateX(-50%);
-  top: 422px;
-  z-index: 16;
+  top: 564px;
+  z-index: 18;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
-  background: rgba(24, 28, 36, .86);
+  background: rgba(24, 28, 36, .88);
   backdrop-filter: blur(18px);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 4px 14px rgba(0, 0, 0, .30);
-  color: rgba(242, 247, 254, .94);
-  font: 600 10.5px/1 var(--mono);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 4px 14px rgba(0, 0, 0, .32);
+  color: rgba(242, 247, 254, .95);
+  font: 600 10px/1 var(--mono);
+  white-space: nowrap;
 }
 .hero-badge i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
 
-.hero-pip {
-  position: absolute;
-  left: 1020px;
-  top: 458px;
-  width: 224px;
-  height: 224px;
-  border-radius: 50%;
-  overflow: hidden;
-  z-index: 16;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, .44);
-}
-.hero-pip::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 2.5px rgba(255, 255, 255, .86);
-  pointer-events: none;
-}
-.hero-pip svg { width: 100%; height: 100%; display: block; }
-
-/* Hover-reveal quick pill beneath hero PiP */
+/* Hover-reveal quick pill flipped ABOVE bottom-docked PiP so it never clips off bottom screen edge */
 .pip-pill {
   position: absolute;
-  left: 1020px;
-  top: 696px;
-  width: 224px;
+  left: 1076px;
+  top: 600px;
+  width: 260px;
   height: 36px;
   padding: 0 7px;
   display: flex;
@@ -433,12 +542,50 @@ svg { display: block; flex: 0 0 auto; }
   background: rgba(255, 255, 255, .18);
 }
 
+.hero-pip {
+  position: absolute;
+  left: 1094px;
+  top: 646px;
+  width: 224px;
+  height: 224px;
+  border-radius: 50%;
+  overflow: hidden;
+  z-index: 16;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, .44);
+}
+.hero-pip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 2.5px rgba(255, 255, 255, .86);
+  pointer-events: none;
+}
+.hero-pip svg { width: 100%; height: 100%; display: block; }
+
+.bottom-edge-guide {
+  position: absolute;
+  left: 1054px;
+  right: 40px;
+  bottom: 8px;
+  height: 14px;
+  border-top: 1px dashed rgba(255, 255, 255, .36);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  font: 600 9.5px/1 var(--mono);
+  color: rgba(235, 244, 255, .78);
+  letter-spacing: .04em;
+  z-index: 15;
+  pointer-events: none;
+}
+
 /* Native macOS Context Menu showing Camera Device + Camera Only preserving Teleprompter */
 .context-menu {
   position: absolute;
   left: 724px;
-  top: 294px;
-  width: 262px;
+  top: 236px;
+  width: 274px;
   border-radius: 12px;
   padding: 5px;
   background: var(--frost);
@@ -449,6 +596,13 @@ svg { display: block; flex: 0 0 auto; }
     0 18px 46px rgba(12, 18, 32, .36);
   color: #1c2128;
   z-index: 20;
+}
+.context-menu button.disabled-item {
+  color: #7c8594;
+}
+.menu-pill.warn {
+  background: rgba(217, 119, 6, .14);
+  color: #9a5200;
 }
 .menu-heading {
   padding: 4px 10px 3px;
@@ -601,25 +755,60 @@ svg { display: block; flex: 0 0 auto; }
   </div>
   <div class="stage-veil" aria-hidden="true"></div>
 
-  <!-- Top-Center Dynamic Island Cockpit (Camera Only mode preserving Teleprompter) -->
-  <section class="cockpit" aria-label="Camera Only recording mode">
+  <!-- Panel 1: Compact 44px RecordingCockpitPanel (Camera Only: MP4 enforced, System Audio disabled) -->
+  <section class="cockpit-panel" role="toolbar" aria-label="RecordingCockpitPanel in Camera Only mode">
     <div class="mode-well" role="group" aria-label="Recording mode">
-      <button type="button" aria-pressed="false">Area</button>
-      <button type="button" aria-pressed="false">Window</button>
-      <button type="button" aria-pressed="false">Fullscreen</button>
-      <button type="button" aria-pressed="true">Camera Only</button>
+      <button type="button" aria-pressed="false" title="Last Area">Last Area</button>
+      <button type="button" aria-pressed="false" title="Area">Area</button>
+      <button type="button" aria-pressed="false" title="Window">Window</button>
+      <button type="button" aria-pressed="false" aria-label="Fullscreen" title="Fullscreen">Full</button>
+      <button type="button" aria-pressed="true" aria-label="Camera Only" title="Camera Only">Cam</button>
     </div>
     <span class="divider" aria-hidden="true"></span>
+    <button type="button" class="src-btn disabled" disabled aria-label="System Audio disabled in Camera Only" title="System Audio disabled in Camera Only mode">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2zM3 3l18 18"/></svg>
+    </button>
     <button type="button" class="src-btn" aria-label="Microphone On" title="Microphone · Live Input">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
       <i class="level-dot" aria-hidden="true"></i>
     </button>
-    <button type="button" class="src-btn script-kept" aria-pressed="true" title="Teleprompter preserved in Camera Only mode">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
-      <span>Teleprompter Kept</span>
+    <button type="button" class="src-btn active" aria-pressed="true" aria-label="TeleprompterWindow preserved" title="TeleprompterWindow preserved in Camera Only">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
     </button>
     <span class="divider" aria-hidden="true"></span>
-    <button type="button" class="rec-btn"><i></i>Record</button>
+    <span class="mp4-lock" title="MP4 enforced in Camera Only mode">
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3"/></svg>
+      MP4
+    </span>
+    <span class="flex"></span>
+    <button type="button" class="rec-btn" title="Start Recording (Return)"><i></i>Record</button>
+    <button type="button" class="cancel-btn" aria-label="Cancel Setup (Esc)" title="Cancel Setup (Esc)">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+    </button>
+  </section>
+
+  <!-- Panel 2: Flush-Docked TeleprompterWindow Preserved in Camera Only Mode -->
+  <section class="teleprompter-panel" role="region" aria-label="Docked TeleprompterWindow preserved in Camera Only">
+    <div class="tp-chrome">
+      <span class="drag-grip" title="Drag to detach TeleprompterWindow">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.3"/><circle cx="10" cy="4" r="1.3"/><circle cx="4" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="4" cy="12" r="1.3"/><circle cx="10" cy="12" r="1.3"/></svg>
+        Teleprompter
+      </span>
+      <span class="dock-pill">DOCKED · KEPT IN CAMERA ONLY</span>
+      <span class="flex"></span>
+      <div class="opacity-ctl" title="TeleprompterWindow opacity (85%)">
+        <span class="opacity-track" aria-hidden="true"><i></i></span>
+        <span class="mono" style="color:#fff;font-weight:600">85%</span>
+      </div>
+    </div>
+    <div class="tp-lines">
+      Welcome to the City Photo Walk — speaking directly to camera with script docked above lens.
+    </div>
+    <div class="tp-callout">
+      <span class="callout-tag mp4">MP4 ENFORCED</span>
+      <span class="callout-tag sys-off">SYSTEM AUDIO DISABLED</span>
+      <span class="callout-tag script">TELEPROMPTER PRESERVED</span>
+    </div>
   </section>
 
   <!-- Subtle Comparison Thumbnails of the Other 3 Shapes -->
@@ -676,10 +865,18 @@ svg { display: block; flex: 0 0 auto; }
     <button type="button" role="menuitem" data-checked>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg>
       <span>Camera Only</span>
-      <span class="menu-pill">Keeps Script</span>
+      <span class="menu-pill">MP4 · Script</span>
+    </button>
+    <button type="button" role="menuitem" class="disabled-item" disabled>
+      <span>System Audio</span>
+      <span class="menu-pill warn">Disabled</span>
     </button>
     <hr>
     <div class="menu-heading">Display</div>
+    <button type="button" role="menuitem" data-checked>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg>
+      <span>Presentation Mode</span>
+    </button>
     <button type="button" role="menuitem" data-checked>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#ic-check"/></svg>
       <span>Mirror Horizontal</span>
@@ -688,14 +885,10 @@ svg { display: block; flex: 0 0 auto; }
     <button type="button" role="menuitem">Click-Through PiP</button>
   </div>
 
-  <!-- Hero Active Presenter PiP (Circle) -->
-  <div class="hero-badge"><i></i>HERO · CIRCLE · MEDIUM</div>
-  <div class="hero-pip">
-    <svg viewBox="0 0 240 240" role="img" aria-label="Hero active presenter in Circle PiP"><use href="#presenter-scene"/></svg>
-  </div>
+  <!-- Bottom-Edge-Aware Hover Quick Pill Flipped ABOVE Bottom-Docked Hero PiP -->
+  <div class="hero-badge"><i></i>BOTTOM-DOCKED · PILL FLIPS ABOVE</div>
 
-  <!-- Minimal Hover-Reveal Quick Pill (4 shape icons | Mirror | More) -->
-  <div class="pip-pill" role="toolbar" aria-label="Camera PiP hover quick controls">
+  <div class="pip-pill" role="toolbar" aria-label="Camera PiP hover quick controls flipped above bottom-docked PiP">
     <button type="button" class="active" aria-label="Circle shape" title="Circle" aria-pressed="true">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>
     </button>
@@ -709,6 +902,9 @@ svg { display: block; flex: 0 0 auto; }
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/></svg>
     </button>
     <span class="sep" aria-hidden="true"></span>
+    <button type="button" class="toggled" aria-label="Presentation mode" title="Presentation Mode (On)" aria-pressed="true">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+    </button>
     <button type="button" class="toggled" aria-label="Mirror horizontal" title="Mirror (On)" aria-pressed="true">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M8 8l-4 4 4 4M16 8l4 4-4 4"/></svg>
     </button>
@@ -716,6 +912,12 @@ svg { display: block; flex: 0 0 auto; }
       <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18" cy="12" r="1.7"/></svg>
     </button>
   </div>
+
+  <!-- Bottom-Docked Hero Active Presenter PiP (Circle) -->
+  <div class="hero-pip">
+    <svg viewBox="0 0 240 240" role="img" aria-label="Hero active presenter in bottom-docked Circle PiP"><use href="#presenter-scene"/></svg>
+  </div>
+  <div class="bottom-edge-guide" aria-hidden="true">BOTTOM SCREEN SAFE EDGE · ZERO CLIP</div>
 </main>
 </body>
 </html>

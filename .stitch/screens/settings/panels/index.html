@@ -218,7 +218,7 @@ svg { display: block; flex: 0 0 auto; }
 .sheet-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sheet-card h3 { font-size: 13.5px; font-weight: 700; letter-spacing: -0.2px; color: #161a22; }
 .sheet-card .sub { font-size: 10.5px; color: var(--muted); margin-top: 1.5px; }
-.sheet-list { display: flex; flex-direction: column; gap: 7px; max-height: 222px; overflow: hidden; mask-image: linear-gradient(#000 94%, transparent); }
+.sheet-list { display: flex; flex-direction: column; gap: 7px; max-height: 222px; overflow-y: auto; scrollbar-width: thin; }
 .sheet-card footer {
   display: flex;
   align-items: center;
@@ -301,18 +301,18 @@ svg { display: block; flex: 0 0 auto; }
         <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; · &nbsp; SETTINGS SECONDARY SHEETS</div>
         <h1>Secondary sheets &amp; popovers</h1>
       </div>
-      <b>Scaled schematic previews · Actual sheets bounded ≤ 410 pt tall inside 720×560 Settings</b>
+      <b>Scaled schematic previews · Flexible bounded sheets (minHeight 480-safe, vertically scrolling body, pinned footer)</b>
     </header>
 
     <div class="grid-2x2">
       <!-- 1. Menu Bar Items Customize… -->
       <section class="spec">
-        <h2>Menu Bar Items Customize…<small>General → Customize… · Schematic · actual 440×410 pt</small></h2>
+        <h2>Menu Bar Items Customize…<small>General → Customize… · 440 pt wide · flexible bounded height (minHeight 480-safe)</small></h2>
         <div class="sample">
           <div class="native-win sheet-card">
             <header>
               <div><h3>Menu Bar Items</h3><div class="sub">Reorder and toggle items in the flat 1-level menu</div></div>
-              <span class="height-tag">Fits ≤ 560px</span>
+              <span class="height-tag">Scrolling body · Pinned footer</span>
             </header>
             <div class="sheet-list">
               <div class="sort-box">
@@ -337,7 +337,7 @@ svg { display: block; flex: 0 0 auto; }
 
       <!-- 2. Annotate Toolbar Customize… -->
       <section class="spec">
-        <h2>Annotate Toolbar Customize…<small>Screenshots → Customize… · Schematic · actual 440×410 pt</small></h2>
+        <h2>Annotate Toolbar Customize…<small>Screenshots → Customize… · 440 pt wide · flexible bounded height (minHeight 480-safe)</small></h2>
         <div class="sample">
           <div class="native-win sheet-card">
             <header>
@@ -401,7 +401,7 @@ svg { display: block; flex: 0 0 auto; }
 
       <!-- 4. Automation URLs -->
       <section class="spec">
-        <h2>Automation URLs<small>General → Automation URLs… · Schematic · actual 480×410 pt</small></h2>
+        <h2>Automation URLs<small>General → Automation URLs… · 480 pt wide · flexible bounded height (minHeight 480-safe)</small></h2>
         <div class="sample">
           <div class="native-win sheet-card wide">
             <header>

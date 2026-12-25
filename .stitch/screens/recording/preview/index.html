@@ -6,16 +6,18 @@
 <title>/recording/preview</title>
 <style>
 :root {
-  color-scheme: light;
-  --blue: #007aff;
+  color-scheme: dark;
   --blue-dark: #0a84ff;
   --green: #30d158;
   --red: #ff3b30;
+  --danger-soft: #ff6961;
   --warning: #ff9400;
-  --warning-light: #c76600;
-  --ink: #1f1f1f;
-  --close-ink: #363c44;
-  --frost: rgba(244, 246, 250, .93);
+  --ink-dark: #f3f5f8;
+  --muted-dark: rgba(255, 255, 255, .68);
+  --glass: rgba(24, 28, 36, .90);
+  --menu-glass: rgba(36, 40, 48, .96);
+  --rim: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  --shadow: 0 14px 36px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
 }
@@ -23,7 +25,7 @@
 body, h1, h2, h3, p { margin: 0; padding: 0; }
 body {
   font: 400 13px/1.3 var(--font);
-  color: var(--ink);
+  color: var(--ink-dark);
   background: rgb(228, 231, 237);
   -webkit-font-smoothing: antialiased;
 }
@@ -159,14 +161,14 @@ svg { display: block; flex: 0 0 auto; }
   border: 1px solid rgba(255, 255, 255, .17);
   box-shadow: 0 18px 42px rgba(10, 18, 32, .22), inset 0 1px 0 rgba(255, 255, 255, .16);
   backdrop-filter: blur(12px);
-  padding: 20px 22px 18px;
+  padding: 18px 20px 16px;
   overflow: hidden;
 }
 .bay-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 12px;
+  padding-bottom: 11px;
   border-bottom: 1px solid rgba(255, 255, 255, .12);
 }
 .bay-title { display: flex; flex-direction: column; gap: 3px; }
@@ -186,13 +188,14 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 20px;
-  gap: 18px;
+  padding-top: 16px;
+  gap: 14px;
+  min-height: 0;
 }
 .bay-notes {
   margin-top: auto;
   width: 100%;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, .12);
   display: flex;
   flex-direction: column;
@@ -208,9 +211,9 @@ svg { display: block; flex: 0 0 auto; }
 }
 .note-dot { width: 5px; height: 5px; border-radius: 50%; background: #6cc4ff; margin-top: 5px; flex: none; }
 .note-dot.red { background: #ff7373; }
-.note-dot.amber { background: #ffb340; }
+.note-dot.amber { background: var(--warning); }
 
-/* Recording Preview Card — Quick Access 288x200 Parity */
+/* Recording Preview Card — Always Dark Translucent HUD Glass (Boundary 2, 288x200 Parity) */
 .rec-card {
   width: 288px;
   height: 200px;
@@ -220,13 +223,10 @@ svg { display: block; flex: 0 0 auto; }
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  background: var(--frost);
-  backdrop-filter: blur(32px) saturate(145%);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, .64),
-    0 0 0 .5px rgba(0, 0, 0, .16),
-    0 14px 36px rgba(9, 18, 34, .30);
-  color: var(--ink);
+  background: var(--glass);
+  backdrop-filter: blur(32px) saturate(150%);
+  box-shadow: var(--rim), var(--shadow);
+  color: var(--ink-dark);
   position: relative;
 }
 .rec-card.compact {
@@ -239,6 +239,13 @@ svg { display: block; flex: 0 0 auto; }
   height: auto;
   padding-bottom: 10px;
 }
+.rec-card.compact.has-failure {
+  width: 180px;
+  height: auto;
+  padding: 8px 10px 9px;
+  gap: 7px;
+  justify-content: flex-start;
+}
 
 .media {
   position: relative;
@@ -246,12 +253,23 @@ svg { display: block; flex: 0 0 auto; }
   height: 142px;
   border-radius: 7px;
   overflow: hidden;
-  background: #14171d;
+  background: #101319;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
+}
+.media::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 68px;
+  height: 54px;
+  background: radial-gradient(ellipse at 100% 0%, rgba(12, 16, 24, .78) 0%, rgba(12, 16, 24, .44) 44%, transparent 78%);
+  pointer-events: none;
+  z-index: 2;
 }
 .compact .media {
   width: 160px;
@@ -264,13 +282,14 @@ svg { display: block; flex: 0 0 auto; }
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: rgba(16, 20, 28, .72);
+  background: rgba(16, 20, 28, .76);
   backdrop-filter: blur(12px);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28), 0 4px 14px rgba(0, 0, 0, .42);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .28), 0 4px 14px rgba(0, 0, 0, .44);
   color: #fff;
   z-index: 2;
 }
 .compact .play-btn { width: 26px; height: 26px; top: 18px; }
+.compact.has-failure .play-btn { top: 50%; transform: translateY(-50%); }
 
 .dur-badge {
   position: absolute;
@@ -280,10 +299,10 @@ svg { display: block; flex: 0 0 auto; }
   height: 20px;
   padding: 0 7px;
   border-radius: 6px;
-  background: rgba(16, 20, 28, .78);
+  background: rgba(16, 20, 28, .82);
   backdrop-filter: blur(10px);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
-  color: #fff;
+  box-shadow: var(--rim);
+  color: var(--ink-dark);
   font: 600 10px/20px var(--mono);
   letter-spacing: -.01em;
 }
@@ -313,7 +332,7 @@ svg { display: block; flex: 0 0 auto; }
   background: var(--blue-dark);
 }
 
-/* Non-blocking top-right FloatingCloseButton */
+/* Non-blocking top-right Dark-Adaptive 24px FloatingCloseButton */
 .panel-close {
   position: absolute;
   top: 7px;
@@ -322,12 +341,13 @@ svg { display: block; flex: 0 0 auto; }
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: rgba(248, 249, 250, .94);
-  color: var(--close-ink);
-  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .18), 0 1px 4px rgba(18, 27, 43, .22);
+  background: rgba(255, 255, 255, .16);
+  backdrop-filter: blur(12px);
+  color: #fff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 2px 6px rgba(0, 0, 0, .36);
 }
 
-/* 6 Clean Action Slots Footer */
+/* 6 Clean Action Slots Footer (Dark HUD Surface) */
 .card-foot {
   width: 268px;
   height: 34px;
@@ -343,72 +363,112 @@ svg { display: block; flex: 0 0 auto; }
   justify-content: space-between;
   padding: 3px 5px;
   border-radius: 8px;
-  background: rgba(0, 0, 0, .055);
+  background: rgba(255, 255, 255, .07);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
 }
 .actions .tool {
   position: relative;
   width: 34px;
   height: 28px;
   border-radius: 6px;
-  color: #282d35;
+  color: var(--ink-dark);
 }
 .actions .tool.save {
-  background: var(--blue);
+  background: var(--blue-dark);
   color: #fff;
-  box-shadow: 0 1px 3px rgba(0, 74, 165, .30);
-}
-.actions .tool.upload kbd {
-  position: absolute;
-  top: -2px;
-  right: -4px;
-  font: 700 8px/12px var(--mono);
-  padding: 0 3px;
-  border-radius: 4px;
-  background: #232833;
-  color: #fff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .25);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 1px 4px rgba(10, 132, 255, .36);
 }
 .actions .tool.discard {
-  color: #c92633;
-  background: rgba(255, 59, 48, .08);
+  color: var(--danger-soft);
+  background: rgba(255, 59, 48, .15);
 }
 .actions .sep {
   width: 1px;
   height: 16px;
-  background: rgba(0, 0, 0, .13);
+  background: rgba(255, 255, 255, .16);
 }
 
-/* Action slot map legend in Bay 1 */
+/* Action slot map legend in Bay 1 (compact 3x2 grid) */
 .slot-map {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 .slot-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 9px;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 8px;
   background: rgba(15, 22, 34, .44);
   border: .5px solid rgba(255, 255, 255, .14);
-  color: rgba(238, 245, 253, .92);
-  font-size: 11.5px;
+  color: var(--ink-dark);
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 .slot-num {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
   background: rgba(255, 255, 255, .12);
   color: #fff;
-  font: 700 10px/18px var(--mono);
+  font: 700 9px/15px var(--mono);
   text-align: center;
   flex: none;
 }
-.slot-item.primary .slot-num { background: var(--blue); }
-.slot-item.danger .slot-num { background: rgba(255, 59, 48, .75); }
-.slot-item small { margin-left: auto; font: 600 10px/1 var(--mono); color: rgba(210, 226, 245, .74); }
+.slot-item.primary .slot-num { background: var(--blue-dark); }
+.slot-item.danger .slot-num { background: rgba(255, 59, 48, .78); }
+.slot-item small { margin-left: auto; font: 600 9px/1 var(--mono); color: var(--muted-dark); }
+
+/* Dark Translucent Context / Overflow Menu (rgba(36, 40, 48, 0.96), 11px radius, 24px rows) */
+.ctx-menu {
+  width: 248px;
+  border-radius: 11px;
+  padding: 5px;
+  background: var(--menu-glass);
+  backdrop-filter: blur(26px) saturate(150%);
+  box-shadow: var(--rim), 0 16px 36px rgba(0, 0, 0, .48), 0 2px 8px rgba(0, 0, 0, .28);
+  color: var(--ink-dark);
+}
+.ctx-head {
+  padding: 3px 9px 5px;
+  font: 600 9.5px/12px var(--mono);
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--muted-dark);
+}
+.ctx-menu button {
+  display: flex;
+  width: 100%;
+  height: 24px;
+  padding: 0 9px;
+  gap: 8px;
+  font-size: 12px;
+  justify-content: flex-start;
+  border-radius: 6px;
+  color: var(--ink-dark);
+}
+.ctx-menu button.picked {
+  background: var(--blue-dark);
+  color: #fff;
+  font-weight: 500;
+}
+.ctx-menu button.picked kbd { color: rgba(255, 255, 255, .90); }
+.ctx-menu button.danger { color: var(--danger-soft); }
+.ctx-menu button.danger kbd { color: rgba(255, 105, 97, .82); }
+.ctx-menu hr {
+  height: 1px;
+  border: 0;
+  background: rgba(255, 255, 255, .12);
+  margin: 4px 8px;
+}
+.ctx-menu kbd {
+  color: var(--muted-dark);
+  font-size: 11px;
+  font-family: var(--font);
+  font-weight: 500;
+}
 
 /* Resting / Playback caption */
 .caption-row {
@@ -419,23 +479,39 @@ svg { display: block; flex: 0 0 auto; }
   gap: 6px;
   padding: 0 3px;
   font-size: 12px;
-  color: #242932;
+  color: var(--ink-dark);
 }
 .status-dot {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--warning-light);
-  color: #fff;
+  background: var(--warning);
+  color: #181c24;
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 800;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
-.caption-row small { color: #5f6673; font-size: 10.5px; }
+.caption-row small { color: var(--muted-dark); font-size: 10.5px; }
 
-/* Compact Hover Bar (180x101) */
+/* Compact Side-by-Side Row (180x101 Hover + 180px Vertical Failure) */
+.compact-pair {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 14px;
+}
+.compact-col {
+  width: 180px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Compact Hover Bar (180x101 Dark HUD) */
 .compact-bar {
   position: absolute;
   left: 4px;
@@ -447,33 +523,38 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(245, 247, 251, .95);
+  background: rgba(24, 28, 36, .92);
   backdrop-filter: blur(20px);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .26), inset 0 0 0 .5px rgba(255, 255, 255, .78);
+  box-shadow: var(--rim), 0 4px 12px rgba(0, 0, 0, .42);
   z-index: 3;
 }
 .compact-bar .c-tool {
   width: 23px;
   height: 23px;
   border-radius: 5px;
-  color: #292e36;
+  color: var(--ink-dark);
 }
-.compact-bar .c-tool.save { background: var(--blue); color: #fff; }
-.compact-bar .c-tool.discard { color: #c92633; }
+.compact-bar .c-tool.save { background: var(--blue-dark); color: #fff; }
+.compact-bar .c-tool.discard { color: var(--danger-soft); }
 
 .sub-label {
   font: 600 10.5px/13px var(--mono);
   letter-spacing: .06em;
   text-transform: uppercase;
-  color: rgba(226, 238, 252, .82);
-  margin-bottom: -10px;
+  color: rgba(226, 238, 252, .84);
+  margin-bottom: -6px;
+}
+.compact-col .sub-label {
+  margin-bottom: 0;
+  font-size: 9.5px;
+  letter-spacing: .04em;
 }
 
 /* Inline Discard Confirmation State */
 .discard-overlay {
   position: absolute;
   inset: 0;
-  background: rgba(14, 18, 25, .76);
+  background: rgba(14, 18, 25, .78);
   backdrop-filter: blur(4px);
   display: flex;
   flex-direction: column;
@@ -482,11 +563,11 @@ svg { display: block; flex: 0 0 auto; }
   text-align: center;
   padding: 16px 20px;
   gap: 5px;
-  color: #fff;
+  color: var(--ink-dark);
   z-index: 2;
 }
-.discard-overlay b { font-size: 13px; font-weight: 650; }
-.discard-overlay span { font-size: 11px; color: rgba(235, 242, 252, .78); line-height: 15px; }
+.discard-overlay b { font-size: 13px; font-weight: 650; color: var(--ink-dark); }
+.discard-overlay span { font-size: 11px; color: var(--muted-dark); line-height: 15px; }
 
 .inline-confirm-foot {
   width: 268px;
@@ -501,57 +582,100 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
-  background: #fff;
-  color: #262930;
-  border: .5px solid rgba(0, 0, 0, .14);
-  box-shadow: 0 .5px 1px rgba(0, 0, 0, .08);
+  background: rgba(255, 255, 255, .12);
+  color: var(--ink-dark);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
 }
-.native-btn.danger { background: var(--red); color: #fff; border-color: transparent; font-weight: 600; }
-.native-btn.blue { background: var(--blue); color: #fff; border-color: transparent; font-weight: 600; }
+.native-btn.danger {
+  background: var(--red);
+  color: #fff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  font-weight: 600;
+}
+.native-btn.blue {
+  background: var(--blue-dark);
+  color: #fff;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  font-weight: 600;
+}
 
-/* Unified DeliveryFailureBar (Quick Access parity) */
+/* Unified DeliveryFailureBar on Dark HUD Glass (#FF9400 amber + #0A84FF 23px Retry) */
 .delivery-failure-bar {
   width: 268px;
   border-radius: 9px;
-  background: rgba(255, 148, 0, .10);
-  border: .5px solid rgba(199, 102, 0, .30);
+  background: rgba(255, 148, 0, .12);
+  border: .5px solid rgba(255, 148, 0, .42);
   padding: 8px 9px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  color: #242830;
+  color: var(--ink-dark);
+}
+.delivery-failure-bar.compact-df {
+  width: 160px;
+  padding: 7px;
+  gap: 5px;
+  border-radius: 8px;
 }
 .df-head { display: flex; align-items: center; gap: 6px; }
-.df-head .warn-ic { color: var(--warning-light); flex: none; }
-.df-title { font-size: 12px; font-weight: 650; color: #1f2329; }
+.df-head .warn-ic { color: var(--warning); flex: none; }
+.df-title { font-size: 12px; font-weight: 650; color: var(--ink-dark); }
+.compact-df .df-title { font-size: 11px; }
 .df-pill {
   margin-left: auto;
   padding: 2px 6px;
   border-radius: 999px;
-  background: rgba(199, 102, 0, .14);
-  color: #8f4700;
+  background: rgba(255, 148, 0, .18);
+  border: .5px solid rgba(255, 148, 0, .44);
+  color: var(--warning);
   font: 600 9.5px/12px var(--mono);
 }
 .df-reason {
-  background: rgba(255, 255, 255, .72);
-  border: .5px solid rgba(28, 38, 52, .10);
+  background: rgba(12, 15, 22, .62);
+  border: .5px solid rgba(255, 255, 255, .12);
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 11px;
   line-height: 14.5px;
-  color: #3d4450;
+  color: var(--muted-dark);
 }
-.df-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }
+.compact-df .df-reason {
+  padding: 4px 6px;
+  font-size: 10px;
+  line-height: 13px;
+}
+.df-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+.compact-df .df-actions {
+  justify-content: flex-start;
+  gap: 4px;
+}
 .df-btn {
   height: 23px;
   padding: 0 8px;
   border-radius: 6px;
   font-size: 11.5px;
   font-weight: 500;
-  background: rgba(25, 33, 47, .08);
-  color: #262930;
+  background: rgba(255, 255, 255, .12);
+  color: var(--ink-dark);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
 }
-.df-btn.primary { background: var(--blue); color: #fff; }
+.compact-df .df-btn {
+  height: 23px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+.df-btn.primary {
+  background: var(--blue-dark);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22), 0 1px 3px rgba(10, 132, 255, .36);
+}
 
 .stage-foot {
   position: absolute;
@@ -605,7 +729,7 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
     <path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
     <path id="ic-up" d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/>
-    <path id="ic-dir" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+    <path id="ic-save-as" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v5m-2.5-2.5L12 15l2.5-2.5"/>
     <path id="ic-trash" d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
     <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
     <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3v.2"/>
@@ -634,19 +758,19 @@ svg { display: block; flex: 0 0 auto; }
       <h1>Recording Preview Card</h1>
     </div>
     <div class="header-chips">
-      <span class="chip"><i class="coral"></i>Quick Access 288 × 200 Parity</span>
-      <span class="chip"><i></i>6-Slot Action Row · Save Primary</span>
+      <span class="chip"><i class="coral"></i>Always Dark HUD Glass · 288 × 200</span>
+      <span class="chip"><i></i>6-Slot Action Row · #0A84FF Save</span>
       <span class="chip"><i class="amber"></i>Inline Discard &amp; DeliveryFailureBar</span>
     </div>
   </header>
 
   <div class="showcase">
-    <!-- Bay 1: Primary Hover Card (288x200) + 6-Slot Action Spec -->
+    <!-- Bay 1: Primary Hover Card (288x200) + Dark Translucent Context Menu -->
     <section class="bay" aria-label="Primary Recording Preview Card">
       <div class="bay-head">
         <div class="bay-title">
-          <h2>Primary Card · Hover Actions</h2>
-          <p>Dark-framed video preview · 6 clean action slots</p>
+          <h2>Primary Card · Hover &amp; Menu</h2>
+          <p>Dark HUD glass · 6 clean action slots · Context menu</p>
         </div>
         <span class="dim-tag">288 × 200</span>
       </div>
@@ -659,7 +783,7 @@ svg { display: block; flex: 0 0 auto; }
             </button>
             <span class="dur-badge">01:24 · MP4 · 14.2 MB</span>
             <button type="button" class="panel-close" aria-label="Close preview" title="Close">
-              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#ic-x"/></svg>
             </button>
           </div>
           <div class="card-foot">
@@ -670,36 +794,46 @@ svg { display: block; flex: 0 0 auto; }
               <span class="sep" aria-hidden="true"></span>
               <button type="button" class="tool upload" aria-label="Upload to Cloud" title="Upload to Cloud (⌘U)">
                 <svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-up"/></svg>
-                <kbd>⌘U</kbd>
               </button>
-              <button type="button" class="tool" aria-label="Show in Finder" title="Show in Finder"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
+              <button type="button" class="tool" aria-label="Save As…" title="Save As… (⇧⌘S)"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-save-as"/></svg></button>
               <button type="button" class="tool discard" aria-label="Discard recording" title="Discard"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
             </div>
           </div>
         </div>
 
         <div class="slot-map" aria-label="Six action slots">
-          <div class="slot-item"><span class="slot-num">1</span><span>Edit</span><small>Studio</small></div>
+          <div class="slot-item"><span class="slot-num">1</span><span>Edit</span><small>⌘E</small></div>
           <div class="slot-item"><span class="slot-num">2</span><span>Copy</span><small>⌘C</small></div>
-          <div class="slot-item primary"><span class="slot-num">3</span><span>Save</span><small>#007AFF</small></div>
+          <div class="slot-item primary"><span class="slot-num">3</span><span>Save</span><small>#0A84FF</small></div>
           <div class="slot-item"><span class="slot-num">4</span><span>Upload</span><small>⌘U</small></div>
-          <div class="slot-item"><span class="slot-num">5</span><span>Show in Finder</span><small>Reveal</small></div>
+          <div class="slot-item"><span class="slot-num">5</span><span>Save As…</span><small>⇧⌘S</small></div>
           <div class="slot-item danger"><span class="slot-num">6</span><span>Discard</span><small>Inline</small></div>
         </div>
 
+        <div class="ctx-menu" role="menu" aria-label="Recording preview context menu">
+          <div class="ctx-head">Unified ⋯ &amp; Context Menu</div>
+          <button type="button" role="menuitem"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-edit"/></svg><span>Edit in Video Editor</span><span class="flex"></span><kbd>⌘E</kbd></button>
+          <button type="button" role="menuitem"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg><span>Copy Video</span><span class="flex"></span><kbd>⌘C</kbd></button>
+          <button type="button" role="menuitem" class="picked"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-save"/></svg><span>Save</span><span class="flex"></span><kbd>⌘S</kbd></button>
+          <button type="button" role="menuitem"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-save-as"/></svg><span>Save As…</span><span class="flex"></span><kbd>⇧⌘S</kbd></button>
+          <button type="button" role="menuitem"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-up"/></svg><span>Upload to Cloud</span><span class="flex"></span><kbd>⌘U</kbd></button>
+          <hr>
+          <button type="button" role="menuitem" class="danger"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-trash"/></svg><span>Discard Recording</span><span class="flex"></span><kbd>⌫</kbd></button>
+        </div>
+
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot"></span><span><b>Identical 288 × 200 footprint</b> to Quick Access with unobstructed 24 px FloatingCloseButton.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Primary Save (#007AFF)</b> anchored cleanly beside Edit, Copy, Upload ⌘U, Finder, and Discard.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Always Dark HUD Glass</b> (rgba(24, 28, 36, 0.90) + 0.5 px rim) keeps preview cinema-grade with #0A84FF Save.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Unsaved temp clip honesty:</b> clean Upload icon (⌘U) and Save As… (⇧⌘S); zero Finder reveal before save.</span></div>
         </div>
       </div>
     </section>
 
-    <!-- Bay 2: Playback & Compact Hover Parity (180x101) -->
+    <!-- Bay 2: Playback & Compact Parity (180x101 Hover + 180px Vertical Failure) -->
     <section class="bay" aria-label="Playback and Compact Parity">
       <div class="bay-head">
         <div class="bay-title">
           <h2>Playback &amp; Compact Parity</h2>
-          <p>Space toggle · Compact 180 × 101 single-row hover</p>
+          <p>Space toggle · Compact 180 px hover &amp; vertical failure</p>
         </div>
         <span class="dim-tag">180 × 101</span>
       </div>
@@ -709,12 +843,12 @@ svg { display: block; flex: 0 0 auto; }
           <div class="media">
             <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Playing recording clip"><use href="#video-frame-art"/></svg>
             <button type="button" class="play-btn" aria-label="Pause playback" title="Pause (Space)">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
             </button>
             <span class="dur-badge">00:38 / 01:24</span>
             <span class="scrub-track" aria-hidden="true"><i></i></span>
             <button type="button" class="panel-close" aria-label="Close preview" title="Close">
-              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#ic-x"/></svg>
             </button>
           </div>
           <div class="caption-row">
@@ -725,31 +859,60 @@ svg { display: block; flex: 0 0 auto; }
           </div>
         </div>
 
-        <span class="sub-label">Compact Hover Parity · 6 Actions Clear of Close</span>
-        <div class="rec-card compact">
-          <div class="media">
-            <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Compact recording preview"><use href="#video-frame-art"/></svg>
-            <button type="button" class="play-btn" aria-label="Play clip">
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4 20 12 7 20Z"/></svg>
-            </button>
-            <span class="dur-badge">01:24</span>
-            <button type="button" class="panel-close" aria-label="Close preview">
-              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
-            </button>
-            <div class="compact-bar" role="toolbar" aria-label="Compact recording actions">
-              <button type="button" class="c-tool" title="Edit"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-edit"/></svg></button>
-              <button type="button" class="c-tool" title="Copy"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
-              <button type="button" class="c-tool save" title="Save"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
-              <button type="button" class="c-tool" title="Upload ⌘U"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-up"/></svg></button>
-              <button type="button" class="c-tool" title="Show in Finder"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
-              <button type="button" class="c-tool discard" title="Discard"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
+        <div class="compact-pair">
+          <div class="compact-col">
+            <span class="sub-label">Compact · 180 × 101</span>
+            <div class="rec-card compact">
+              <div class="media">
+                <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Compact recording preview"><use href="#video-frame-art"/></svg>
+                <button type="button" class="play-btn" aria-label="Play clip">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4 20 12 7 20Z"/></svg>
+                </button>
+                <span class="dur-badge">01:24</span>
+                <button type="button" class="panel-close" aria-label="Close preview">
+                  <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#ic-x"/></svg>
+                </button>
+                <div class="compact-bar" role="toolbar" aria-label="Compact recording actions">
+                  <button type="button" class="c-tool" title="Edit"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-edit"/></svg></button>
+                  <button type="button" class="c-tool" title="Copy"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
+                  <button type="button" class="c-tool save" title="Save"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
+                  <button type="button" class="c-tool" title="Upload to Cloud (⌘U)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-up"/></svg></button>
+                  <button type="button" class="c-tool" title="Save As… (⇧⌘S)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save-as"/></svg></button>
+                  <button type="button" class="c-tool discard" title="Discard"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="compact-col">
+            <span class="sub-label">Compact Failure · 180 px</span>
+            <div class="rec-card compact has-failure" aria-label="Compact recording failure card">
+              <div class="media">
+                <svg class="thumb" viewBox="0 0 536 284" role="img" aria-label="Compact recording clip with delivery failure"><use href="#video-frame-art"/></svg>
+                <span class="dur-badge">01:24</span>
+                <button type="button" class="panel-close" aria-label="Close preview">
+                  <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#ic-x"/></svg>
+                </button>
+              </div>
+              <div class="delivery-failure-bar compact-df" role="alert">
+                <div class="df-head">
+                  <svg class="ic warn-ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-warn"/></svg>
+                  <span class="df-title">Save failed</span>
+                </div>
+                <div class="df-reason">Destination folder is unavailable.</div>
+                <div class="df-actions">
+                  <button type="button" class="df-btn">Save As…</button>
+                  <button type="button" class="df-btn primary">Retry</button>
+                  <button type="button" class="df-btn">Back</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
           <div class="note-row"><span class="note-dot"></span><span><b>Space toggles playback</b> directly inside the 268 × 142 thumbnail; auto-close stays disabled for unsaved clips.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Compact 180 × 101 parity</b> keeps all 6 slots on one 27 px row clear of Close.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>Compact stays 180 px wide:</b> 6 hover slots clear of Close, growing vertically on failure instead of widening to 288 px.</span></div>
         </div>
       </div>
     </section>
@@ -759,7 +922,7 @@ svg { display: block; flex: 0 0 auto; }
       <div class="bay-head">
         <div class="bay-title">
           <h2>Inline Discard &amp; Recovery</h2>
-          <p>Zero modal alerts · Shared DeliveryFailureBar</p>
+          <p>Zero modal alerts · Dark DeliveryFailureBar</p>
         </div>
         <span class="dim-tag">IN-PLACE</span>
       </div>
@@ -773,7 +936,7 @@ svg { display: block; flex: 0 0 auto; }
               <span>Deletes clip · 01:24 · 14.2 MB</span>
             </div>
             <button type="button" class="panel-close" aria-label="Cancel discard" title="Cancel">
-              <svg class="ic" width="12" height="12" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg>
+              <svg class="ic" width="12" height="12" viewBox="0 0 24 24"><use href="#ic-x"/></svg>
             </button>
           </div>
           <div class="inline-confirm-foot">
@@ -788,7 +951,7 @@ svg { display: block; flex: 0 0 auto; }
         <div class="rec-card has-failure">
           <div class="delivery-failure-bar" role="alert">
             <div class="df-head">
-              <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-warn"/></svg>
+              <svg class="ic warn-ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-warn"/></svg>
               <span class="df-title">Save failed</span>
               <span class="df-pill">PAUSED</span>
             </div>
@@ -796,14 +959,14 @@ svg { display: block; flex: 0 0 auto; }
             <div class="df-actions">
               <button type="button" class="df-btn">Save As…</button>
               <button type="button" class="df-btn primary">Retry</button>
-              <button type="button" class="df-btn">Dismiss</button>
+              <button type="button" class="df-btn">Back</button>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot red"></span><span><b>Inline Discard confirmation</b> stays inside the 288 × 200 card with Esc dismiss and non-blocking Close.</span></div>
-          <div class="note-row"><span class="note-dot amber"></span><span><b>Adaptive #C76600 amber</b> on light glass with Save As…, Retry (#007AFF), and Dismiss.</span></div>
+          <div class="note-row"><span class="note-dot red"></span><span><b>Inline Discard confirmation</b> stays inside the 288 × 200 dark HUD card with Esc dismiss and non-blocking Close.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>Dark DeliveryFailureBar</b> pairs #FF9400 amber with 23 px #0A84FF Retry and neutral Save As… / Back.</span></div>
         </div>
       </div>
     </section>
@@ -811,7 +974,7 @@ svg { display: block; flex: 0 0 auto; }
 
   <footer class="stage-foot">
     <span>CAPSO · SMART RECORDING / PREVIEW</span>
-    <span>288 × 200 Primary · 180 × 101 Compact · Inline Discard · DeliveryFailureBar</span>
+    <span>Always Dark HUD Glass · 288 × 200 Primary · 180 × 101 Compact · DeliveryFailureBar</span>
   </footer>
 </main>
 </body>

@@ -18,6 +18,8 @@
   --ink: #1a1d24;
   --muted: #666c78;
   --frost: rgba(250, 251, 254, 0.94);
+  --hud-glass: rgba(24, 28, 36, 0.90);
+  --hud-rim: inset 0 0 0 0.5px rgba(255, 255, 255, 0.20);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   font: 400 13px/1.24 var(--font);
@@ -110,7 +112,7 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
 }
 .spec.dark {
-  background: linear-gradient(135deg, #1b1f27, #12151b);
+  background: linear-gradient(135deg, #151820, #0f1218);
   border-color: rgba(255, 255, 255, 0.12);
   box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.10), 0 8px 24px rgba(10, 15, 26, 0.24);
   color: rgba(255, 255, 255, 0.94);
@@ -136,6 +138,7 @@ svg { display: block; flex: 0 0 auto; }
   padding: 2px 6px;
   margin-right: 8px;
 }
+.spec.dark .tier-tag { background: var(--blue-dark); }
 .tier-tag.t2 { background: var(--amber-light); }
 .sample {
   display: flex;
@@ -164,10 +167,11 @@ svg { display: block; flex: 0 0 auto; }
   color: #191b20;
 }
 .toast-pill.dark {
-  background: rgba(34, 38, 46, 0.90);
+  background: var(--hud-glass);
+  backdrop-filter: blur(26px) saturate(150%);
   color: #f5f6f8;
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.16), 0 8px 22px rgba(0, 0, 0, 0.36);
+  border: 0;
+  box-shadow: var(--hud-rim), 0 8px 22px rgba(0, 0, 0, 0.40);
 }
 .toast-meta { margin-left: auto; font-family: var(--mono); font-size: 10px; color: #6e7786; padding-left: 10px; }
 .toast-pill.dark .toast-meta { color: rgba(255, 255, 255, 0.52); }
@@ -311,10 +315,11 @@ svg { display: block; flex: 0 0 auto; }
 .delivery-bar {
   padding: 8px 10px 8px 12px;
   border-radius: 11px;
-  background: rgba(27, 31, 39, 0.92);
-  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  background: var(--hud-glass);
+  backdrop-filter: blur(26px) saturate(150%);
+  border: 0;
   color: #f5f6f8;
-  box-shadow: 0 10px 24px rgba(10, 18, 32, 0.24);
+  box-shadow: var(--hud-rim), 0 10px 24px rgba(10, 18, 32, 0.28);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -326,7 +331,7 @@ svg { display: block; flex: 0 0 auto; }
 .dark-neutral {
   background: rgba(255, 255, 255, 0.13);
   color: #ffffff;
-  border: 0.5px solid rgba(255, 255, 255, 0.18);
+  border: 0.5px solid rgba(255, 255, 255, 0.20);
   border-radius: 6px;
   height: 23px;
   padding: 0 9px;
@@ -334,13 +339,14 @@ svg { display: block; flex: 0 0 auto; }
   font-weight: 500;
 }
 .retry-23 {
-  background: var(--blue);
+  background: var(--blue-dark);
   color: #ffffff;
   border-radius: 6px;
   height: 23px;
   padding: 0 10px;
   font-size: 11.5px;
   font-weight: 600;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
 }
 .close-sm {
   width: 24px;
@@ -366,13 +372,13 @@ svg { display: block; flex: 0 0 auto; }
         <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; · &nbsp; 3-TIER FEEDBACK CONTRACT</div>
         <h1>Passive toasts &amp; inline recovery</h1>
       </div>
-      <b>Tier 1: ToastPresenter.shared (50px bottom) &nbsp;·&nbsp; Tier 2: InlineRecoveryView / DeliveryFailureBar</b>
+      <b>Tier 1: ToastPresenter.shared (bottom: 50px · 999px pill) &nbsp;·&nbsp; Tier 2: InlineRecoveryView / Dark HUD DeliveryFailureBar</b>
     </header>
 
     <div class="sample-grid">
-      <!-- Q1: Tier 1 Passive Toast — Light Glass -->
+      <!-- Q1: Tier 1 Passive Toast — Adaptive Light Glass (C6) -->
       <section class="spec">
-        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Light Glass</span><small>50px above bottom · Zero Retry</small></h2>
+        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Adaptive Light (C6)</span><small>bottom: 50px · 999px pill</small></h2>
         <div class="sample">
           <div class="toast-stack">
             <div class="toast-pill">
@@ -383,7 +389,7 @@ svg { display: block; flex: 0 0 auto; }
             <div class="toast-pill">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#007aff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
               <span>Redacted 3 sensitive items</span>
-              <span class="toast-meta">1.5s · Info</span>
+              <span class="toast-meta">1.5s · #007AFF</span>
             </div>
             <div class="toast-pill">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#c76600" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
@@ -396,16 +402,16 @@ svg { display: block; flex: 0 0 auto; }
               <span class="toast-meta">4.0s · #C76600</span>
             </div>
             <div class="edge-rule">
-              <span>ToastPresenter.shared · Single instance · Non-interactive</span>
-              <span>↑ 50px bottom edge</span>
+              <span>ToastPresenter.shared · Adaptive in C6 · Zero Retry</span>
+              <span>bottom: 50px · 999px</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Q2: Tier 1 Passive Toast — Dark Glass -->
+      <!-- Q2: Tier 1 Passive Toast — Dark HUD Glass (C1–C5 Overlays) -->
       <section class="spec dark">
-        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Dark Glass</span><small>Reduce Motion &amp; VoiceOver</small></h2>
+        <h2><span><span class="tier-tag">TIER 1</span>Passive Toast · Dark HUD Glass (C1–C5)</span><small>bottom: 50px · 999px pill</small></h2>
         <div class="sample">
           <div class="toast-stack">
             <div class="toast-pill dark">
@@ -416,7 +422,7 @@ svg { display: block; flex: 0 0 auto; }
             <div class="toast-pill dark">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-info"/></svg>
               <span>Marker added at 00:14.2</span>
-              <span class="toast-meta">1.5s · Info</span>
+              <span class="toast-meta">1.5s · #0A84FF</span>
             </div>
             <div class="toast-pill dark">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
@@ -430,15 +436,15 @@ svg { display: block; flex: 0 0 auto; }
             </div>
             <div class="edge-rule">
               <span><i class="swatch" style="background:#c76600"></i>Light #C76600 &nbsp; <i class="swatch" style="background:#ff9400"></i>Dark #FF9400</span>
-              <span>Zero Retry on Tier 1</span>
+              <span>rgba(24,28,36,0.90) · 0.5px rim</span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Q3: Tier 2 Shared InlineRecoveryView (OCR & Translation Panes) -->
+      <!-- Q3: Tier 2 Shared InlineRecoveryView (Light-Mode OCR & Translation Panes) -->
       <section class="spec">
-        <h2><span><span class="tier-tag t2">TIER 2</span>InlineRecoveryView</span><small>OCR &amp; Translation panes</small></h2>
+        <h2><span><span class="tier-tag t2">TIER 2</span>InlineRecoveryView · Light Mode</span><small>OCR &amp; Translation · #C76600 + #007AFF</small></h2>
         <div class="sample">
           <div class="recovery-panel">
             <div class="rec-body">
@@ -451,7 +457,7 @@ svg { display: block; flex: 0 0 auto; }
               </div>
             </div>
             <div class="rec-foot">
-              <span class="rec-hint">Bounded scroll · Fixed footer</span>
+              <span class="rec-hint">Bounded scroll · 24px Retry</span>
               <span class="flex"></span>
               <button class="native-btn" type="button">Open in OCR</button>
               <button class="native-btn" type="button">Open Settings</button>
@@ -464,9 +470,9 @@ svg { display: block; flex: 0 0 auto; }
         </div>
       </section>
 
-      <!-- Q4: Tier 2 Cloud Test Inline & Quick Access DeliveryFailureBar -->
+      <!-- Q4: Tier 2 Cloud Inline (Light) & Quick Access / Recording Preview DeliveryFailureBar (Dark HUD Glass) -->
       <section class="spec">
-        <h2><span><span class="tier-tag t2">TIER 2</span>DeliveryFailureBar &amp; Cloud Inline</span><small>In-context recovery · Never modal</small></h2>
+        <h2><span><span class="tier-tag t2">TIER 2</span>Cloud Inline &amp; Dark HUD DeliveryFailureBar</span><small>In-context · Never modal</small></h2>
         <div class="sample">
           <div class="compact-stack">
             <div class="inline-banner">
@@ -474,7 +480,7 @@ svg { display: block; flex: 0 0 auto; }
                 <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
                 <div class="flex">
                   <b>Cloud Share connection failed</b>
-                  <small>Adaptive #C76600 · Raw response bounded in scrollable box</small>
+                  <small>Light-Mode Settings · #C76600 + 32px #007AFF Re-test</small>
                 </div>
                 <button class="native-btn" style="height:32px;border-radius:7px" type="button">Configure…</button>
                 <button class="retest-32" type="button">
@@ -489,7 +495,7 @@ svg { display: block; flex: 0 0 auto; }
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#ff9400" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
               <div class="msg">
                 <b>Save failed — destination volume is read-only</b>
-                <small>Unified DeliveryFailureBar · 23 px [Save As…] [Retry] [Back] · Auto-dismiss paused</small>
+                <small>Quick Access / Recording · Dark HUD · #FF9400 + 23px #0A84FF</small>
               </div>
               <div class="df-btns">
                 <button class="dark-neutral" type="button">Save As…</button>

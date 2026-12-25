@@ -18,7 +18,7 @@
   --ink: #1f1f1f;
   --glass: rgba(24, 28, 36, .90);
   --glass-drawer: rgba(14, 17, 24, .58);
-  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
   --shadow: 0 14px 40px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -226,6 +226,35 @@ svg { display: block; flex: 0 0 auto; }
 .rec-frame .handle.l { width: 3px; height: 26px; left: -1.5px; top: 50%; transform: translateY(-50%); }
 .rec-frame .handle.r { width: 3px; height: 26px; right: -1.5px; top: 50%; transform: translateY(-50%); }
 
+/* Live dimension HUD positioned outside top-left above the capture selection frame */
+.frame-dim-badge {
+  position: absolute;
+  left: var(--frame-left);
+  top: calc(var(--frame-top) - 35px);
+  z-index: 12;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .28);
+  font: 600 12px/1 var(--mono);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.frame-dim-badge .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.frame-dim-badge .unit { color: rgba(255, 255, 255, .58); font-weight: 500; }
+.frame-dim-badge .sep { color: rgba(255, 255, 255, .36); }
+.frame-dim-badge .out-px { color: rgba(255, 255, 255, .72); font-size: 11px; font-weight: 500; }
+
 /* Minimal circular Camera PiP in bottom-left inside visible frame bounds */
 .pip-wrap {
   position: absolute;
@@ -250,48 +279,46 @@ svg { display: block; flex: 0 0 auto; }
 }
 .pip svg { width: 100%; height: 100%; display: block; }
 
-/* Top-Center Dynamic Island Cockpit (B1 single-container discipline) */
-.cockpit {
+/* Panel 1: Compact 44px RecordingCockpitPanel (<= 560px, notch-safe top clearance) */
+.cockpit-panel {
   position: absolute;
-  top: 36px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
-  width: 896px;
-  z-index: 25;
+  width: 556px;
+  height: 44px;
+  padding: 6px 7px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 26;
   color: #fff;
   background: var(--glass);
   backdrop-filter: blur(28px) saturate(150%);
-  border-radius: 14px;
+  border-radius: 13px;
   box-shadow: var(--edge), var(--shadow);
-  overflow: hidden;
-}
-.cockpit-bar {
-  height: 44px;
-  padding: 6px 8px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
 }
 
-/* Anchored leading mode selector well (B1 discipline) */
+/* Anchored leading 5-mode selector well (Last Area + Area | Window | Fullscreen | Camera Only) */
 .mode-well {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   height: 30px;
   padding: 2px;
   border-radius: 8.5px;
-  background: rgba(0, 0, 0, .28);
+  background: rgba(0, 0, 0, .30);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
   flex: none;
 }
 .mode-well button {
   height: 26px;
-  padding: 0 9px;
+  padding: 0 5.5px;
   border-radius: 6.5px;
-  font-size: 11.5px;
+  font-size: 10.5px;
   font-weight: 500;
-  color: rgba(255, 255, 255, .74);
+  gap: 3px;
+  color: rgba(255, 255, 255, .76);
 }
 .mode-well button[aria-pressed="true"] {
   background: var(--blue-dark);
@@ -300,32 +327,11 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .24);
 }
 
-.dim-chip {
-  height: 28px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, .08);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, .92);
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-}
-.dim-chip i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--green);
-}
-
 .divider {
   width: 1px;
-  height: 19px;
+  height: 18px;
   background: rgba(255, 255, 255, .15);
-  margin: 0 2px;
+  margin: 0 1px;
   flex: none;
 }
 
@@ -333,14 +339,15 @@ svg { display: block; flex: 0 0 auto; }
 .src-group {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  flex: none;
 }
 .src-btn {
   position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 7.5px;
-  color: rgba(255, 255, 255, .72);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: rgba(255, 255, 255, .74);
 }
 .src-btn.on {
   color: #fff;
@@ -356,104 +363,175 @@ svg { display: block; flex: 0 0 auto; }
   position: absolute;
   top: 4px;
   right: 4px;
-  width: 6px;
-  height: 6px;
+  width: 5.5px;
+  height: 5.5px;
   border-radius: 50%;
   background: var(--green);
   box-shadow: 0 0 0 1.5px rgba(24, 28, 36, .92);
 }
 
-/* Compact output summary pill */
+/* Compact output trigger pill (paired with live Output Popover) */
 .output-pill {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 7.5px;
-  background: rgba(255, 255, 255, .09);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .14);
-  font-size: 11.5px;
-  color: rgba(255, 255, 255, .90);
-  gap: 5px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(10, 132, 255, .24);
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, .64);
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  gap: 3px;
 }
-.output-pill b { font-weight: 600; color: #fff; }
-.output-pill .sep { opacity: .42; }
 
-/* Record CTA & Cancel */
+/* Record CTA & Compact Cancel */
 .rec-btn {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7.5px;
   background: var(--record-red);
   color: #fff;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  gap: 6px;
+  gap: 5px;
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 1px 3px rgba(0, 0, 0, .28);
 }
 .rec-btn i {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   background: #fff;
 }
 .cancel-btn {
-  height: 30px;
-  padding: 0 9px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
+  width: 28px;
+  height: 28px;
+  border-radius: 7.5px;
   color: rgba(255, 255, 255, .82);
-  background: rgba(255, 255, 255, .08);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
 }
 
-/* Seamlessly Docked Teleprompter Edit Drawer */
-.drawer {
-  border-top: .5px solid rgba(255, 255, 255, .14);
-  background: var(--glass-drawer);
+/* Panel 2: Flush-Docked, Detachable TeleprompterWindow (separate physical panel, 4px seam) */
+.teleprompter-panel {
+  position: absolute;
+  top: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 556px;
+  z-index: 25;
+  color: #fff;
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
+  border-radius: 13px;
+  box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .22);
+  overflow: hidden;
+}
+.tp-chrome {
+  height: 26px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 255, 255, .045);
+  border-bottom: .5px solid rgba(255, 255, 255, .11);
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, .74);
+}
+.drag-grip {
+  color: rgba(255, 255, 255, .48);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+}
+.dock-pill {
+  height: 16px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, .20);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .46);
+  color: #8cc4ff;
+  font: 600 9.5px/16px var(--mono);
+  letter-spacing: .02em;
+}
+.opacity-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .72);
+}
+.opacity-track {
+  width: 44px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .20);
+  position: relative;
+}
+.opacity-track i {
+  display: block;
+  width: 85%;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, .88);
+}
+.opacity-track b {
+  position: absolute;
+  top: -3.5px;
+  left: calc(85% - 5px);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .45);
+}
+.detach-btn {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
+  color: rgba(255, 255, 255, .86);
+  font-size: 10px;
+  font-weight: 500;
+  gap: 3px;
 }
 .script-editor {
-  padding: 13px 18px 11px;
-  font-size: 23px;
-  line-height: 29px;
+  padding: 9px 14px 8px;
+  font-size: 16.5px;
+  line-height: 23px;
   font-weight: 400;
   letter-spacing: -.01em;
   color: rgba(255, 255, 255, .96);
+  box-shadow: inset 2.5px 0 0 var(--blue-dark);
 }
 .script-editor .caret {
   display: inline-block;
   width: 2px;
-  height: 24px;
+  height: 18px;
   background: var(--blue-dark);
   border-radius: 1px;
-  vertical-align: -4px;
+  vertical-align: -3px;
   margin-left: 1px;
 }
 .drawer-foot {
-  height: 34px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   border-top: .5px solid rgba(255, 255, 255, .10);
   background: rgba(255, 255, 255, .03);
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 10.5px;
   color: rgba(255, 255, 255, .78);
 }
-.drawer-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: .04em;
-  text-transform: uppercase;
-  color: rgba(255, 255, 255, .52);
-  margin-right: 2px;
-}
 .mini-ctl {
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 6px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5.5px;
   background: rgba(255, 255, 255, .09);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   color: rgba(255, 255, 255, .90);
   gap: 4px;
@@ -461,37 +539,135 @@ svg { display: block; flex: 0 0 auto; }
 .stepper {
   display: inline-flex;
   align-items: center;
-  height: 22px;
-  border-radius: 6px;
+  height: 20px;
+  border-radius: 5.5px;
   background: rgba(255, 255, 255, .07);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .10);
   padding: 0 4px;
-  gap: 5px;
-  font-size: 11px;
+  gap: 4px;
+  font-size: 10.5px;
   color: rgba(255, 255, 255, .82);
 }
 .stepper button {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   border-radius: 4px;
   color: rgba(255, 255, 255, .85);
   font-weight: 600;
 }
-.stepper .mono { color: #fff; font-weight: 600; font-size: 10.5px; }
+.stepper .mono { color: #fff; font-weight: 600; font-size: 10px; }
 .draft-tag {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
+  gap: 4px;
+  font-size: 10px;
   color: rgba(255, 255, 255, .64);
 }
-.draft-tag i { width: 5px; height: 5px; border-radius: 50%; background: var(--blue-dark); }
+.draft-tag i { width: 4.5px; height: 4.5px; border-radius: 50%; background: var(--blue-dark); }
 .mini-ctl.done {
   background: var(--blue-dark);
   color: #fff;
   font-weight: 600;
-  padding: 0 9px;
+  padding: 0 8px;
 }
+
+/* Real Shipped Output Settings Popover (anchored directly beneath MP4 ▾ with upward caret) */
+.output-popover {
+  position: absolute;
+  top: 96px;
+  left: 774px;
+  width: 280px;
+  z-index: 28;
+  padding: 10px 11px;
+  border-radius: 13px;
+  color: #fff;
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
+  box-shadow: var(--edge), 0 18px 46px rgba(0, 0, 0, .52), 0 2px 8px rgba(0, 0, 0, .30);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.popover-caret {
+  position: absolute;
+  top: -8px;
+  left: 43px;
+  width: 16px;
+  height: 8px;
+  pointer-events: none;
+  filter: drop-shadow(0 -1px 1px rgba(0, 0, 0, .24));
+}
+.pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: .5px solid rgba(255, 255, 255, .12);
+}
+.pop-head .pop-title {
+  font-size: 11px;
+  font-weight: 650;
+  color: #fff;
+}
+.pop-summary {
+  font: 600 10px/14px var(--mono);
+  color: #8cc4ff;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(10, 132, 255, .18);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .42);
+}
+.pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, .74);
+}
+.pop-ctl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.fps-unit {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, .56);
+}
+.seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 6.5px;
+  background: rgba(0, 0, 0, .32);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .11);
+}
+.seg button {
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, .72);
+}
+.seg button[aria-pressed="true"] {
+  background: rgba(255, 255, 255, .20);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+}
+.pop-foot {
+  padding-top: 5px;
+  border-top: .5px solid rgba(255, 255, 255, .10);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .64);
+}
+.pop-foot b { color: rgba(255, 255, 255, .90); font-weight: 600; }
 </style>
 </head>
 <body>
@@ -598,6 +774,14 @@ svg { display: block; flex: 0 0 auto; }
     <span class="handle r"></span>
   </div>
 
+  <!-- Live dimension badge outside top-left above capture selection frame -->
+  <div class="frame-dim-badge mono" title="Live capture dimensions outside top-left of selection frame">
+    <i class="dot" aria-hidden="true"></i>
+    <span>1074 × 503 <span class="unit">pt</span></span>
+    <span class="sep">·</span>
+    <span class="out-px">2148 × 1006 px</span>
+  </div>
+
   <!-- Minimal circular Camera PiP in bottom-left inside visible frame bounds -->
   <div class="pip-wrap">
     <div class="pip">
@@ -637,90 +821,154 @@ svg { display: block; flex: 0 0 auto; }
     </div>
   </div>
 
-  <!-- Top-Center Dynamic Island Setup Cockpit + Docked Teleprompter Edit Drawer -->
-  <section class="cockpit" aria-label="Smart Recording Setup Cockpit">
-    <div class="cockpit-bar" role="toolbar" aria-label="Recording setup controls">
-      <!-- Leading anchored mode slot + live dimensions -->
-      <div class="mode-well" role="group" aria-label="Recording mode">
-        <button type="button" aria-pressed="true">Area</button>
-        <button type="button" aria-pressed="false">Window</button>
-        <button type="button" aria-pressed="false">Fullscreen</button>
-        <button type="button" aria-pressed="false">Camera Only</button>
-      </div>
-      <span class="dim-chip mono" title="Live capture dimensions"><i></i>1074 × 503</span>
-
-      <span class="divider" aria-hidden="true"></span>
-
-      <!-- 4 source toggles -->
-      <div class="src-group" role="group" aria-label="Recording sources">
-        <button type="button" class="src-btn on" aria-pressed="true" aria-label="System Audio On" title="System Audio · On">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8m3-11q6 7 0 14"/></svg>
-        </button>
-        <button type="button" class="src-btn on" aria-pressed="true" aria-label="Microphone On with Live Level" title="Microphone · MacBook Pro Mic (Live Input)">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
-          <i class="level-dot" aria-hidden="true"></i>
-        </button>
-        <button type="button" class="src-btn on" aria-pressed="true" aria-label="Camera PiP On" title="Camera PiP · FaceTime HD">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"/></svg>
-        </button>
-        <button type="button" class="src-btn active" aria-pressed="true" aria-label="Teleprompter Active" title="Teleprompter Edit Drawer">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
-        </button>
-      </div>
-
-      <span class="divider" aria-hidden="true"></span>
-
-      <!-- Compact output summary pill (preserves draft settings across Change Area) -->
-      <button type="button" class="output-pill" aria-haspopup="menu" title="Output preset · Draft settings preserved across Change Area">
-        <b>MP4</b><span class="sep">·</span><span class="mono">30fps</span><span class="sep">·</span><span>Preview</span>
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="opacity:.68" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
-      </button>
-
-      <span class="flex"></span>
-
-      <!-- Record CTA + Cancel -->
-      <button type="button" class="rec-btn" title="Start Recording (Return)"><i></i>Record</button>
-      <button type="button" class="cancel-btn" title="Cancel Setup (Esc)">Cancel</button>
+  <!-- Panel 1: Compact 44px RecordingCockpitPanel (<= 560px, notch-safe, pre-registered for SCK exclusion) -->
+  <section class="cockpit-panel" role="toolbar" aria-label="RecordingCockpitPanel setup controls">
+    <div class="mode-well" role="group" aria-label="Recording mode">
+      <button type="button" aria-pressed="false" title="Last Area">Last Area</button>
+      <button type="button" aria-pressed="true" title="Area">Area</button>
+      <button type="button" aria-pressed="false" title="Window">Window</button>
+      <button type="button" aria-pressed="false" aria-label="Fullscreen" title="Fullscreen">Full</button>
+      <button type="button" aria-pressed="false" aria-label="Camera Only" title="Camera Only">Cam</button>
     </div>
 
-    <!-- Seamlessly Docked Teleprompter Edit Drawer -->
-    <div class="drawer" role="region" aria-label="Teleprompter edit drawer">
-      <div class="script-editor" contenteditable="false" aria-label="Editable teleprompter script">
-        Welcome to the City Photo Walk. Meet us at the north entrance at 9:30 AM.<br>
-        Bring your camera, extra battery, and water.<span class="caret" aria-hidden="true"></span>
+    <span class="divider" aria-hidden="true"></span>
+
+    <!-- 4 source toggles -->
+    <div class="src-group" role="group" aria-label="Recording sources">
+      <button type="button" class="src-btn on" aria-pressed="true" aria-label="System Audio On" title="System Audio · On">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8m3-11q6 7 0 14"/></svg>
+      </button>
+      <button type="button" class="src-btn on" aria-pressed="true" aria-label="Microphone On with Live Level" title="Microphone · MacBook Pro Mic (Live Input)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
+        <i class="level-dot" aria-hidden="true"></i>
+      </button>
+      <button type="button" class="src-btn on" aria-pressed="true" aria-label="Camera PiP On" title="Camera PiP · FaceTime HD">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"/></svg>
+      </button>
+      <button type="button" class="src-btn active" aria-pressed="true" aria-label="TeleprompterWindow Docked" title="TeleprompterWindow · Docked">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
+      </button>
+    </div>
+
+    <span class="divider" aria-hidden="true"></span>
+
+    <button type="button" class="output-pill" aria-haspopup="dialog" aria-expanded="true" title="Output settings: MP4 · 1080p · H.264 · 30fps">
+      <span>MP4</span>
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+    </button>
+
+    <span class="flex"></span>
+
+    <button type="button" class="rec-btn" title="Start Recording (Return)"><i></i>Record</button>
+    <button type="button" class="cancel-btn" aria-label="Cancel Setup (Esc)" title="Cancel Setup (Esc)">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+    </button>
+  </section>
+
+  <!-- Panel 2: Flush-Docked, Detachable TeleprompterWindow (separate physical window for NSTextView focus) -->
+  <section class="teleprompter-panel" role="region" aria-label="Docked detachable TeleprompterWindow">
+    <div class="tp-chrome">
+      <span class="drag-grip" title="Drag to detach TeleprompterWindow">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.3"/><circle cx="10" cy="4" r="1.3"/><circle cx="4" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="4" cy="12" r="1.3"/><circle cx="10" cy="12" r="1.3"/></svg>
+        Teleprompter
+      </span>
+      <span class="dock-pill">DOCKED</span>
+      <span class="flex"></span>
+      <div class="opacity-ctl" title="TeleprompterWindow opacity (85%)">
+        <span>Opacity</span>
+        <span class="opacity-track" aria-hidden="true"><i></i><b></b></span>
+        <span class="mono" style="color:#fff;font-weight:600">85%</span>
       </div>
-      <div class="drawer-foot">
-        <span class="drawer-label">Script</span>
-        <button type="button" class="mini-ctl" title="Preview auto-scroll">
-          <svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3 21 12 6 21Z"/></svg>
-          Preview
-        </button>
-        <button type="button" class="mini-ctl" title="Reset scroll to top">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
-          Top
-        </button>
-        <span class="divider" style="height:14px" aria-hidden="true"></span>
-        <div class="stepper" title="Font Size (14–48 pt)">
-          <span>Aa</span>
-          <button type="button" aria-label="Decrease font size">−</button>
-          <span class="mono">23pt</span>
-          <button type="button" aria-label="Increase font size">+</button>
-        </div>
-        <div class="stepper" title="Scroll Speed (10–150 pt/s)">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 2h4m-2 0v4m6 2 2-2m-8 8 3-5"/></svg>
-          <button type="button" aria-label="Slower scroll">−</button>
-          <span class="mono">45 pt/s</span>
-          <button type="button" aria-label="Faster scroll">+</button>
-        </div>
-        <span class="flex"></span>
-        <span class="draft-tag" title="Draft output and audio settings persist across Change Area"><i></i>Draft preserved across Change Area</span>
-        <button type="button" class="mini-ctl done">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
-          Done
-        </button>
+      <button type="button" class="detach-btn" title="Detach to independent window or second display">
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+        Detach
+      </button>
+    </div>
+
+    <div class="script-editor" aria-label="Editable NSTextView teleprompter script">
+      Welcome to the City Photo Walk. Meet us at the north entrance at 9:30 AM.<br>
+      Bring your camera, extra battery, and water.<span class="caret" aria-hidden="true"></span>
+    </div>
+
+    <div class="drawer-foot">
+      <button type="button" class="mini-ctl" title="Preview auto-scroll">
+        <svg width="8" height="8" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3 21 12 6 21Z"/></svg>
+        Preview
+      </button>
+      <button type="button" class="mini-ctl" title="Reset scroll to top">
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
+        Top
+      </button>
+      <div class="stepper" title="Font Size (14–48 pt)">
+        <span>Aa</span>
+        <button type="button" aria-label="Decrease font size">−</button>
+        <span class="mono">23pt</span>
+        <button type="button" aria-label="Increase font size">+</button>
       </div>
+      <div class="stepper" title="Scroll Speed (10–150 pt/s)">
+        <button type="button" aria-label="Slower scroll">−</button>
+        <span class="mono">45 pt/s</span>
+        <button type="button" aria-label="Faster scroll">+</button>
+      </div>
+      <span class="flex"></span>
+      <span class="draft-tag" title="Draft output and audio settings persist across Change Area"><i></i>Draft kept</span>
+      <button type="button" class="mini-ctl done">
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+        Done
+      </button>
     </div>
   </section>
+
+  <!-- Shipped Output Popover (anchored directly beneath MP4 ▾ with upward caret; all RecordingProfile MP4 choices) -->
+  <aside class="output-popover" role="dialog" aria-label="Output settings popover">
+    <svg class="popover-caret" viewBox="0 0 16 8" aria-hidden="true">
+      <path d="M1 8 L8 1 L15 8 Z" fill="rgba(24, 28, 36, .90)"/>
+      <path d="M1 8 L8 1 L15 8" fill="none" stroke="rgba(255, 255, 255, .20)" stroke-width=".7"/>
+    </svg>
+    <div class="pop-head">
+      <span class="pop-title">Output</span>
+      <span class="pop-summary">MP4 · 1080p · H.264 · 30fps</span>
+    </div>
+    <div class="pop-row">
+      <span>Format</span>
+      <div class="seg" role="group" aria-label="Format">
+        <button type="button" aria-pressed="true">MP4</button>
+        <button type="button" aria-pressed="false">GIF</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span>Resolution</span>
+      <div class="seg" role="group" aria-label="Resolution">
+        <button type="button" aria-pressed="false" title="Original Size">Original</button>
+        <button type="button" aria-pressed="false">4K</button>
+        <button type="button" aria-pressed="true">1080p</button>
+        <button type="button" aria-pressed="false">720p</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span>Codec</span>
+      <div class="seg" role="group" aria-label="Codec">
+        <button type="button" aria-pressed="true">H.264</button>
+        <button type="button" aria-pressed="false">HEVC</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span>Frame Rate</span>
+      <div class="pop-ctl-group">
+        <div class="seg" role="group" aria-label="Frame Rate">
+          <button type="button" aria-pressed="false" class="mono">15</button>
+          <button type="button" aria-pressed="false" class="mono">24</button>
+          <button type="button" aria-pressed="true" class="mono">30</button>
+          <button type="button" aria-pressed="false" class="mono">60</button>
+        </div>
+        <span class="fps-unit mono">fps</span>
+      </div>
+    </div>
+    <div class="pop-foot">
+      <span>After Stop</span>
+      <b>Recording Preview</b>
+    </div>
+  </aside>
 </main>
 </body>
 </html>

@@ -16,6 +16,7 @@
   --shadow: 0 8px 28px rgba(0, 0, 0, .42);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
+  --mode-well-width: 166px; /* localized 142–244pt */
   font: 400 13px/1.25 var(--font);
   color: #fff;
 }
@@ -24,8 +25,8 @@ body, h1, h2, h3, p, figure { margin: 0; padding: 0; }
 body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
 .stage {
   --frame-left: 63px;
-  --frame-top: 158px;
-  --frame-height: 589px;
+  --frame-top: 123px;
+  --frame-height: 562px;
   --dock-top: calc(var(--frame-top) + var(--frame-height) + 10px);
   isolation: isolate;
   width: 1440px;
@@ -75,10 +76,10 @@ body { background: rgb(228, 231, 237); -webkit-font-smoothing: antialiased; }
 
 .browser {
   position: absolute;
-  top: 105px;
+  top: 70px;
   left: 62px;
   width: 1004px;
-  height: 643px;
+  height: 616px;
   background: #fff;
   border: 1px solid rgba(20, 39, 61, .18);
   box-shadow: 0 20px 65px rgba(23, 33, 51, .33);
@@ -229,7 +230,7 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 166px;
+  width: var(--mode-well-width, 166px);
   height: 30px;
   padding: 2px;
   border-radius: 8.5px;
@@ -237,6 +238,29 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
   font: 600 11.5px/1 var(--font);
   font-variant-numeric: tabular-nums;
+}
+.mode-slot.staging {
+  gap: 2px;
+  justify-content: flex-start;
+}
+.mode-slot.staging::before {
+  display: none;
+}
+.mode-slot.staging button {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6.5px;
+  font: 500 11.5px/1 var(--font);
+  color: rgba(255, 255, 255, .74);
+  background: none;
+}
+.mode-slot.staging button[aria-pressed="true"] {
+  background: var(--blue);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .22);
 }
 .divider { width: 1px; height: 20px; background: rgba(255, 255, 255, .15); flex: none; }
 
@@ -259,8 +283,8 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 50%;
 }
 .mode-slot svg { color: rgba(255, 255, 255, .5); }
-.bottom-bar .divider { margin: 0 -4px; }
-.bottom-bar > button {
+.bottom-bar .divider, .staging-dock .divider { margin: 0 -4px; }
+.bottom-bar > button, .staging-dock > button {
   height: 32px;
   padding: 0 14px;
   border-radius: 8px;
@@ -275,6 +299,64 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
 }
 .bottom-bar .btn-primary { background: var(--blue); }
+.staging-dock .btn-start {
+  background: var(--green);
+  color: #0b1f10;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .28);
+}
+.staging-parity {
+  position: absolute;
+  left: var(--frame-left);
+  top: calc(var(--dock-top) + 60px);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.parity-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 11px/1 var(--font);
+  color: rgba(255, 255, 255, .86);
+  letter-spacing: 0.01em;
+}
+.state-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: rgba(20, 24, 32, .82);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
+  font: 600 10.5px/1 var(--mono);
+  color: #ffffff;
+}
+.state-chip .dot-ready {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+}
+.state-chip.capturing-tag {
+  position: absolute;
+  right: 36px;
+  top: calc(var(--dock-top) + 12px);
+  color: rgba(255, 255, 255, .88);
+}
+.parity-meta {
+  font: 500 11px/1 var(--font);
+  color: rgba(235, 240, 248, .76);
+}
+.staging-dock {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  height: 44px;
+  padding: 6px 8px;
+  gap: 9px;
+}
 
 .inspector {
   position: absolute;
@@ -458,11 +540,11 @@ svg { display: block; flex: 0 0 auto; }
   </div>
 
   <div class="scan-frame">
-    <svg width="1008" height="595" viewBox="0 0 1008 595" style="position:absolute;left:-3px;top:-3px" aria-hidden="true">
-      <rect x="2" y="2" width="1004" height="591" rx="6" fill="none" stroke="#0a84ff" stroke-opacity=".88" stroke-dasharray="6 4" stroke-width="2.5"></rect>
+    <svg width="1008" height="568" viewBox="0 0 1008 568" style="position:absolute;left:-3px;top:-3px" aria-hidden="true">
+      <rect x="2" y="2" width="1004" height="564" rx="6" fill="none" stroke="#0a84ff" stroke-opacity=".88" stroke-dasharray="6 4" stroke-width="2.5"></rect>
     </svg>
     <div class="scan-badge"><i></i>Scroll page to stitch</div>
-    <div class="scan-dims">1002 × 589 pt</div>
+    <div class="scan-dims">1002 × 562 pt</div>
   </div>
 
   <aside class="inspector" aria-label="Stitched preview dock">
@@ -592,6 +674,34 @@ svg { display: block; flex: 0 0 auto; }
       Done
     </button>
   </div>
+
+  <div class="state-chip capturing-tag" role="note">
+    <span class="dot-ready" aria-hidden="true"></span>
+    <span>.capturing · mode locked (0 pt drift)</span>
+  </div>
+
+  <section class="staging-parity" aria-label="Staging state parity before capture starts">
+    <div class="parity-caption">
+      <span class="state-chip"><span class="dot-ready" aria-hidden="true"></span>.ready staging</span>
+      <span class="parity-meta">Unlocked 3-mode rail (measured localized width) + green #30D158 Start Capture → locks in place on .capturing</span>
+    </div>
+    <div class="hud staging-dock" role="toolbar" aria-label="Scrolling staging controls">
+      <div class="mode-slot staging" role="group" aria-label="Capture mode">
+        <button type="button" aria-pressed="false">Still</button>
+        <button type="button" aria-pressed="true">Scroll</button>
+        <button type="button" aria-pressed="false">Subtitles</button>
+      </div>
+      <span class="divider" aria-hidden="true"></span>
+      <button type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M5 5l14 14M19 5 5 19"/></svg>
+        Cancel
+      </button>
+      <button type="button" class="btn-start">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4.5v15l13-7.5z"/></svg>
+        Start Capture
+      </button>
+    </div>
+  </section>
 </main>
 </body>
 </html>

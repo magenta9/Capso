@@ -12,7 +12,7 @@
   --green: #30d158;
   --ink: #1f1f1f;
   --close-ink: #363c44;
-  --glass: rgba(27, 31, 39, .86);
+  --glass: rgba(24, 28, 36, .90);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
   font: 400 13px/1.3 var(--font);
@@ -150,7 +150,7 @@ svg { display: block; flex: 0 0 auto; }
   gap: 5px;
   padding: 6px 12px;
   border-radius: 999px;
-  background: var(--blue);
+  background: var(--blue-dark);
   color: #fff;
   font-size: 11px;
   font-weight: 650;
@@ -203,7 +203,7 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 20px;
+  padding-top: 14px;
 }
 
 .photo {
@@ -262,16 +262,11 @@ svg { display: block; flex: 0 0 auto; }
   justify-content: center;
   z-index: 4;
 }
-.ctrl-light {
-  background: rgba(248, 249, 250, .93);
-  color: var(--close-ink);
-  box-shadow: inset 0 0 0 .5px rgba(24, 33, 50, .16), 0 2px 6px rgba(18, 27, 43, .22);
-}
 .ctrl-dark {
   background: rgba(34, 38, 46, .88);
   color: #fff;
   backdrop-filter: blur(18px);
-  box-shadow: inset 0 0 0 .75px rgba(255, 255, 255, .26), 0 3px 10px rgba(0, 0, 0, .44);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 3px 10px rgba(0, 0, 0, .44);
 }
 .ctrl-pin-active {
   background: var(--blue-dark);
@@ -297,11 +292,11 @@ svg { display: block; flex: 0 0 auto; }
   min-width: 68px;
   padding: 0 11px;
   border-radius: 14px;
-  background: rgba(15, 19, 26, .68);
+  background: var(--glass);
   color: #fff;
   font: 600 12.5px/1 var(--mono);
-  backdrop-filter: blur(12px);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18);
+  backdrop-filter: blur(16px);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 4px 14px rgba(0, 0, 0, .34);
   z-index: 4;
   display: inline-flex;
   align-items: center;
@@ -322,7 +317,7 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 12px;
   background: var(--glass);
   backdrop-filter: blur(22px) saturate(145%);
-  box-shadow: inset 0 0 0 .6px rgba(255, 255, 255, .22), 0 8px 24px rgba(0, 0, 0, .34);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20), 0 8px 24px rgba(0, 0, 0, .38);
   z-index: 4;
 }
 .pill-btn {
@@ -355,9 +350,59 @@ svg { display: block; flex: 0 0 auto; }
   z-index: 4;
 }
 
+.chrome-strip {
+  width: 590px;
+  margin-top: 12px;
+  height: 48px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: rgba(14, 20, 32, .48);
+  border: 1px solid rgba(255, 255, 255, .15);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #eef4fc;
+}
+.bay.dark-env .chrome-strip {
+  background: rgba(255, 255, 255, .06);
+  border-color: rgba(255, 255, 255, .14);
+}
+.chrome-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.chrome-pair .ctrl-inline {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.chrome-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.chrome-copy strong { font-size: 11.5px; font-weight: 650; color: #fff; }
+.chrome-copy span { font-size: 10.5px; color: rgba(226, 236, 248, .86); white-space: nowrap; }
+.chrome-tag {
+  font: 600 10px/1 var(--mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(10, 132, 255, .22);
+  border: .5px solid rgba(10, 132, 255, .52);
+  color: #b4dbff;
+  flex: none;
+}
 .detail-row {
   width: 590px;
-  margin-top: 20px;
+  margin-top: 12px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
@@ -365,13 +410,13 @@ svg { display: block; flex: 0 0 auto; }
 .sub-card {
   position: relative;
   border-radius: 13px;
-  padding: 14px 16px;
+  padding: 12px 15px;
   background: rgba(14, 20, 32, .42);
   border: 1px solid rgba(255, 255, 255, .14);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  min-height: 224px;
+  gap: 8px;
+  min-height: 228px;
   color: #eef4fc;
 }
 .bay.dark-env .sub-card { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .12); }
@@ -408,7 +453,7 @@ svg { display: block; flex: 0 0 auto; }
   color: #c2e2ff;
 }
 
-.dark-menu-stage { position: relative; flex: 1 1 0%; min-height: 172px; }
+.dark-menu-stage { position: relative; flex: 1 1 0%; min-height: 158px; }
 .d-menu {
   position: absolute;
   border-radius: 11px;
@@ -418,8 +463,8 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: inset 0 0 0 .6px rgba(255, 255, 255, .18), 0 10px 26px rgba(0, 0, 0, .45);
   color: rgba(244, 246, 250, .94);
 }
-.d-menu.main { left: 0; top: 4px; width: 146px; }
-.d-menu.sub { left: 152px; top: 64px; width: 98px; }
+.d-menu.main { left: 0; top: 2px; width: 150px; }
+.d-menu.sub { left: 156px; top: 52px; width: 96px; }
 .d-menu button { display: flex; width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; font-size: 12px; justify-content: flex-start; gap: 6px; }
 .d-menu button.picked { background: var(--blue-dark); color: #fff; font-weight: 550; }
 .d-menu hr { height: 1px; border: 0; background: rgba(255, 255, 255, .12); margin: 4px 6px; }
@@ -564,6 +609,7 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-loc" d="M12 22S4 14 4 9a8 8 0 1 1 16 0c0 5-8 13-8 13m3-13a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
     <path id="ic-pin" d="m9 4 1-1 11 11-1 1-3-1-5 4-1 3-8-8 3-1 4-5zm-2 13-5 5"/>
     <path id="ic-lock" d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 8 0v3M12 15v2"/>
+    <path id="ic-unlock" d="M6 10h12v11H6ZM8 10V7a4 4 0 0 1 7.6-1.7M12 15v2"/>
     <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
     <path id="ic-ann" d="M20 12a9 9 0 1 1-8-9m-5 14 1-4L18 3l3 3-10 10zM16 5l3 3"/>
     <path id="ic-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
@@ -595,9 +641,9 @@ svg { display: block; flex: 0 0 auto; }
       <h1>Unified FloatingScreenshotWindow Lifecycle</h1>
     </div>
     <div class="header-chips">
-      <span class="chip"><i class="green"></i>Unpinned Inspection → In-Place Pin</span>
-      <span class="chip"><i></i>32 px Dark-Adaptive Chrome</span>
-      <span class="chip"><i></i>75% Opacity &amp; 8% Click-Through</span>
+      <span class="chip"><i class="green"></i>32 px Pin beside Lock (Unlocked &amp; Locked)</span>
+      <span class="chip"><i></i>Space to Close · Lock / Unlock Menu</span>
+      <span class="chip"><i></i>Exact 100 / 75 / 50 / 25% Opacity</span>
     </div>
   </header>
 
@@ -614,7 +660,7 @@ svg { display: block; flex: 0 0 auto; }
           <h2>1. Unpinned Inspection</h2>
           <p>Double-click Quick Access → hover chrome &amp; quick-action pill</p>
         </div>
-        <span class="state-tag">UNPINNED · LIGHT</span>
+        <span class="state-tag">UNPINNED · DARK HUD</span>
       </div>
       <div class="bay-body">
         <div class="floating-win">
@@ -631,9 +677,9 @@ svg { display: block; flex: 0 0 auto; }
             </div>
           </div>
 
-          <button type="button" title="Pin on top" aria-label="Pin on top" class="ctrl-circle ctrl-light pos-left"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
+          <button type="button" title="Pin on top" aria-label="Pin on top" class="ctrl-circle ctrl-dark pos-left"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-pin"/></svg></button>
           <span class="zoom-pill">100%</span>
-          <button type="button" title="Close" aria-label="Close" class="ctrl-circle ctrl-light pos-right"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
+          <button type="button" title="Close" aria-label="Close" class="ctrl-circle ctrl-dark pos-right"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
 
           <div class="action-pill" role="toolbar" aria-label="Floating screenshot quick actions">
             <button type="button" class="pill-btn hover"><svg class="ic" width="14" height="14" viewBox="0 0 24 24"><use href="#ic-ann"/></svg><span>Annotate</span></button>
@@ -646,6 +692,18 @@ svg { display: block; flex: 0 0 auto; }
           <span class="resize-handle"></span>
         </div>
 
+        <div class="chrome-strip" aria-label="Unlocked Floating Pin top-left 32px Pin beside Lock chrome">
+          <div class="chrome-pair">
+            <span class="ctrl-inline ctrl-pin-active" title="Pinned (click to Unpin)" aria-label="Pinned"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="fill:currentColor;stroke-width:1.5"><use href="#ic-pin"/></svg></span>
+            <span class="ctrl-inline ctrl-dark" title="Unlocked (click to Lock)" aria-label="Unlocked"><svg class="ic" width="16" height="16" viewBox="0 0 24 24"><use href="#ic-unlock"/></svg></span>
+          </div>
+          <div class="chrome-copy">
+            <strong>Unlocked Pin: 32 px Pin beside Lock</strong>
+            <span>Top-left chrome pair appears on promotion · Bottom action pill stays visible</span>
+          </div>
+          <span class="chrome-tag">UNLOCKED</span>
+        </div>
+
         <div class="detail-row">
           <div class="sub-card">
             <div class="sub-head">
@@ -653,8 +711,8 @@ svg { display: block; flex: 0 0 auto; }
               <small>HOVER CHROME</small>
             </div>
             <div class="spec-list">
-              <div class="spec-bullet"><i></i><span><b>Unfilled Pin</b> top-left, <b>100%</b> zoom badge center (drops below top controls on &lt;164 px windows), and <b>32 px</b> FloatingCloseButton.</span></div>
-              <div class="spec-bullet"><i></i><span><b>Bottom dark-glass pill</b> triggers Annotate, OCR, Translate, Copy, or Save directly in place.</span></div>
+              <div class="spec-bullet"><i></i><span><b>Unfilled Pin</b> promotes in place to <b>32 px Pin beside Lock</b>; <b>100%</b> zoom badge &amp; <b>32 px</b> Close stay anchored.</span></div>
+              <div class="spec-bullet"><i></i><span><b>Bottom dark-glass pill</b> (6 px button radius) triggers Annotate, OCR, Translate, Copy, or Save directly.</span></div>
               <div class="spec-bullet"><i></i><span><b>Retires bare Preview</b>: single window promotes smoothly without teardown.</span></div>
             </div>
             <div class="card-foot-pill">Click Pin → Always-on-Top in place</div>
@@ -669,15 +727,15 @@ svg { display: block; flex: 0 0 auto; }
               <div class="spec-row"><span>Copy image</span><kbd>⌘C</kbd></div>
               <div class="spec-row"><span>Save to default folder</span><kbd>⌘S</kbd></div>
               <div class="spec-row"><span>Toggle Pin always-on-top</span><kbd>⌘P</kbd></div>
-              <div class="spec-row"><span>Close unpinned preview</span><kbd>Esc / Space</kbd></div>
+              <div class="spec-row"><span>Close floating window</span><kbd>Space / Esc</kbd></div>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
-          <span><i class="dot green"></i>Unfilled Pin upgrades to Always-on-Top</span>
-          <span><i class="dot"></i>32 px FloatingCloseButton (16 px cross)</span>
-          <span><i class="dot"></i>Bottom-right resize handle</span>
+          <span><i class="dot green"></i>Unfilled Pin upgrades to Pin beside Lock</span>
+          <span><i class="dot"></i>Space / Esc closes focused window</span>
+          <span><i class="dot"></i>32 px Close (16 px cross)</span>
         </div>
       </div>
     </section>
@@ -696,13 +754,13 @@ svg { display: block; flex: 0 0 auto; }
           <div class="under-code" aria-hidden="true">
             <div><b>final class</b> FloatingScreenshotWindow: NSPanel {</div>
             <div>&nbsp;&nbsp;<b>var</b> isPinned: Bool = <em>true</em></div>
-            <div>&nbsp;&nbsp;<b>var</b> isLocked: Bool = <em>true</em> &nbsp;<i>// click-through enabled</i></div>
-            <div>&nbsp;&nbsp;<b>var</b> userOpacity: CGFloat = <em>0.75</em> &nbsp;<i>// preserved across lock</i></div>
+            <div>&nbsp;&nbsp;<b>var</b> isLocked: Bool = <em>true</em> &nbsp;<i>// click-through enabled · bottom pill hidden</i></div>
+            <div>&nbsp;&nbsp;<b>var</b> userOpacity: CGFloat = <em>0.75</em> &nbsp;<i>// exact 100/75/50/25% (no 72% clamp)</i></div>
             <div>&nbsp;&nbsp;<b>let</b> closeButton = FloatingCloseButton(size: <em>32</em>)</div>
             <div>&nbsp;&nbsp;<b>func</b> applyHoverFade() { alphaValue = isLocked ? <em>0.08</em> : userOpacity }</div>
             <div>&nbsp;&nbsp;<b>func</b> togglePin() { level = isPinned ? .floating : .normal }</div>
             <div>&nbsp;&nbsp;<b>func</b> restoreOpacity() { contentView?.alphaValue = userOpacity }</div>
-            <div>&nbsp;&nbsp;<i>// Companion chrome keeps Pin, Lock &amp; Close reachable while locked</i></div>
+            <div>&nbsp;&nbsp;<i>// Top-left 32px Pin beside Lock keeps Unpin reachable while locked</i></div>
             <div>}</div>
           </div>
 
@@ -725,18 +783,30 @@ svg { display: block; flex: 0 0 auto; }
           <button type="button" title="Close" aria-label="Close" class="ctrl-circle ctrl-dark pos-right"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.45"><use href="#ic-x"/></svg></button>
         </div>
 
+        <div class="chrome-strip" aria-label="Locked Floating Pin top-left 32px Pin beside Lock chrome">
+          <div class="chrome-pair">
+            <span class="ctrl-inline ctrl-pin-active" title="Unpin while locked" aria-label="Unpin"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="fill:currentColor;stroke-width:1.5"><use href="#ic-pin"/></svg></span>
+            <span class="ctrl-inline ctrl-lock-active" title="Locked (click to Unlock)" aria-label="Locked"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" style="stroke-width:2.1"><use href="#ic-lock"/></svg></span>
+          </div>
+          <div class="chrome-copy">
+            <strong>Locked Pin: Pin beside Lock stays reachable</strong>
+            <span>Bottom action pill hidden while locked · Users can still Unpin directly</span>
+          </div>
+          <span class="chrome-tag">SPACE TO CLOSE</span>
+        </div>
+
         <div class="detail-row">
           <div class="sub-card">
             <div class="sub-head">
-              <h3>Opacity Context Menu</h3>
-              <small>75% CHECKED</small>
+              <h3>Right-Click Context Menu</h3>
+              <small>EXACT OPACITY</small>
             </div>
             <div class="dark-menu-stage">
               <div class="d-menu main" role="menu">
                 <button type="button" role="menuitem"><span>Copy</span><span class="flex"></span></button>
                 <button type="button" role="menuitem"><span>Extract Text</span><span class="flex"></span></button>
                 <button type="button" role="menuitem"><span>Save</span><span class="flex"></span></button>
-                <button type="button" role="menuitem"><span>Unlock</span><span class="flex"></span></button>
+                <button type="button" role="menuitem"><span>Lock / Unlock</span><span class="flex"></span></button>
                 <hr>
                 <button type="button" role="menuitem" class="picked"><span>Opacity</span><span class="flex"></span><svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><path d="m9 5 7 7-7 7"/></svg></button>
               </div>
@@ -747,6 +817,7 @@ svg { display: block; flex: 0 0 auto; }
                 <button type="button" role="menuitem"><span class="check-slot"></span><span>25%</span></button>
               </div>
             </div>
+            <div class="card-foot-pill">Exact 100/75/50/25% (no 72% clamp)</div>
           </div>
 
           <div class="sub-card">
@@ -770,16 +841,16 @@ svg { display: block; flex: 0 0 auto; }
               <svg class="ghost-cursor" width="22" height="22" viewBox="0 0 24 24" fill="#111" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg>
               <div class="click-through-bar">
                 <svg class="ic" width="11" height="11" viewBox="0 0 24 24" style="stroke-width:2.2"><path d="M12 5v14m-5-5 5 5 5-5"/></svg>
-                <span>8% Ghost Fade · Controls reachable</span>
+                <span>8% Ghost Fade · Pin/Lock/Close live</span>
               </div>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
-          <span><i class="dot"></i>Filled blue Pin + closed Lock stay blue on hover</span>
-          <span><i class="dot green"></i>Dark-adaptive 32 px Close</span>
-          <span><i class="dot"></i>75% opacity preserved across lock/unlock</span>
+          <span><i class="dot"></i>32 px Pin beside Lock stays live</span>
+          <span><i class="dot green"></i>Lock / Unlock menu · Space closes</span>
+          <span><i class="dot"></i>100/75/50/25% exact (no 72% clamp)</span>
         </div>
       </div>
     </section>
@@ -787,7 +858,7 @@ svg { display: block; flex: 0 0 auto; }
 
   <footer class="stage-foot">
     <span>CAPSO · POST-CAPTURE / FLOATING SCREENSHOT WINDOW</span>
-    <span>Unpinned Inspection · Promoted Pinned &amp; Locked · 75% Opacity · 8% Click-Through</span>
+    <span>Pin beside Lock (32 px) · Lock / Unlock Menu · Space to Close · Exact 100 / 75 / 50 / 25% Opacity</span>
   </footer>
 </main>
 </body>

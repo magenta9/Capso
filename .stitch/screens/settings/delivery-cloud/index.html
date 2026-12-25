@@ -177,25 +177,34 @@ svg { display: block; flex: 0 0 auto; }
   min-width: 0;
   min-height: 0;
   flex: 1 1 0%;
-  padding: 15px 24px 20px;
+  padding: 9px 22px 10px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 7px;
 }
-.prefs article.scroll-long { mask-image: linear-gradient(#000 calc(100% - 14px), transparent); }
 .prefs article > * { flex: 0 0 auto; }
-.prefs h1 { font-size: 20px; line-height: 24px; letter-spacing: -0.35px; font-weight: 700; color: #161920; }
+.prefs h1 { font-size: 20px; line-height: 22px; letter-spacing: -0.35px; font-weight: 700; color: #161920; }
 .pre-group h2 {
   font-weight: 600;
   font-size: 11px;
-  line-height: 14px;
+  line-height: 13px;
   text-transform: uppercase;
   letter-spacing: 0.8px;
   color: #646b78;
-  margin: 0 0 5px 2px;
+  margin: 0 0 3px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.pre-group h2 .group-note {
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: #666c78;
 }
 .pre-card {
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--card-fill);
   border: 1px solid var(--card-border);
   box-shadow:
@@ -204,15 +213,15 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
 }
 .pre-row {
-  padding: 7px 13px;
-  min-height: 36px;
+  padding: 4.5px 12px;
+  min-height: 28px;
   display: flex;
   align-items: center;
   gap: 8px;
 }
 .pre-row + .pre-row { border-top: 1px solid var(--row-rule); }
-.pre-copy { flex: 1 1 0%; min-width: 0; font-size: 13px; line-height: 16px; }
-.pre-copy small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; line-height: 14px; }
+.pre-copy { flex: 1 1 0%; min-width: 0; font-size: 13px; line-height: 15px; }
+.pre-copy small { display: block; color: var(--muted); font-size: 11px; margin-top: 1px; line-height: 13px; }
 .pre-ctl { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
 
 .native-btn {
@@ -304,27 +313,27 @@ svg { display: block; flex: 0 0 auto; }
 
 /* P0 Inline Recovery Block (Adaptive #C76600 + Bounded Scrollable Error Preview, Zero Modal Alert) */
 .inline-recovery {
-  padding: 9px 12px;
+  padding: 8px 12px;
   border-top: 1px solid var(--row-rule);
   background: rgba(199, 102, 0, 0.065);
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
-.rec-top { display: flex; align-items: center; gap: 8px; }
+.rec-top { display: flex; align-items: center; gap: 7px; }
 .rec-top svg { color: var(--amber); }
 .rec-title { font-size: 11.5px; font-weight: 650; color: var(--amber-text); }
 .rec-sub { font-size: 10px; color: #7c4b14; margin-left: auto; font-family: var(--mono); }
 .rec-scroll {
-  max-height: 44px;
+  max-height: 38px;
   overflow-y: auto;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.86);
   border: 0.5px solid rgba(199, 102, 0, 0.28);
   font-family: var(--mono);
   font-size: 10px;
-  line-height: 1.4;
+  line-height: 1.35;
   color: #3a3f4a;
   word-break: break-word;
   scrollbar-width: thin;
@@ -333,6 +342,13 @@ svg { display: block; flex: 0 0 auto; }
 .rec-scroll::-webkit-scrollbar { width: 5px; }
 .rec-scroll::-webkit-scrollbar-thumb { border-radius: 6px; background: rgba(199, 102, 0, 0.35); }
 .rec-actions { display: flex; align-items: center; gap: 7px; }
+.rec-actions .native-btn {
+  height: 32px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  gap: 6px;
+}
 .rec-note { font-size: 10px; color: #6c727f; }
 </style>
 </head>
@@ -378,11 +394,11 @@ svg { display: block; flex: 0 0 auto; }
           <button type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#i-kbd"/></svg>Shortcuts</button>
         </nav>
 
-        <article class="scroll-inner scroll-long">
+        <article class="scroll-inner">
           <h1 class="row">Delivery &amp; Cloud<span class="flex"></span></h1>
 
           <div class="pre-group">
-            <h2>Quick Access</h2>
+            <h2><span>Quick Access</span><span class="group-note">Always Dark HUD Glass · continuous with capture overlays</span></h2>
             <div class="pre-card">
               <div class="pre-row">
                 <div class="pre-copy">Position</div>
@@ -408,7 +424,7 @@ svg { display: block; flex: 0 0 auto; }
                 <div class="pre-ctl"><button class="switch" role="switch" aria-label="Follow Pointer" aria-checked="true" type="button"></button></div>
               </div>
               <div class="pre-row">
-                <div class="pre-copy">Trackpad Swipe Gestures<small>Swipe left to dismiss · Swipe right to save/copy</small></div>
+                <div class="pre-copy">Trackpad Swipe Gestures<small>Swipe to edge: dismiss · Swipe down: collapse (uploads &amp; errors locked)</small></div>
                 <div class="pre-ctl"><button class="switch" role="switch" aria-label="Trackpad Swipe Gestures" aria-checked="true" type="button"></button></div>
               </div>
               <div class="pre-row">

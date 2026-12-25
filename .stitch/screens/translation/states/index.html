@@ -202,10 +202,9 @@ svg { display: block; flex: 0 0 auto; }
   background: rgba(248, 249, 252, .96);
   backdrop-filter: blur(28px) saturate(145%);
   box-shadow:
-    0 18px 48px rgba(12, 22, 40, .34),
-    0 2px 8px rgba(12, 22, 40, .14),
-    inset 0 0 0 .5px rgba(255, 255, 255, .86),
-    0 0 0 .5px rgba(20, 32, 48, .20);
+    0 0 0 1px rgba(24, 34, 48, 0.16),
+    0 18px 44px rgba(15, 23, 38, 0.24),
+    0 4px 12px rgba(15, 23, 38, 0.12);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -274,6 +273,17 @@ svg { display: block; flex: 0 0 auto; }
   background: rgba(0, 0, 0, .06);
   color: #555c66;
 }
+.foot-copy-btn {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(0, 0, 0, .035);
+  box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .08);
+}
+.foot-copy-btn:disabled { opacity: .40; cursor: not-allowed; }
 .t-panel.dark .foot-kbd {
   background: rgba(255, 255, 255, .10);
   color: rgba(239, 239, 242, .80);
@@ -685,21 +695,25 @@ svg { display: block; flex: 0 0 auto; }
         <footer class="t-footer">
           <span>OpenRouter</span>
           <span class="flex"></span>
-          <span style="opacity:.44;display:inline-flex;align-items:center;gap:4px"><kbd class="foot-kbd">⇧⌘C</kbd>Copy</span>
+          <button type="button" class="foot-copy-btn" disabled title="Copy disabled while streaming" aria-label="Copy translation shortcut disabled">
+            <kbd class="foot-kbd">⇧⌘C</kbd>
+            <span>Copy</span>
+          </button>
           <span style="opacity:.4">·</span>
           <kbd class="foot-kbd">Esc</kbd>
         </footer>
       </section>
 
       <div class="info-panel">
-        <h3>Streaming Contract <small>420 PX · TOP-ANCHORED</small></h3>
-        <div class="info-row"><i></i><span><b>Disabled header Copy</b> prevents copying incomplete output while tokens stream in place.</span></div>
-        <div class="info-row"><i></i><span><b>Top-edge anchor</b> expands downward smoothly with Reduce Motion guard — zero center-jump.</span></div>
+        <h3>Streaming Contract <small>420 PX · .FLOATING</small></h3>
+        <div class="info-row"><i></i><span><b>Disabled Copy (⇧⌘C)</b> prevents copying partial output in header &amp; footer while tokens stream in place.</span></div>
         <div class="info-row"><i></i><span><b>Esc cancels</b> the active stream cleanly without closing an already-pinned panel.</span></div>
+        <div class="info-row"><i></i><span><b>Pinned level is .floating</b> (never <code>.screenSaver</code>), keeping system alerts &amp; screen lock above the panel.</span></div>
+        <div class="info-row"><i></i><span><b>Top-edge anchor</b> expands downward smoothly with Reduce Motion guard — zero center-jump.</span></div>
       </div>
 
       <div class="bay-notes">
-        <b>Exact 420 px width</b> · Same shell transitions smoothly from <code>.compose</code> or OCR <code>⌘T</code> handoff.
+        <b>Exact 420 px width</b> · Pinned level <code>.floating</code> (never <code>.screenSaver</code>) · Smooth <code>.compose</code> / OCR <code>⌘T</code> handoff.
       </div>
     </section>
 
@@ -741,8 +755,9 @@ svg { display: block; flex: 0 0 auto; }
             </svg>
             <h3>Translation failed</h3>
           </div>
-          <div class="fail-scroll">
-            POST https://openrouter.ai/api/v1/chat/completions returned HTTP 429 (rate_limit_exceeded): quota exhausted for key sk-or-v1-8f2a… Check provider limits in Settings › Text &amp; Translation, switch to on-device Apple Translation, or retry in place.
+          <div class="fail-scroll" tabindex="0" aria-label="Scrollable translation error details">
+            POST https://openrouter.ai/api/v1/chat/completions returned HTTP 429 (rate_limit_exceeded): quota exhausted for key sk-or-v1-8f2a… Check provider limits in Settings › Text &amp; Translation, switch to on-device Apple Translation, or retry in place.<br><br>
+            Upstream detail: {"error":{"code":429,"message":"Provider rate limit exceeded for anthropic/claude-3.7-sonnet","metadata":{"provider_name":"OpenRouter","retry_after_seconds":60,"request_id":"req_01JR9X4M7Q2V8W5N"}}}
           </div>
           <div class="fail-actions">
             <button type="button" class="btn-retry">Retry</button>
@@ -764,10 +779,10 @@ svg { display: block; flex: 0 0 auto; }
         <h3>420 × 240 Vertical Budget <small>P1 FIX ≥ 240 PX</small></h3>
         <div class="budget-bars">
           <div class="b-row"><span>Header (Pin · Language · Copy · Close)</span><strong>42 px</strong></div>
-          <div class="b-row"><span>Warning + Scrollable Error + 24 px Actions</span><strong>154 px</strong></div>
+          <div class="b-row"><span>Warning + Scrollable Error (#F1F1F1) + Actions</span><strong>154 px</strong></div>
           <div class="b-row"><span>Footer (Provider + Esc)</span><strong>44 px</strong></div>
         </div>
-        <div class="info-row"><i class="amber"></i><span><b>Retry</b> (24 px, #007AFF, 6 px corners), <b>Open Settings</b>, <b>Open in OCR</b> &amp; footer remain strictly outside the scroll box.</span></div>
+        <div class="info-row"><i class="amber"></i><span><b>Retry</b> (24 px, #007AFF / #0A84FF), <b>Open Settings</b> &amp; <b>Open in OCR</b> stay cleanly outside the bounded wheel-scrollable error box.</span></div>
       </div>
 
       <div class="bay-notes">
