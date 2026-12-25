@@ -43,30 +43,38 @@ struct FloatingCloseButton: View {
     var hitSize: CGFloat = 24
     var circleSize: CGFloat = 24
     var overImage = false
+    var style: FloatingChromeStyle = .adaptive
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
 
     var body: some View {
-        let dark = scheme == .dark
+        let dark = style == .darkHUD || scheme == .dark
         let ink = Color(red: 54/255, green: 60/255, blue: 68/255)
-        let fill: Color = if dark && overImage {
+        let fill: Color = if style == .darkHUD {
+            hovered ? CapsoPalette.darkHUDControlHoverFill : CapsoPalette.darkHUDControlFill
+        } else if dark && overImage {
             Color(red: 34/255, green: 36/255, blue: 40/255).opacity(hovered ? 0.94 : 0.84)
         } else if dark {
             Color.white.opacity(hovered ? 0.21 : 0.12)
         } else {
             Color.white.opacity(hovered ? 1 : 0.93)
         }
+        let border: Color = if style == .darkHUD {
+            CapsoPalette.darkHUDRim
+        } else {
+            dark ? .white.opacity(0.18) : .black.opacity(0.14)
+        }
 
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: circleSize >= 30 ? 14 : 12, weight: .semibold))
+                .font(.system(size: circleSize >= 30 ? 16 : 12, weight: .semibold))
                 .foregroundStyle(dark ? .white : ink)
                 .frame(width: circleSize, height: circleSize)
                 .background(fill, in: Circle())
-                .overlay(Circle().strokeBorder(dark ? .white.opacity(0.18) : .black.opacity(0.14), lineWidth: 0.5))
-                .shadow(color: .black.opacity(dark ? (overImage ? 0.30 : 0) : 0.12), radius: 2, y: 1)
+                .overlay(Circle().strokeBorder(border, lineWidth: 0.5))
+                .shadow(color: .black.opacity(dark ? ((overImage || style == .darkHUD) ? 0.30 : 0) : 0.12), radius: 2, y: 1)
                 .frame(width: hitSize, height: hitSize)
                 .contentShape(Rectangle())
         }
@@ -82,6 +90,9 @@ struct FloatingCloseButton: View {
 @MainActor
 final class FloatingChromeButton: NSButton {
     private var isHovered = false
+    var chromeStyle: FloatingChromeStyle = .adaptive {
+        didSet { updateAppearanceColors() }
+    }
     var customTintColor: NSColor? {
         didSet { updateAppearanceColors() }
     }
@@ -141,11 +152,19 @@ final class FloatingChromeButton: NSButton {
     }
 
     func updateAppearanceColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let fill = isHovered ? NSColor.floatingChromeHoverFill : NSColor.floatingChromeFill
+        switch chromeStyle {
+        case .darkHUD:
+            let fill = isHovered ? CapsoPalette.nsDarkHUDControlHoverFill : CapsoPalette.nsDarkHUDControlFill
             layer?.backgroundColor = fill.cgColor
-            layer?.borderColor = NSColor.floatingChromeBorder.cgColor
-            contentTintColor = customTintColor ?? NSColor.floatingChromeInk
+            layer?.borderColor = CapsoPalette.nsDarkHUDRim.cgColor
+            contentTintColor = customTintColor ?? .white
+        case .adaptive:
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let fill = isHovered ? NSColor.floatingChromeHoverFill : NSColor.floatingChromeFill
+                layer?.backgroundColor = fill.cgColor
+                layer?.borderColor = NSColor.floatingChromeBorder.cgColor
+                contentTintColor = customTintColor ?? NSColor.floatingChromeInk
+            }
         }
     }
 }
@@ -153,15 +172,50 @@ final class FloatingChromeButton: NSButton {
 struct RecoveryButtonStyle: ButtonStyle {
     var primary = true
     var compact = false
+    var surface: CapsoRecoverySurface = .adaptive
 
     func makeBody(configuration: Configuration) -> some View {
+        RecoveryButtonBody(
+            configuration: configuration,
+            primary: primary,
+            compact: compact,
+            surface: surface
+        )
+    }
+}
+
+private struct RecoveryButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let primary: Bool
+    let compact: Bool
+    let surface: CapsoRecoverySurface
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDarkSurface: Bool {
+        surface == .darkHUD || colorScheme == .dark
+    }
+
+    private var primaryFill: Color {
+        isDarkSurface ? CapsoPalette.darkAccent : CapsoPalette.lightAccent
+    }
+
+    private var secondaryFill: Color {
+        surface == .darkHUD ? Color.white.opacity(0.12) : Color.primary.opacity(0.09)
+    }
+
+    private var secondaryInk: Color {
+        surface == .darkHUD ? Color.white : Color.primary
+    }
+
+    var body: some View {
         configuration.label
             .font(.system(size: compact ? 11 : 13, weight: primary ? .medium : .regular))
-            .foregroundStyle(primary ? Color.white : Color.primary)
+            .foregroundStyle(primary ? Color.white : secondaryInk)
             .padding(.horizontal, compact ? 7 : 12)
             .frame(minHeight: compact ? 23 : 24)
-            .background(primary ? Color.blue : Color.primary.opacity(0.09),
-                        in: RoundedRectangle(cornerRadius: 6))
+            .background(primary ? primaryFill : secondaryFill,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
             .opacity(configuration.isPressed ? 0.7 : 1)
     }

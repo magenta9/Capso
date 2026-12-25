@@ -63,4 +63,31 @@ final class ToastPresenterTests: XCTestCase {
         XCTAssertFalse(toast.isVisible)
         XCTAssertNil(presenter.activeToast)
     }
+
+    func testToastSurfaceDefaultsToDarkHUDAndSupportsAdaptive() throws {
+        let presenter = ToastPresenter.shared
+        presenter.shouldReduceMotion = { true }
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+
+        let darkToast = presenter.show(message: "Saved", screen: screen, autoDismissAfter: 60)
+        XCTAssertEqual(darkToast.surface, .darkHUD)
+        XCTAssertEqual(darkToast.appearance?.name, .darkAqua)
+        XCTAssertEqual(
+            darkToast.frame.minY + ToastWindow.shadowInset,
+            screen.visibleFrame.minY + ToastWindow.visualBottomOffset,
+            accuracy: 1.0
+        )
+
+        let adaptiveToast = presenter.show(message: "Copied sample link", screen: screen, surface: .adaptive, autoDismissAfter: 60)
+        XCTAssertEqual(adaptiveToast.surface, .adaptive)
+        XCTAssertNil(adaptiveToast.appearance)
+    }
+
+    func testFloatingChromeButtonDarkHUDStyleUsesDarkGlassTokens() {
+        let button = FloatingChromeButton(frame: NSRect(x: 0, y: 0, width: 32, height: 32))
+        button.appearance = NSAppearance(named: .aqua)
+        button.chromeStyle = .darkHUD
+        XCTAssertEqual(button.contentTintColor, .white)
+        XCTAssertEqual(button.layer?.backgroundColor, CapsoPalette.nsDarkHUDControlFill.cgColor)
+    }
 }

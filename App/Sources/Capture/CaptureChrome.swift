@@ -7,6 +7,14 @@ enum CaptureDimensions {
         return String(localized: "Selection \(dimensions) pt")
     }
 
+    static func selectionWithPixels(_ size: CGSize, scale: CGFloat) -> String {
+        let ptDimensions = CaptureSelectionChromeLayout.dimensionText(for: size)
+        let normalizedScale = max(1, scale)
+        let pxWidth = max(1, Int((size.width * normalizedScale).rounded()))
+        let pxHeight = max(1, Int((size.height * normalizedScale).rounded()))
+        return "\(ptDimensions) pt · \(pxWidth) × \(pxHeight) px"
+    }
+
     static func output(width: Int, height: Int) -> String {
         let dimensions = "\(width) × \(height)"
         return String(localized: "Output \(dimensions) px")
@@ -27,11 +35,7 @@ extension NSPanel {
 
 extension View {
     func captureSurface(radius: CGFloat = 13) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        return background(shape.fill(.thinMaterial))
-            .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 0.5).allowsHitTesting(false))
-            .shadow(color: .black.opacity(0.26), radius: 9, y: 4)
-            .environment(\.colorScheme, .dark)
+        capsoDarkHUDGlass(cornerRadius: radius)
     }
 }
 
@@ -59,11 +63,6 @@ struct CaptureIconButton: View {
                 .frame(width: 32, height: 32)
                 .background((isEnabled && hovered) ? Color.white.opacity(0.17) : fill, in: RoundedRectangle(cornerRadius: 8))
                 .contentShape(Rectangle())
-                .overlay(alignment: .topTrailing) {
-                    if isEnabled, hovered, let shortcut {
-                        CaptureShortcutBadge(text: shortcut).offset(x: 4, y: -5)
-                    }
-                }
                 .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
@@ -79,22 +78,6 @@ struct CaptureIconButton: View {
         } else {
             button.help(helpText)
         }
-    }
-}
-
-private struct CaptureShortcutBadge: View {
-    let text: String
-    var body: some View {
-        Text(text)
-            .font(.system(size: 9, weight: .bold, design: .monospaced))
-            .foregroundStyle(.white)
-            .fixedSize()
-            .padding(.horizontal, 4)
-            .frame(height: 14)
-            .background(Color.black.opacity(0.72), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 }
 
@@ -157,13 +140,10 @@ struct SelectionResultActions: View {
                 .padding(.horizontal, 11)
                 .frame(height: 32)
                 .background(
-                    Color.accentColor.opacity((isEnabled && hoveringCopy) ? 0.92 : 1),
+                    CapsoPalette.darkAccent.opacity((isEnabled && hoveringCopy) ? 0.92 : 1),
                     in: RoundedRectangle(cornerRadius: 8)
                 )
                 .contentShape(Rectangle())
-                .overlay(alignment: .topTrailing) {
-                    if isEnabled, hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
-                }
                 .opacity(isEnabled ? 1 : 0.4)
             }
             .padding(.leading, 3)

@@ -47,13 +47,15 @@ final class ToastPresenter {
         screen: NSScreen? = nil,
         level: NSWindow.Level = .floating,
         ignoresMouseEvents: Bool = false,
+        surface: ToastSurface = .darkHUD,
         autoDismissAfter: TimeInterval = 1.5
     ) -> ToastWindow {
         let toast = ToastWindow(
             message: message,
             icon: icon,
             iconColor: Self.resolvedIconColor(iconColor),
-            screen: screen
+            screen: screen,
+            surface: surface
         )
         toast.isReleasedWhenClosed = false
         toast.level = level
