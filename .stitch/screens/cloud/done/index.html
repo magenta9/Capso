@@ -314,8 +314,19 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 6px;
 }
 
-/* Action Row: Exact 32px neutral Re-test (matching Step 2) + Copy Sample Link */
-.done-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+/* Action Row: Swift Test Capture + exact 32px neutral Re-test + Copy Sample Link */
+.done-actions { display: flex; align-items: center; gap: 9px; margin-top: 2px; }
+.test-capture-btn {
+  height: 32px;
+  padding: 8px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 6px;
+  background: rgba(0, 122, 255, 0.12);
+  color: var(--blue-ink);
+  border: 0.5px solid rgba(0, 122, 255, 0.28);
+}
 .retest-neutral {
   height: 32px;
   padding: 8px 14px;
@@ -330,14 +341,14 @@ svg { display: block; flex: 0 0 auto; }
 }
 .copy-sample-btn {
   height: 32px;
-  padding: 8px 14px;
+  padding: 8px 12px;
   border-radius: 7px;
   font-size: 12px;
   font-weight: 550;
   gap: 6px;
-  background: rgba(0, 122, 255, 0.10);
-  color: var(--blue-ink);
-  border: 0.5px solid rgba(0, 122, 255, 0.24);
+  background: rgba(41, 45, 58, 0.06);
+  color: #2c3340;
+  border: 0.5px solid rgba(41, 45, 58, 0.14);
 }
 .native-btn.primary {
   background: linear-gradient(180deg, #1a88ff, #007aff);
@@ -375,6 +386,7 @@ svg { display: block; flex: 0 0 auto; }
   <path id="i-ocr" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M7 9h10M7 12h10M7 15h7"/>
   <path id="i-kbd" d="M2 5h20v14H2ZM5 9h.5m3 0h.5m3 0h.5m3 0h.5M5 12h.5m3 0h.5m3 0h.5m3 0h.5m-8 3h8"/>
   <path id="i-check" d="m3 12 6 6L21 5"/>
+  <path id="i-capture" d="M3 8V6q0-3 3-3h2m8 0h2q3 0 3 3v2M3 16v2q0 3 3 3h2m8 0h2q3 0 3-3v-2M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z"/>
   <path id="i-retest" d="M4 11v-8m0 8h8m-8 0a9 9 0 1 1 1 6"/>
   <path id="i-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
   <path id="i-x" d="M5 5l14 14M19 5 5 19"/>
@@ -459,6 +471,10 @@ svg { display: block; flex: 0 0 auto; }
             </div>
 
             <div class="done-actions">
+              <button class="test-capture-btn" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-capture"/></svg>
+                Test Capture
+              </button>
               <button class="retest-neutral" type="button">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
                 Re-test
