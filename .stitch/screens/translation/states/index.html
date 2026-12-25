@@ -322,23 +322,19 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 7px;
   background: #ffffff;
   border: .5px solid rgba(199, 102, 0, .30);
-  padding: 7px 14px 7px 9px;
+  padding: 7px 9px;
   font: 400 11px/15.5px var(--mono);
   color: #3c414b;
   position: relative;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(199, 102, 0, .38) transparent;
 }
-.fail-scroll::after {
-  content: "";
-  position: absolute;
-  right: 4px;
-  top: 7px;
-  width: 3px;
-  height: 30px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, .24);
-}
+.fail-scroll::-webkit-scrollbar { width: 5px; }
+.fail-scroll::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(199, 102, 0, .36); }
 .fail-actions {
   display: flex;
   align-items: center;
@@ -410,6 +406,7 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
 }
 .dark-compose-meta {
   display: flex;
@@ -422,7 +419,12 @@ svg { display: block; flex: 0 0 auto; }
   color: rgba(239, 239, 242, .56);
 }
 .dark-paper-editor {
-  min-height: 118px;
+  min-height: 0;
+  max-height: 180px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(239, 239, 242, .32) transparent;
   border-radius: 12px;
   background: var(--paper-dark);
   color: var(--paper-ink-dark);
@@ -437,6 +439,8 @@ svg { display: block; flex: 0 0 auto; }
     0 0 0 3px rgba(10, 132, 255, .18),
     0 6px 20px -5px rgba(10, 132, 255, .30);
 }
+.dark-paper-editor::-webkit-scrollbar { width: 5px; }
+.dark-paper-editor::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(239, 239, 242, .30); }
 .dark-caret {
   display: inline-block;
   width: 1.5px;
@@ -724,7 +728,7 @@ svg { display: block; flex: 0 0 auto; }
             <h3>Translation failed</h3>
           </div>
           <div class="fail-scroll">
-            POST https://openrouter.ai/api/v1/chat/completions returned HTTP 429 (rate_limit_exceeded): quota exhausted for key sk-or-v1-… Check provider settings or retry.
+            POST https://openrouter.ai/api/v1/chat/completions returned HTTP 429 (rate_limit_exceeded): quota exhausted for key sk-or-v1-8f2a… Check provider limits in Settings › Text &amp; Translation, switch to on-device Apple Translation, or retry in place.
           </div>
           <div class="fail-actions">
             <button type="button" class="btn-retry">Retry</button>
@@ -788,7 +792,7 @@ svg { display: block; flex: 0 0 auto; }
         <div class="dark-compose-body">
           <div class="dark-compose-meta">
             <span>ORIGINAL</span>
-            <span class="mono">89 chars</span>
+            <span class="mono">82 chars</span>
           </div>
           <div class="dark-paper-editor" role="textbox" aria-multiline="true" aria-label="Dark mode shared editing paper">City Photo Walk
 Saturday, July 18 · 9:30 AM – 11:00 AM

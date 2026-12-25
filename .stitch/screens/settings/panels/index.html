@@ -212,8 +212,9 @@ svg { display: block; flex: 0 0 auto; }
   padding: 10px 18px 14px;
 }
 
-/* Compact Sheet Shells — cleanly bounded inside 560px Settings window height */
-.sheet-card { width: 492px; padding: 13px 16px; display: flex; flex-direction: column; gap: 9px; }
+/* Compact Sheet Shells — scaled schematic previews matching actual sheet widths */
+.sheet-card { width: 440px; padding: 13px 16px; display: flex; flex-direction: column; gap: 9px; }
+.sheet-card.wide { width: 480px; }
 .sheet-card header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sheet-card h3 { font-size: 13.5px; font-weight: 700; letter-spacing: -0.2px; color: #161a22; }
 .sheet-card .sub { font-size: 10.5px; color: var(--muted); margin-top: 1.5px; }
@@ -279,8 +280,8 @@ svg { display: block; flex: 0 0 auto; }
   gap: 4px;
 }
 
-/* Add Custom Preset */
-.preset-sheet { width: 452px; padding: 16px 18px; display: grid; gap: 11px; }
+/* Add Custom Preset — exact 1:1 420×278 pt sheet */
+.preset-sheet { width: 420px; height: 278px; padding: 16px 18px; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
 .preset-sheet h3 { font-size: 14px; font-weight: 700; color: #161a22; }
 .pre-label { font-size: 11px; color: #4a5260; font-weight: 550; margin-bottom: 4px; }
 .preset-sheet .field { height: 27px; display: flex; align-items: center; }
@@ -300,13 +301,13 @@ svg { display: block; flex: 0 0 auto; }
         <div>CAPSO &nbsp; / &nbsp; MACOS &nbsp; · &nbsp; SETTINGS SECONDARY SHEETS</div>
         <h1>Secondary sheets &amp; popovers</h1>
       </div>
-      <b>All sheets bounded ≤ 440px tall · Fits cleanly inside 720×560 Settings window</b>
+      <b>Scaled schematic previews · Actual sheets bounded ≤ 410 pt tall inside 720×560 Settings</b>
     </header>
 
     <div class="grid-2x2">
       <!-- 1. Menu Bar Items Customize… -->
       <section class="spec">
-        <h2>Menu Bar Items Customize…<small>General → Customize… · 440×410</small></h2>
+        <h2>Menu Bar Items Customize…<small>General → Customize… · Schematic · actual 440×410 pt</small></h2>
         <div class="sample">
           <div class="native-win sheet-card">
             <header>
@@ -336,7 +337,7 @@ svg { display: block; flex: 0 0 auto; }
 
       <!-- 2. Annotate Toolbar Customize… -->
       <section class="spec">
-        <h2>Annotate Toolbar Customize…<small>Screenshots → Customize… · 440×410</small></h2>
+        <h2>Annotate Toolbar Customize…<small>Screenshots → Customize… · Schematic · actual 440×410 pt</small></h2>
         <div class="sample">
           <div class="native-win sheet-card">
             <header>
@@ -364,7 +365,7 @@ svg { display: block; flex: 0 0 auto; }
 
       <!-- 3. Add Custom Preset -->
       <section class="spec">
-        <h2>Add Custom Preset<small>Screenshots → Manage Presets… · 420×278</small></h2>
+        <h2>Add Custom Preset<small>Screenshots → Manage Presets… · Actual 420×278 pt (1:1)</small></h2>
         <div class="sample">
           <div class="native-win preset-sheet">
             <div class="row" style="justify-content:space-between">
@@ -400,9 +401,9 @@ svg { display: block; flex: 0 0 auto; }
 
       <!-- 4. Automation URLs -->
       <section class="spec">
-        <h2>Automation URLs<small>General → Automation URLs… · 480×410</small></h2>
+        <h2>Automation URLs<small>General → Automation URLs… · Schematic · actual 480×410 pt</small></h2>
         <div class="sample">
-          <div class="native-win sheet-card">
+          <div class="native-win sheet-card wide">
             <header>
               <div><h3>Automation URLs</h3><div class="sub">Trigger actions from Raycast, Alfred, or Apple Shortcuts</div></div>
               <button class="native-btn" type="button"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><use href="#i-copy"/></svg>Copy All</button>

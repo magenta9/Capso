@@ -297,31 +297,31 @@ svg { display: block; flex: 0 0 auto; }
   border-radius: 7px;
   background: #ffffff;
   border: .5px solid rgba(0, 0, 0, .12);
-  padding: 8px 14px 8px 10px;
+  padding: 0;
   text-align: left;
   font-size: 11.5px;
   line-height: 16px;
   color: var(--msg-ink);
   position: relative;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
 }
 .error-scroll-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, .28) transparent;
 }
-.error-scroll::after {
-  content: "";
-  position: absolute;
-  right: 4px;
-  top: 8px;
-  width: 3px;
-  height: 34px;
-  border-radius: 4px;
-  background: rgba(0, 0, 0, .24);
-}
+.error-scroll-text::-webkit-scrollbar { width: 5px; }
+.error-scroll-text::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(0, 0, 0, .26); }
 .btn-retry {
   height: 24px;
   padding: 0 14px;
@@ -579,7 +579,7 @@ svg { display: block; flex: 0 0 auto; }
             </svg>
             <div class="fail-title">Recognition failed</div>
             <div class="error-scroll">
-              <span class="error-scroll-text">VNRecognizeTextRequest failed for /var/folders/capso/capture-2026-07-18.png (error 9: buffer allocation timed out). Retry in place.</span>
+              <span class="error-scroll-text">VNRecognizeTextRequest failed for /var/folders/capso/ocr-staging/capture-2026-07-18-093012.png (VNErrorInternalError code 9: Metal command buffer allocation timed out after 15.0 s). Retry in place without losing the source capture.</span>
             </div>
             <button type="button" class="btn-retry">Retry</button>
           </div>

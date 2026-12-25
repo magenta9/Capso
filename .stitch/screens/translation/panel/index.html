@@ -255,6 +255,7 @@ svg { display: block; flex: 0 0 auto; }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
 }
 .compose-meta {
   display: flex;
@@ -270,7 +271,12 @@ svg { display: block; flex: 0 0 auto; }
 }
 .char-count { font: 500 11px/1 var(--font); font-variant-numeric: tabular-nums; color: var(--muted); }
 .paper-editor {
-  min-height: 110px;
+  min-height: 0;
+  max-height: 148px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(44, 53, 64, .28) transparent;
   border-radius: 12px;
   background: var(--paper);
   padding: 15px 17px;
@@ -288,6 +294,8 @@ svg { display: block; flex: 0 0 auto; }
     0 0 0 3px rgba(0, 122, 255, .12),
     0 6px 20px -5px rgba(0, 122, 255, .25);
 }
+.paper-editor::-webkit-scrollbar { width: 5px; }
+.paper-editor::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(44, 53, 64, .26); }
 .caret {
   display: inline-block;
   width: 1.5px;
@@ -622,7 +630,7 @@ svg { display: block; flex: 0 0 auto; }
         <div class="compose-body">
           <div class="compose-meta">
             <span class="eyebrow">ORIGINAL</span>
-            <span class="char-count">89 chars</span>
+            <span class="char-count">82 chars</span>
           </div>
           <div class="paper-editor" role="textbox" aria-multiline="true" aria-label="Original text to translate">City Photo Walk
 Saturday, July 18 · 9:30 AM – 11:00 AM
