@@ -163,14 +163,15 @@ svg { display: block; flex: 0 0 auto; }
 
 .sheet-scrim { position: absolute; inset: 0; background: rgba(20, 28, 42, 0.24); backdrop-filter: blur(1.5px); }
 
-/* Exact Same 600x520 Attached Sheet (Step 3 of 3 — Done) */
+/* Flexible 600x440–520 Attached Sheet (Step 3 of 3 — Done; safe down to 680x480) */
 .sheet {
   position: absolute;
   top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: 600px;
-  height: 520px;
+  width: min(600px, calc(100% - 32px));
+  height: min(520px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
   border-radius: 0 0 13px 13px;
   background: linear-gradient(180deg, #fbfcfe 0%, #f2f5fa 100%);
   box-shadow:
@@ -183,12 +184,13 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
 }
 .sheet-head {
-  padding: 10px 18px 9px;
+  flex: 0 0 auto;
+  padding: 9px 18px 8px;
   background: rgba(255, 255, 255, 0.88);
   border-bottom: 1px solid rgba(41, 45, 58, 0.10);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 .sheet-title-row { display: flex; align-items: center; justify-content: space-between; }
 .sheet-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: #161a22; }
@@ -234,17 +236,21 @@ svg { display: block; flex: 0 0 auto; }
 .done-body {
   flex: 1 1 0%;
   min-height: 0;
-  padding: 20px 36px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(84, 92, 108, 0.34) transparent;
+  padding: 12px 28px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   text-align: center;
-  gap: 13px;
+  gap: 9px;
 }
+.done-body > * { flex: 0 0 auto; }
 .medal {
-  width: 96px;
-  height: 96px;
+  width: 68px;
+  height: 68px;
   border-radius: 50%;
   background: radial-gradient(closest-side, rgba(48, 209, 88, 0.24), transparent);
   display: flex;
@@ -252,20 +258,20 @@ svg { display: block; flex: 0 0 auto; }
   justify-content: center;
 }
 .medal span {
-  width: 62px;
-  height: 62px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: linear-gradient(145deg, #34d058, #1fa647);
   color: #fff;
   box-shadow: 0 8px 20px rgba(31, 166, 71, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }
 .done-body h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; color: #161a22; }
-.done-body p { font-size: 12.5px; line-height: 1.46; color: #545b68; max-width: 440px; }
+.done-body p { font-size: 12.5px; line-height: 1.42; color: #545b68; max-width: 440px; }
 
 .url-card {
   width: 100%;
   max-width: 492px;
-  padding: 11px 14px;
+  padding: 9px 13px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.90);
   border: 1px solid rgba(41, 45, 58, 0.10);
@@ -273,7 +279,7 @@ svg { display: block; flex: 0 0 auto; }
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
 }
 .url-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: #5f6776; }
 .r2-mini { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; color: #1a1d24; }
@@ -363,7 +369,8 @@ svg { display: block; flex: 0 0 auto; }
 }
 
 .sheet-foot {
-  padding: 9px 18px;
+  flex: 0 0 auto;
+  padding: 8px 18px;
   background: rgba(255, 255, 255, 0.88);
   border-top: 1px solid rgba(41, 45, 58, 0.10);
   display: flex;
@@ -431,11 +438,11 @@ svg { display: block; flex: 0 0 auto; }
 
         <div class="sheet-scrim" aria-hidden="true"></div>
 
-        <!-- Exact 600x520 Attached Sheet (Step 3 of 3) -->
+        <!-- Flexible 600x440–520 Attached Sheet (Step 3 of 3) -->
         <div class="sheet" role="dialog" aria-label="Cloud Share Setup Step 3 of 3">
           <header class="sheet-head">
             <div class="sheet-title-row">
-              <div class="sheet-title">Cloud Share Setup <span class="dim-chip">600×520</span></div>
+              <div class="sheet-title">Cloud Share Setup <span class="dim-chip">600×440–520</span></div>
               <button type="button" class="close-btn" aria-label="Close">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#i-x"/></svg>
               </button>

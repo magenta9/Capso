@@ -93,7 +93,7 @@ svg { display: block; flex: 0 0 auto; }
 }
 .desktop-menu svg { margin: 0 -4px; }
 
-/* Main 720x560 Settings Window with attached 600x520 Light Sheet */
+/* Main 720x560 Settings Window (min 680x480) with flexible 600x440–520 Light Sheet */
 .main-wrap {
   position: absolute;
   left: 46px;
@@ -179,14 +179,15 @@ svg { display: block; flex: 0 0 auto; }
 
 .sheet-scrim { position: absolute; inset: 0; background: rgba(20, 28, 42, 0.24); backdrop-filter: blur(1.5px); }
 
-/* Exact 600x520 Attached Sheet (fits cleanly inside 720x560 window) */
+/* Flexible 600x440–520 Bounded Attached Sheet (vertically scrollable body, pinned footer; safe down to 680x480) */
 .sheet {
   position: absolute;
   top: 0;
   left: 50%;
   transform: translateX(-50%);
-  width: 600px;
-  height: 520px;
+  width: min(600px, calc(100% - 32px));
+  height: min(520px, calc(100% - 28px));
+  max-height: calc(100% - 28px);
   border-radius: 0 0 13px 13px;
   background: linear-gradient(180deg, #fbfcfe 0%, #f2f5fa 100%);
   box-shadow:
@@ -199,12 +200,13 @@ svg { display: block; flex: 0 0 auto; }
   overflow: hidden;
 }
 .sheet-head {
-  padding: 10px 18px 9px;
+  flex: 0 0 auto;
+  padding: 9px 18px 8px;
   background: rgba(255, 255, 255, 0.88);
   border-bottom: 1px solid rgba(41, 45, 58, 0.10);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 .sheet-title-row { display: flex; align-items: center; justify-content: space-between; }
 .sheet-title { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 700; color: #161a22; }
@@ -251,11 +253,15 @@ svg { display: block; flex: 0 0 auto; }
 .sheet-body {
   flex: 1 1 0%;
   min-height: 0;
-  padding: 10px 18px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(84, 92, 108, 0.34) transparent;
+  padding: 9px 18px 9px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
+.sheet-body > * { flex: 0 0 auto; }
 
 .provider-bar {
   display: flex;
@@ -408,7 +414,8 @@ svg { display: block; flex: 0 0 auto; }
 .native-btn.link { background: none; border: 0; box-shadow: none; color: var(--blue-ink); padding: 2px 4px; font-weight: 550; font-size: 11px; }
 
 .sheet-foot {
-  padding: 9px 18px;
+  flex: 0 0 auto;
+  padding: 8px 18px;
   background: rgba(255, 255, 255, 0.88);
   border-top: 1px solid rgba(41, 45, 58, 0.10);
   display: flex;
@@ -421,16 +428,15 @@ svg { display: block; flex: 0 0 auto; }
 .dots i.now { width: 8px; height: 8px; background: var(--blue); }
 .step-count { font-size: 11px; color: #676f7d; font-variant-numeric: tabular-nums; margin-left: 3px; }
 
-/* Dark Appearance Adaptive Companion Preview on Right */
+/* Dark Appearance Adaptive Companion Preview on Right (Flat native dark surface #26272A) */
 .dark-callout {
   position: absolute;
   right: 40px;
   top: 132px;
   width: 446px;
   border-radius: 14px;
-  background: linear-gradient(180deg, rgba(26, 26, 31, 0.96) 0%, rgba(15, 15, 20, 0.97) 100%);
+  background: #26272a;
   color: #f3f5f8;
-  backdrop-filter: blur(28px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
     inset 0 0.5px 0 rgba(255, 255, 255, 0.18),
@@ -501,7 +507,7 @@ svg { display: block; flex: 0 0 auto; }
   overflow-y: auto;
   padding: 6px 8px;
   border-radius: 6px;
-  background: rgba(10, 11, 15, 0.65);
+  background: rgba(0, 0, 0, 0.28);
   border: 0.5px solid rgba(255, 148, 0, 0.26);
   font-family: var(--mono);
   font-size: 10px;
@@ -597,11 +603,11 @@ svg { display: block; flex: 0 0 auto; }
 
         <div class="sheet-scrim" aria-hidden="true"></div>
 
-        <!-- Exact 600x520 Attached Sheet (Step 2 of 3 — Failed Inline Re-test State) -->
+        <!-- Flexible 600x440–520 Attached Sheet (Step 2 of 3 — Failed Inline Re-test State) -->
         <div class="sheet" role="dialog" aria-label="Cloud Share Setup Step 2 of 3">
           <header class="sheet-head">
             <div class="sheet-title-row">
-              <div class="sheet-title">Cloud Share Setup <span class="dim-chip">600×520 · Light</span></div>
+              <div class="sheet-title">Cloud Share Setup <span class="dim-chip">600×440–520 · Light</span></div>
               <button type="button" class="close-btn" aria-label="Close">
                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><use href="#i-x"/></svg>
               </button>
@@ -712,11 +718,11 @@ svg { display: block; flex: 0 0 auto; }
     </section>
   </div>
 
-  <!-- Right: Native Dark Appearance Adaptive Variant (#1A1A1F -> #0F0F14 + #FF9400 warning + 32px Re-test) -->
+  <!-- Right: Native Dark Appearance Adaptive Variant (flat #26272A + #FF9400 warning + 32px Re-test) -->
   <aside class="dark-callout" aria-label="Dark appearance adaptive Cloud Share sheet preview">
     <div class="dc-head">
       <b>Dark Appearance Adaptive Sheet</b>
-      <span class="dc-pill">600×520 · Dark Glass</span>
+      <span class="dc-pill">600×440–520 · Dark</span>
     </div>
     <div class="dc-body">
       <div class="dc-stepper">
@@ -742,7 +748,7 @@ svg { display: block; flex: 0 0 auto; }
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><use href="#i-warn"/></svg>
           <div class="dc-fail-copy">
             <b>Credentials rejected</b>
-            <small>Adaptive #FF9400 warning on dark glass</small>
+            <small>Adaptive #FF9400 warning on dark surface</small>
           </div>
           <button class="dc-retest" type="button">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-retest"/></svg>
@@ -754,7 +760,7 @@ svg { display: block; flex: 0 0 auto; }
 
       <div class="dc-legend">
         <b>P0 #9a/9b Adaptive Sheet Contract</b>
-        <span>• Fixed 600×520 sheet fits cleanly inside 720×560 Settings</span>
+        <span>• Flexible 600×440–520 bounded sheet (scrollable body, pinned footer; safe at 680×480)</span>
         <span>• Raw HTTP errors scroll inside bounded box (never overflows)</span>
         <span>• Re-test locked at 32px height / 7px corners across error &amp; done</span>
         <div class="swatch-row">
