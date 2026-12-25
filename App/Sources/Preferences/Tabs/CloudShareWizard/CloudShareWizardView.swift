@@ -13,6 +13,11 @@ enum CloudShareWizardLayout {
     static let idealSheetHeight: CGFloat = 520
     static let maxSheetHeight: CGFloat = 520
     static let errorDetailMaxHeight: CGFloat = 88
+    static let retestButtonHeight: CGFloat = 32
+    static let retestButtonCornerRadius: CGFloat = 7
+    static let retestButtonVerticalPadding: CGFloat = 8
+    static let retestButtonHorizontalPadding: CGFloat = 14
+    static let retestButtonIconSpacing: CGFloat = 6
 }
 
 // MARK: - Wizard root
@@ -21,6 +26,7 @@ struct CloudShareWizardView: View {
     @Bindable var viewModel: PreferencesViewModel
     let onComplete: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model: CloudShareWizardModel
     @State private var showingDiscardConfirmation = false
 
@@ -38,7 +44,7 @@ struct CloudShareWizardView: View {
             ZStack {
                 stepContent
                     .id(model.step)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .identity : .opacity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -54,10 +60,10 @@ struct CloudShareWizardView: View {
             maxHeight: CloudShareWizardLayout.maxSheetHeight
         )
         .background(Color(nsColor: .windowBackgroundColor))
-        .animation(.easeInOut(duration: 0.18), value: model.step)
-        .interactiveDismissDisabled(model.shouldConfirmDiscardOnClose)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.step)
+        .interactiveDismissDisabled(model.isSaving || model.shouldConfirmDiscardOnClose)
         .onDisappear {
-            model.cancelConnectionTest()
+            model.cancelPendingOperations()
         }
         .alert(
             String(localized: "Discard Unsaved Changes?"),
@@ -65,19 +71,22 @@ struct CloudShareWizardView: View {
         ) {
             Button(String(localized: "Keep Editing"), role: .cancel) {}
             Button(String(localized: "Discard"), role: .destructive) {
-                model.cancelConnectionTest()
+                guard !model.isSaving else { return }
+                model.cancelPendingOperations()
                 onComplete()
             }
+            .disabled(model.isSaving)
         } message: {
             Text(String(localized: "Your entered Cloud Share settings haven't been saved yet."))
         }
     }
 
     private func requestClose() {
+        guard !model.isSaving else { return }
         if model.shouldConfirmDiscardOnClose {
             showingDiscardConfirmation = true
         } else {
-            model.cancelConnectionTest()
+            model.cancelPendingOperations()
             onComplete()
         }
     }
@@ -91,6 +100,7 @@ struct CloudShareWizardView: View {
                 .foregroundStyle(.primary)
             Spacer()
             FloatingCloseButton(action: requestClose)
+                .disabled(model.isSaving)
                 .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 16)
@@ -133,6 +143,7 @@ struct CloudShareWizardView: View {
                     model.goBack()
                 }
                 .controlSize(.regular)
+                .disabled(model.isSaving)
                 // No .cancelAction here — the close (X) button owns Escape.
             }
 
@@ -151,13 +162,22 @@ struct CloudShareWizardView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
+            .disabled(model.isSaving)
             .keyboardShortcut(.defaultAction)
 
         case .credentials:
             Button {
-                model.save(to: viewModel)
+                model.startSave(to: viewModel)
             } label: {
-                Label(String(localized: "Save & Finish"), systemImage: "checkmark")
+                if model.isSaving {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(String(localized: "Save & Finish"))
+                    }
+                } else {
+                    Label(String(localized: "Save & Finish"), systemImage: "checkmark")
+                }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
@@ -184,32 +204,124 @@ struct CloudShareCredentialStore: Sendable {
     var load: @Sendable (ShareProvider) -> (accessKey: String, secretKey: String)?
     var save: @Sendable (ShareProvider, String, String) throws -> Void
 
-    static let keychain = CloudShareCredentialStore(
-        hasCredentials: { provider in
-            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
-            let access = (try? keychain.get(account: "accessKey"))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let secret = (try? keychain.get(account: "secretKey"))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return !access.isEmpty && !secret.isEmpty
-        },
-        load: { provider in
-            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
-            guard
-                let access = try? keychain.get(account: "accessKey"),
-                let secret = try? keychain.get(account: "secretKey")
-            else {
-                return nil
+    /// Builds a credential store backed by per-account `get`/`set`/`delete` closures
+    /// that performs atomic credential-pair writes via `KeychainHelper.writePairAtomically`.
+    /// Never uses `try?` before rollback, so real Keychain errors abort before mutation
+    /// and pre-existing `accessKey` values are restored (never erroneously deleted) on
+    /// `secretKey` write failure.
+    static func atomicPairStore(
+        get: @escaping @Sendable (ShareProvider, String) throws -> String?,
+        set: @escaping @Sendable (ShareProvider, String, String) throws -> Void,
+        delete: @escaping @Sendable (ShareProvider, String) throws -> Void
+    ) -> CloudShareCredentialStore {
+        CloudShareCredentialStore(
+            hasCredentials: { provider in
+                do {
+                    let access = try get(provider, "accessKey")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let secret = try get(provider, "secretKey")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return !access.isEmpty && !secret.isEmpty
+                } catch {
+                    return false
+                }
+            },
+            load: { provider in
+                do {
+                    guard
+                        let access = try get(provider, "accessKey"),
+                        let secret = try get(provider, "secretKey")
+                    else {
+                        return nil
+                    }
+                    let trimmedAccess = access.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmedAccess.isEmpty, !trimmedSecret.isEmpty else { return nil }
+                    return (trimmedAccess, trimmedSecret)
+                } catch {
+                    return nil
+                }
+            },
+            save: { provider, accessKey, secretKey in
+                try KeychainHelper.writePairAtomically(
+                    primaryValue: accessKey,
+                    primaryAccount: "accessKey",
+                    secondaryValue: secretKey,
+                    secondaryAccount: "secretKey",
+                    get: { try get(provider, $0) },
+                    set: { try set(provider, $0, $1) },
+                    delete: { try delete(provider, $0) }
+                )
             }
-            let trimmedAccess = access.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedSecret = secret.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmedAccess.isEmpty, !trimmedSecret.isEmpty else { return nil }
-            return (trimmedAccess, trimmedSecret)
+        )
+    }
+
+    static let keychain = CloudShareCredentialStore.atomicPairStore(
+        get: { provider, account in
+            try KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+                .get(account: account)
         },
-        save: { provider, accessKey, secretKey in
-            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
-            try keychain.set(accessKey, account: "accessKey")
-            try keychain.set(secretKey, account: "secretKey")
+        set: { provider, value, account in
+            try KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+                .set(value, account: account)
+        },
+        delete: { provider, account in
+            try KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+                .delete(account: account)
         }
     )
+}
+
+/// Serializes all Keychain I/O off the `@MainActor` onto a dedicated background queue
+/// so blocking `SecItem*` IPC never stalls UI rendering or Swift's cooperative pool.
+private final class CloudShareKeychainQueue: Sendable {
+    private let queue = DispatchQueue(
+        label: "com.awesomemacapps.capso.cloud-share.keychain",
+        qos: .userInitiated
+    )
+    private let store: CloudShareCredentialStore
+
+    init(store: CloudShareCredentialStore) {
+        self.store = store
+    }
+
+    func hasCredentials(for provider: ShareProvider) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async { [store] in
+                continuation.resume(returning: store.hasCredentials(provider))
+            }
+        }
+    }
+
+    func load(for provider: ShareProvider) async -> (accessKey: String, secretKey: String)? {
+        await withCheckedContinuation { continuation in
+            queue.async { [store] in
+                continuation.resume(returning: store.load(provider))
+            }
+        }
+    }
+
+    func save(provider: ShareProvider, accessKey: String, secretKey: String) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { [store] in
+                do {
+                    try store.save(provider, accessKey, secretKey)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+struct CloudProviderDraft: Equatable, Sendable {
+    var accountID: String = ""
+    var region: String = ""
+    var endpoint: String = ""
+    var pathPrefix: String = ""
+    var bucket: String = ""
+    var accessKey: String = ""
+    var secretKey: String = ""
+    var urlPrefix: String = ""
 }
 
 // MARK: - View model
@@ -241,26 +353,40 @@ final class CloudShareWizardModel {
     }
 
     let networkPolicy: NetworkPolicy
-    @ObservationIgnored private let credentialStore: CloudShareCredentialStore
+    @ObservationIgnored private let keychainQueue: CloudShareKeychainQueue
     @ObservationIgnored private let connectionTester: ConnectionTester
     @ObservationIgnored private var initialSnapshot: FormSnapshot
+    @ObservationIgnored private var drafts: [ShareProvider: CloudProviderDraft] = [:]
+    @ObservationIgnored private var isRestoringDraft = false
     @ObservationIgnored private(set) var testTask: Task<Void, Never>?
     @ObservationIgnored private var testGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var credentialRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var credentialRefreshGeneration: UInt64 = 0
+    @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
 
     var step: WizardStep = .provider
 
     // Form state
     var provider: ShareProvider = .r2 {
         didSet {
-            guard oldValue != provider else { return }
+            guard !isRestoringDraft, oldValue != provider else { return }
+            if isSaving {
+                isRestoringDraft = true
+                provider = oldValue
+                isRestoringDraft = false
+                return
+            }
+            drafts[oldValue] = currentDraft
+            applyDraft(drafts[provider] ?? CloudProviderDraft())
             blurredAccountID = false
+            blurredBucket = false
             blurredAccessKey = false
-            hasStoredCredentials = credentialStore.hasCredentials(provider)
             saveError = nil
             cancelConnectionTest()
             if testState != .idle {
                 testState = .idle
             }
+            refreshStoredCredentials(for: provider)
         }
     }
     var accountID: String = ""
@@ -293,14 +419,7 @@ final class CloudShareWizardModel {
 
     private struct FormSnapshot: Equatable {
         let provider: ShareProvider
-        let accountID: String
-        let region: String
-        let endpoint: String
-        let pathPrefix: String
-        let bucket: String
-        let accessKey: String
-        let secretKey: String
-        let urlPrefix: String
+        let draft: CloudProviderDraft
     }
 
     enum CredentialsReturnAction: Equatable {
@@ -328,18 +447,11 @@ final class CloudShareWizardModel {
         connectionTester: @escaping ConnectionTester = CloudShareWizardModel.defaultConnectionTester
     ) {
         self.networkPolicy = networkPolicy
-        self.credentialStore = credentialStore
+        self.keychainQueue = CloudShareKeychainQueue(store: credentialStore)
         self.connectionTester = connectionTester
         self.initialSnapshot = FormSnapshot(
             provider: .r2,
-            accountID: "",
-            region: "",
-            endpoint: "",
-            pathPrefix: "",
-            bucket: "",
-            accessKey: "",
-            secretKey: "",
-            urlPrefix: ""
+            draft: CloudProviderDraft()
         )
     }
 
@@ -349,45 +461,17 @@ final class CloudShareWizardModel {
         connectionTester: @escaping ConnectionTester = CloudShareWizardModel.defaultConnectionTester
     ) {
         self.networkPolicy = viewModel.networkPolicy
-        self.credentialStore = credentialStore
+        self.keychainQueue = CloudShareKeychainQueue(store: credentialStore)
         self.connectionTester = connectionTester
         self.initialSnapshot = FormSnapshot(
             provider: .r2,
-            accountID: "",
-            region: "",
-            endpoint: "",
-            pathPrefix: "",
-            bucket: "",
-            accessKey: "",
-            secretKey: "",
-            urlPrefix: ""
+            draft: CloudProviderDraft()
         )
         prefill(from: viewModel)
     }
 
-    /// Prefill existing non-secret values when re-opening `Configure…`.
-    func prefill(from viewModel: PreferencesViewModel) {
-        if let raw = viewModel.cloudShareProvider, let existing = ShareProvider(rawValue: raw) {
-            if self.provider != existing {
-                self.provider = existing
-            } else {
-                self.hasStoredCredentials = credentialStore.hasCredentials(existing)
-            }
-        } else {
-            self.hasStoredCredentials = false
-        }
-        self.accountID = viewModel.cloudShareAccountID ?? ""
-        self.region = viewModel.cloudShareRegion ?? ""
-        self.endpoint = viewModel.cloudShareEndpoint ?? ""
-        self.bucket = viewModel.cloudShareBucket ?? ""
-        self.urlPrefix = viewModel.cloudShareURLPrefix ?? ""
-        self.pathPrefix = viewModel.cloudSharePathPrefix ?? ""
-        self.initialSnapshot = currentFormSnapshot
-    }
-
-    private var currentFormSnapshot: FormSnapshot {
-        FormSnapshot(
-            provider: provider,
+    private var currentDraft: CloudProviderDraft {
+        CloudProviderDraft(
             accountID: accountID,
             region: region,
             endpoint: endpoint,
@@ -396,6 +480,92 @@ final class CloudShareWizardModel {
             accessKey: accessKey,
             secretKey: secretKey,
             urlPrefix: urlPrefix
+        )
+    }
+
+    private func applyDraft(_ draft: CloudProviderDraft) {
+        accountID = draft.accountID
+        region = draft.region
+        endpoint = draft.endpoint
+        pathPrefix = draft.pathPrefix
+        bucket = draft.bucket
+        accessKey = draft.accessKey
+        secretKey = draft.secretKey
+        urlPrefix = draft.urlPrefix
+    }
+
+    /// Prefill existing non-secret values when re-opening `Configure…`.
+    func prefill(from viewModel: PreferencesViewModel) {
+        drafts = [:]
+        let prefilledDraft = CloudProviderDraft(
+            accountID: viewModel.cloudShareAccountID ?? "",
+            region: viewModel.cloudShareRegion ?? "",
+            endpoint: viewModel.cloudShareEndpoint ?? "",
+            pathPrefix: viewModel.cloudSharePathPrefix ?? "",
+            bucket: viewModel.cloudShareBucket ?? "",
+            accessKey: "",
+            secretKey: "",
+            urlPrefix: viewModel.cloudShareURLPrefix ?? ""
+        )
+
+        if let raw = viewModel.cloudShareProvider, let existing = ShareProvider(rawValue: raw) {
+            isRestoringDraft = true
+            self.provider = existing
+            applyDraft(prefilledDraft)
+            isRestoringDraft = false
+            drafts[existing] = prefilledDraft
+            refreshStoredCredentials(for: existing)
+        } else {
+            applyDraft(prefilledDraft)
+            drafts[provider] = prefilledDraft
+            cancelCredentialRefresh()
+            self.hasStoredCredentials = false
+        }
+        self.initialSnapshot = currentFormSnapshot
+    }
+
+    @discardableResult
+    func refreshStoredCredentials(for targetProvider: ShareProvider? = nil) -> Task<Void, Never> {
+        let expectedProvider = targetProvider ?? provider
+        credentialRefreshGeneration &+= 1
+        let generation = credentialRefreshGeneration
+        credentialRefreshTask?.cancel()
+        hasStoredCredentials = false
+
+        let queue = keychainQueue
+        let task = Task { @MainActor [weak self] in
+            let stored = await queue.hasCredentials(for: expectedProvider)
+            guard let self,
+                  !Task.isCancelled,
+                  self.credentialRefreshGeneration == generation,
+                  self.provider == expectedProvider else {
+                return
+            }
+            self.hasStoredCredentials = stored
+        }
+        credentialRefreshTask = task
+        return task
+    }
+
+    func waitForStoredCredentialsRefresh() async {
+        await credentialRefreshTask?.value
+    }
+
+    func cancelCredentialRefresh() {
+        credentialRefreshGeneration &+= 1
+        credentialRefreshTask?.cancel()
+        credentialRefreshTask = nil
+    }
+
+    func cancelPendingOperations() {
+        cancelConnectionTest()
+        cancelCredentialRefresh()
+    }
+
+    private var currentFormSnapshot: FormSnapshot {
+        FormSnapshot(
+            provider: provider,
+            draft: currentDraft
         )
     }
 
@@ -536,6 +706,13 @@ final class CloudShareWizardModel {
         }
     }
 
+    var secretKeyPlaceholder: String {
+        if hasStoredCredentials {
+            return String(localized: "Stored in Keychain")
+        }
+        return secretKeyLabel
+    }
+
     var endpointPlaceholder: String {
         switch provider {
         case .s3:
@@ -595,12 +772,12 @@ final class CloudShareWizardModel {
     }
 
     func goNext() {
-        guard let next = WizardStep(rawValue: step.rawValue + 1) else { return }
+        guard !isSaving, let next = WizardStep(rawValue: step.rawValue + 1) else { return }
         step = next
     }
 
     func goBack() {
-        guard let prev = WizardStep(rawValue: step.rawValue - 1) else { return }
+        guard !isSaving, let prev = WizardStep(rawValue: step.rawValue - 1) else { return }
         if step == .credentials {
             cancelConnectionTest()
             testState = .idle
@@ -611,6 +788,22 @@ final class CloudShareWizardModel {
 
     func advanceTo(_ s: WizardStep) {
         step = s
+    }
+
+    func copySampleLink(
+        to pasteboard: NSPasteboard = .general,
+        presentToast: @MainActor (String, ToastSurface) -> Void = { message, surface in
+            ToastPresenter.shared.show(
+                message: message,
+                icon: "checkmark.circle.fill",
+                iconColor: .systemGreen,
+                surface: surface
+            )
+        }
+    ) {
+        pasteboard.clearContents()
+        pasteboard.setString(previewLink, forType: .string)
+        presentToast(String(localized: "Link copied to clipboard."), .adaptive)
     }
 
     // MARK: Inline validation (provider-scoped)
@@ -687,6 +880,7 @@ final class CloudShareWizardModel {
     }
 
     func handleFormEdited() {
+        guard !isSaving else { return }
         cancelConnectionTest()
         if testState != .idle {
             testState = .idle
@@ -714,15 +908,13 @@ final class CloudShareWizardModel {
         let frozenConfigFields = configFields
         let useStored = isUsingStoredCredentials
         let frozenNetworkPolicy = networkPolicy
-        let store = credentialStore
+        let queue = keychainQueue
         testState = .validating(phase: String(localized: "Testing connection..."))
 
         let resolvedAccessKey: String
         let resolvedSecretKey: String
         if useStored {
-            let loaded = await Task.detached(priority: .userInitiated) {
-                store.load(activeProvider)
-            }.value
+            let loaded = await queue.load(for: activeProvider)
             guard !Task.isCancelled, testGeneration == generation, provider == activeProvider else { return }
             guard let loaded, !loaded.accessKey.isEmpty, !loaded.secretKey.isEmpty else {
                 hasStoredCredentials = false
@@ -772,50 +964,102 @@ final class CloudShareWizardModel {
         }
     }
 
+    func startSave(
+        to viewModel: PreferencesViewModel,
+        refreshCoordinator: @escaping @MainActor () -> Void = { AppDelegate.shared?.refreshShareCoordinator() }
+    ) {
+        guard !isSaving, canSave else { return }
+        saveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.save(to: viewModel, refreshCoordinator: refreshCoordinator)
+            self.saveTask = nil
+        }
+    }
+
     @discardableResult
     func save(
         to viewModel: PreferencesViewModel,
-        refreshCoordinator: () -> Void = { AppDelegate.shared?.refreshShareCoordinator() }
-    ) -> Bool {
+        refreshCoordinator: @MainActor () -> Void = { AppDelegate.shared?.refreshShareCoordinator() }
+    ) async -> Bool {
         guard !isSaving, canSave else { return false }
+
+        // Freeze the entire tested draft snapshot synchronously before crossing any `await`,
+        // and lock `isSaving` so concurrent Save / Discard / Provider switches cannot
+        // mutate or corrupt the committed settings.
+        let frozenProvider = provider
+        let frozenDraft = currentDraft
+        let frozenUseStoredCredentials = isUsingStoredCredentials
+        let frozenTrimmedAccessKey = frozenDraft.accessKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let frozenTrimmedSecretKey = frozenDraft.secretKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let frozenSnapshot = FormSnapshot(provider: frozenProvider, draft: frozenDraft)
+
         isSaving = true
         saveError = nil
         defer { isSaving = false }
 
-        // Step 1: Keychain first — preserve stored credentials untouched when
-        // reconfiguring without re-entering keys; otherwise persist trimmed keys
-        // and abort on failure without invalidating the passing network testState.
-        if !isUsingStoredCredentials {
+        // Step 1: Serialized off-@MainActor Keychain write — preserve stored
+        // credentials untouched when reconfiguring without re-entering keys;
+        // otherwise persist trimmed keys atomically and abort on failure without
+        // invalidating the passing network testState.
+        if !frozenUseStoredCredentials {
             do {
-                try credentialStore.save(provider, trimmedAccessKey, trimmedSecretKey)
-            } catch {
-                saveError = String(
-                    format: String(localized: "Could not save credentials to Keychain: %@"),
-                    error.localizedDescription
+                try await keychainQueue.save(
+                    provider: frozenProvider,
+                    accessKey: frozenTrimmedAccessKey,
+                    secretKey: frozenTrimmedSecretKey
                 )
+            } catch {
+                saveError = Self.formattedSaveError(for: error)
                 return false
             }
         }
 
-        // Step 2: Persist non-secret values via the viewModel so its
-        // @Observable mutations fire cleanly.
-        viewModel.cloudShareProvider = provider.rawValue
-        viewModel.cloudShareURLPrefix = ShareConfig.normalizePrefix(urlPrefix)
-        viewModel.cloudShareAccountID = provider == .r2 ? accountID.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        viewModel.cloudShareRegion = provider == .r2 ? nil : region.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        viewModel.cloudShareEndpoint = (provider == .s3 && !trimmedEndpoint.isEmpty) ? trimmedEndpoint : nil
-        let trimmedPath = pathPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Step 2: Publish non-secret values strictly from the committed frozen snapshot
+        // so @Observable mutations fire cleanly and mid-save edits cannot leak.
+        viewModel.cloudShareProvider = frozenProvider.rawValue
+        viewModel.cloudShareURLPrefix = ShareConfig.normalizePrefix(frozenDraft.urlPrefix)
+        viewModel.cloudShareAccountID = frozenProvider == .r2
+            ? frozenDraft.accountID.trimmingCharacters(in: .whitespacesAndNewlines)
+            : nil
+        viewModel.cloudShareRegion = frozenProvider == .r2
+            ? nil
+            : frozenDraft.region.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEndpoint = frozenDraft.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        viewModel.cloudShareEndpoint = (frozenProvider == .s3 && !trimmedEndpoint.isEmpty) ? trimmedEndpoint : nil
+        let trimmedPath = frozenDraft.pathPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         viewModel.cloudSharePathPrefix = trimmedPath.isEmpty ? nil : trimmedPath
-        viewModel.cloudShareBucket = bucket.trimmingCharacters(in: .whitespacesAndNewlines)
+        viewModel.cloudShareBucket = frozenDraft.bucket.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Align the wizard's draft and stored-credential state with the committed snapshot
+        // so Step 3 summary, Re-test, and Copy Sample Link reflect exact committed values.
+        isRestoringDraft = true
+        provider = frozenProvider
+        applyDraft(frozenDraft)
+        isRestoringDraft = false
+        drafts[frozenProvider] = frozenDraft
+        hasStoredCredentials = true
 
         // Step 3: Rebuild the live ShareCoordinator with the new credentials.
         refreshCoordinator()
 
         // Step 4: Mark state clean and advance to the completion step.
-        initialSnapshot = currentFormSnapshot
+        initialSnapshot = frozenSnapshot
         advanceTo(.done)
         return true
+    }
+
+    private static func formattedSaveError(for error: Error) -> String {
+        if case let KeychainError.rollbackFailed(writeError, rollbackError) = error {
+            return String(
+                format: String(localized: "Could not save Secret Access Key (%@), and restoring the previous Access Key ID also failed (%@). Verify your Keychain entries before retrying."),
+                writeError,
+                rollbackError
+            )
+        }
+        return String(
+            format: String(localized: "Could not save credentials to Keychain: %@"),
+            error.localizedDescription
+        )
     }
 }
 
@@ -878,6 +1122,7 @@ private struct ProviderStep: View {
                     model.provider = .aliyunOSS
                 }
             }
+            .disabled(model.isSaving)
 
             HStack(spacing: 8) {
                 Image(systemName: "lock.shield.fill")
@@ -897,6 +1142,7 @@ private struct ProviderStep: View {
 private struct CredentialsAndTestStep: View {
     @Bindable var model: CloudShareWizardModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focused: Field?
     @State private var showKeyGuide = false
 
@@ -1014,7 +1260,7 @@ private struct CredentialsAndTestStep: View {
                         SecretField(
                             text: $model.secretKey,
                             isRevealed: $model.showSecret,
-                            placeholder: String(localized: "Stored in Keychain")
+                            placeholder: model.secretKeyPlaceholder
                         )
                         .focused($focused, equals: .secretKey)
                     }
@@ -1032,6 +1278,7 @@ private struct CredentialsAndTestStep: View {
                     .frame(width: 190)
                 }
             }
+            .disabled(model.isSaving)
 
             // Live sample share link
             VStack(alignment: .leading, spacing: 4) {
@@ -1142,7 +1389,7 @@ private struct CredentialsAndTestStep: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.primary)
                     .id(phase)
-                    .transition(.opacity)
+                    .transition(reduceMotion ? .identity : .opacity)
                 Spacer()
                 Button(String(localized: "Cancel")) {
                     model.cancelConnectionTest()
@@ -1156,7 +1403,7 @@ private struct CredentialsAndTestStep: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
             )
-            .animation(.easeInOut(duration: 0.2), value: phase)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: phase)
 
         case .success(let dt):
             HStack(spacing: 10) {
@@ -1175,9 +1422,12 @@ private struct CredentialsAndTestStep: View {
                 Button {
                     runTest()
                 } label: {
-                    Label(String(localized: "Re-test"), systemImage: "arrow.clockwise")
+                    HStack(spacing: CloudShareWizardLayout.retestButtonIconSpacing) {
+                        Image(systemName: "arrow.clockwise")
+                        Text(String(localized: "Re-test"))
+                    }
                 }
-                .controlSize(.small)
+                .buttonStyle(CloudShareRetestButtonStyle(prominent: false))
                 .disabled(!model.canTest)
             }
             .padding(.horizontal, 12)
@@ -1211,9 +1461,12 @@ private struct CredentialsAndTestStep: View {
                     Button {
                         runTest()
                     } label: {
-                        Label(String(localized: "Re-test"), systemImage: "arrow.clockwise")
+                        HStack(spacing: CloudShareWizardLayout.retestButtonIconSpacing) {
+                            Image(systemName: "arrow.clockwise")
+                            Text(String(localized: "Re-test"))
+                        }
                     }
-                    .controlSize(.small)
+                    .buttonStyle(CloudShareRetestButtonStyle(prominent: true))
                     .disabled(!model.canTest)
                     .keyboardShortcut(model.credentialsReturnAction == .testConnection ? .defaultAction : nil)
                 }
@@ -1235,12 +1488,14 @@ private struct DoneStep: View {
     let model: CloudShareWizardModel
     let onComplete: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer(minLength: 16)
+        VStack(spacing: 16) {
+            Spacer(minLength: 8)
 
             Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 64, weight: .regular))
+                .font(.system(size: 56, weight: .regular))
                 .foregroundStyle(.green)
 
             Text(String(localized: "Cloud Share is ready"))
@@ -1263,26 +1518,92 @@ private struct DoneStep: View {
                 summaryRow(String(localized: "Public URL Prefix"), ShareConfig.normalizePrefix(model.urlPrefix))
             }
             .padding(12)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 440)
             .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
             )
 
-            Button {
-                onComplete()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
-                    AppDelegate.shared?.captureCoordinator?.captureArea()
-                }
-            } label: {
-                Label(String(localized: "Take a Test Capture"), systemImage: "camera.viewfinder")
-            }
-            .controlSize(.regular)
+            doneTestStatusBanner
 
-            Spacer(minLength: 16)
+            HStack(spacing: 10) {
+                Button {
+                    onComplete()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) {
+                        AppDelegate.shared?.captureCoordinator?.captureArea()
+                    }
+                } label: {
+                    HStack(spacing: CloudShareWizardLayout.retestButtonIconSpacing) {
+                        Image(systemName: "camera.viewfinder")
+                        Text(String(localized: "Take a Test Capture"))
+                    }
+                }
+                .buttonStyle(CloudShareRetestButtonStyle(prominent: false))
+
+                Button {
+                    model.startConnectionTest()
+                } label: {
+                    HStack(spacing: CloudShareWizardLayout.retestButtonIconSpacing) {
+                        Image(systemName: "arrow.clockwise")
+                        Text(String(localized: "Re-test"))
+                    }
+                }
+                .buttonStyle(CloudShareRetestButtonStyle(prominent: false))
+                .disabled(!model.canTest)
+
+                Button {
+                    model.copySampleLink()
+                } label: {
+                    HStack(spacing: CloudShareWizardLayout.retestButtonIconSpacing) {
+                        Image(systemName: "doc.on.doc")
+                        Text(String(localized: "Copy Sample Link"))
+                    }
+                }
+                .buttonStyle(CloudShareRetestButtonStyle(prominent: false))
+            }
+
+            Spacer(minLength: 8)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var doneTestStatusBanner: some View {
+        switch model.testState {
+        case .idle, .success:
+            EmptyView()
+        case .validating(let phase):
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(phase)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .id(phase)
+                    .transition(reduceMotion ? .identity : .opacity)
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: phase)
+        case .failure(let err):
+            let feedback = err.localizedWizardFeedback
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color(nsColor: .recoveryWarning))
+                Text(feedback.headline)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 440, alignment: .leading)
+            .background(Color(nsColor: .recoveryWarning).opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .recoveryWarning).opacity(0.32), lineWidth: 0.5)
+            )
+        }
     }
 
     private func summaryRow(_ label: String, _ value: String) -> some View {
@@ -1297,6 +1618,54 @@ private struct DoneStep: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+}
+
+/// 32 pt Cloud Share action button (`Re-test`, `Copy Sample Link`, `Take a Test Capture`).
+/// Matches `.stitch/DESIGN.md`: `32 pt` height, `7 pt` continuous corner radius,
+/// `8 pt` vertical / `14 pt` horizontal padding, `12 pt` label with `6 pt` icon-label gap,
+/// `#007AFF` (Light) / `#0A84FF` (Dark) fill when `prominent`, neutral fill otherwise.
+struct CloudShareRetestButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        CloudShareRetestButtonBody(configuration: configuration, prominent: prominent)
+    }
+}
+
+private struct CloudShareRetestButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let prominent: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var fillColor: Color {
+        if prominent {
+            return colorScheme == .dark ? CapsoPalette.darkAccent : CapsoPalette.lightAccent
+        }
+        return colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.06)
+    }
+
+    private var borderColor: Color {
+        prominent ? Color.clear : Color(nsColor: .separatorColor)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(
+            cornerRadius: CloudShareWizardLayout.retestButtonCornerRadius,
+            style: .continuous
+        )
+        configuration.label
+            .font(.system(size: 12, weight: prominent ? .semibold : .medium))
+            .foregroundStyle(prominent ? Color.white : Color.primary)
+            .padding(.vertical, CloudShareWizardLayout.retestButtonVerticalPadding)
+            .padding(.horizontal, CloudShareWizardLayout.retestButtonHorizontalPadding)
+            .frame(minHeight: CloudShareWizardLayout.retestButtonHeight)
+            .background(fillColor, in: shape)
+            .overlay(shape.strokeBorder(borderColor, lineWidth: prominent ? 0 : 0.5))
+            .contentShape(shape)
+            .opacity(!isEnabled ? 0.45 : (configuration.isPressed ? 0.75 : 1.0))
     }
 }
 
@@ -1492,13 +1861,15 @@ private struct ProgressDots: View {
     let current: Int
     let total: Int
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         HStack(spacing: 6) {
             ForEach(0..<total, id: \.self) { i in
                 Circle()
                     .fill(i == current ? Color.accentColor : Color.primary.opacity(0.20))
                     .frame(width: i == current ? 8 : 6, height: i == current ? 8 : 6)
-                    .animation(.easeInOut(duration: 0.2), value: current)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: current)
             }
         }
     }
