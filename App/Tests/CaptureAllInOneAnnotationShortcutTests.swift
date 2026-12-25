@@ -1323,4 +1323,81 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             XCTAssertEqual(item.count(), before + 1, "Confirming discard should execute \(item.name)")
         }
     }
+
+    func testEscapePreservesActiveIMEMarkedTextBeforeDismissingInlineDiscardPrompt() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        canvasWindow.contentView?.layoutSubtreeIfNeeded()
+
+        session.tapSlot(.text)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+
+        let clickPoint = NSPoint(x: 80, y: 100)
+        canvas.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: canvasWindow.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )))
+        canvas.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: clickPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: canvasWindow.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        let textView = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        canvasWindow.makeFirstResponder(textView)
+        textView.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(textView.hasMarkedText())
+
+        // Open inline discard prompt while IME composition is active.
+        overlay.promptDiscardConfirmation()
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+
+        let escapeWhileComposing = try commandEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            modifiers: [],
+            windowNumber: canvasWindow.windowNumber
+        )
+        XCTAssertNotNil(
+            toolbar.handleKeyboardEvent(escapeWhileComposing),
+            "Esc must pass through to the text input client while IME marked text is active"
+        )
+        XCTAssertTrue(overlay.isConfirmingDiscard)
+
+        // Once IME composition ends, Esc regains discard-prompt priority.
+        textView.unmarkText()
+        XCTAssertFalse(textView.hasMarkedText())
+        let escapeAfterComposition = try commandEvent(
+            character: "\u{1B}",
+            keyCode: 53,
+            modifiers: [],
+            windowNumber: canvasWindow.windowNumber
+        )
+        XCTAssertNil(toolbar.handleKeyboardEvent(escapeAfterComposition))
+        XCTAssertFalse(overlay.isConfirmingDiscard)
+    }
 }

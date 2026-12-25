@@ -158,9 +158,15 @@ final class CaptureAllInOneAnnotationOverlay {
     private var cachedToolbarShowsSubbar: Bool?
     private var currentActions: CaptureAllInOneToolbarActions?
     private var layoutScheduled = false
+    /// In-flight right-edge morph target frame so coalesced post-update layout passes
+    /// do not restart an identical `animator().setFrame` 1ms later.
+    private var animatedToolbarTargetFrame: CGRect?
+    private var toolbarMorphToken: UInt64 = 0
     /// Diagnostic counters for unit tests verifying drag fast paths.
     internal private(set) var liveToolbarFastOriginMoveCountForTesting = 0
     internal private(set) var fullToolbarLayoutPassCountForTesting = 0
+    internal var allowsToolbarMorphAnimationForTesting = false
+    internal var animatedToolbarTargetFrameForTesting: CGRect? { animatedToolbarTargetFrame }
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
     var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
@@ -236,6 +242,8 @@ final class CaptureAllInOneAnnotationOverlay {
         currentToolbarEdge = nil
         cachedToolbarContentSize = nil
         cachedToolbarShowsSubbar = nil
+        animatedToolbarTargetFrame = nil
+        toolbarMorphToken &+= 1
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -340,10 +348,15 @@ final class CaptureAllInOneAnnotationOverlay {
     func setInteractionEnabled(_ enabled: Bool) {
         canvasWindow?.ignoresMouseEvents = !enabled
         toolbarWindow?.ignoresMouseEvents = !enabled
+        if enabled, let rect = toolbarSelectionRect {
+            repositionToolbar(selectionRect: rect, isLiveDrag: false, lockEdge: true)
+        }
     }
 
     func close() {
         layoutScheduled = false
+        animatedToolbarTargetFrame = nil
+        toolbarMorphToken &+= 1
         session?.autoRedactor.cancel()
         session?.detachColorPanel(orderOutIfElevated: true)
         session?.invalidate()
@@ -363,6 +376,8 @@ final class CaptureAllInOneAnnotationOverlay {
         currentToolbarEdge = nil
         cachedToolbarContentSize = nil
         cachedToolbarShowsSubbar = nil
+        animatedToolbarTargetFrame = nil
+        toolbarMorphToken &+= 1
     }
 
     func renderImage(
@@ -565,6 +580,12 @@ final class CaptureAllInOneAnnotationOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
+        let availableMainBarWidth = max(1, screen.visibleFrame.width - 24)
+        if let session,
+           abs((session.maxAvailableMainBarWidth ?? 0) - availableMainBarWidth) > 0.5 {
+            session.maxAvailableMainBarWidth = availableMainBarWidth
+        }
+
         let showsSubbar = session?.showsSubbar ?? false
         let contentSize: CGSize
         if isLiveDrag,
@@ -607,32 +628,60 @@ final class CaptureAllInOneAnnotationOverlay {
             || abs(currentFrame.size.height - placement.panelFrame.size.height) > 0.25
         let originChanged = abs(currentFrame.origin.x - placement.panelFrame.origin.x) > 0.25
             || abs(currentFrame.origin.y - placement.panelFrame.origin.y) > 0.25
+        let hasConflictingInFlightAnimation: Bool
+        if let inFlightTarget = animatedToolbarTargetFrame {
+            hasConflictingInFlightAnimation = !Self.framesApproximatelyEqual(
+                inFlightTarget,
+                placement.panelFrame,
+                tolerance: 0.25
+            )
+        } else {
+            hasConflictingInFlightAnimation = false
+        }
 
-        if isLiveDrag && !sizeChanged && !appearanceChanged {
+        if isLiveDrag && !sizeChanged && !appearanceChanged && !hasConflictingInFlightAnimation {
             if originChanged {
+                animatedToolbarTargetFrame = nil
+                toolbarMorphToken &+= 1
                 toolbarWindow.setFrameOrigin(placement.panelFrame.origin)
                 liveToolbarFastOriginMoveCountForTesting += 1
             }
-        } else if sizeChanged || originChanged || appearanceChanged {
+        } else if sizeChanged || originChanged || appearanceChanged || hasConflictingInFlightAnimation {
+            let allowsMorphAnimation = allowsToolbarMorphAnimationForTesting
+                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
             let isPureRightEdgeMorph = !isLiveDrag
                 && toolbarWindow.isVisible
-                && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+                && allowsMorphAnimation
                 && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 && !originChanged
                 && abs(currentFrame.size.height - placement.panelFrame.size.height) <= 0.5
                 && !appearanceChanged
 
             if isPureRightEdgeMorph {
+                if animatedToolbarTargetFrame != nil && !hasConflictingInFlightAnimation {
+                    CATransaction.commit()
+                    return
+                }
+                animatedToolbarTargetFrame = placement.panelFrame
+                toolbarMorphToken &+= 1
+                let morphToken = toolbarMorphToken
                 CATransaction.commit()
                 NSAnimationContext.runAnimationGroup { context in
                     context.duration = 0.24
                     context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                     toolbarWindow.animator().setFrame(placement.panelFrame, display: true)
+                } completionHandler: { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.toolbarMorphToken == morphToken else { return }
+                        self.animatedToolbarTargetFrame = nil
+                    }
                 }
                 fullToolbarLayoutPassCountForTesting += 1
                 return
             }
 
+            animatedToolbarTargetFrame = nil
+            toolbarMorphToken &+= 1
             toolbarWindow.setFrame(placement.panelFrame, display: false)
             toolbarWindow.contentView?.frame = CGRect(origin: .zero, size: placement.panelFrame.size)
             toolbarWindow.contentView?.layoutSubtreeIfNeeded()
@@ -645,7 +694,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
     /// Gives the keyboard back to the canvas, or to the text being edited on it.
     func focusCanvas() {
-        guard let canvasWindow else { return }
+        guard let canvasWindow, !canvasWindow.ignoresMouseEvents else { return }
         canvasWindow.makeKey()
         if let textEditor = canvasWindow.contentView?.firstSubview(of: AnnotationTextEditor.self) {
             textEditor.focusTextView()
@@ -904,6 +953,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var commitEditingTrigger = 0
     @Published var subbarPointsUp = true
     @Published var mainBarLeadInContent: CGFloat = 0
+    @Published var maxAvailableMainBarWidth: CGFloat?
     @Published fileprivate(set) var measuredMainBarWidth: CGFloat
     @Published fileprivate(set) var slotCenters: [AllInOneToolSlot: CGFloat] = [:]
     @Published var showsColorPopover = false
@@ -926,6 +976,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Magnification of new loupes.
     var savedLoupeMagnification: CGFloat { style.loupeMagnification }
 
+    private(set) var isInvalidated = false
     private let settings: AppSettings
     private let ocrLoader: HighlighterTextRegionLoader
     private enum DiscardAction {
@@ -1065,6 +1116,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         )
         self.canvasGeometry = geometry
         self.actions = actions
+        self.maxAvailableMainBarWidth = screen.map { max(1, $0.visibleFrame.width - 24) }
         // Initial budget until the attached hosting view measures the localized row.
         self.measuredMainBarWidth = actions == nil ? 343 : 900
         let loader = HighlighterTextRegionLoader(recognizer: recognizeTextRegions)
@@ -1276,6 +1328,9 @@ final class AllInOneAnnotationSession: ObservableObject {
         case .cancel: actions?.onCancel()
         case .perform(let perform): perform()
         }
+        guard !isInvalidated else { return }
+        onRequestToolbarLayout?()
+        onRequestCanvasFocus?()
     }
 
     func openInStudio() {
@@ -1415,6 +1470,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func invalidate() {
+        isInvalidated = true
         pendingDiscardAction = nil
         autoRedactor.cancel()
         ocrLoader.cancel()
@@ -1836,9 +1892,35 @@ private struct AnchoredToolbarStackLayout: Layout {
     }
 }
 
+/// Supplies a finite width ceiling to `ViewThatFits` even when AppKit or
+/// `AnchoredToolbarStackLayout` queries the main bar's unconstrained intrinsic size.
+private struct MainBarConstrainedWidthLayout: Layout {
+    let maxWidth: CGFloat?
+
+    func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let effectiveProposal = maxWidth.map { ProposedViewSize(width: $0, height: nil) } ?? .unspecified
+        return child.sizeThatFits(effectiveProposal)
+    }
+
+    func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        guard let child = subviews.first else { return }
+        child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 // MARK: - Unified Main Bar + Anchored Caret Subbar View
 
-private struct AllInOneUnifiedToolbarView: View {
+struct AllInOneUnifiedToolbarView: View {
     @ObservedObject var session: AllInOneAnnotationSession
 
     @State private var showsColorPopover = false
@@ -1869,7 +1951,7 @@ private struct AllInOneUnifiedToolbarView: View {
         .frame(
             maxWidth: .infinity,
             maxHeight: .infinity,
-            alignment: session.subbarPointsUp ? .top : .bottom
+            alignment: session.subbarPointsUp ? .topLeading : .bottomLeading
         )
         .environment(\.colorScheme, .dark)
         .floatingHelpDelay(.milliseconds(250))
@@ -1940,37 +2022,51 @@ private struct AllInOneUnifiedToolbarView: View {
         return .between(from: session.transitionFromMode, to: .still)
     }
 
-    private var mainBarView: some View {
-        HStack(spacing: 2) {
-            if let actions = session.actions {
-                CaptureStageModeSwitcher(
-                    activeMode: .still,
-                    isEnabled: !session.isExporting && !session.isConfirmingDiscard,
-                    canSelectSubtitles: actions.canCaptureSubtitles,
-                    initialHighlightMode: session.transitionFromMode,
-                    onSelect: session.selectCaptureMode
-                )
-                barDivider
-            }
+    private var maxInnerMainBarWidth: CGFloat? {
+        session.maxAvailableMainBarWidth.map { max(1, $0 - 16) }
+    }
 
-            Group {
-                if session.isConfirmingDiscard {
-                    discardConfirmationTray
-                } else {
-                    stillActionTray
+    private var mainBarView: some View {
+        MainBarConstrainedWidthLayout(maxWidth: maxInnerMainBarWidth) {
+            HStack(spacing: 2) {
+                if let actions = session.actions {
+                    HStack(spacing: 2) {
+                        CaptureStageModeSwitcher(
+                            activeMode: .still,
+                            isEnabled: !session.isExporting && !session.isConfirmingDiscard,
+                            canSelectSubtitles: actions.canCaptureSubtitles,
+                            initialHighlightMode: session.transitionFromMode,
+                            onSelect: session.selectCaptureMode
+                        )
+                        barDivider
+                    }
+                    .fixedSize()
+                    .layoutPriority(2)
                 }
+
+                Group {
+                    if session.isConfirmingDiscard {
+                        ViewThatFits(in: .horizontal) {
+                            discardConfirmationTray.fixedSize()
+                            ScrollView(.horizontal) { discardConfirmationTray.fixedSize() }
+                                .scrollIndicators(.hidden)
+                                .frame(height: 30)
+                        }
+                    } else {
+                        stillActionTray
+                    }
+                }
+                .captureStageRightTrayMotion(
+                    key: rightTrayMotionKey,
+                    direction: rightTrayMotionDirection,
+                    animateInitialAppear: session.transitionFromMode != nil
+                )
+                .clipped()
             }
-            .captureStageRightTrayMotion(
-                key: rightTrayMotionKey,
-                direction: rightTrayMotionDirection,
-                animateInitialAppear: session.transitionFromMode != nil
-            )
-            .clipped()
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(height: CaptureAllInOneAnnotationOverlay.mainBarHeight)
-        .fixedSize(horizontal: true, vertical: false)
         .captureSurface(radius: 13)
         .coordinateSpace(name: mainBarSpaceName)
         .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
@@ -2020,6 +2116,43 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private var stillActionTray: some View {
+        HStack(spacing: 2) {
+            ViewThatFits(in: .horizontal) {
+                stillMiddleToolTray.fixedSize()
+                ScrollView(.horizontal) {
+                    stillMiddleToolTray.fixedSize()
+                }
+                .scrollIndicators(.hidden)
+                .frame(height: 30)
+            }
+
+            if let actions = session.actions {
+                HStack(spacing: 2) {
+                    barDivider
+
+                    SelectionResultActions(
+                        hasCanvas: true,
+                        onPin: actions.onPin,
+                        onSave: actions.onSave,
+                        onCancel: {
+                            if session.document.hasUnsavedChanges {
+                                session.requestDiscardConfirmation()
+                            } else {
+                                actions.onCancel()
+                            }
+                        },
+                        onCopy: actions.onCopy,
+                        isUploading: session.isUploading,
+                        onUpload: actions.onUpload
+                    )
+                }
+                .fixedSize()
+                .layoutPriority(2)
+            }
+        }
+    }
+
+    private var stillMiddleToolTray: some View {
         HStack(spacing: 2) {
             ForEach(AllInOneToolSlot.allCases) { slot in
                 slotButton(slot)
@@ -2080,24 +2213,6 @@ private struct AllInOneUnifiedToolbarView: View {
                     .focusEffectDisabled()
                     .floatingHelp("Open in Studio")
                 }
-
-                barDivider
-
-                SelectionResultActions(
-                    hasCanvas: true,
-                    onPin: actions.onPin,
-                    onSave: actions.onSave,
-                    onCancel: {
-                        if session.document.hasUnsavedChanges {
-                            session.requestDiscardConfirmation()
-                        } else {
-                            actions.onCancel()
-                        }
-                    },
-                    onCopy: actions.onCopy,
-                    isUploading: session.isUploading,
-                    onUpload: actions.onUpload
-                )
             }
         }
     }

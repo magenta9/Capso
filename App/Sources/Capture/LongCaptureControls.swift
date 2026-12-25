@@ -92,6 +92,7 @@ struct LongCaptureControls: View {
         .fixedSize()
         .captureSurface(radius: 13)
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { onSizeChange($0) }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onChange(of: subtitles?.activity) { _, _ in
             model.clearActiveActionIfIdle()
         }

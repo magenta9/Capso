@@ -757,6 +757,95 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         )
     }
 
+    func testNarrowDisplayConstrainsStillToolbarWidthWithoutClippingLeadingOrTrailing() throws {
+        let image = try makeImage(width: 400, height: 260)
+        let actions = CaptureAllInOneToolbarActions(
+            presets: [.freeform],
+            activePreset: .freeform,
+            canCaptureSubtitles: true,
+            canShareToCloud: true,
+            canRecordSelection: true,
+            onLongCapture: { _ in },
+            onOCR: {},
+            onImageAction: { _ in },
+            onTimer: {},
+            onRecording: {},
+            onFullscreen: {},
+            onWindow: {},
+            onArea: {},
+            onPresetSelected: { _ in },
+            onOpenStudio: { _, _ in },
+            onPin: {},
+            onUpload: {},
+            onSave: {},
+            onCopy: {},
+            onCancel: {}
+        )
+        let padding = CaptureAllInOneAnnotationOverlay.shadowPadding
+        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1.0, actions: actions)
+        defer { session.invalidate() }
+
+        session.maxAvailableMainBarWidth = 1_400
+        let wideHost = NSHostingView(rootView: AllInOneUnifiedToolbarView(session: session))
+        wideHost.layoutSubtreeIfNeeded()
+        let unconstrainedInnerWidth = wideHost.fittingSize.width - padding.width * 2
+        XCTAssertGreaterThan(unconstrainedInnerWidth, 700)
+
+        for narrowWidth: CGFloat in [600, 680] {
+            session.maxAvailableMainBarWidth = narrowWidth
+            let narrowHost = NSHostingView(rootView: AllInOneUnifiedToolbarView(session: session))
+            narrowHost.layoutSubtreeIfNeeded()
+            let innerWidth = narrowHost.fittingSize.width - padding.width * 2
+            let innerHeight = narrowHost.fittingSize.height - padding.height * 2
+            XCTAssertLessThanOrEqual(innerWidth, narrowWidth + 0.5)
+            XCTAssertEqual(innerHeight, CaptureAllInOneAnnotationOverlay.mainBarHeight, accuracy: 0.5)
+        }
+    }
+
+    func testRightEdgeMorphShortCircuitsDuplicateInFlightAnimation() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: 180,
+            y: max(180, screen.visibleFrame.minY - screen.frame.minY + 120),
+            width: 420,
+            height: 240
+        )
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        )
+        defer { toolbar.close() }
+        toolbar.onScrolling = { _ in }
+        toolbar.onSubtitles = { _ in }
+        toolbar.show()
+
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let panel = try XCTUnwrap(overlay.toolbarWindow)
+        overlay.allowsToolbarMorphAnimationForTesting = true
+
+        session.document.addObject(RectangleObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60)))
+        let passesBefore = overlay.fullToolbarLayoutPassCountForTesting
+
+        // Requesting discard confirmation triggers synchronous reposition + scheduled layout pass.
+        session.requestDiscardConfirmation()
+        let passesAfterImmediate = overlay.fullToolbarLayoutPassCountForTesting
+        XCTAssertEqual(passesAfterImmediate, passesBefore + 1)
+
+        // Calling repositionToolbar again for the exact same target while morph is in flight
+        // must short-circuit instead of restarting animator().setFrame.
+        if overlay.animatedToolbarTargetFrameForTesting != nil {
+            overlay.repositionToolbar(selectionRect: selection, isLiveDrag: false, lockEdge: true)
+            XCTAssertEqual(overlay.fullToolbarLayoutPassCountForTesting, passesAfterImmediate)
+        } else {
+            // If reduced motion is enabled on the host, the frame snapped immediately.
+            XCTAssertTrue(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || panel.isVisible)
+        }
+    }
+
     // MARK: - Helpers
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {

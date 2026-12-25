@@ -18,6 +18,7 @@ final class LongCaptureOverlay {
     private var hostScreen: NSScreen?
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
+    private var targetControlsFrame: CGRect?
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
     private(set) var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
@@ -32,6 +33,7 @@ final class LongCaptureOverlay {
     nonisolated(unsafe) private var keyEventTapRunLoopSource: CFRunLoopSource?
 
     var controlsFrameForTesting: CGRect? { controlsWindow?.frame }
+    var targetControlsFrameForTesting: CGRect? { targetControlsFrame }
     var borderFrameForTesting: CGRect? { stageFrameWindow?.frame }
     var borderStrokeRectForTesting: CGRect? { stageFrameWindow?.strokeRectForTesting }
     var previewFrameForTesting: CGRect? { previewWindow?.isVisible == true ? previewWindow?.frame : nil }
@@ -216,16 +218,23 @@ final class LongCaptureOverlay {
             controlsSize: CGSize(width: ceil(size.width), height: ceil(size.height)),
             preferTopInside: model.subtitles != nil,
             margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-            horizontalAlignment: .leading
+            horizontalAlignment: .leading,
+            verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
         )
-        guard controlsWindow.frame != frame else { return }
+        if let targetControlsFrame {
+            guard targetControlsFrame != frame else { return }
+        } else if controlsWindow.frame == frame {
+            return
+        }
+        let currentFrame = controlsWindow.frame
+        targetControlsFrame = frame
         let isPureRightEdgeMorph = controlsWindow.isVisible
             && stageFrameWindow?.isDragging != true
             && !Self.isRunningUnderTests
             && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            && abs(controlsWindow.frame.minX - frame.minX) < 0.5
-            && abs(controlsWindow.frame.maxY - frame.maxY) < 0.5
-            && abs(controlsWindow.frame.height - frame.height) < 0.5
+            && abs(currentFrame.minX - frame.minX) < 0.5
+            && abs(currentFrame.maxY - frame.maxY) < 0.5
+            && abs(currentFrame.height - frame.height) < 0.5
 
         if isPureRightEdgeMorph {
             NSAnimationContext.runAnimationGroup { context in
@@ -250,7 +259,8 @@ final class LongCaptureOverlay {
         guard model.previewVisible, model.subtitles?.activity != .choosingFile, let controlsWindow,
               let frame = ScrollCaptureOverlayPlacement.previewFrame(
                   selectionRect: selection, visibleFrame: visibleFrame,
-                  avoiding: controlsWindow.frame, allowInset: true, minimumHeight: model.subtitles == nil ? 100 : 216
+                  avoiding: targetControlsFrame ?? controlsWindow.frame,
+                  allowInset: true, minimumHeight: model.subtitles == nil ? 100 : 216
               ) else {
             previewWindow?.orderOut(nil)
             return
@@ -279,6 +289,7 @@ final class LongCaptureOverlay {
         stageFrameWindow?.close()
         stageFrameWindow = nil
         controlsWindow = nil
+        targetControlsFrame = nil
         previewWindow = nil
         bandWindow = nil
         hostScreen = nil

@@ -840,4 +840,39 @@ final class LongCaptureOverlayTests: XCTestCase {
         )
         XCTAssertEqual(retainedOnFail.delivery.failure?.destination, unwritableDestination)
     }
+
+    func testLongCaptureControlsReportsIntrinsicPillSizeInsideWiderMorphHostAndTracksTargetFrame() throws {
+        let model = LongCaptureModel()
+        defer { model.close() }
+        model.onSwitchMode = { _ in }
+
+        var reportedSizes: [CGSize] = []
+        let host = NSHostingView(
+            rootView: LongCaptureControls(model: model, availableWidth: 840) { size in
+                reportedSizes.append(size)
+            }
+        )
+        host.layoutSubtreeIfNeeded()
+        let intrinsic = host.fittingSize
+        XCTAssertEqual(intrinsic.height, 44, accuracy: 0.5)
+
+        // Simulate mid-animation NSHostingView wider than the inner pill during right-edge morph.
+        let expandedHostWidth = intrinsic.width + 180
+        host.frame = CGRect(x: 0, y: 0, width: expandedHostWidth, height: intrinsic.height)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+
+        XCTAssertEqual(host.fittingSize.width, intrinsic.width, accuracy: 0.5)
+        if let lastReported = reportedSizes.last {
+            XCTAssertEqual(lastReported.width, intrinsic.width, accuracy: 1.0)
+            XCTAssertLessThan(lastReported.width, expandedHostWidth - 100)
+        }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = LongCaptureOverlay()
+        overlay.show(selectionRect: rect, screen: screen)
+        XCTAssertEqual(overlay.targetControlsFrameForTesting, overlay.controlsFrameForTesting)
+        overlay.close()
+        XCTAssertNil(overlay.targetControlsFrameForTesting)
+    }
 }

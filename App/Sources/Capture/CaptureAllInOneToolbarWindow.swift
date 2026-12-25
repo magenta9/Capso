@@ -714,13 +714,25 @@ final class CaptureAllInOneToolbarWindow {
         return true
     }
 
+    private func hasActiveMarkedText(for event: NSEvent) -> Bool {
+        if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        if let client = NSApp.keyWindow?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        return false
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 {
             if event.type == .keyUp {
                 return consumedPhaseKeys.remove(53) != nil ? nil : event
             }
-            // The text view handles Esc after composition unless the inline prompt owns it.
+            // Preserve active IME composition first; once composition ends, the inline
+            // discard prompt takes priority over text-view Esc handling.
             guard event.type == .keyDown,
+                  !hasActiveMarkedText(for: event),
                   annotationOverlay?.isConfirmingDiscard == true || annotationOverlay?.isTextViewFocused != true
             else { return event }
             // Holding Esc must not run through every step and cancel the capture.

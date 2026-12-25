@@ -194,4 +194,34 @@ struct ScrollCaptureOverlayPlacementTests {
         )
         #expect(clamped.maxX == visibleFrame.maxX - ScrollCaptureOverlayPlacement.unifiedDockMargin)
     }
+
+    @Test("Unified dock decision height flips above across the 66-117pt below-selection band to match Still")
+    func unifiedDockDecisionHeightMatchesStillIn66To117ptBand() {
+        let dockSize = CGSize(width: 440, height: 44)
+        for belowSpace: CGFloat in [66, 90, 117] {
+            let selection = CGRect(x: 240, y: visibleFrame.minY + belowSpace, width: 640, height: 320)
+            let frame = ScrollCaptureOverlayPlacement.controlsFrame(
+                selectionRect: selection,
+                visibleFrame: visibleFrame,
+                controlsSize: dockSize,
+                margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+                horizontalAlignment: .leading,
+                verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
+            )
+            #expect(frame.minY == selection.maxY + ScrollCaptureOverlayPlacement.defaultControlsGap)
+            #expect(frame.minX == selection.minX)
+        }
+
+        let belowThresholdSelection = CGRect(x: 240, y: visibleFrame.minY + 118, width: 640, height: 320)
+        let belowFrame = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: belowThresholdSelection,
+            visibleFrame: visibleFrame,
+            controlsSize: dockSize,
+            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
+            horizontalAlignment: .leading,
+            verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
+        )
+        #expect(belowFrame.maxY == belowThresholdSelection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
+        #expect(belowFrame.minX == belowThresholdSelection.minX)
+    }
 }

@@ -51,6 +51,8 @@ struct CaptureStageRightTrayMotion: ViewModifier {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSettled: Bool
+    @State private var pendingSettleWorkItem: DispatchWorkItem?
+    @State private var motionToken: UInt64 = 0
 
     init(
         transitionKey: String,
@@ -71,26 +73,52 @@ struct CaptureStageRightTrayMotion: ViewModifier {
             .blur(radius: shouldAnimate && !isSettled ? 2.5 : 0)
             .onAppear {
                 guard animateInitialAppear, !isSettled else { return }
-                guard !reduceMotion else {
-                    isSettled = true
-                    return
-                }
-                DispatchQueue.main.async {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
-                        isSettled = true
-                    }
-                }
+                scheduleSettle()
             }
             .onChange(of: transitionKey) { _, _ in
                 guard !reduceMotion else {
+                    cancelPendingSettle()
                     isSettled = true
                     return
                 }
                 isSettled = false
+                scheduleSettle()
+            }
+            .onChange(of: reduceMotion) { _, shouldReduce in
+                if shouldReduce {
+                    cancelPendingSettle()
+                    isSettled = true
+                }
+            }
+            .onDisappear {
+                cancelPendingSettle()
+            }
+    }
+
+    private func cancelPendingSettle() {
+        pendingSettleWorkItem?.cancel()
+        pendingSettleWorkItem = nil
+        motionToken &+= 1
+    }
+
+    private func scheduleSettle() {
+        cancelPendingSettle()
+        guard !reduceMotion else {
+            isSettled = true
+            return
+        }
+        let token = motionToken
+        let workItem = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                guard motionToken == token else { return }
+                pendingSettleWorkItem = nil
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                     isSettled = true
                 }
             }
+        }
+        pendingSettleWorkItem = workItem
+        DispatchQueue.main.async(execute: workItem)
     }
 }
 
