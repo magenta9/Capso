@@ -1,5 +1,6 @@
 import AVFoundation
 import CapsoTestSupport
+import Carbon.HIToolbox
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -215,5 +216,30 @@ struct RecordingKitPerformanceBenchmarks {
         #expect(totalSamples == iterations * 1024)
         print(String(format: "[BENCH][RecordingKit] PauseTimeline.forEachAudioSegment (50 pauses): %.1f ns/call",
                      (elapsedUs * 1_000.0) / Double(iterations)))
+    }
+
+    @Test("Benchmark KeystrokeFormatter displayString")
+    func benchmarkKeystrokeFormatter() {
+        let samples: [KeystrokeFormatter.Keystroke] = [
+            .init(keyCode: UInt16(kVK_ANSI_A), characters: "a", charactersIgnoringModifiers: "a", modifierFlags: []),
+            .init(keyCode: UInt16(kVK_ANSI_S), characters: "s", charactersIgnoringModifiers: "s", modifierFlags: [.command]),
+            .init(keyCode: UInt16(kVK_ANSI_C), characters: "C", charactersIgnoringModifiers: "c", modifierFlags: [.command, .shift]),
+            .init(keyCode: UInt16(kVK_Space), characters: " ", charactersIgnoringModifiers: " ", modifierFlags: []),
+            .init(keyCode: UInt16(kVK_Return), characters: "\r", charactersIgnoringModifiers: "\r", modifierFlags: [.command]),
+            .init(keyCode: UInt16(kVK_ANSI_Semicolon), characters: ":", charactersIgnoringModifiers: ";", modifierFlags: [.shift]),
+            .init(keyCode: UInt16(kVK_Tab), characters: "\t", charactersIgnoringModifiers: "\t", modifierFlags: [.shift]),
+            .init(keyCode: UInt16(kVK_ANSI_Z), characters: "z", charactersIgnoringModifiers: "z", modifierFlags: [.control, .option, .command]),
+        ]
+
+        let iterations = 20_000
+        var total = 0
+        var totalIndex = 0
+        let elapsedUs = measureMedianMicroseconds(warmup: 100, iterations: iterations) {
+            let label = KeystrokeFormatter.displayString(for: samples[totalIndex % samples.count])
+            totalIndex += 1
+            total &+= label?.utf8.count ?? 0
+        }
+        blackBox(total)
+        print(String(format: "[BENCH][RecordingKit] KeystrokeFormatter.displayString: %.1f ns/call", elapsedUs * 1_000))
     }
 }

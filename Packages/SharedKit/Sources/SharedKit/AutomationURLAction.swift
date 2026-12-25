@@ -16,7 +16,6 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
     case togglePins
     case editClipboardImage
     case openImageFile
-    case openVideoFile
     case captureOCR
     case captureAndTranslate
     case translateSelectedText
@@ -56,7 +55,6 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
         case "/toggle-pins": self = .togglePins
         case "/edit-clipboard", "/edit-clipboard-image": self = .editClipboardImage
         case "/open-image", "/open-image-file": self = .openImageFile
-        case "/open-video", "/open-video-file": self = .openVideoFile
         case "/ocr", "/text", "/capture-text": self = .captureOCR
         case "/translate", "/capture-and-translate": self = .captureAndTranslate
         case "/translate-selection", "/translate-selected-text": self = .translateSelectedText

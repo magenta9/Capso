@@ -2,7 +2,6 @@
 import AppKit
 import CameraKit
 import CaptureKit
-import KeyboardShortcuts
 import Observation
 import RecordingKit
 import SharedKit
@@ -24,11 +23,6 @@ final class RecordingCockpitState {
         case starting
         case active
         case paused
-    }
-
-    struct MarkerPill: Equatable {
-        let index: Int
-        let timestamp: TimeInterval
     }
 
     struct WarningBanner: Identifiable {
@@ -70,7 +64,6 @@ final class RecordingCockpitState {
     let toolbarState: RecordingToolbarState
     var selectionMode: RecordingSelectionMode
     var canUseLastArea: Bool
-    var activeMarker: MarkerPill?
     var activeWarning: WarningBanner?
     var pendingDiscard: DiscardPrompt?
     @ObservationIgnored var onConfirmDiscard: (() -> Void)?
@@ -110,7 +103,6 @@ final class RecordingCockpitPanel: NSPanel {
     private let onCancelAction: () -> Void
     private let onRecordAction: (RecordingRequest) -> Void
     private let hostingView: NSHostingView<RecordingCockpitView>
-    private var markerDismissTask: Task<Void, Never>?
     private var isApplyingProgrammaticFrame = false
     private var moveObserver: NSObjectProtocol?
 
@@ -143,8 +135,7 @@ final class RecordingCockpitPanel: NSPanel {
         onPause: @escaping () -> Void = {},
         onResume: @escaping () -> Void = {},
         onRestart: @escaping () -> Void = {},
-        onDelete: @escaping () -> Void = {},
-        onAddMarker: @escaping () -> Void = {}
+        onDelete: @escaping () -> Void = {}
     ) {
         let toolbarState = RecordingToolbarState(
             settings: settings,
@@ -186,8 +177,7 @@ final class RecordingCockpitPanel: NSPanel {
             onPause: onPause,
             onResume: onResume,
             onRestart: onRestart,
-            onDelete: onDelete,
-            onAddMarker: onAddMarker
+            onDelete: onDelete
         )
         let host = NSHostingView(rootView: rootView)
         self.hostingView = host
@@ -262,9 +252,6 @@ final class RecordingCockpitPanel: NSPanel {
         level = Self.windowLevel(for: newPhase)
 
         if newPhase == .setup {
-            markerDismissTask?.cancel()
-            markerDismissTask = nil
-            state.activeMarker = nil
             state.activeWarning = nil
             state.pendingDiscard = nil
             state.onConfirmDiscard = nil
@@ -296,21 +283,6 @@ final class RecordingCockpitPanel: NSPanel {
     func setCameraSelection(enabled: Bool, deviceID: String?) {
         state.toolbarState.cameraEnabled = enabled
         state.toolbarState.selectedCameraID = deviceID
-    }
-
-    /// Flashes a transient inline yellow marker pill inside the single-row active strip (`0 pt` height change).
-    func flashMarker(index: Int, timestamp: TimeInterval, duration: TimeInterval = 1.6) {
-        markerDismissTask?.cancel()
-        state.activeMarker = RecordingCockpitState.MarkerPill(index: index, timestamp: timestamp)
-        resizeToFitContent(recenterTop: false)
-
-        markerDismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
-            guard let self, !Task.isCancelled else { return }
-            self.state.activeMarker = nil
-            self.resizeToFitContent(recenterTop: false)
-            self.markerDismissTask = nil
-        }
     }
 
     /// Shows an in-panel trailing horizontal silence/audio warning extension (`0 pt` vertical shift).
@@ -417,13 +389,10 @@ final class RecordingCockpitPanel: NSPanel {
     }
 
     override func close() {
-        markerDismissTask?.cancel()
-        markerDismissTask = nil
         if let moveObserver {
             NotificationCenter.default.removeObserver(moveObserver)
             self.moveObserver = nil
         }
-        state.activeMarker = nil
         state.activeWarning = nil
         state.pendingDiscard = nil
         state.onConfirmDiscard = nil
@@ -453,7 +422,6 @@ private struct RecordingCockpitView: View {
     let onResume: () -> Void
     let onRestart: () -> Void
     let onDelete: () -> Void
-    let onAddMarker: () -> Void
 
     var body: some View {
         Group {
@@ -483,8 +451,7 @@ private struct RecordingCockpitView: View {
                     onPause: onPause,
                     onResume: onResume,
                     onRestart: onRestart,
-                    onDelete: onDelete,
-                    onAddMarker: onAddMarker
+                    onDelete: onDelete
                 )
             }
         }
@@ -520,14 +487,9 @@ private struct RecordingActiveCockpitRow: View {
     let onResume: () -> Void
     let onRestart: () -> Void
     let onDelete: () -> Void
-    let onAddMarker: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulseOpacity: Double = 1.0
-    @State private var markerShortcutDescription: String? =
-        KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
-    @State private var lastMarkerShortcutRawValue: String? =
-        UserDefaults.standard.string(forKey: "KeyboardShortcuts_addRecordingMarker")
 
     private var isPaused: Bool {
         state.phase == .paused || recorder.state == .paused
@@ -558,15 +520,6 @@ private struct RecordingActiveCockpitRow: View {
         .onAppear { startPulseIfNeeded() }
         .onChange(of: state.phase) { _, _ in startPulseIfNeeded() }
         .onChange(of: reduceMotion) { _, _ in startPulseIfNeeded() }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            let raw = UserDefaults.standard.string(forKey: "KeyboardShortcuts_addRecordingMarker")
-            guard raw != lastMarkerShortcutRawValue else { return }
-            lastMarkerShortcutRawValue = raw
-            let updated = KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
-            if updated != markerShortcutDescription {
-                markerShortcutDescription = updated
-            }
-        }
     }
 
     private var activeControlsStrip: some View {
@@ -622,8 +575,6 @@ private struct RecordingActiveCockpitRow: View {
             .help(isPaused ? String(localized: "Resume recording") : String(localized: "Pause recording"))
             .accessibilityLabel(isPaused ? String(localized: "Resume recording") : String(localized: "Pause recording"))
 
-            markerControl
-
             Rectangle()
                 .fill(Color.white.opacity(0.15))
                 .frame(width: 1, height: 18)
@@ -652,44 +603,6 @@ private struct RecordingActiveCockpitRow: View {
         }
         .disabled(actionsDisabled)
         .opacity(actionsDisabled ? 0.55 : 1.0)
-    }
-
-    @ViewBuilder
-    private var markerControl: some View {
-        if let marker = state.activeMarker {
-            Button(action: onAddMarker) {
-                HStack(spacing: 4) {
-                    Image(systemName: "flag.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(verbatim: "M\(marker.index) · \(Self.formatMarkerTimestamp(marker.timestamp))")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .monospacedDigit()
-                }
-                .foregroundStyle(CapsoPalette.playheadYellow)
-                .padding(.horizontal, 7)
-                .frame(height: 26)
-                .background(CapsoPalette.playheadYellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(CapsoPalette.playheadYellow.opacity(0.45), lineWidth: 0.5)
-                )
-                .fixedSize()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "Marker \(marker.index)"))
-        } else {
-            Button(action: onAddMarker) {
-                Image(systemName: "flag.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(CapsoPalette.playheadYellow)
-                    .frame(width: 28, height: 28)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(markerShortcutDescription.map { "\(String(localized: "Add marker")) (\($0))" } ?? String(localized: "Add marker"))
-            .accessibilityLabel(String(localized: "Add marker"))
-        }
     }
 
     private func sideDockedWarningExtension(_ warning: RecordingCockpitState.WarningBanner) -> some View {
@@ -776,10 +689,5 @@ private struct RecordingActiveCockpitRow: View {
         withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
             pulseOpacity = 0.35
         }
-    }
-
-    private static func formatMarkerTimestamp(_ seconds: TimeInterval) -> String {
-        let clamped = max(0, Int(seconds))
-        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
     }
 }

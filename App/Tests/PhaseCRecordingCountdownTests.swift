@@ -213,27 +213,18 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         }
     }
 
-    func testRecordingChangeAreaPreservesLiveCameraPiPAcrossModesAndYieldsEscape() throws {
+    func testRecordingChangeAreaPreservesLiveCameraPiPAcrossModesAndYieldsEscape() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let settings = try makeSettings()
         let coordinator = RecordingCoordinator(settings: settings)
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 400, height: 300)
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
-
-        let pip = CameraPiPWindow(
-            cameraManager: coordinator.cameraManager,
-            settings: settings,
-            recordingFrame: CGRect(
-                x: screen.frame.origin.x + initialRect.origin.x,
-                y: screen.frame.origin.y + initialRect.origin.y,
-                width: initialRect.width,
-                height: initialRect.height
-            )
-        )
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        pip.show()
 
         // Change Area must keep Camera PiP alive while entering area selection,
         // and CameraPiP presentation Escape must yield while selection overlays are active.
@@ -478,7 +469,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         XCTAssertEqual(arbiter.activeKind, .recordingPreFlight)
     }
 
-    func testCameraPiPApplySettingsClampsFrameToVisibleScreenAndShowToolbarPreservesInBoundsPosition() throws {
+    func testCameraPiPApplySettingsClampsFrameToVisibleScreenAndShowToolbarPreservesInBoundsPosition() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let visible = screen.visibleFrame
         let settings = try makeSettings(suitePrefix: "PhaseCCameraPiPClamp")
@@ -490,20 +481,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 420, height: 300)
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
-
-        let pip = CameraPiPWindow(
-            cameraManager: coordinator.cameraManager,
-            settings: settings,
-            recordingFrame: CGRect(
-                x: screen.frame.origin.x + initialRect.origin.x,
-                y: screen.frame.origin.y + initialRect.origin.y,
-                width: initialRect.width,
-                height: initialRect.height
-            )
-        )
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        pip.show()
 
         // 1. Place small circle flush against the bottom-right visible edge, then expand to large
         // landscape and portrait via applySettings(): frame must stay clamped inside visibleFrame.

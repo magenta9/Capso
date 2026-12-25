@@ -50,45 +50,18 @@ public enum ImageFileOpenRequest {
         return isSupportedVideoExtension(rawExt.lowercased())
     }
 
-    public static func partition(
-        urls: [URL]
-    ) -> (imageFiles: [URL], videoFiles: [URL], remainder: [URL]) {
+    public static func partition(urls: [URL]) -> (imageFiles: [URL], remainder: [URL]) {
         var imageFiles: [URL] = []
-        var videoFiles: [URL] = []
         var remainder: [URL] = []
         imageFiles.reserveCapacity(urls.count / 2)
         for url in urls {
-            guard url.isFileURL else {
-                remainder.append(url)
-                continue
-            }
-            if let packed = ImageFileReader.packedASCIIExtension(of: url) {
-                if packed == 0 {
-                    remainder.append(url)
-                } else if ImageFileReader.isSupportedPacked(packed, fallbackURL: url) {
-                    imageFiles.append(url)
-                } else if isSupportedVideoPacked(packed, fallbackURL: url) {
-                    videoFiles.append(url)
-                } else {
-                    remainder.append(url)
-                }
+            if ImageFileReader.isSupported(url) {
+                imageFiles.append(url)
             } else {
-                let rawExt = url.pathExtension
-                guard !rawExt.isEmpty else {
-                    remainder.append(url)
-                    continue
-                }
-                let ext = rawExt.lowercased()
-                if ImageFileReader.isSupportedExtension(ext) {
-                    imageFiles.append(url)
-                } else if isSupportedVideoExtension(ext) {
-                    videoFiles.append(url)
-                } else {
-                    remainder.append(url)
-                }
+                remainder.append(url)
             }
         }
-        return (imageFiles, videoFiles, remainder)
+        return (imageFiles, remainder)
     }
 
     static func isSupportedVideoExtension(_ lowercasedExt: String) -> Bool {
@@ -111,19 +84,6 @@ public enum ImageFileOpenRequest {
         }
         return supported
     }
-
-    public static func partitionProjects(urls: [URL]) -> (projectFiles: [URL], remainder: [URL]) {
-        var projectFiles: [URL] = []
-        var remainder: [URL] = []
-        for url in urls {
-            if url.isFileURL && url.pathExtension.lowercased() == "capso" {
-                projectFiles.append(url)
-            } else {
-                remainder.append(url)
-            }
-        }
-        return (projectFiles, remainder)
-    }
 }
 
 public struct ImageFileOpenBuffer: Sendable {
@@ -143,23 +103,5 @@ public struct ImageFileOpenBuffer: Sendable {
         guard coordinatorIsReady, let urls = pendingURLs else { return nil }
         pendingURLs = nil
         return urls
-    }
-}
-
-public struct VideoFileOpenBuffer: Sendable {
-    private var pendingBatches: [[URL]] = []
-
-    public init() {}
-
-    public mutating func enqueue(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
-        pendingBatches.append(urls)
-    }
-
-    public mutating func takeBatchesIfReady(coordinatorIsReady: Bool) -> [[URL]]? {
-        guard coordinatorIsReady, !pendingBatches.isEmpty else { return nil }
-        let batches = pendingBatches
-        pendingBatches.removeAll()
-        return batches
     }
 }

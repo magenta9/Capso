@@ -545,7 +545,7 @@ public final class AppSettings: @unchecked Sendable {
     public var recordingCompletion: RecordingCompletion {
         get {
             defaults.string(forKey: "recordingCompletion").flatMap(RecordingCompletion.init(rawValue:))
-                ?? (defaults.bool(forKey: "openEditorAfterRecording") ? .edit : .preview)
+                ?? .preview
         }
         set { defaults.set(newValue.rawValue, forKey: "recordingCompletion") }
     }

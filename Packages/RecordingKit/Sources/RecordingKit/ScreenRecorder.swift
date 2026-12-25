@@ -151,7 +151,6 @@ public final class ScreenRecorder {
     public init() {}
 
     /// Returns instantaneous monotonic elapsed recording time (excluding paused intervals).
-    /// Suitable for high-precision recording markers and final duration calculation.
     public func currentElapsedTime() -> TimeInterval {
         guard state == .recording, let startUptime = recordingStartUptime else {
             return elapsedTime
@@ -214,9 +213,7 @@ public final class ScreenRecorder {
                 writer.activate()
                 InterruptedRecording.mark(
                     fileURL,
-                    cursorTelemetryURL: writerConfig.cursorTelemetryURL,
-                    cameraVideoURL: writerConfig.cameraVideoURL,
-                    showsCursor: writerConfig.showsCursorInEditor ?? writerConfig.showCursor,
+                    format: writerConfig.format,
                     recordingAreaSize: setup.sourceSize
                 )
                 audioMonitor.start(
@@ -251,9 +248,7 @@ public final class ScreenRecorder {
                 writer.activate()
                 InterruptedRecording.mark(
                     fileURL,
-                    cursorTelemetryURL: config.cursorTelemetryURL,
-                    cameraVideoURL: config.cameraVideoURL,
-                    showsCursor: config.showsCursorInEditor ?? config.showCursor,
+                    format: config.format,
                     recordingAreaSize: streamSetup.sourceSize
                 )
                 audioMonitor.start(

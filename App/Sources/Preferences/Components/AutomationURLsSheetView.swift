@@ -44,8 +44,7 @@ struct AutomationURLsSheetView: View {
                 AutomationCommandItem(id: "pin", name: "Pin from Clipboard", urlString: "capso://grab/pin"),
                 AutomationCommandItem(id: "toggle-pins", name: "Hide / Show All Pins", urlString: "capso://grab/toggle-pins"),
                 AutomationCommandItem(id: "edit-clipboard", name: "Edit Clipboard Image", urlString: "capso://grab/edit-clipboard"),
-                AutomationCommandItem(id: "open-image", name: "Open Image File", urlString: "capso://grab/open-image"),
-                AutomationCommandItem(id: "open-video", name: "Open Video File", urlString: "capso://grab/open-video")
+                AutomationCommandItem(id: "open-image", name: "Open Image File", urlString: "capso://grab/open-image")
             ]
         ),
         AutomationCommandSection(

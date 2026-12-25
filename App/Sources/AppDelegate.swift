@@ -25,8 +25,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
-    private var videoFileOpenBuffer = VideoFileOpenBuffer()
-    private var projectFileOpenBuffer = ImageFileOpenBuffer()
     let networkPolicy: NetworkPolicy = .process
     /// Sparkle update coordinator used by preferences and manual update checks.
     /// Deferred until after menu bar and global shortcuts are ready.
@@ -50,8 +48,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recordingCoordinator = recording
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
-        performPendingVideoFileOpen()
-        performPendingProjectFileOpen()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -137,8 +133,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PerformanceSignpost.withInterval(.coldStart, name: "Launch.PendingOpens") {
             performPendingAutomationURLAction()
             performPendingImageFileOpen()
-            performPendingVideoFileOpen()
-            performPendingProjectFileOpen()
         }
 
         // Start Sparkle after menu bar & shortcuts are live so update subsystem
@@ -262,23 +256,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let (imageFiles, videoFiles, nonMediaURLs) = ImageFileOpenRequest.partition(urls: urls)
-        let (projectFiles, remainder) = ImageFileOpenRequest.partitionProjects(urls: nonMediaURLs)
+        let (imageFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
 
-        // Opening image, video, and project files is never gated by the Automation URLs toggle —
+        // Opening image files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
             performPendingImageFileOpen()
-        }
-        if !videoFiles.isEmpty {
-            videoFileOpenBuffer.enqueue(videoFiles)
-            performPendingVideoFileOpen()
-        }
-
-        if !projectFiles.isEmpty {
-            projectFileOpenBuffer.enqueue(projectFiles)
-            performPendingProjectFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -319,26 +303,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         captureCoordinator?.openImageFiles(urls)
-    }
-
-    private func performPendingVideoFileOpen() {
-        guard let batches = videoFileOpenBuffer.takeBatchesIfReady(
-            coordinatorIsReady: recordingCoordinator != nil
-        ) else {
-            return
-        }
-        for batch in batches {
-            recordingCoordinator?.openVideoFiles(batch)
-        }
-    }
-
-    private func performPendingProjectFileOpen() {
-        guard let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil) else {
-            return
-        }
-        for url in urls {
-            recordingCoordinator?.openProjectBundle(at: url)
-        }
     }
 
     private func performPendingAutomationURLAction() {
@@ -384,8 +348,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.editClipboardImage()
         case .openImageFile:
             captureCoordinator.openImageFilesWithPanel()
-        case .openVideoFile:
-            recordingCoordinator?.openVideoFileWithPanel()
         case .captureOCR:
             ocrCoordinator?.startAreaOCR()
         case .captureAndTranslate:

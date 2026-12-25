@@ -64,7 +64,7 @@ final class KeyPressOverlayWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
-        self.sharingType = .readWrite
+        self.sharingType = .readOnly
         self.hidesOnDeactivate = false
         self.ignoresMouseEvents = false
 

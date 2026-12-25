@@ -214,7 +214,7 @@ final class SettingsAccessibilityAndSheetsTests: XCTestCase {
     func testPermissionsCanonicalOrderAndNonTruncatingStatusBadgeWidth() throws {
         XCTAssertEqual(
             PermissionSettingsView.canonicalOrder,
-            [.screenRecording, .accessibility, .microphone, .camera, .inputMonitoring, .speechRecognition]
+            [.screenRecording, .accessibility, .microphone, .camera, .inputMonitoring]
         )
 
         // Long localized status text must expand past the retired hardcoded 96 pt width.

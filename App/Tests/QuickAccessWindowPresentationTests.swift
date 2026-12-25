@@ -1265,7 +1265,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         settings.quickAccessAutoClose = false
         settings.recordingAutoCopy = false
-        let source = try EditorVideoFixture.make(timescale: 24)
+        let source = try RecordingVideoFixture.make(timescale: 24)
         defer {
             UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: source)
@@ -1273,7 +1273,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let capture = CaptureCoordinator(settings: settings)
         let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
         let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await recording.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        _ = await recording.finishRecording(result, completion: .preview)
         let video = try XCTUnwrap(recording.recordingPreviewWindow)
         let shot = capture.showQuickAccess(
             for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),

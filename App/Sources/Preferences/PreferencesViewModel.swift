@@ -20,10 +20,8 @@ final class PreferencesViewModel {
     private(set) var inputMonitoringGranted: Bool = false
     private(set) var cameraGranted: Bool = false
     private(set) var microphoneGranted: Bool = false
-    private(set) var speechRecognitionGranted: Bool = false
     private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
     private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
-    private(set) var speechRecognitionStatus: PermissionAuthorizationStatus = .notDetermined
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -548,8 +546,6 @@ final class PreferencesViewModel {
             cameraStatus
         case .microphone:
             microphoneStatus
-        case .speechRecognition:
-            speechRecognitionStatus
         }
     }
 
@@ -573,10 +569,8 @@ final class PreferencesViewModel {
         inputMonitoringGranted = permissionManager.inputMonitoringGranted
         cameraGranted = permissionManager.cameraGranted
         microphoneGranted = permissionManager.microphoneGranted
-        speechRecognitionGranted = permissionManager.speechRecognitionGranted
         cameraStatus = permissionManager.cameraStatus
         microphoneStatus = permissionManager.microphoneStatus
-        speechRecognitionStatus = permissionManager.speechRecognitionStatus
     }
 
     // MARK: Version

@@ -1,6 +1,5 @@
 import AppKit
 import CameraKit
-import EffectsKit
 import OCRKit
 import RecordingKit
 import SharedKit

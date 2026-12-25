@@ -56,7 +56,10 @@ final class RecordingCockpitTests: XCTestCase {
         auxiliaryPill.sharingType = .none
         auxiliaryPill.orderFrontRegardless()
         defer { auxiliaryPill.close() }
-        coordinator.additionalExcludedRecordingWindowsProvider = { [auxiliaryPill] }
+        let hud = KeyPressOverlayWindow(settings: settings, recordingFrame: screen.frame)
+        hud.show()
+        defer { hud.hideAndClose() }
+        coordinator.additionalExcludedRecordingWindowsProvider = { [auxiliaryPill, hud] }
 
         coordinator.startRecordingFlow(
             withSelectedArea: CGRect(x: 120, y: 120, width: 480, height: 320),
@@ -106,6 +109,8 @@ final class RecordingCockpitTests: XCTestCase {
         XCTAssertTrue(capturedExcludeIDs.contains(CGWindowID(teleprompter.windowNumber)))
         XCTAssertTrue(capturedExcludeIDs.contains(borderWindowIDDuringStart))
         XCTAssertTrue(capturedExcludeIDs.contains(CGWindowID(auxiliaryPill.windowNumber)))
+        XCTAssertGreaterThan(hud.windowNumber, 0)
+        XCTAssertFalse(capturedExcludeIDs.contains(CGWindowID(hud.windowNumber)))
 
         // Active controls unlock ONLY after `startRecording` succeeds.
         XCTAssertEqual(cockpit.state.phase, .active)
@@ -381,7 +386,7 @@ final class RecordingCockpitTests: XCTestCase {
             format: .video,
             size: CGSize(width: 320, height: 240)
         )
-        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        _ = await coordinator.finishRecording(result, completion: .preview)
         defer { coordinator.recordingPreviewWindow?.close() }
         await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: tempSource)
         // Allow the copy-failure observation task to run on MainActor.

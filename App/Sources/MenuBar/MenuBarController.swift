@@ -224,24 +224,6 @@ final class MenuBarController: NSObject {
         captureCoordinator.openImageFilesWithPanel()
     }
 
-    @objc private func openVideoOrProject() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = RecordingCoordinator.supportedLocalVideoContentTypes + [.capsoProject]
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.treatsFilePackagesAsDirectories = false
-        panel.allowsMultipleSelection = false
-        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
-            guard let self, let url = urls.first else { return }
-            let (projects, videos) = ImageFileOpenRequest.partitionProjects(urls: [url])
-            if let projectURL = projects.first {
-                self.recordingCoordinator.openProjectBundle(at: projectURL)
-            } else if !videos.isEmpty {
-                self.recordingCoordinator.openVideoFiles(videos)
-            }
-        }
-    }
-
     @objc private func translateText() {
         translationCoordinator.translateTypedText()
     }
@@ -387,10 +369,6 @@ extension MenuBarController: NSMenuDelegate {
             case .openImageFile:
                 let open = menuItem(command.localizedTitle, action: #selector(MenuBarController.openImageFile), key: "o")
                 open.toolTip = String(localized: "Open an image file in Annotate")
-                return open
-            case .openVideoFile:
-                let open = item(#selector(MenuBarController.openVideoOrProject))
-                open.toolTip = String(localized: "Open a local video file in the video editor")
                 return open
             case .stitchVideoSubtitles:
                 return item(#selector(MenuBarController.openSubtitleVideo))

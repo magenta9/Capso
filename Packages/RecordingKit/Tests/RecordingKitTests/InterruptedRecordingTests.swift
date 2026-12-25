@@ -60,64 +60,27 @@ struct InterruptedRecordingTests {
         }
     }
 
-    @Test("Cursor data and recording details come back with the video")
+    @Test("Format and recording dimensions come back with the video")
     func detailsAreRestored() throws {
         try withIsolatedUserDefaults(prefix: "InterruptedRecordingTests") { defaults in
             try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
                 let video = try makeFile(in: dir, named: "video.mov")
-                let telemetry = try makeFile(in: dir, named: "cursor.json")
 
                 InterruptedRecording.mark(
-                    video, cursorTelemetryURL: telemetry, showsCursor: false,
+                    video, format: .gif,
                     recordingAreaSize: CGSize(width: 1440, height: 900), defaults: defaults
                 )
 
                 let taken = try #require(InterruptedRecording.take(defaults: defaults))
-                #expect(taken.cursorTelemetryURL?.path == telemetry.path)
-                #expect(taken.showsCursor == false)
+                #expect(taken.format == .gif)
                 #expect(taken.recordingAreaSize == CGSize(width: 1440, height: 900))
                 #expect(defaults.data(forKey: InterruptedRecording.detailsKey) == nil)
             }
         }
     }
 
-    @Test("Cursor data that was never saved is left out")
-    func missingTelemetryIsDropped() throws {
-        try withIsolatedUserDefaults(prefix: "InterruptedRecordingTests") { defaults in
-            try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
-                let video = try makeFile(in: dir)
-
-                InterruptedRecording.mark(
-                    video, cursorTelemetryURL: URL(fileURLWithPath: "/nonexistent/cursor.json"), defaults: defaults
-                )
-
-                let taken = try #require(InterruptedRecording.take(defaults: defaults))
-                #expect(taken.cursorTelemetryURL == nil)
-                #expect(taken.showsCursor == true)
-            }
-        }
-    }
-
-    @Test("A separate camera video comes back while its file exists")
-    func cameraVideo() throws {
-        try withIsolatedUserDefaults(prefix: "InterruptedRecordingTests") { defaults in
-            try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
-                let video = try makeFile(in: dir, named: "video.mov")
-                let camera = try makeFile(in: dir, named: "camera.mov")
-
-                InterruptedRecording.mark(video, cameraVideoURL: camera, defaults: defaults)
-                #expect(InterruptedRecording.take(defaults: defaults)?.cameraVideoURL?.path == camera.path)
-
-                InterruptedRecording.mark(video, cameraVideoURL: camera, defaults: defaults)
-                try FileManager.default.removeItem(at: camera)
-                let taken = try #require(InterruptedRecording.take(defaults: defaults))
-                #expect(taken.cameraVideoURL == nil)
-            }
-        }
-    }
-
-    @Test("Details saved before the camera was recorded separately still decode")
-    func detailsWithoutCamera() throws {
+    @Test("Legacy details still decode without a format")
+    func legacyDetails() throws {
         try withIsolatedUserDefaults(prefix: "InterruptedRecordingTests") { defaults in
             try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
                 let video = try makeFile(in: dir)
@@ -127,8 +90,7 @@ struct InterruptedRecordingTests {
                 ]), forKey: InterruptedRecording.detailsKey)
 
                 let taken = try #require(InterruptedRecording.take(defaults: defaults))
-                #expect(taken.showsCursor == false)
-                #expect(taken.cameraVideoURL == nil)
+                #expect(taken.format == .video)
             }
         }
     }
@@ -142,8 +104,7 @@ struct InterruptedRecordingTests {
 
                 let taken = try #require(InterruptedRecording.take(defaults: defaults))
                 #expect(taken.videoURL.path == video.path)
-                #expect(taken.cursorTelemetryURL == nil)
-                #expect(taken.showsCursor == nil)
+                #expect(taken.format == .video)
                 #expect(taken.recordingAreaSize == nil)
             }
         }
@@ -155,10 +116,10 @@ struct InterruptedRecordingTests {
             try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
                 let old = try makeFile(in: dir, named: "old.mov")
                 let new = try makeFile(in: dir, named: "new.mov")
-                InterruptedRecording.mark(old, showsCursor: false, defaults: defaults)
+                InterruptedRecording.mark(old, format: .gif, defaults: defaults)
                 defaults.set(new.path, forKey: InterruptedRecording.key)
 
-                #expect(InterruptedRecording.take(defaults: defaults)?.showsCursor == nil)
+                #expect(InterruptedRecording.take(defaults: defaults)?.format == .video)
             }
         }
     }

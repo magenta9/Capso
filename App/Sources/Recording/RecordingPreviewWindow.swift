@@ -3,7 +3,6 @@ import SharedKit
 
 @MainActor
 final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
-    var onEdit: (() -> Void)?
     var onSaveAs: (() -> Void)?
     var onDiscard: (() -> Void)?
     let state: RecordingPreviewState
@@ -42,7 +41,6 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
             state: state,
             onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
-            onEdit: { [weak self] in self?.onEdit?() },
             onClose: { [weak self] in self?.requestClose() },
             onDiscard: { [weak self] in self?.onDiscard?() },
             page: page,
@@ -123,16 +121,6 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(makeMenuItem(
-            title: String(localized: "Edit"),
-            symbol: "pencil.tip.crop.circle",
-            action: #selector(menuEdit),
-            keyEquivalent: "e",
-            modifiers: [.command],
-            enabled: !busy
-        ))
-
-        menu.addItem(.separator())
-        menu.addItem(makeMenuItem(
             title: String(localized: "Close"),
             symbol: "xmark",
             action: #selector(menuClose),
@@ -161,6 +149,5 @@ final class RecordingPreviewWindow: CaptureResultPanel, NSMenuDelegate {
     @objc private func menuCopy() { onCopy?() }
     @objc private func menuSave() { onSave?() }
     @objc private func menuSaveAs() { onSaveAs?() }
-    @objc private func menuEdit() { onEdit?() }
     @objc private func menuClose() { requestClose() }
 }

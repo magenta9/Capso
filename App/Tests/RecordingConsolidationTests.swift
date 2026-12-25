@@ -2,7 +2,7 @@
 import AppKit
 import CameraKit
 import CaptureKit
-import RecordingKit
+@testable import RecordingKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -49,7 +49,7 @@ final class RecordingConsolidationTests: XCTestCase {
         }
     }
 
-    func testRecordingCockpitHostsMarkersWarningsAndInlineDiscardWithoutStealingFocusOrVerticalShift() throws {
+    func testRecordingCockpitHostsWarningsAndInlineDiscardWithoutStealingFocusOrVerticalShift() throws {
         let suite = "RecordingConsolidationTests.Cockpit.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -492,7 +492,7 @@ final class RecordingConsolidationTests: XCTestCase {
         )
     }
 
-    func testRecordingPreviewBlocksEditSaveSaveAsAndDiscardWhileCopyInProgress() async throws {
+    func testRecordingPreviewBlocksSaveSaveAsAndDiscardWhileCopyInProgress() async throws {
         let suite = "RecordingConsolidationTests.PreviewCopyGuard.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
@@ -508,20 +508,18 @@ final class RecordingConsolidationTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         let coordinator = RecordingCoordinator(settings: settings)
         let result = RecordingResult(fileURL: source, duration: 2.0, format: .video, size: CGSize(width: 320, height: 240))
-        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        _ = await coordinator.finishRecording(result, completion: .preview)
 
         let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
         defer { preview.close() }
 
         preview.state.delivery.begin(.copy)
-        preview.onEdit?()
         preview.onSave?()
         preview.onSaveAs?()
         preview.requestClose()
         preview.onDiscard?()
 
         XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open while copy is active")
-        XCTAssertNil(coordinator.editorCoordinator, "Edit must be blocked while copy is active")
         XCTAssertEqual(preview.state.delivery.active, .copy, "Save must be blocked while copy is active")
         XCTAssertFalse(preview.state.isConfirmingDiscard, "Close/Discard must be blocked while copy is active")
     }
@@ -644,33 +642,41 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
     }
 
-    func testTogglingExcludedCameraPiPOffAndOnDuringRecordingReusesSameWindowID() throws {
-        let suite = "RecordingConsolidationTests.ExcludedPiPReuse.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-
+    func testRecordingIncludesCameraPiPAndAllowsLiveToggling() async throws {
+        let suite = "RecordingConsolidationTests.LivePiP.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = false
+        settings.showCursor = true
+        settings.hideDesktopIconsWhileRecording = false
         let coordinator = RecordingCoordinator(settings: settings)
-        let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
-        pip.show()
-        defer { pip.close() }
-        let originalWindowNumber = pip.windowNumber
-        XCTAssertGreaterThan(originalWindowNumber, 0)
-
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
-
-        // Toggle OFF hides the excluded PiP without closing or destroying it.
+        defer {
+            coordinator.recorder.state = .idle
+            coordinator.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        coordinator.requestCameraAccessAndStartForTesting = {}
         coordinator.toggleStandaloneCameraOverlay()
-        XCTAssertFalse(coordinator.isStandaloneCameraOverlayVisible)
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let screen = try XCTUnwrap(NSScreen.main)
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 480), screen: screen)
+        let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
+        XCTAssertTrue(request.cameraEnabled)
+        coordinator.startRecorderForTesting = { [weak coordinator] config, excluded in
+            XCTAssertTrue(config.showCursor)
+            XCTAssertTrue(pip.isVisible)
+            XCTAssertGreaterThan(pip.windowNumber, 0)
+            XCTAssertFalse(excluded.contains(CGWindowID(pip.windowNumber)))
+            coordinator?.recorder.state = .recording
+        }
+        coordinator.startRecordingForTesting(request)
+        await coordinator.recordingStartupTaskForTesting?.value
+        XCTAssertTrue(coordinator.isRecording)
+        coordinator.toggleStandaloneCameraOverlay()
         XCTAssertFalse(pip.isVisible)
-        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
-
-        // Toggle ON re-shows the exact same excluded PiP instance and CGWindowID.
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
         coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
         XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
-        XCTAssertTrue(pip.isVisible)
-        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
-        XCTAssertEqual(pip.windowNumber, originalWindowNumber)
     }
 }

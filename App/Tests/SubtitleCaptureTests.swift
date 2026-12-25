@@ -20,7 +20,7 @@ final class SubtitleCaptureTests: XCTestCase {
     }
 
     func testFailedAutoSaveKeepsEditorOpenAndAllowsPNGRetry() async throws {
-        let movie = try EditorVideoFixture.make()
+        let movie = try RecordingVideoFixture.make()
         let png = movie.deletingPathExtension().appendingPathExtension("png")
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -62,7 +62,7 @@ final class SubtitleCaptureTests: XCTestCase {
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let movie = try EditorVideoFixture.make()
+        let movie = try RecordingVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: movie) }
         let coordinator = CaptureCoordinator(settings: AppSettings())
         let editor = try await openMovie(movie, on: coordinator)
@@ -130,7 +130,7 @@ final class SubtitleCaptureTests: XCTestCase {
     }
 
     func testPausingPlaybackOrCancellingSavePreservesDeletedManualCueWhenScanning() async throws {
-        let movie = try EditorVideoFixture.make(frames: [(0, 0), (1, 128), (2, 128), (3, 255)], timescale: 1)
+        let movie = try RecordingVideoFixture.make(frames: [(0, 0), (1, 128), (2, 128), (3, 255)], timescale: 1)
         defer { try? FileManager.default.removeItem(at: movie) }
         for cancelSave in [false, true] {
             let session = try await SubtitleSession(source: .video(url: movie))
@@ -174,7 +174,7 @@ final class SubtitleCaptureTests: XCTestCase {
     }
 
     func testVariableRateMovieStepsToTheAdjacentSamplesInBothDirections() async throws {
-        let movie = try EditorVideoFixture.make(
+        let movie = try RecordingVideoFixture.make(
             frames: [(0, 0), (1, 255), (2, 32), (10, 0)], timescale: 10
         )
         defer { try? FileManager.default.removeItem(at: movie) }
@@ -193,7 +193,7 @@ final class SubtitleCaptureTests: XCTestCase {
     func testMovieScanAfterManualCaptureSkipsTheLastStripAcrossABlank() async throws {
         // Luminance encodes a subtitle cue so this exercises real movie decoding
         // without making the assertion depend on a particular Vision model.
-        let movie = try EditorVideoFixture.make(
+        let movie = try RecordingVideoFixture.make(
             frames: [(0, 32), (1, 32), (2, 128), (3, 0), (4, 128), (5, 245)], timescale: 3
         )
         defer { try? FileManager.default.removeItem(at: movie) }
@@ -333,7 +333,7 @@ final class SubtitleCaptureTests: XCTestCase {
 
     func testSubtitleCaptureWindowAppliesDarkStudioAppearanceToInternalPanel() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let movie = try EditorVideoFixture.make()
+        let movie = try RecordingVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: movie) }
 
         let session = try await SubtitleSession(source: .video(url: movie))

@@ -212,7 +212,7 @@ def check_cgevent_taps() -> list[str]:
                 rel = path.relative_to(ROOT).as_posix()
                 errors.append(
                     f"{rel}: calls CGEvent.tapCreate without handling .tapDisabledByTimeout "
-                    "(see Packages/EffectsKit/Sources/EffectsKit/KeyPressMonitor.swift)"
+                    "(see Packages/RecordingKit/Sources/RecordingKit/KeyPressMonitor.swift)"
                 )
     return errors
 

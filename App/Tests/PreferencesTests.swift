@@ -70,7 +70,7 @@ final class PreferencesTests: XCTestCase {
 
     // MARK: - P0-3: Denied permissions map to Open Settings
 
-    func testDeniedCameraMicrophoneSpeechOpenSettingsViaPreferencesViewModel() async throws {
+    func testDeniedCameraMicrophoneOpenSettingsViaPreferencesViewModel() async throws {
         let suite = "PreferencesTests.deniedPermissions.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -81,7 +81,6 @@ final class PreferencesTests: XCTestCase {
             client: PermissionSystemClient(
                 cameraStatus: { .denied },
                 microphoneStatus: { .restricted },
-                speechRecognitionStatus: { .denied },
                 openSettingsURL: { url in openedURLs.withLock { $0.append(url) } }
             )
         )
@@ -93,19 +92,15 @@ final class PreferencesTests: XCTestCase {
 
         await viewModel.requestPermission(.camera)
         await viewModel.requestPermission(.microphone)
-        await viewModel.requestPermission(.speechRecognition)
 
         XCTAssertEqual(viewModel.permissionStatus(for: .camera), .denied)
         XCTAssertEqual(viewModel.permissionStatus(for: .microphone), .restricted)
-        XCTAssertEqual(viewModel.permissionStatus(for: .speechRecognition), .denied)
         XCTAssertEqual(PermissionSettingsView.actionIcon(for: .camera, status: .denied), "gearshape")
         XCTAssertEqual(PermissionSettingsView.actionIcon(for: .microphone, status: .restricted), "gearshape")
-        XCTAssertEqual(PermissionSettingsView.actionIcon(for: .speechRecognition, status: .denied), "gearshape")
         XCTAssertEqual(PermissionSettingsView.actionIcon(for: .camera, status: .notDetermined), "hand.tap")
         XCTAssertEqual(openedURLs.withLock { $0 }, [
             PermissionKind.camera.settingsURL,
             PermissionKind.microphone.settingsURL,
-            PermissionKind.speechRecognition.settingsURL,
         ])
     }
 

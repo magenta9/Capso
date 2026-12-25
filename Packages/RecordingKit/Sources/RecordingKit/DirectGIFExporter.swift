@@ -234,7 +234,7 @@ public struct DirectGIFExportPlan: Sendable, Equatable {
     }
 }
 
-/// Simplified single-pass animated GIF exporter with zero `EditorKit` dependency.
+/// Simplified single-pass animated GIF exporter.
 enum DirectGIFExporter {
     static func export(
         source: URL,

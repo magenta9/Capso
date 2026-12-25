@@ -869,13 +869,17 @@ struct AppSettingsTests {
         }
     }
 
-    @Test("Recording remembers separate MP4 and GIF choices and honors legacy editor settings")
+    @Test("Recording remembers separate MP4 and GIF choices and defaults unsupported completion values to preview")
     func remembersRecordingChoices() throws {
         try withIsolatedUserDefaults(prefix: "test.recordingOptions") { defaults in
             defaults.set(true, forKey: "openEditorAfterRecording")
             let settings = AppSettings(defaults: defaults)
             settings.exportQuality = .web
-            #expect(settings.recordingCompletion == .edit)
+            #expect(settings.recordingCompletion == .preview)
+            for unsupported in ["edit", "unknown"] {
+                defaults.set(unsupported, forKey: "recordingCompletion")
+                #expect(settings.recordingCompletion == .preview)
+            }
             #expect(settings.recordingProfile(for: .mp4).resolution == .hd720)
             let movie = RecordingProfile(format: .mp4, resolution: .uhd4K, fps: 60)
             let gif = RecordingProfile(format: .gif, resolution: .gif1080, fps: 15)

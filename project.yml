@@ -50,16 +50,6 @@ packages:
     path: Packages/OCRKit
   TranslationKit:
     path: Packages/TranslationKit
-  ExportKit:
-    path: Packages/ExportKit
-  EffectsKit:
-    path: Packages/EffectsKit
-  EditorKit:
-    path: Packages/EditorKit
-  SpeechKit:
-    path: Packages/SpeechKit
-  MotionKit:
-    path: Packages/MotionKit
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
@@ -97,11 +87,6 @@ targets:
       - package: AnnotationKit
       - package: OCRKit
       - package: TranslationKit
-      - package: ExportKit
-      - package: EffectsKit
-      - package: EditorKit
-      - package: SpeechKit
-      - package: MotionKit
       - package: KeyboardShortcuts
       - package: LaunchAtLogin
       - package: Sparkle
@@ -117,17 +102,12 @@ targets:
     platform: macOS
     sources:
       - path: App/Tests
-      - path: Packages/ExportKit/Tests/ExportKitTests/DualAudioFixture.swift
     dependencies:
       - target: Capso
       - package: SharedKit
       - package: AnnotationKit
-      - package: EffectsKit
-      - package: EditorKit
       - package: OCRKit
       - package: TranslationKit
-      - package: SpeechKit
-      - package: MotionKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso.tests

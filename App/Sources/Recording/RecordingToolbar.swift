@@ -288,7 +288,6 @@ extension RecordingCompletion {
         switch self {
         case .preview: "Show Preview"
         case .save: "Save Directly"
-        case .edit: "Open Editor"
         }
     }
 }

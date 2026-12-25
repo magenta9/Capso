@@ -291,7 +291,7 @@ final class PhaseDPostCaptureContinuityTests: XCTestCase {
     }
 
     func testSubtitleDoneRespectsOpenEditorAfterCaptureAndExplicitAnnotateOpensEditor() async throws {
-        let movie = try EditorVideoFixture.make()
+        let movie = try RecordingVideoFixture.make()
         defer {
             closeOpenAnnotationEditors()
             try? FileManager.default.removeItem(at: movie)

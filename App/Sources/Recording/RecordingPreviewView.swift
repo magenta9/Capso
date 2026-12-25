@@ -75,7 +75,6 @@ struct RecordingPreviewView: View {
     let state: RecordingPreviewState
     let onCopy: () -> Void
     let onSave: () -> Void
-    var onEdit: (() -> Void)? = nil
     let onClose: () -> Void
 
     var onDiscard: () -> Void = {}
@@ -123,9 +122,6 @@ struct RecordingPreviewView: View {
 
     private func actionRow(buttonSize: CGSize = CGSize(width: 29, height: 28)) -> some View {
         HStack(spacing: 2) {
-            if let onEdit {
-                actionButton("Edit", icon: "pencil.tip.crop.circle", key: "e", buttonSize: buttonSize, action: onEdit)
-            }
             actionButton("Copy", icon: "doc.on.doc", key: "c", buttonSize: buttonSize, action: onCopy)
             if let onSaveAs {
                 actionButton(

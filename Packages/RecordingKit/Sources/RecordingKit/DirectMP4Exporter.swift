@@ -3,7 +3,7 @@ import CoreMedia
 import Foundation
 import SharedKit
 
-/// Lightweight single-pass direct MP4 exporter with zero `EditorKit` dependency:
+/// Lightweight single-pass direct MP4 exporter:
 /// 1. Fast zero-reencode passthrough (`AVAssetExportPresetPassthrough`) when codec & size match
 ///    and at most 1 audio track is present.
 /// 2. Compressed video passthrough + stereo 48 kHz AAC single-track audio merge when codec & size

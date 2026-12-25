@@ -122,7 +122,7 @@ public enum RecordingResolution: String, Sendable {
 }
 
 public enum RecordingCompletion: String, CaseIterable, Sendable {
-    case preview, save, edit
+    case preview, save
 }
 
 extension RecordingFormat {

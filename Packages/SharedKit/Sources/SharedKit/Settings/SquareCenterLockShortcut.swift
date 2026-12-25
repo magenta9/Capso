@@ -193,7 +193,7 @@ public struct SquareCenterLockShortcut: Equatable, Sendable {
     }
 
     /// Layout-aware glyph for `keyCode` with no modifiers, so Shift+; records as
-    /// ";" rather than ":". Shared with `EffectsKit` to avoid duplicating TIS calls.
+    /// ";" rather than ":". Shared with `RecordingKit` to avoid duplicating TIS calls.
     public static func unshiftedCharacter(for keyCode: UInt16) -> String? {
         layoutCache.withLock { state in
             if keyCode < 128 {

@@ -2,10 +2,6 @@ import AppKit
 import AVFoundation
 @testable import CameraKit
 import CaptureKit
-import EditorKit
-@testable import EffectsKit
-import ExportKit
-import KeyboardShortcuts
 import os
 @testable import RecordingKit
 import SharedKit
@@ -292,37 +288,6 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(snapped.maxY, visible.maxY - 6, accuracy: 0.5)
     }
 
-    // MARK: - 3. Recording Markers (⌃⌥M)
-
-    func testRapidMarkersKeepTheSameWindowAndStripAnchor() async throws {
-        let suite = "W2RecordingUXTests.Markers.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-        let screen = try XCTUnwrap(NSScreen.main)
-        let recorder = ScreenRecorder()
-        let controls = RecordingCockpitPanel(
-            phase: .active,
-            selectionRect: CGRect(x: 200, y: 200, width: 400, height: 300),
-            screen: screen,
-            settings: settings,
-            recorder: recorder
-        )
-        defer { controls.close() }
-        let host = try XCTUnwrap(controls.contentView)
-        let initialMinY = controls.frame.minY
-        let initialHeight = controls.frame.height
-        for index in [2, 12, 123, 1234] {
-            controls.flashMarker(index: index, timestamp: Double(index) * 5)
-            await Task.yield()
-            controls.layoutIfNeeded()
-            XCTAssertTrue(host === controls.contentView)
-            XCTAssertEqual(controls.state.activeMarker?.index, index)
-            XCTAssertEqual(controls.frame.minY, initialMinY, accuracy: 0.5)
-            XCTAssertEqual(controls.frame.height, initialHeight, accuracy: 0.5)
-        }
-    }
-
     func testRepeatedStopDoesNotClearTheTakeBeingFinalized() async throws {
         let suite = "Stopping.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -331,82 +296,29 @@ final class W2RecordingUXTests: XCTestCase {
             coordinator.recorder.state = .idle
             coordinator.hideRecordingUIForTesting()
         }
-        let marker = coordinator.recordMarker(at: 1.25)
+        let token = coordinator.recordingSessionTokenForTesting
         coordinator.recorder.state = .stopping
         coordinator.stopRecording()
         await Task { @MainActor in }.value
-        XCTAssertEqual(coordinator.recordedMarkers, [marker])
+        XCTAssertEqual(coordinator.recordingSessionTokenForTesting, token)
+        XCTAssertEqual(coordinator.recorder.state, .stopping)
     }
 
-    func testRecordingMarkerShortcutDefaultAndMarkerCaptureFlow() async throws {
-        XCTAssertEqual(
-            KeyboardShortcuts.Name.addRecordingMarker.initialShortcut,
-            KeyboardShortcuts.Shortcut(.m, modifiers: [.control, .option])
-        )
-
+    func testRecordingPreviewPlaybackToggle() async throws {
         let suite = "W2RecordingUXTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let source = try EditorVideoFixture.make(timescale: 24)
+        let source = try RecordingVideoFixture.make(timescale: 24)
         defer {
             closeAllRecordingWindows()
             UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: source)
         }
-        let settings = AppSettings(defaults: defaults)
-        let coordinator = RecordingCoordinator(settings: settings)
-
-        let m1 = coordinator.recordMarker(at: 1.25)
-        let m2 = coordinator.recordMarker(at: 4.5)
-        XCTAssertEqual(coordinator.recordedMarkers.count, 2)
-        XCTAssertEqual(m1.time, 1.25, accuracy: 0.001)
-        XCTAssertEqual(m2.time, 4.5, accuracy: 0.001)
-
-        let result = RecordingResult(fileURL: source, duration: 5.0, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await coordinator.finishRecording(
-            result,
-            cursorTelemetryURL: nil,
-            completion: .edit,
-            markers: coordinator.recordedMarkers
-        )
-
-        let deadline = Date(timeIntervalSinceNow: 3)
-        while coordinator.editorCoordinator == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let editor = try XCTUnwrap(coordinator.editorCoordinator)
-        XCTAssertEqual(editor.project.markers, [m1, m2])
-        coordinator.editorWindow?.close()
-        coordinator.hideRecordingUIForTesting()
-    }
-
-    // MARK: - 4. Recording Preview Playback & Open-in-Editor
-
-    func testRecordingPreviewPlaybackToggleAndEditOpensEditorWithShowsCursorFalse() async throws {
-        let suite = "W2RecordingUXTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let source = try EditorVideoFixture.make(timescale: 24)
-        let cursorURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(suite).cursor.json")
-        try Data("{}".utf8).write(to: cursorURL)
-        defer {
-            closeAllRecordingWindows()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-            try? FileManager.default.removeItem(at: cursorURL)
-        }
 
         let settings = AppSettings(defaults: defaults)
         let coordinator = RecordingCoordinator(settings: settings)
-        let marker = RecordingMarker(time: 0.1, label: "Marker 1")
         let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
 
-        _ = await coordinator.finishRecording(
-            result,
-            cursorTelemetryURL: cursorURL,
-            completion: .preview,
-            markers: [marker]
-        )
-
+        _ = await coordinator.finishRecording(result, completion: .preview)
         let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
 
         // Inline AVPlayer playback toggle
@@ -417,76 +329,23 @@ final class W2RecordingUXTests: XCTestCase {
         preview.state.togglePlayback(url: source)
         XCTAssertFalse(preview.state.isPlaying)
 
-        // Click Edit -> closes preview and opens editor with showsCursor == false + telemetry + markers
-        preview.onEdit?()
-
-        let deadline = Date(timeIntervalSinceNow: 3)
-        while coordinator.editorCoordinator == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
-        let editor = try XCTUnwrap(coordinator.editorCoordinator)
-        XCTAssertFalse(editor.project.showsCursor)
-        XCTAssertEqual(editor.project.cursorTelemetryURL, cursorURL)
-        XCTAssertEqual(editor.project.markers, [marker])
-        XCTAssertTrue(editor.project.ownsSourceFile)
-        XCTAssertTrue(editor.canAutoZoom)
-        XCTAssertFalse(editor.shouldRenderCursorOverlay)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-
-        coordinator.editorWindow?.close()
     }
 
-    // MARK: - 5. Open Local Video
+    // MARK: - Subtitle video selection
 
-    func testSupportedLocalVideoFormatsAndNonDestructiveEditorClose() async throws {
-        XCTAssertTrue(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/demo.mov")))
-        XCTAssertTrue(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/demo.mp4")))
-        XCTAssertTrue(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/demo.m4v")))
-        XCTAssertTrue(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/DEMO.MP4")))
-        XCTAssertFalse(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/photo.png")))
-        XCTAssertFalse(RecordingCoordinator.isSupportedLocalVideoURL(URL(fileURLWithPath: "/tmp/notes.txt")))
-
-        let suite = "W2RecordingUXTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let localVideo = try EditorVideoFixture.make(timescale: 24)
-        defer {
-            closeAllRecordingWindows()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: localVideo)
-        }
-
-        let settings = AppSettings(defaults: defaults)
-        let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.openVideoPanelURLsProvider = { [localVideo] }
-
-        coordinator.openVideoFileWithPanel()
-
-        let openDeadline = Date(timeIntervalSinceNow: 3)
-        while coordinator.editorCoordinator == nil && Date() < openDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let editor = try XCTUnwrap(coordinator.editorCoordinator)
-        let editorWindow = try XCTUnwrap(coordinator.editorWindow)
-
-        XCTAssertFalse(editor.project.ownsSourceFile)
-        XCTAssertFalse(editor.needsRecordingSave)
-        XCTAssertTrue(editorWindow.windowShouldClose(editorWindow))
-        XCTAssertNil(editorWindow.attachedSheet)
-        XCTAssertFalse(editor.project.showsCursor)
-        XCTAssertEqual(editor.project.sourceVideoURL, localVideo)
-
-        // Closing the editor MUST NEVER delete a local user video!
-        editorWindow.close()
-        try await Task.sleep(for: .milliseconds(250))
-
-        XCTAssertEqual(coordinator.openEditorCountForTesting, 0)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: localVideo.path))
+    func testSupportedLocalVideoFormatsForSubtitleCapture() {
+        XCTAssertTrue(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/demo.mov")))
+        XCTAssertTrue(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/demo.mp4")))
+        XCTAssertTrue(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/demo.m4v")))
+        XCTAssertTrue(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/DEMO.MP4")))
+        XCTAssertFalse(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/photo.png")))
+        XCTAssertFalse(ImageFileOpenRequest.isSupportedVideo(URL(fileURLWithPath: "/tmp/notes.txt")))
     }
 
-    // MARK: - 6. Pause/Resume Telemetry Coordination & HEVC Export Preservation
+    // MARK: - 6. Pause/Resume Coordination & HEVC Export Preservation
 
-    func testControlsPauseResumeRoutesThroughCoordinatorAndPausesCursorTelemetry() async throws {
+    func testControlsPauseResumeRoutesThroughCoordinatorAndUpdatesCockpit() async throws {
         let suite = "W2RecordingUXTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer {
@@ -508,17 +367,16 @@ final class W2RecordingUXTests: XCTestCase {
         await coordinator.recordingStartupTaskForTesting?.value
 
         let controls = try XCTUnwrap(coordinator.controlsWindowForTesting)
-        let telemetry = try XCTUnwrap(coordinator.cursorTelemetryForTesting)
         XCTAssertEqual(coordinator.recorder.state, .recording)
-        XCTAssertFalse(telemetry.debugIsPaused)
+        XCTAssertEqual(controls.state.phase, .active)
 
         controls.onPauseForTesting()
         XCTAssertEqual(coordinator.recorder.state, .paused)
-        XCTAssertTrue(telemetry.debugIsPaused)
+        XCTAssertEqual(controls.state.phase, .paused)
 
         controls.onResumeForTesting()
         XCTAssertEqual(coordinator.recorder.state, .recording)
-        XCTAssertFalse(telemetry.debugIsPaused)
+        XCTAssertEqual(controls.state.phase, .active)
 
         coordinator.recorder.state = .idle
         coordinator.hideRecordingUIForTesting()
@@ -611,7 +469,6 @@ final class W2RecordingUXTests: XCTestCase {
         )
         let savedURL = await coordinator.finishRecording(
             result,
-            cursorTelemetryURL: nil,
             completion: .save
         )
 
@@ -874,7 +731,7 @@ final class W2RecordingUXTests: XCTestCase {
             format: .video,
             size: CGSize(width: 640, height: 360)
         )
-        let savedURL = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        let savedURL = await coordinator.finishRecording(result, completion: .save)
         let unwrappedSaved = try XCTUnwrap(savedURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
         XCTAssertFalse(
@@ -1036,15 +893,15 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelSession.stagingDirectoryForTesting.path))
     }
 
-    func testEditPathCleansClipboardCopyTaskAndEvictsDeliverySessionOnCompletion() async throws {
+    func testPreviewCleansClipboardCopyTaskAndEvictsDeliverySessionOnDiscard() async throws {
         let initialPasteboardChangeCount = NSPasteboard.general.changeCount
-        let suite = "W2RecordingUXTests.EditCleanup.\(UUID().uuidString)"
+        let suite = "W2RecordingUXTests.PreviewCleanup.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(suite, isDirectory: true)
         let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        let source = try EditorVideoFixture.make(timescale: 24)
+        let source = try RecordingVideoFixture.make(timescale: 24)
         defer {
             closeAllRecordingWindows()
             UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -1058,7 +915,7 @@ final class W2RecordingUXTests: XCTestCase {
         let coordinator = RecordingCoordinator(settings: settings)
         coordinator.clipboardExportDirectory = clipboardDir
         coordinator.exportRecordingArtifact = { _, options, progress in
-            try Data("exported-edit-clip".utf8).write(to: options.destination)
+            try Data("exported-preview-clip".utf8).write(to: options.destination)
             progress?(1.0)
             return options.destination
         }
@@ -1072,11 +929,9 @@ final class W2RecordingUXTests: XCTestCase {
             format: .video,
             size: CGSize(width: 160, height: 120)
         )
-        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .edit)
-        let stagingDir = coordinator.deliverySessionForTesting(for: source)?.stagingDirectoryForTesting
+        _ = await coordinator.finishRecording(result, completion: .preview)
+        let stagingDir = try XCTUnwrap(coordinator.deliverySessionForTesting(for: source)).stagingDirectoryForTesting
         await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: source)
-        // Allow main-actor defer cleanup to settle.
-        try await Task.sleep(for: .milliseconds(50))
 
         XCTAssertFalse(
             coordinator.hasAutomaticClipboardCopyTaskForTesting(for: source),
@@ -1086,13 +941,12 @@ final class W2RecordingUXTests: XCTestCase {
             coordinator.hasAutomaticClipboardCopyStateForTesting(for: source),
             "Completed clipboard copy state remains available for reuse"
         )
-        XCTAssertFalse(
-            coordinator.hasDeliverySessionForTesting(for: source),
-            "Edit path must evict delivery session once background copy completes so staging directory does not linger"
-        )
-        if let stagingDir {
-            XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
-        }
+        XCTAssertTrue(coordinator.hasDeliverySessionForTesting(for: source))
+        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+        preview.requestClose()
+        preview.onDiscard?()
+        XCTAssertFalse(coordinator.hasDeliverySessionForTesting(for: source))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
         XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
     }
 
@@ -1206,6 +1060,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.keyPressOverlayOffsetY = 0.25
         let recordingFrame = CGRect(x: 0, y: 0, width: 320, height: 240)
         let hud = KeyPressOverlayWindow(settings: settings, recordingFrame: recordingFrame)
+        hud.show()
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.sharingType, .readOnly)
         defer { hud.hideAndClose() }
 
         for _ in 0..<40 {
@@ -1610,8 +1467,7 @@ final class W2RecordingUXTests: XCTestCase {
             || window is RecordingCockpitPanel
             || window is StageSelectionFrameWindow
             || window is TeleprompterWindow
-            || window is RecordingPreviewWindow
-            || window is RecordingEditorWindow {
+            || window is RecordingPreviewWindow {
             window.close()
         }
     }
