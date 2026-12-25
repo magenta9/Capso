@@ -6,7 +6,19 @@ Issues and specs live in GitHub Issues (`magenta9/Capso`) via the `gh` CLI. See 
 
 ### Pull requests
 
-Target `magenta9/Capso` (`origin`) ONLY. Never open PRs against `lzhgus/Capso` (`upstream`) unless the user explicitly asks. Because this is a fork with an `upstream` remote and T3 Code's `pull_request_create` has no `repository` parameter (and ignores `remote.origin.gh-resolved = base`), **never call `pull_request_create`** here — push to `origin`, create via `gh pr create --repo magenta9/Capso --base main --head magenta9:<branch>`, and call `link_pull_request(url=...)`. See `docs/agents/issue-tracker.md`.
+Target `magenta9/Capso` (`origin`) only — never open PRs against `lzhgus/Capso` (`upstream`) or call `pull_request_create` (it ignores the fork base). Create via `gh pr create` and link with `link_pull_request`; see `docs/agents/issue-tracker.md`.
+
+### Build & tests
+
+Generate `Capso.xcodeproj` with `xcodegen` and run local Swift/Xcode tests with Xcode `DEVELOPER_DIR` and ad-hoc signing; static guardrails run via `.github/scripts/check_guardrails.py`. See `docs/agents/build-and-test.md`.
+
+### UI & design system
+
+Before changing macOS surfaces, chrome, or Stitch boards, read `.stitch/DESIGN.md`; verify Stitch boards and local HTML prototypes with `scripts/verify_stitch_boards.py`.
+
+### Code review
+
+Apply every rule in `CODING_STANDARDS.md` during diff and PR review.
 
 ### Domain docs
 

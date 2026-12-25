@@ -147,5 +147,6 @@ schemes:
       config: Debug
     test:
       config: Debug
+      language: en
       targets:
         - CapsoTests
