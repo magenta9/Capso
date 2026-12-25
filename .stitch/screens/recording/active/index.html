@@ -18,7 +18,7 @@
   --warning: #ff9400;
   --ink: #1f1f1f;
   --glass: rgba(24, 28, 36, .90);
-  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
   --shadow: 0 14px 40px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -233,9 +233,9 @@ svg { display: block; flex: 0 0 auto; }
   z-index: 12;
   padding: 8px 13px;
   color: #fff;
-  background: rgba(16, 20, 28, .82);
+  background: var(--glass);
   backdrop-filter: blur(16px);
-  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .18), 0 6px 20px rgba(0, 0, 0, .30);
+  box-shadow: var(--edge), 0 6px 20px rgba(0, 0, 0, .30);
   border-radius: 12px;
   font-weight: 600;
   font-size: 28px;
@@ -368,8 +368,9 @@ svg { display: block; flex: 0 0 auto; }
   align-items: center;
   gap: 7px;
   border-radius: 11px;
-  background: rgba(44, 30, 16, .92);
-  backdrop-filter: blur(26px) saturate(145%);
+  background-color: var(--glass);
+  background-image: linear-gradient(90deg, rgba(255, 148, 0, .14), rgba(255, 148, 0, .05));
+  backdrop-filter: blur(26px) saturate(150%);
   box-shadow:
     inset 0 0 0 .5px rgba(255, 148, 0, .52),
     0 10px 28px rgba(0, 0, 0, .38);
@@ -404,8 +405,8 @@ svg { display: block; flex: 0 0 auto; }
   width: 556px;
   z-index: 25;
   color: #fff;
-  background: rgba(16, 20, 28, .85);
-  backdrop-filter: blur(28px) saturate(145%);
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
   border-radius: 13px;
   box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .22);
   overflow: hidden;
@@ -432,9 +433,9 @@ svg { display: block; flex: 0 0 auto; }
   height: 15px;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(0, 214, 255, .15);
-  box-shadow: inset 0 0 0 .5px rgba(0, 214, 255, .36);
-  color: #9beeff;
+  background: rgba(10, 132, 255, .20);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .46);
+  color: #8cc4ff;
   font: 600 9px/15px var(--mono);
 }
 .opacity-ctl {
@@ -493,9 +494,9 @@ svg { display: block; flex: 0 0 auto; }
   right: 0;
   top: 29px;
   height: 28px;
-  background: linear-gradient(90deg, rgba(0, 214, 255, .17), rgba(10, 132, 255, .14));
-  border-top: .5px solid rgba(0, 214, 255, .36);
-  border-bottom: .5px solid rgba(10, 132, 255, .28);
+  background: linear-gradient(90deg, rgba(10, 132, 255, .20), rgba(10, 132, 255, .12));
+  border-top: .5px solid rgba(10, 132, 255, .44);
+  border-bottom: .5px solid rgba(10, 132, 255, .32);
   pointer-events: none;
 }
 .reading-guide::before {
@@ -507,7 +508,7 @@ svg { display: block; flex: 0 0 auto; }
   height: 0;
   border-top: 5px solid transparent;
   border-bottom: 5px solid transparent;
-  border-left: 6px solid var(--cyan);
+  border-left: 6px solid var(--blue-dark);
 }
 .script-lines {
   position: relative;
@@ -545,9 +546,9 @@ svg { display: block; flex: 0 0 auto; }
   gap: 4px;
 }
 .pf-btn.playing {
-  background: rgba(0, 214, 255, .18);
-  box-shadow: inset 0 0 0 .5px rgba(0, 214, 255, .38);
-  color: #dff9ff;
+  background: rgba(10, 132, 255, .24);
+  box-shadow: inset 0 0 0 .5px rgba(10, 132, 255, .52);
+  color: #dbeeff;
 }
 .speed-ctl {
   display: inline-flex;
@@ -573,7 +574,7 @@ svg { display: block; flex: 0 0 auto; }
   display: block;
   width: 58%;
   height: 100%;
-  background: var(--cyan);
+  background: var(--blue-dark);
   border-radius: inherit;
 }
 .speed-ctl .mono { color: #fff; font-weight: 600; }
@@ -734,7 +735,7 @@ svg { display: block; flex: 0 0 auto; }
     <span class="divider" aria-hidden="true"></span>
 
     <button type="button" class="ctrl-btn" aria-label="Pause or resume recording" title="Pause / Resume">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
     </button>
 
     <button type="button" class="marker-chip" aria-label="Drop marker (Marker 2 at 00:16)" title="Add timeline marker">
@@ -747,21 +748,21 @@ svg { display: block; flex: 0 0 auto; }
     <span class="divider" aria-hidden="true"></span>
 
     <button type="button" class="ctrl-btn active" aria-pressed="true" aria-label="TeleprompterWindow visible" title="Toggle TeleprompterWindow">
-      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
     </button>
 
     <button type="button" class="ctrl-btn" aria-label="Restart recording" title="Restart recording">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
     </button>
 
     <button type="button" class="ctrl-btn danger" aria-label="Discard recording" title="Discard recording">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
     </button>
   </section>
 
   <!-- Side-Docked Amber Microphone Warning (truthful Ignore / Stop actions; zero shift on reading guide) -->
   <aside class="mic-warn-float" role="alert" aria-label="Microphone silent warning">
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3.2v.1"/></svg>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3.2v.1"/></svg>
     <span>Microphone input silent</span>
     <button type="button" class="warn-btn">Ignore</button>
     <button type="button" class="warn-btn stop">Stop</button>
@@ -782,7 +783,7 @@ svg { display: block; flex: 0 0 auto; }
         <span class="mono" style="color:#fff;font-weight:600">85%</span>
       </div>
       <button type="button" class="detach-btn" title="Detach to independent window or second display">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
         Detach
       </button>
     </div>
@@ -798,11 +799,11 @@ svg { display: block; flex: 0 0 auto; }
 
     <div class="prompter-foot">
       <button type="button" class="pf-btn playing" title="Pause auto-scroll (Space)">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
         Scrolling · Space
       </button>
       <button type="button" class="pf-btn" title="Reset scroll to top">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
         Top
       </button>
       <span class="flex"></span>
@@ -815,7 +816,7 @@ svg { display: block; flex: 0 0 auto; }
       </div>
       <span class="mono" style="font-size:10px;opacity:.75">23pt</span>
       <button type="button" class="pf-btn" aria-label="Collapse teleprompter" title="Collapse">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
       </button>
     </div>
   </section>

@@ -18,7 +18,7 @@
   --ink: #1f1f1f;
   --glass: rgba(24, 28, 36, .90);
   --glass-drawer: rgba(14, 17, 24, .58);
-  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .22);
+  --edge: inset 0 0 0 .5px rgba(255, 255, 255, .20);
   --shadow: 0 14px 40px rgba(0, 0, 0, .44), 0 2px 8px rgba(0, 0, 0, .24);
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, monospace;
@@ -226,31 +226,34 @@ svg { display: block; flex: 0 0 auto; }
 .rec-frame .handle.l { width: 3px; height: 26px; left: -1.5px; top: 50%; transform: translateY(-50%); }
 .rec-frame .handle.r { width: 3px; height: 26px; right: -1.5px; top: 50%; transform: translateY(-50%); }
 
-/* Live dimension HUD aligned cleanly with the recording frame */
+/* Live dimension HUD positioned outside top-left above the capture selection frame */
 .frame-dim-badge {
   position: absolute;
-  left: calc(var(--frame-left) + 12px);
-  top: calc(var(--frame-top) + 12px);
+  left: var(--frame-left);
+  top: calc(var(--frame-top) - 35px);
   z-index: 12;
-  height: 24px;
+  height: 26px;
   padding: 0 9px;
-  border-radius: 7px;
-  background: rgba(20, 24, 32, .86);
-  backdrop-filter: blur(16px);
-  box-shadow: var(--edge), 0 4px 12px rgba(0, 0, 0, .28);
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, .94);
+  border-radius: 6px;
+  background: var(--glass);
+  backdrop-filter: blur(20px);
+  box-shadow: var(--edge), 0 4px 14px rgba(0, 0, 0, .28);
+  font: 600 12px/1 var(--mono);
+  color: #fff;
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
-.frame-dim-badge i {
-  width: 5px;
-  height: 5px;
+.frame-dim-badge .dot {
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--green);
 }
+.frame-dim-badge .unit { color: rgba(255, 255, 255, .58); font-weight: 500; }
+.frame-dim-badge .sep { color: rgba(255, 255, 255, .36); }
+.frame-dim-badge .out-px { color: rgba(255, 255, 255, .72); font-size: 11px; font-weight: 500; }
 
 /* Minimal circular Camera PiP in bottom-left inside visible frame bounds */
 .pip-wrap {
@@ -416,8 +419,8 @@ svg { display: block; flex: 0 0 auto; }
   width: 556px;
   z-index: 25;
   color: #fff;
-  background: rgba(18, 22, 30, .85);
-  backdrop-filter: blur(28px) saturate(145%);
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
   border-radius: 13px;
   box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .22);
   overflow: hidden;
@@ -578,7 +581,7 @@ svg { display: block; flex: 0 0 auto; }
   padding: 10px 11px;
   border-radius: 13px;
   color: #fff;
-  background: rgba(24, 28, 36, .95);
+  background: var(--glass);
   backdrop-filter: blur(28px) saturate(150%);
   box-shadow: var(--edge), 0 18px 46px rgba(0, 0, 0, .52), 0 2px 8px rgba(0, 0, 0, .30);
   display: flex;
@@ -771,8 +774,13 @@ svg { display: block; flex: 0 0 auto; }
     <span class="handle r"></span>
   </div>
 
-  <!-- Live dimension badge aligned directly with recording frame -->
-  <div class="frame-dim-badge mono" title="Live capture dimensions aligned with selection frame"><i></i>1074 × 503</div>
+  <!-- Live dimension badge outside top-left above capture selection frame -->
+  <div class="frame-dim-badge mono" title="Live capture dimensions outside top-left of selection frame">
+    <i class="dot" aria-hidden="true"></i>
+    <span>1074 × 503 <span class="unit">pt</span></span>
+    <span class="sep">·</span>
+    <span class="out-px">2148 × 1006 px</span>
+  </div>
 
   <!-- Minimal circular Camera PiP in bottom-left inside visible frame bounds -->
   <div class="pip-wrap">
@@ -828,17 +836,17 @@ svg { display: block; flex: 0 0 auto; }
     <!-- 4 source toggles -->
     <div class="src-group" role="group" aria-label="Recording sources">
       <button type="button" class="src-btn on" aria-pressed="true" aria-label="System Audio On" title="System Audio · On">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8m3-11q6 7 0 14"/></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h4l6-5v16l-6-5H2zM16 8q4 4 0 8m3-11q6 7 0 14"/></svg>
       </button>
       <button type="button" class="src-btn on" aria-pressed="true" aria-label="Microphone On with Live Level" title="Microphone · MacBook Pro Mic (Live Input)">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 11a7 7 0 1 0 14 0m-7 7v4m-4 0h8"/></svg>
         <i class="level-dot" aria-hidden="true"></i>
       </button>
       <button type="button" class="src-btn on" aria-pressed="true" aria-label="Camera PiP On" title="Camera PiP · FaceTime HD">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"/></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2Zm11 5 7-4v12l-7-4Z"/></svg>
       </button>
       <button type="button" class="src-btn active" aria-pressed="true" aria-label="TeleprompterWindow Docked" title="TeleprompterWindow · Docked">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
       </button>
     </div>
 
@@ -846,14 +854,14 @@ svg { display: block; flex: 0 0 auto; }
 
     <button type="button" class="output-pill" aria-haspopup="dialog" aria-expanded="true" title="Output settings: MP4 · 1080p · H.264 · 30fps">
       <span>MP4</span>
-      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+      <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
     </button>
 
     <span class="flex"></span>
 
     <button type="button" class="rec-btn" title="Start Recording (Return)"><i></i>Record</button>
     <button type="button" class="cancel-btn" aria-label="Cancel Setup (Esc)" title="Cancel Setup (Esc)">
-      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
     </button>
   </section>
 
@@ -872,7 +880,7 @@ svg { display: block; flex: 0 0 auto; }
         <span class="mono" style="color:#fff;font-weight:600">85%</span>
       </div>
       <button type="button" class="detach-btn" title="Detach to independent window or second display">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
         Detach
       </button>
     </div>
@@ -888,7 +896,7 @@ svg { display: block; flex: 0 0 auto; }
         Preview
       </button>
       <button type="button" class="mini-ctl" title="Reset scroll to top">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
         Top
       </button>
       <div class="stepper" title="Font Size (14–48 pt)">
@@ -905,7 +913,7 @@ svg { display: block; flex: 0 0 auto; }
       <span class="flex"></span>
       <span class="draft-tag" title="Draft output and audio settings persist across Change Area"><i></i>Draft kept</span>
       <button type="button" class="mini-ctl done">
-        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>
         Done
       </button>
     </div>
@@ -914,8 +922,8 @@ svg { display: block; flex: 0 0 auto; }
   <!-- Shipped Output Popover (anchored directly beneath MP4 ▾ with upward caret; all RecordingProfile MP4 choices) -->
   <aside class="output-popover" role="dialog" aria-label="Output settings popover">
     <svg class="popover-caret" viewBox="0 0 16 8" aria-hidden="true">
-      <path d="M1 8 L8 1 L15 8 Z" fill="rgba(24, 28, 36, .95)"/>
-      <path d="M1 8 L8 1 L15 8" fill="none" stroke="rgba(255, 255, 255, .24)" stroke-width=".7"/>
+      <path d="M1 8 L8 1 L15 8 Z" fill="rgba(24, 28, 36, .90)"/>
+      <path d="M1 8 L8 1 L15 8" fill="none" stroke="rgba(255, 255, 255, .20)" stroke-width=".7"/>
     </svg>
     <div class="pop-head">
       <span class="pop-title">Output</span>
