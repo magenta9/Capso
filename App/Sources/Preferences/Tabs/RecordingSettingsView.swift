@@ -128,8 +128,8 @@ struct RecordingSettingsView: View {
                         sublabel: "HEVC creates smaller files; H.264 is most compatible",
                         showDivider: true
                     ) {
-                        Picker("", selection: $viewModel.videoExportCodec) {
-                            ForEach(VideoCodec.allCases, id: \.self) { codec in
+                        Picker("", selection: $viewModel.recordingVideoCodec) {
+                            ForEach(VideoCodec.availableCases, id: \.self) { codec in
                                 Text(verbatim: codec.displayName).tag(codec)
                             }
                         }

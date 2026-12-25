@@ -1392,9 +1392,20 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             String(localized: "Show in Finder"),
             String(localized: "Close"),
         ]
+        window.menuNeedsUpdate(menu)
+        for title in guardedTitles {
+            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
+            XCTAssertFalse(item.isEnabled, "\(title) must be disabled while delivery is in progress")
+            if let action = item.action {
+                _ = item.target?.perform(action, with: item)
+            }
+        }
+        XCTAssertTrue(fired.isEmpty, "Context menu actions must not fire callbacks while delivery is in progress")
+
         window.delivery.finish(showSuccess: false)
         XCTAssertFalse(window.delivery.isBusy)
         XCTAssertTrue(window.canDismissBySwipe)
+        window.menuNeedsUpdate(menu)
         for title in guardedTitles {
             let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
             XCTAssertTrue(item.isEnabled, "\(title) must re-enable after delivery finishes")

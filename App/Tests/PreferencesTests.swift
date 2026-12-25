@@ -277,4 +277,35 @@ final class PreferencesTests: XCTestCase {
         XCTAssertLessThanOrEqual(longHeight, 89)
         XCTAssertGreaterThanOrEqual(longHeight, 72)
     }
+
+    func testPreferencesViewModelBindsRecordingVideoCodecAndRespectsLegacyFallback() throws {
+        let suite = "PreferencesTests.recordingVideoCodec.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        // Legacy "videoExportCodec" key is respected when "recordingVideoCodec" is absent.
+        defaults.set(VideoCodec.hevc.rawValue, forKey: "videoExportCodec")
+        let settings = AppSettings(defaults: defaults)
+        let viewModel = PreferencesViewModel(
+            settings: settings,
+            permissionManager: PermissionManager(),
+            networkPolicy: NetworkPolicy(isOffline: false)
+        )
+        let expectedHEVC: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+        XCTAssertEqual(viewModel.recordingVideoCodec, expectedHEVC)
+
+        // Writing through PreferencesViewModel updates AppSettings.recordingVideoCodec directly.
+        viewModel.recordingVideoCodec = .h264
+        XCTAssertEqual(settings.recordingVideoCodec, .h264)
+        XCTAssertEqual(defaults.string(forKey: "recordingVideoCodec"), VideoCodec.h264.rawValue)
+
+        viewModel.recordingVideoCodec = .hevc
+        XCTAssertEqual(settings.recordingVideoCodec, expectedHEVC)
+        XCTAssertEqual(defaults.string(forKey: "recordingVideoCodec"), expectedHEVC.rawValue)
+
+        // External change to AppSettings (e.g. from RecordingToolbar) reflects through the ViewModel.
+        settings.recordingVideoCodec = .h264
+        XCTAssertEqual(viewModel.recordingVideoCodec, .h264)
+    }
 }

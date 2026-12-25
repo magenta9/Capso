@@ -1408,6 +1408,304 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertNil(rebuiltAfterExplicitOff.selectedMicID)
     }
 
+    // MARK: - 10. File Identity & Exported Destination Verification (CODING_STANDARDS.md §1)
+
+    func testReplacingSourceAfterAutoCopyInvalidatesCacheAndPreventsDeletionOnSaveDiscardAndRestart() async throws {
+        let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+        let suite = "W2RecordingUXTests.FileIdentity.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let exportDir = tempDir.appendingPathComponent("exports", isDirectory: true)
+        let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(exportDir)
+        settings.recordingAutoCopy = true
+        settings.showCountdown = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.clipboardExportDirectory = clipboardDir
+        let exportCalls = OSAllocatedUnfairLock(initialState: 0)
+        coordinator.exportRecordingArtifact = { sourceURL, options, progress in
+            exportCalls.withLock { $0 += 1 }
+            let input = try Data(contentsOf: sourceURL)
+            let output = Data("exported:".utf8) + input
+            try output.write(to: options.destination)
+            progress?(1.0)
+            return options.destination
+        }
+        coordinator.copyRecordingFile = { url in
+            FileManager.default.fileExists(atPath: url.path)
+        }
+
+        // 1. Save path: replacing tempURL after auto-copy must invalidate stale cache AND keep tempURL on disk.
+        let saveSource = tempDir.appendingPathComponent("save-take.mov")
+        try Data("original-take-1".utf8).write(to: saveSource)
+        let saveResult = RecordingResult(
+            fileURL: saveSource,
+            duration: 1.0,
+            format: .video,
+            size: CGSize(width: 320, height: 240)
+        )
+        _ = await coordinator.finishRecording(saveResult, completion: .preview)
+        await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: saveSource)
+        XCTAssertEqual(exportCalls.withLock { $0 }, 1)
+
+        // Atomically replace tempURL externally (new inode + size + mtime).
+        let replacedPayload = Data("externally-replaced-take-content".utf8)
+        try replacedPayload.write(to: saveSource, options: .atomic)
+
+        let savePreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+        savePreview.onSave?()
+        let saveDeadline = Date(timeIntervalSinceNow: 3.0)
+        while coordinator.openPreviewCountForTesting > 0 && Date() < saveDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
+        XCTAssertEqual(
+            exportCalls.withLock { $0 },
+            2,
+            "Save after source replacement must invalidate stale auto-copy cache and re-export"
+        )
+        let savedFiles = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(savedFiles.count, 1)
+        let savedData = try Data(contentsOf: try XCTUnwrap(savedFiles.first))
+        XCTAssertEqual(savedData, Data("exported:".utf8) + replacedPayload)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: saveSource.path),
+            "Replaced tempURL must NOT be deleted on Save"
+        )
+        XCTAssertEqual(try Data(contentsOf: saveSource), replacedPayload)
+
+        // 2. Discard path: modifying tempURL externally prevents deletion on Discard.
+        settings.recordingAutoCopy = false
+        let discardSource = tempDir.appendingPathComponent("discard-take.mov")
+        try Data("original-take-2".utf8).write(to: discardSource)
+        _ = await coordinator.finishRecording(
+            RecordingResult(fileURL: discardSource, duration: 1.0, format: .video, size: CGSize(width: 320, height: 240)),
+            completion: .preview
+        )
+        let editedDiscardPayload = Data("externally-edited-discard-take".utf8)
+        try editedDiscardPayload.write(to: discardSource, options: .atomic)
+
+        let discardPreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+        discardPreview.requestClose()
+        discardPreview.onDiscard?()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: discardSource.path),
+            "Modified tempURL must NOT be deleted on Discard"
+        )
+        XCTAssertEqual(try Data(contentsOf: discardSource), editedDiscardPayload)
+
+        // 3. Restart path: replacing pendingRestart source prevents deletion when replacement take starts.
+        let restartSource = tempDir.appendingPathComponent("restart-take.mov")
+        try Data("original-take-3".utf8).write(to: restartSource)
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 80, y: 80, width: 320, height: 240),
+            screen: screen
+        )
+        let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
+        coordinator.hideRecordingUIForTesting()
+
+        var releaseRestartStart: CheckedContinuation<Void, Never>?
+        coordinator.startRecorderForTesting = { _, _ in
+            await withCheckedContinuation { continuation in
+                releaseRestartStart = continuation
+            }
+        }
+        coordinator.restartAfterStop(
+            RecordingResult(fileURL: restartSource, duration: 1.0, format: .video, size: CGSize(width: 320, height: 240)),
+            request: request
+        )
+        let restartWaitDeadline = Date(timeIntervalSinceNow: 2.0)
+        while releaseRestartStart == nil && Date() < restartWaitDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(releaseRestartStart)
+
+        let replacedRestartPayload = Data("externally-replaced-restart-take".utf8)
+        try replacedRestartPayload.write(to: restartSource, options: .atomic)
+
+        releaseRestartStart?.resume()
+        await coordinator.recordingStartupTaskForTesting?.value
+        coordinator.hideRecordingUIForTesting()
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: restartSource.path),
+            "Replaced pendingRestart tempURL must NOT be deleted when new recording starts"
+        )
+        XCTAssertEqual(try Data(contentsOf: restartSource), replacedRestartPayload)
+        XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
+    }
+
+    func testTruncatedOrMissingExportDestinationKeepsTempSourceAndPreviewIntact() async throws {
+        let suite = "W2RecordingUXTests.TruncatedDest.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let exportDir = tempDir.appendingPathComponent("exports", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("valid-source-bytes".utf8).write(to: source)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(exportDir)
+        settings.recordingAutoCopy = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            try Data("valid-staged-artifact".utf8).write(to: options.destination)
+            progress?(1.0)
+            return options.destination
+        }
+        // Simulate a truncated (0-byte) destination materialization.
+        coordinator.cloneOrCopyArtifact = { _, destination in
+            try Data().write(to: destination)
+        }
+
+        let result = RecordingResult(
+            fileURL: source,
+            duration: 1.2,
+            format: .video,
+            size: CGSize(width: 320, height: 240)
+        )
+        _ = await coordinator.finishRecording(result, completion: .preview)
+        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+
+        preview.onSave?()
+        let failDeadline = Date(timeIntervalSinceNow: 2.0)
+        while preview.state.delivery.failed == nil && Date() < failDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(preview.state.delivery.failed, "0-byte destination must surface save failure")
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open on truncated export")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path), "Temp source must remain intact on truncated export")
+
+        // Simulate missing exported artifact (exporter returns URL without creating a file) on a fresh take.
+        let missingSource = tempDir.appendingPathComponent("missing-artifact-source.mov")
+        try Data("valid-source-bytes-2".utf8).write(to: missingSource)
+        let coordinator2 = RecordingCoordinator(settings: settings)
+        coordinator2.exportRecordingArtifact = { _, options, _ in
+            options.destination
+        }
+        _ = await coordinator2.finishRecording(
+            RecordingResult(
+                fileURL: missingSource,
+                duration: 1.2,
+                format: .video,
+                size: CGSize(width: 320, height: 240)
+            ),
+            completion: .preview
+        )
+        let preview2 = try XCTUnwrap(coordinator2.recordingPreviewWindow)
+
+        preview2.onSave?()
+        let missingDeadline = Date(timeIntervalSinceNow: 2.0)
+        while preview2.state.delivery.failed == nil && Date() < missingDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(preview2.state.delivery.failed, "Missing exported artifact must surface save failure")
+        XCTAssertEqual(coordinator2.openPreviewCountForTesting, 1, "Preview must remain open on missing artifact")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: missingSource.path), "Temp source must remain intact on missing artifact")
+    }
+
+    func testWindowRecordingPassesCameraPiPAndClickHighlightInIncludeWindowIDs() async throws {
+        let suite = "W2RecordingUXTests.windowIncludeOverlays.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+        settings.highlightClicks = true
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        let screen = try XCTUnwrap(NSScreen.main)
+        let displayBounds = CGDisplayBounds(screen.displayID)
+        let windowFrame = CGRect(
+            x: displayBounds.origin.x + 80,
+            y: displayBounds.origin.y + 80,
+            width: min(640, max(200, displayBounds.width - 160)),
+            height: min(420, max(200, displayBounds.height - 160))
+        )
+        let targetWindowID: CGWindowID = 77_001
+
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        defer {
+            coordinator.hideRecordingUIForTesting()
+            closeAllRecordingWindows()
+        }
+
+        coordinator.toggleStandaloneCameraOverlay()
+        let pipDeadline = Date(timeIntervalSinceNow: 2.0)
+        while coordinator.cameraPiPWindowForTesting == nil && Date() < pipDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let pipWindow = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let pipWindowID = CGWindowID(pipWindow.windowNumber)
+        XCTAssertGreaterThan(pipWindowID, 0)
+
+        var capturedTarget: RecordingTarget?
+        var capturedExcludeIDs: [CGWindowID] = []
+        var capturedIncludeIDs: [CGWindowID] = []
+        let started = expectation(description: "window recording started with overlay IDs")
+
+        coordinator.startRecorderWithIncludedWindowsForTesting = { config, excludeIDs, includeIDs in
+            capturedTarget = config.target
+            capturedExcludeIDs = excludeIDs
+            capturedIncludeIDs = includeIDs
+            started.fulfill()
+        }
+
+        coordinator.selectWindowForRecordingForTesting(
+            WindowInfo(
+                id: targetWindowID,
+                title: "Demo Window",
+                appName: "Demo",
+                frame: windowFrame
+            )
+        )
+        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        toolbar.toolbarState.cameraEnabled = true
+        let request = toolbar.toolbarState.request()
+        coordinator.startRecordingForTesting(request)
+
+        await fulfillment(of: [started], timeout: 2.0)
+
+        XCTAssertEqual(capturedTarget, .window(windowID: targetWindowID))
+        XCTAssertTrue(
+            capturedIncludeIDs.contains(pipWindowID),
+            "Window recording must pass visible CameraPiPWindow in includeWindowIDs"
+        )
+        XCTAssertFalse(
+            capturedExcludeIDs.contains(pipWindowID),
+            "CameraPiPWindow must never be excluded from capture"
+        )
+        XCTAssertGreaterThanOrEqual(
+            capturedIncludeIDs.count,
+            2,
+            "Window recording with highlightClicks enabled must include both CameraPiPWindow and ClickHighlightWindow"
+        )
+    }
+
     // MARK: - Helpers
 
     private func closeAllRecordingWindows() {

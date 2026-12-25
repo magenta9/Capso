@@ -208,6 +208,8 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             canShowInFinder: canReveal
         )
 
+        let actionsEnabled = !delivery.isBusy
+
         menu.removeAllItems()
         for (sectionIndex, section) in sections.enumerated() {
             if sectionIndex > 0 {
@@ -222,6 +224,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
                 item.keyEquivalentModifierMask = action.nsModifiers
                 item.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
                 item.target = self
+                item.isEnabled = actionsEnabled
                 menu.addItem(item)
             }
         }
@@ -241,14 +244,35 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         }
     }
 
-    @objc private func menuCopy() { onCopy?() }
-    @objc private func menuSave() { onSave?() }
-    @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuCopy() {
+        guard !delivery.isBusy else { return }
+        onCopy?()
+    }
+    @objc private func menuSave() {
+        guard !delivery.isBusy else { return }
+        onSave?()
+    }
+    @objc private func menuSaveAs() {
+        guard !delivery.isBusy else { return }
+        onSaveAs?()
+    }
     @objc private func menuAnnotate() { requestAnnotate() }
-    @objc private func menuOCR() { onOCR?() }
-    @objc private func menuTranslate() { onTranslate?() }
-    @objc private func menuPin() { onPin?() }
-    @objc private func menuShowInFinder() { onShowInFinder?() }
+    @objc private func menuOCR() {
+        guard !delivery.isBusy else { return }
+        onOCR?()
+    }
+    @objc private func menuTranslate() {
+        guard !delivery.isBusy else { return }
+        onTranslate?()
+    }
+    @objc private func menuPin() {
+        guard !delivery.isBusy else { return }
+        onPin?()
+    }
+    @objc private func menuShowInFinder() {
+        guard !delivery.isBusy else { return }
+        onShowInFinder?()
+    }
     @objc private func menuClose() { requestClose() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {

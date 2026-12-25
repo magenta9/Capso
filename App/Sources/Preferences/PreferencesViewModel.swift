@@ -11,6 +11,7 @@ final class PreferencesViewModel {
     private let permissionManager: PermissionManager
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
+    @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
     @ObservationIgnored private var lastObservedRecordingFPS: Int
     let networkPolicy: NetworkPolicy
@@ -45,6 +46,7 @@ final class PreferencesViewModel {
         self.permissionManager = permissionManager
         self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
+        self.lastObservedRecordingVideoCodec = settings.recordingVideoCodec
         self.lastObservedRecordingCompletion = settings.recordingCompletion
         self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
@@ -57,6 +59,12 @@ final class PreferencesViewModel {
         if currentFormat != lastObservedRecordingFormat {
             withMutation(keyPath: \.recordingFormat) {
                 lastObservedRecordingFormat = currentFormat
+            }
+        }
+        let currentCodec = settings.recordingVideoCodec
+        if currentCodec != lastObservedRecordingVideoCodec {
+            withMutation(keyPath: \.recordingVideoCodec) {
+                lastObservedRecordingVideoCodec = currentCodec
             }
         }
         let currentCompletion = settings.recordingCompletion
@@ -395,14 +403,15 @@ final class PreferencesViewModel {
         get { read(\.exportQuality, from: \.exportQuality) }
         set { write(\.exportQuality, to: \.exportQuality, value: newValue) }
     }
-    var videoExportCodec: VideoCodec {
+    var recordingVideoCodec: VideoCodec {
         get {
-            access(keyPath: \.videoExportCodec)
-            return settings.videoExportCodec
+            access(keyPath: \.recordingVideoCodec)
+            return settings.recordingVideoCodec
         }
         set {
-            withMutation(keyPath: \.videoExportCodec) {
-                settings.videoExportCodec = newValue
+            withMutation(keyPath: \.recordingVideoCodec) {
+                settings.recordingVideoCodec = newValue
+                lastObservedRecordingVideoCodec = settings.recordingVideoCodec
             }
         }
     }

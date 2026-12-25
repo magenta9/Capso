@@ -54,6 +54,7 @@ final class RecordingCoordinator {
 
     private var cameraPiPWindow: CameraPiPWindow?
     private var standaloneCameraOverlayTask: Task<Void, Never>?
+    private var cameraOverlaySessionToken: UInt64 = 0
     private let previewStack: CaptureResultStack
     private var previewSessions: [PreviewSession] = []
     var recordingPreviewWindow: RecordingPreviewWindow? { previewSessions.last?.window }
@@ -74,6 +75,7 @@ final class RecordingCoordinator {
         self?.cancelActiveDiscardConfirmation()
     }
     private var deliverySessions: [URL: RecordingDeliverySession] = [:]
+    private var expectedSourceIdentities: [URL: RecordingFileIdentity] = [:]
     private var activeExportCounts: [URL: Int] = [:]
     private var pendingPresentationURLs: Set<URL> = []
     @ObservationIgnored var copyRecordingFile: (URL) -> Bool = { url in
@@ -90,6 +92,7 @@ final class RecordingCoordinator {
     }
     private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
     private var automaticClipboardCopyState: [URL: RecordingClipboardState] = [:]
+    private var automaticClipboardCopyIdentity: [URL: RecordingFileIdentity] = [:]
 
     // Selection state
     private var selectedRect: CGRect = .zero
@@ -109,6 +112,7 @@ final class RecordingCoordinator {
         let result: RecordingResult
         let codec: VideoCodec
         let displayID: CGDirectDisplayID
+        let sourceIdentity: RecordingFileIdentity?
     }
 
     private struct RecordingDeliveryConfiguration {
@@ -130,6 +134,8 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var startRecorderForTesting: (@MainActor (RecordingConfig, [CGWindowID]) async throws -> Void)?
     @ObservationIgnored
+    var startRecorderWithIncludedWindowsForTesting: (@MainActor (RecordingConfig, [CGWindowID], [CGWindowID]) async throws -> Void)?
+    @ObservationIgnored
     var stopRecorderForTesting: (@MainActor () async throws -> RecordingResult)?
     @ObservationIgnored
     var preflightLowDiskConfirmationForTesting: (@MainActor () -> Bool)?
@@ -141,6 +147,8 @@ final class RecordingCoordinator {
     var deviceCatalogForTesting: CaptureDeviceCatalog?
     @ObservationIgnored
     var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
+    @ObservationIgnored
+    var onCameraStopForTesting: (@MainActor () -> Void)?
     @ObservationIgnored
     var showDiskSpaceLowToastForTesting: (@MainActor () -> Void)?
     @ObservationIgnored
@@ -204,9 +212,7 @@ final class RecordingCoordinator {
 
     /// Toggles the floating camera PiP overlay on/off from the menu bar.
     func toggleStandaloneCameraOverlay() {
-        if let pendingTask = standaloneCameraOverlayTask {
-            pendingTask.cancel()
-            standaloneCameraOverlayTask = nil
+        if standaloneCameraOverlayTask != nil {
             dismissStandaloneCameraOverlay()
             return
         }
@@ -232,22 +238,28 @@ final class RecordingCoordinator {
             return
         }
 
+        let token = advanceCameraOverlaySessionToken()
         standaloneCameraOverlayTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.standaloneCameraOverlayTask = nil }
+            defer {
+                if self.cameraOverlaySessionToken == token {
+                    self.standaloneCameraOverlayTask = nil
+                }
+            }
             do {
                 if let startOverride = self.requestCameraAccessAndStartForTesting {
                     try await startOverride()
                 } else {
                     try await self.cameraManager.requestAccessAndStart()
                 }
+                guard self.cameraOverlaySessionToken == token else { return }
                 guard !Task.isCancelled else {
-                    self.cameraManager.stop()
+                    self.stopCameraSession()
                     return
                 }
                 self.showCameraPiP(standalone: !self.isRecording)
             } catch {
-                guard !Task.isCancelled else { return }
+                guard self.cameraOverlaySessionToken == token, !Task.isCancelled else { return }
                 self.dismissStandaloneCameraOverlay()
                 if error is CameraError {
                     self.showCameraPermissionDeniedAlert()
@@ -256,11 +268,25 @@ final class RecordingCoordinator {
         }
     }
 
+    @discardableResult
+    private func advanceCameraOverlaySessionToken() -> UInt64 {
+        cameraOverlaySessionToken &+= 1
+        return cameraOverlaySessionToken
+    }
+
+    private func stopCameraSession() {
+        cameraManager.stop()
+        onCameraStopForTesting?()
+    }
+
     private func dismissStandaloneCameraOverlay() {
+        advanceCameraOverlaySessionToken()
+        standaloneCameraOverlayTask?.cancel()
+        standaloneCameraOverlayTask = nil
         cameraPiPWindow?.orderOut(nil)
         cameraPiPWindow?.close()
         cameraPiPWindow = nil
-        cameraManager.stop()
+        stopCameraSession()
     }
 
     // MARK: - Public API
@@ -729,30 +755,7 @@ final class RecordingCoordinator {
             },
             onCameraToggled: { [weak self] enabled, deviceID in
                 guard let self else { return false }
-                if enabled {
-                    if let deviceID {
-                        self.cameraManager.selectedDeviceID = deviceID
-                    }
-                    self.cameraManager.stop()
-                    do {
-                        try await self.cameraManager.requestAccessAndStart()
-                        self.showCameraPiP()
-                        return true
-                    } catch {
-                        self.cameraPiPWindow?.close()
-                        self.cameraPiPWindow = nil
-                        self.cameraManager.stop()
-                        if error is CameraError {
-                            self.showCameraPermissionDeniedAlert()
-                        }
-                        return false
-                    }
-                } else {
-                    self.cameraPiPWindow?.close()
-                    self.cameraPiPWindow = nil
-                    self.cameraManager.stop()
-                    return true
-                }
+                return await self.handleCameraToggled(enabled: enabled, deviceID: deviceID)
             },
             onChangeArea: { [weak self] in
                 self?.enterAreaReselection()
@@ -961,13 +964,51 @@ final class RecordingCoordinator {
         showAreaSelectionOverlay()
     }
 
-    private func handleToolbarRecord(_ request: RecordingRequest) {
-        if !request.cameraEnabled {
-            standaloneCameraOverlayTask?.cancel()
-            standaloneCameraOverlayTask = nil
+    func handleCameraToggled(enabled: Bool, deviceID: String?) async -> Bool {
+        let token = advanceCameraOverlaySessionToken()
+        standaloneCameraOverlayTask?.cancel()
+        standaloneCameraOverlayTask = nil
+        if enabled {
+            if let deviceID {
+                cameraManager.selectedDeviceID = deviceID
+            }
+            stopCameraSession()
+            do {
+                if let startOverride = requestCameraAccessAndStartForTesting {
+                    try await startOverride()
+                } else {
+                    try await cameraManager.requestAccessAndStart()
+                }
+                guard cameraOverlaySessionToken == token else { return false }
+                guard !Task.isCancelled else {
+                    stopCameraSession()
+                    return false
+                }
+                showCameraPiP()
+                return true
+            } catch {
+                guard cameraOverlaySessionToken == token, !Task.isCancelled else { return false }
+                cameraPiPWindow?.orderOut(nil)
+                cameraPiPWindow?.close()
+                cameraPiPWindow = nil
+                stopCameraSession()
+                if error is CameraError {
+                    showCameraPermissionDeniedAlert()
+                }
+                return false
+            }
+        } else {
+            cameraPiPWindow?.orderOut(nil)
             cameraPiPWindow?.close()
             cameraPiPWindow = nil
-            cameraManager.stop()
+            stopCameraSession()
+            return true
+        }
+    }
+
+    private func handleToolbarRecord(_ request: RecordingRequest) {
+        if !request.cameraEnabled {
+            dismissStandaloneCameraOverlay()
         }
         // Pause recording Escape routing before running preflight confirmations
         // (low disk space, Input Monitoring permission). Routing is explicitly re-installed
@@ -1021,11 +1062,7 @@ final class RecordingCoordinator {
             closeSelectionBorderWindow()
         }
         if !keepCamera {
-            standaloneCameraOverlayTask?.cancel()
-            standaloneCameraOverlayTask = nil
-            cameraPiPWindow?.close()
-            cameraPiPWindow = nil
-            cameraManager.stop()
+            dismissStandaloneCameraOverlay()
         }
         if !keepTeleprompter {
             closeTeleprompter()
@@ -1268,6 +1305,9 @@ final class RecordingCoordinator {
 
         // Start camera PiP if not already running from toolbar preview.
         if cameraEnabled && cameraPiPWindow == nil {
+            advanceCameraOverlaySessionToken()
+            standaloneCameraOverlayTask?.cancel()
+            standaloneCameraOverlayTask = nil
             try? cameraManager.start()
             showCameraPiP(restorationState: restoredCameraPiPState)
         }
@@ -1372,7 +1412,10 @@ final class RecordingCoordinator {
                 if keyPressOverlayReady {
                     self.startKeyPressOverlay()
                 }
-                // Capture PiP and keystrokes in the screen stream. Exclude only control windows.
+                if self.settings.highlightClicks {
+                    self.prepareClickHighlightWindow()
+                }
+                // Capture PiP, click highlights, and keystrokes in the screen stream. Exclude only control windows.
                 var excludedWindows: [NSWindow?] = [
                     self.cockpitPanel,
                     self.borderWindow,
@@ -1380,20 +1423,44 @@ final class RecordingCoordinator {
                 ]
                 excludedWindows.append(contentsOf: self.additionalExcludedRecordingWindows())
                 let excludeIDs = Self.excludedWindowIDs(for: excludedWindows)
-                if let startRecorderForTesting = self.startRecorderForTesting {
+                let includeIDs: [CGWindowID]
+                if case .window = config.target {
+                    includeIDs = Self.includedOverlayWindowIDs(for: [
+                        self.cameraPiPWindow,
+                        self.keyPressOverlayWindow,
+                        self.clickHighlightWindow,
+                    ])
+                } else {
+                    includeIDs = []
+                }
+                if let startRecorderWithIncludedWindowsForTesting = self.startRecorderWithIncludedWindowsForTesting {
+                    try await startRecorderWithIncludedWindowsForTesting(config, excludeIDs, includeIDs)
+                } else if let startRecorderForTesting = self.startRecorderForTesting {
                     try await startRecorderForTesting(config, excludeIDs)
                 } else {
-                    try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
+                    try await self.recorder.startRecording(
+                        config: config,
+                        excludeWindowIDs: excludeIDs,
+                        includeWindowIDs: includeIDs
+                    )
                 }
                 guard self.recordingSessionToken == sessionToken else {
+                    self.stopClickHighlight()
+                    self.stopKeyPressOverlay()
                     return
                 }
                 if let previous = self.pendingRestart {
                     self.pendingRestart = nil
-                    try? FileManager.default.removeItem(at: previous.result.fileURL)
+                    self.removeSourceFileIfIdentityMatches(
+                        previous.result.fileURL,
+                        expectedIdentity: previous.sourceIdentity
+                    )
+                    self.cleanupDeliverySessionIfIdle(for: previous.result.fileURL)
                 }
                 if self.recorder.state.isActive {
                     self.startClickHighlight()
+                } else {
+                    self.stopClickHighlight()
                 }
                 // Unlock active controls ONLY after `startRecording` succeeds.
                 self.launchedFromSetupCockpit = false
@@ -1403,6 +1470,7 @@ final class RecordingCoordinator {
                     print("Recording failed to start: \(error)")
                 }
                 if self.recorder.state == .idle {
+                    self.stopClickHighlight()
                     self.stopKeyPressOverlay()
                     self.desktopIconsCover?.setHiddenForRecording(false)
                     self.closeSelectionBorderWindow()
@@ -1417,9 +1485,7 @@ final class RecordingCoordinator {
                         self.cockpitPanel?.close()
                         self.cockpitPanel = nil
                         if cameraEnabled {
-                            self.cameraPiPWindow?.close()
-                            self.cameraPiPWindow = nil
-                            self.cameraManager.stop()
+                            self.dismissStandaloneCameraOverlay()
                         }
                     }
                 }
@@ -1439,9 +1505,29 @@ final class RecordingCoordinator {
         var result: [CGWindowID] = []
         for window in windows {
             guard let window,
-                  !(window is CameraPiPWindow || window is KeyPressOverlayWindow),
+                  !(window is CameraPiPWindow || window is KeyPressOverlayWindow || window is ClickHighlightWindow),
                   window.isVisible,
                   window.windowNumber > 0 else {
+                continue
+            }
+            let id = CGWindowID(window.windowNumber)
+            if seen.insert(id).inserted {
+                result.append(id)
+            }
+        }
+        return result
+    }
+
+    /// Collect visible shareable live-overlay windows (Camera PiP, click highlights, key HUD)
+    /// that window-target recordings pass to `SCContentFilter(display:including:)`.
+    static func includedOverlayWindowIDs(for windows: [NSWindow?]) -> [CGWindowID] {
+        var seen = Set<CGWindowID>()
+        var result: [CGWindowID] = []
+        for window in windows {
+            guard let window,
+                  window.isVisible,
+                  window.windowNumber > 0,
+                  window.sharingType != .none else {
                 continue
             }
             let id = CGWindowID(window.windowNumber)
@@ -1474,6 +1560,10 @@ final class RecordingCoordinator {
 
     func showWindowSelectionOverlayForTesting(windows: [WindowInfo]) {
         showWindowSelectionOverlay(windows: windows)
+    }
+
+    func selectWindowForRecordingForTesting(_ window: WindowInfo) {
+        handleWindowSelected(window)
     }
 
     func showAreaSelectionOverlayForTesting() {
@@ -1558,6 +1648,8 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let url = result.fileURL
         let format = result.format
+        let sourceIdentity = RecordingFileIdentity.of(url)
+        expectedSourceIdentities[url] = sourceIdentity
         pendingPresentationURLs.insert(url)
         var didLeavePendingPresentation = false
         let leavePendingPresentation = {
@@ -1591,7 +1683,8 @@ final class RecordingCoordinator {
         let take = RecordedTake(
             result: result,
             codec: configuration.codec,
-            displayID: configuration.displayID
+            displayID: configuration.displayID,
+            sourceIdentity: sourceIdentity
         )
         await showRecordingPreview(take, saveFailure: saveFailure)
         return nil
@@ -1706,7 +1799,10 @@ final class RecordingCoordinator {
         stopActiveRecording { [self] result in
             switch action {
             case .delete:
-                try? FileManager.default.removeItem(at: result.fileURL)
+                let expectedIdentity = expectedSourceIdentities[result.fileURL]
+                    ?? RecordingFileIdentity.of(result.fileURL)
+                removeSourceFileIfIdentityMatches(result.fileURL, expectedIdentity: expectedIdentity)
+                cleanupDeliverySessionIfIdle(for: result.fileURL)
                 hideRecordingUI()
             case .restart:
                 restartAfterStop(result, request: request)
@@ -1719,10 +1815,13 @@ final class RecordingCoordinator {
         request: RecordingRequest
     ) {
         let camera = request.cameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
+        let sourceIdentity = RecordingFileIdentity.of(result.fileURL)
+        expectedSourceIdentities[result.fileURL] = sourceIdentity
         pendingRestart = RecordedTake(
             result: result,
             codec: request.codec,
-            displayID: currentRecording?.displayID ?? selectedDisplayID
+            displayID: currentRecording?.displayID ?? selectedDisplayID,
+            sourceIdentity: sourceIdentity
         )
         teleprompterWindow?.state.resetScroll()
         hideRecordingUI(keepTeleprompter: true)
@@ -1741,12 +1840,53 @@ final class RecordingCoordinator {
         codec ?? currentRequest?.codec ?? settings.recordingVideoCodec
     }
 
+    @discardableResult
+    private func recordSourceIdentityIfNeeded(
+        for sourceURL: URL,
+        preferred: RecordingFileIdentity? = nil
+    ) -> RecordingFileIdentity? {
+        if let existing = expectedSourceIdentities[sourceURL] {
+            return existing
+        }
+        let identity = preferred ?? RecordingFileIdentity.of(sourceURL)
+        if let identity {
+            expectedSourceIdentities[sourceURL] = identity
+        }
+        return identity
+    }
+
+    @discardableResult
+    private func removeSourceFileIfIdentityMatches(
+        _ url: URL,
+        expectedIdentity: RecordingFileIdentity?
+    ) -> Bool {
+        guard let expectedIdentity,
+              let currentIdentity = RecordingFileIdentity.of(url),
+              currentIdentity == expectedIdentity else {
+            if FileManager.default.fileExists(atPath: url.path) {
+                NSLog(
+                    "[Capso] Skipping temp recording deletion at %@ due to file identity mismatch",
+                    url.path
+                )
+            }
+            return false
+        }
+        do {
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
     private func deliverySession(for sourceURL: URL) -> RecordingDeliverySession {
         if let existing = deliverySessions[sourceURL] {
             return existing
         }
+        let identity = recordSourceIdentityIfNeeded(for: sourceURL)
         let session = RecordingDeliverySession(
             sourceURL: sourceURL,
+            sourceIdentity: identity,
             exporter: exportRecordingArtifact,
             fileCopier: cloneOrCopyArtifact
         )
@@ -1757,15 +1897,18 @@ final class RecordingCoordinator {
     private func cleanupDeliverySessionIfIdle(for sourceURL: URL) {
         guard automaticClipboardCopyTasks[sourceURL] == nil,
               (activeExportCounts[sourceURL] ?? 0) == 0,
-              !pendingPresentationURLs.contains(sourceURL) else {
+              !pendingPresentationURLs.contains(sourceURL),
+              pendingRestart?.result.fileURL != sourceURL else {
             return
         }
         let hasPreview = previewSessions.contains { $0.sourceURL == sourceURL }
         guard !hasPreview else { return }
 
         deliverySessions.removeValue(forKey: sourceURL)?.invalidate()
+        expectedSourceIdentities[sourceURL] = nil
         if !FileManager.default.fileExists(atPath: sourceURL.path) {
             automaticClipboardCopyState[sourceURL] = nil
+            automaticClipboardCopyIdentity[sourceURL] = nil
         }
     }
 
@@ -1790,6 +1933,7 @@ final class RecordingCoordinator {
             .appendingPathExtension(destURL.pathExtension)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
         let resolvedCodec = resolvedExportCodec(override: codec)
+        let expectedIdentity = recordSourceIdentityIfNeeded(for: tempURL)
 
         activeExportCounts[tempURL, default: 0] += 1
         var didDecrementActiveExport = false
@@ -1829,8 +1973,14 @@ final class RecordingCoordinator {
                     suffix += 1
                 }
             }
+            guard RecordingFileIdentity.hasNonEmptyRegularFile(at: result) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             decrementActiveExport()
-            await waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+            await waitForBackgroundSourceCopiesThenDeleteSource(
+                tempURL,
+                expectedIdentity: expectedIdentity
+            )
             return result
         } catch {
             // Use NSLog so the error is visible in Console.app — `print` only
@@ -1862,7 +2012,16 @@ final class RecordingCoordinator {
                 fileURL: url, duration: duration, format: interrupted.format,
                 size: interrupted.recordingAreaSize ?? .zero
             )
-            await showRecordingPreview(RecordedTake(result: result, codec: codec, displayID: displayID))
+            let sourceIdentity = RecordingFileIdentity.of(url)
+            expectedSourceIdentities[url] = sourceIdentity
+            await showRecordingPreview(
+                RecordedTake(
+                    result: result,
+                    codec: codec,
+                    displayID: displayID,
+                    sourceIdentity: sourceIdentity
+                )
+            )
         }
     }
 
@@ -1896,6 +2055,10 @@ final class RecordingCoordinator {
         let codec = take.codec
         let tempURL = result.fileURL
         let format = result.format
+        let takeSourceIdentity = take.sourceIdentity ?? recordSourceIdentityIfNeeded(for: tempURL)
+        if let takeSourceIdentity, expectedSourceIdentities[tempURL] == nil {
+            expectedSourceIdentities[tempURL] = takeSourceIdentity
+        }
         let thumbnail = await RecordingThumbnail.extractThumbnail(from: tempURL)
         let state = RecordingPreviewState()
         if let saveFailure {
@@ -1940,9 +2103,12 @@ final class RecordingCoordinator {
                     return
                 case .save:
                     do {
-                        _ = try await self.exportRecording(
+                        let savedURL = try await self.exportRecording(
                             tempURL, format: format, codec: codec, destinationOverride: destination, progress: progress
                         )
+                        guard RecordingFileIdentity.hasNonEmptyRegularFile(at: savedURL) else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
                     } catch {
                         state.delivery.fail(error.localizedDescription, destination: destination)
                         return
@@ -1975,7 +2141,10 @@ final class RecordingCoordinator {
                 window.close()
             }
             Task { [weak self] in
-                await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                await self?.waitForBackgroundSourceCopiesThenDeleteSource(
+                    tempURL,
+                    expectedIdentity: takeSourceIdentity
+                )
             }
         }
 
@@ -2068,25 +2237,43 @@ final class RecordingCoordinator {
     ) async -> Bool {
         if reuseExisting {
             _ = await automaticClipboardCopyTasks[tempURL]?.value
-            if let url = automaticClipboardCopyState[tempURL]?.copiedFileURL,
-               copyRecordingFile(url) { return true }
+            let currentIdentity = RecordingFileIdentity.of(tempURL)
+            if let currentIdentity,
+               automaticClipboardCopyIdentity[tempURL] == currentIdentity,
+               let url = automaticClipboardCopyState[tempURL]?.copiedFileURL,
+               RecordingFileIdentity.hasNonEmptyRegularFile(at: url),
+               copyRecordingFile(url) {
+                return true
+            }
+            if automaticClipboardCopyIdentity[tempURL] != currentIdentity {
+                automaticClipboardCopyState[tempURL] = nil
+                automaticClipboardCopyIdentity[tempURL] = nil
+            }
         }
 
+        let copyIdentity = RecordingFileIdentity.of(tempURL)
         guard let url = await exportRecordingToClipboard(
             tempURL, format: format, codec: codec, quality: quality, progress: progress
         ), copyRecordingFile(url) else { return false }
-        automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: url)
+        if let copyIdentity, RecordingFileIdentity.of(tempURL) == copyIdentity {
+            automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: url)
+            automaticClipboardCopyIdentity[tempURL] = copyIdentity
+        }
         return true
     }
 
-    private func waitForBackgroundSourceCopiesThenDeleteSource(_ tempURL: URL) async {
+    private func waitForBackgroundSourceCopiesThenDeleteSource(
+        _ tempURL: URL,
+        expectedIdentity: RecordingFileIdentity? = nil
+    ) async {
+        let targetIdentity = expectedIdentity ?? expectedSourceIdentities[tempURL]
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
             if automaticClipboardCopyTasks[tempURL] == copyTask {
                 automaticClipboardCopyTasks[tempURL] = nil
             }
         }
-        try? FileManager.default.removeItem(at: tempURL)
+        removeSourceFileIfIdentityMatches(tempURL, expectedIdentity: targetIdentity)
         cleanupDeliverySessionIfIdle(for: tempURL)
     }
 
@@ -2130,13 +2317,23 @@ final class RecordingCoordinator {
         activeSelectionMode = nil
     }
 
-    private func startClickHighlight() {
+    private func prepareClickHighlightWindow() {
         guard settings.highlightClicks else { return }
-
+        if let existing = clickHighlightWindow {
+            existing.showWindow()
+            return
+        }
         let window = ClickHighlightWindow(displayID: selectedDisplayID)
         window.showWindow()
         clickHighlightWindow = window
+    }
 
+    private func startClickHighlight() {
+        guard settings.highlightClicks else { return }
+        prepareClickHighlightWindow()
+        guard let window = clickHighlightWindow else { return }
+
+        clickMonitor?.stop()
         let monitor = ClickMonitor()
         monitor.onClick = { [weak window] point in
             Task { @MainActor in
@@ -2296,6 +2493,9 @@ final class RecordingCoordinator {
             return
         }
         if let deviceID {
+            advanceCameraOverlaySessionToken()
+            standaloneCameraOverlayTask?.cancel()
+            standaloneCameraOverlayTask = nil
             cameraManager.selectedDeviceID = deviceID
             try? cameraManager.start()
         } else {
@@ -2350,13 +2550,8 @@ final class RecordingCoordinator {
         closeSelectionBorderWindow()
         borderWindow?.hide()
         borderWindow = nil
-        // Force PiP window off screen before closing
-        standaloneCameraOverlayTask?.cancel()
-        standaloneCameraOverlayTask = nil
-        cameraPiPWindow?.orderOut(nil)
-        cameraPiPWindow?.close()
-        cameraPiPWindow = nil
-        cameraManager.stop()
+        // Force PiP window off screen before closing and invalidate any pending camera task
+        dismissStandaloneCameraOverlay()
     }
 }
 
@@ -2380,6 +2575,40 @@ private enum RecordingFileIOExecutor {
                 }
             }
         }
+    }
+}
+
+// MARK: - Recording File Identity Verification
+
+struct RecordingFileIdentity: Equatable, Sendable {
+    let deviceID: dev_t
+    let inode: ino_t
+    let fileSize: Int64
+    let modifiedSeconds: Int
+    let modifiedNanoseconds: Int
+
+    nonisolated static func of(_ url: URL) -> RecordingFileIdentity? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            return nil
+        }
+        return RecordingFileIdentity(
+            deviceID: info.st_dev,
+            inode: info.st_ino,
+            fileSize: Int64(info.st_size),
+            modifiedSeconds: info.st_mtimespec.tv_sec,
+            modifiedNanoseconds: info.st_mtimespec.tv_nsec
+        )
+    }
+
+    nonisolated static func hasNonEmptyRegularFile(at url: URL) -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return info.st_size > 0
     }
 }
 
@@ -2421,14 +2650,21 @@ final class RecordingDeliverySession {
     private struct InFlightEntry {
         let task: Task<URL, Error>
         let progress: ProgressMulticaster
+        let sourceIdentity: RecordingFileIdentity
+    }
+
+    private struct CompletedArtifact {
+        let url: URL
+        let sourceIdentity: RecordingFileIdentity
     }
 
     private let sourceURL: URL
+    private var sourceIdentity: RecordingFileIdentity?
     private let exporter: ArtifactExporter
     private let fileCopier: ArtifactCopier
     private let stagingDirectory: URL
     private var inFlightTasks: [ExportKey: InFlightEntry] = [:]
-    private var completedArtifacts: [ExportKey: URL] = [:]
+    private var completedArtifacts: [ExportKey: CompletedArtifact] = [:]
     private var isInvalidated = false
     private var activeLeaseCount = 0
     private var pendingCleanupTasks: [Task<URL, Error>] = []
@@ -2438,12 +2674,14 @@ final class RecordingDeliverySession {
 
     init(
         sourceURL: URL,
+        sourceIdentity: RecordingFileIdentity? = nil,
         exporter: @escaping ArtifactExporter,
         fileCopier: @escaping ArtifactCopier = { source, destination in
             try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
         }
     ) {
         self.sourceURL = sourceURL
+        self.sourceIdentity = sourceIdentity ?? RecordingFileIdentity.of(sourceURL)
         self.exporter = exporter
         self.fileCopier = fileCopier
         self.stagingDirectory = FileManager.default.temporaryDirectory
@@ -2479,11 +2717,16 @@ final class RecordingDeliverySession {
             progress: progress
         )
         try await fileCopier(sharedArtifact, destination)
+        guard RecordingFileIdentity.hasNonEmptyRegularFile(at: destination) else {
+            try? FileManager.default.removeItem(at: destination)
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     /// Single-flight export for `(format, quality, codec)`. Concurrent callers await the
     /// same task and receive multicast progress updates; subsequent callers reuse the
-    /// immutable staged artifact; failures clear the slot so retries can run cleanly.
+    /// immutable staged artifact only when the source file's identity still matches;
+    /// failures clear the slot so retries can run cleanly.
     func sharedArtifactURL(
         format: RecordingKit.RecordingFormat,
         quality: ExportQuality = .maximum,
@@ -2494,13 +2737,27 @@ final class RecordingDeliverySession {
         let exportFormat: DirectRecordingExportFormat = format == .gif ? .gif : .mp4
         let key = ExportKey(format: exportFormat, quality: quality, codec: codec)
 
-        if let existing = completedArtifacts[key],
-           FileManager.default.fileExists(atPath: existing.path) {
-            progress?(1.0)
-            return existing
+        guard let currentIdentity = RecordingFileIdentity.of(sourceURL) else {
+            completedArtifacts.removeAll()
+            sourceIdentity = nil
+            throw CocoaError(.fileReadNoSuchFile)
         }
 
-        if let running = inFlightTasks[key] {
+        if sourceIdentity != currentIdentity {
+            completedArtifacts.removeAll()
+            sourceIdentity = currentIdentity
+        }
+
+        if let existing = completedArtifacts[key],
+           existing.sourceIdentity == currentIdentity,
+           RecordingFileIdentity.hasNonEmptyRegularFile(at: existing.url) {
+            progress?(1.0)
+            return existing.url
+        } else {
+            completedArtifacts[key] = nil
+        }
+
+        if let running = inFlightTasks[key], running.sourceIdentity == currentIdentity {
             let observerID = progress.map { running.progress.add($0) }
             defer {
                 if let observerID {
@@ -2537,7 +2794,11 @@ final class RecordingDeliverySession {
                 multicaster.broadcast(value)
             })
         }
-        inFlightTasks[key] = InFlightEntry(task: task, progress: multicaster)
+        inFlightTasks[key] = InFlightEntry(
+            task: task,
+            progress: multicaster,
+            sourceIdentity: currentIdentity
+        )
 
         do {
             let artifact = try await task.value
@@ -2548,7 +2809,17 @@ final class RecordingDeliverySession {
                 try? FileManager.default.removeItem(at: destination)
                 throw CancellationError()
             }
-            completedArtifacts[key] = artifact
+            guard RecordingFileIdentity.hasNonEmptyRegularFile(at: artifact) else {
+                try? FileManager.default.removeItem(at: artifact)
+                try? FileManager.default.removeItem(at: destination)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            if RecordingFileIdentity.of(sourceURL) == currentIdentity {
+                completedArtifacts[key] = CompletedArtifact(
+                    url: artifact,
+                    sourceIdentity: currentIdentity
+                )
+            }
             return artifact
         } catch {
             if inFlightTasks[key]?.task == task {

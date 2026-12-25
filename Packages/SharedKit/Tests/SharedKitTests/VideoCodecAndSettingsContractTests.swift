@@ -55,7 +55,7 @@ struct VideoCodecAndSettingsContractTests {
         #expect(calls.withLock { $0 } == 2)
     }
 
-    @Test("AppSettings persists codec and teleprompter settings")
+    @Test("AppSettings persists codec and teleprompter settings and falls back to legacy videoExportCodec")
     func newSettingsRoundTrip() throws {
         try withIsolatedAppSettings(prefix: "com.capso.tests.w0") { settings, defaults in
             #expect(settings.recordingVideoCodec == .h264)
@@ -63,16 +63,24 @@ struct VideoCodecAndSettingsContractTests {
             #expect(settings.teleprompterFontSize == 24.0)
             #expect(settings.teleprompterSpeed == 40.0)
 
+            let expectedCodec: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
             settings.recordingVideoCodec = .hevc
             settings.teleprompterText = "Hello world"
             settings.teleprompterFontSize = 32.0
             settings.teleprompterSpeed = 55.0
 
             let reloaded = AppSettings(defaults: defaults)
-            #expect(reloaded.recordingVideoCodec == .hevc)
+            #expect(reloaded.recordingVideoCodec == expectedCodec)
             #expect(reloaded.teleprompterText == "Hello world")
             #expect(reloaded.teleprompterFontSize == 32.0)
             #expect(reloaded.teleprompterSpeed == 55.0)
+        }
+
+        try withIsolatedUserDefaults(prefix: "com.capso.tests.w0.legacyCodec") { defaults in
+            defaults.set(VideoCodec.hevc.rawValue, forKey: "videoExportCodec")
+            let settings = AppSettings(defaults: defaults)
+            let expectedCodec: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            #expect(settings.recordingVideoCodec == expectedCodec)
         }
     }
 }

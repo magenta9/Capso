@@ -590,4 +590,135 @@ final class RecordingConsolidationTests: XCTestCase {
         await coordinator.standaloneCameraOverlayTaskForTesting?.value
         XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
     }
+
+    func testCameraOverlaySessionTokenPreventsStaleAsyncTasksFromMutatingNewSessionOrReopeningPiP() async throws {
+        let suite = "RecordingConsolidationTests.CameraToken.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        defer { coordinator.hideRecordingUIForTesting() }
+
+        var stopCount = 0
+        coordinator.onCameraStopForTesting = { stopCount += 1 }
+
+        var pendingStarts: [CheckedContinuation<Void, Error>] = []
+        coordinator.requestCameraAccessAndStartForTesting = {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingStarts.append(continuation)
+            }
+        }
+
+        // 1. Standalone overlay: start #1 -> cancel/dismiss -> start #2 while #1 is suspended.
+        coordinator.toggleStandaloneCameraOverlay()
+        try await waitUntil { pendingStarts.count == 1 }
+        let staleTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+
+        coordinator.toggleStandaloneCameraOverlay() // dismisses & cancels #1
+        coordinator.toggleStandaloneCameraOverlay() // starts #2
+        try await waitUntil { pendingStarts.count == 2 }
+        let freshTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+        let stopsBeforeStaleResume = stopCount
+
+        // Resume stale task #1: must NOT stop new camera, clear freshTask, or open PiP.
+        pendingStarts[0].resume()
+        await staleTask.value
+        XCTAssertEqual(stopCount, stopsBeforeStaleResume, "Stale task must not stop the new camera session")
+        XCTAssertNotNil(coordinator.standaloneCameraOverlayTaskForTesting, "Stale task defer must not clear new task handle")
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting, "Stale task must not open PiP for an older token")
+
+        // Resume fresh task #2: opens PiP cleanly.
+        pendingStarts[1].resume()
+        await freshTask.value
+        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+        XCTAssertNil(coordinator.standaloneCameraOverlayTaskForTesting)
+
+        // 2. Dismissing while a standalone camera task is in flight must never let it re-open PiP.
+        coordinator.toggleStandaloneCameraOverlay() // dismisses live PiP
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+        coordinator.toggleStandaloneCameraOverlay() // starts #3
+        try await waitUntil { pendingStarts.count == 3 }
+        let dismissedTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+        coordinator.hideRecordingUIForTesting() // invalidates token & tears down
+        pendingStarts[2].resume()
+        await dismissedTask.value
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting, "Stale standalone task must not re-open a dismissed PiP")
+
+        // 3. onCameraToggled (handleCameraToggled): disabling & re-enabling while awaiting access
+        // must not let stale task stop the new session or open/close PiP.
+        let toggleTaskA = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-A") }
+        try await waitUntil { pendingStarts.count == 4 }
+
+        let disableResult = await coordinator.handleCameraToggled(enabled: false, deviceID: nil)
+        XCTAssertTrue(disableResult)
+        let toggleTaskB = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-B") }
+        try await waitUntil { pendingStarts.count == 5 }
+
+        let stopsBeforeToggleAResume = stopCount
+        pendingStarts[3].resume()
+        let resultA = await toggleTaskA.value
+        XCTAssertFalse(resultA)
+        XCTAssertEqual(stopCount, stopsBeforeToggleAResume, "Stale toggle task must not stop newer camera session")
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+
+        pendingStarts[4].resume()
+        let resultB = await toggleTaskB.value
+        XCTAssertTrue(resultB)
+        XCTAssertNotNil(coordinator.cameraPiPWindowForTesting)
+
+        // 4. Stale error after token advance must be ignored (no stop, no PiP close, no alert).
+        let toggleTaskC = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-C") }
+        try await waitUntil { pendingStarts.count == 6 }
+        let toggleTaskD = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-D") }
+        try await waitUntil { pendingStarts.count == 7 }
+
+        pendingStarts[6].resume()
+        let resultD = await toggleTaskD.value
+        XCTAssertTrue(resultD)
+        let livePiP = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let stopsBeforeStaleError = stopCount
+
+        pendingStarts[5].resume(throwing: CameraError.permissionDenied)
+        let resultC = await toggleTaskC.value
+        XCTAssertFalse(resultC)
+        XCTAssertEqual(stopCount, stopsBeforeStaleError, "Stale camera error must not stop active camera")
+        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === livePiP, "Stale camera error must not tear down active PiP")
+    }
+
+    func testExcludedWindowIDsNeverExcludesClickHighlightCameraPiPOrKeyPressOverlay() throws {
+        let suite = "RecordingConsolidationTests.ExcludeGuard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+
+        let clickHighlight = ClickHighlightWindow(displayID: screen.displayID)
+        clickHighlight.showWindow()
+        let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
+        pip.show()
+        let keyPress = KeyPressOverlayWindow(
+            settings: settings,
+            recordingFrame: CGRect(x: 100, y: 100, width: 400, height: 300)
+        )
+        keyPress.show()
+        let teleprompter = TeleprompterWindow(screen: screen, settings: settings)
+        teleprompter.show()
+        defer {
+            clickHighlight.hideWindow()
+            clickHighlight.close()
+            pip.close()
+            keyPress.hideAndClose()
+            teleprompter.close()
+        }
+
+        let excluded = RecordingCoordinator.excludedWindowIDs(
+            for: [clickHighlight, pip, keyPress, teleprompter]
+        )
+
+        XCTAssertGreaterThan(clickHighlight.windowNumber, 0)
+        XCTAssertFalse(excluded.contains(CGWindowID(clickHighlight.windowNumber)), "ClickHighlightWindow must never be excluded")
+        XCTAssertFalse(excluded.contains(CGWindowID(pip.windowNumber)), "CameraPiPWindow must never be excluded")
+        XCTAssertFalse(excluded.contains(CGWindowID(keyPress.windowNumber)), "KeyPressOverlayWindow must never be excluded")
+        XCTAssertTrue(excluded.contains(CGWindowID(teleprompter.windowNumber)), "Control windows must still be excluded")
+    }
 }

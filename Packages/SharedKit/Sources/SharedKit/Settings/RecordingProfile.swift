@@ -29,6 +29,15 @@ public enum VideoCodec: String, CaseIterable, Codable, Sendable {
         hardwareCapabilities.isSupported(.hevc)
     }
 
+    /// Video codecs selectable on this Mac, omitting HEVC when hardware encoding is unavailable.
+    public static var availableCases: [VideoCodec] {
+        availableCases(isHEVCSupported: isHardwareHEVCSupported)
+    }
+
+    public static func availableCases(isHEVCSupported: Bool) -> [VideoCodec] {
+        isHEVCSupported ? [.h264, .hevc] : [.h264]
+    }
+
     /// Thread-safe snapshot cache for VideoToolbox hardware encoder queries.
     /// Enumeration failures return conservative defaults without poisoning the cache.
     final class HardwareCapabilityCache: @unchecked Sendable {

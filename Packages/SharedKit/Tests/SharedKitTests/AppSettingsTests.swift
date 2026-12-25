@@ -108,17 +108,43 @@ struct AppSettingsTests {
         #expect(settings.exportLocation == desktopURL)
     }
 
-    @Test("Video export codec defaults to H.264, persists HEVC and rejects unknown values")
-    func videoExportCodec() throws {
-        try withIsolatedAppSettings(prefix: "test.videoExportCodec") { settings, defaults in
-            #expect(settings.videoExportCodec == .h264)
+    @Test("Recording video codec defaults to H.264, persists HEVC, honors one-way legacy fallback, and gates hardware support")
+    func recordingVideoCodec() throws {
+        try withIsolatedAppSettings(prefix: "test.recordingVideoCodec") { settings, defaults in
+            #expect(settings.recordingVideoCodec == .h264)
 
-            settings.videoExportCodec = .hevc
-            #expect(AppSettings(defaults: defaults).videoExportCodec == .hevc)
+            let expectedHEVC: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            settings.recordingVideoCodec = .hevc
+            #expect(AppSettings(defaults: defaults).recordingVideoCodec == expectedHEVC)
+            #expect(defaults.string(forKey: "recordingVideoCodec") == expectedHEVC.rawValue)
 
-            defaults.set("unknown", forKey: "videoExportCodec")
-            #expect(settings.videoExportCodec == .h264)
+            defaults.set("unknown", forKey: "recordingVideoCodec")
+            #expect(settings.recordingVideoCodec == .h264)
         }
+
+        // One-way legacy fallback from "videoExportCodec" when "recordingVideoCodec" is unset.
+        try withIsolatedUserDefaults(prefix: "test.recordingVideoCodec.legacy") { defaults in
+            defaults.set(VideoCodec.hevc.rawValue, forKey: "videoExportCodec")
+            let settings = AppSettings(defaults: defaults)
+            let expectedHEVC: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            #expect(settings.recordingVideoCodec == expectedHEVC)
+
+            // Explicit write to recordingVideoCodec supersedes the legacy key.
+            settings.recordingVideoCodec = .h264
+            #expect(settings.recordingVideoCodec == .h264)
+            #expect(defaults.string(forKey: "recordingVideoCodec") == VideoCodec.h264.rawValue)
+        }
+
+        // Pure hardware-gating & fallback resolver coverage.
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: nil, isHEVCSupported: true) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "hevc", legacy: nil, isHEVCSupported: true) == .hevc)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "hevc", legacy: nil, isHEVCSupported: false) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: "hevc", isHEVCSupported: true) == .hevc)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: "hevc", isHEVCSupported: false) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "h264", legacy: "hevc", isHEVCSupported: true) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "unknown", legacy: "hevc", isHEVCSupported: true) == .h264)
+        #expect(VideoCodec.availableCases(isHEVCSupported: true) == [.h264, .hevc])
+        #expect(VideoCodec.availableCases(isHEVCSupported: false) == [.h264])
     }
 
     @Test("Default screenshot format is PNG")

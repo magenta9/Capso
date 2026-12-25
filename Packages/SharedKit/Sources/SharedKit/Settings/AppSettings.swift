@@ -460,7 +460,31 @@ public final class AppSettings: @unchecked Sendable {
     public static let defaultTeleprompterOpacity: Double = 0.78
 
     @Setting("recordingFormat", default: .mp4) public var recordingFormat: RecordingFormat
-    @Setting("recordingVideoCodec", default: .h264) public var recordingVideoCodec: VideoCodec
+
+    public var recordingVideoCodec: VideoCodec {
+        get {
+            Self.resolvedRecordingVideoCodec(
+                stored: defaults.string(forKey: "recordingVideoCodec"),
+                legacy: defaults.string(forKey: "videoExportCodec"),
+                isHEVCSupported: VideoCodec.hevc.isHardwareSupported
+            )
+        }
+        set {
+            let resolved = (newValue == .hevc && !VideoCodec.hevc.isHardwareSupported) ? .h264 : newValue
+            defaults.set(resolved.rawValue, forKey: "recordingVideoCodec")
+        }
+    }
+
+    static func resolvedRecordingVideoCodec(
+        stored: String?,
+        legacy: String?,
+        isHEVCSupported: Bool
+    ) -> VideoCodec {
+        let raw = stored ?? legacy
+        guard let raw, let codec = VideoCodec(rawValue: raw) else { return .h264 }
+        return (codec == .hevc && !isHEVCSupported) ? .h264 : codec
+    }
+
     @Setting("teleprompterText", default: "") public var teleprompterText: String
     @Setting("teleprompterFontSize", default: 24.0) public var teleprompterFontSize: Double
     @Setting("teleprompterSpeed", default: 40.0) public var teleprompterSpeed: Double
@@ -497,7 +521,6 @@ public final class AppSettings: @unchecked Sendable {
 
     @Setting("recordingSystemAudioEnabled", default: true) public var recordingSystemAudioEnabled: Bool
     @Setting("exportQuality", default: .maximum) public var exportQuality: ExportQuality
-    @Setting("videoExportCodec", default: .h264) public var videoExportCodec: VideoCodec
 
     // MARK: Quick Access
     @Setting("quickAccessCardSize", default: .default) public var quickAccessCardSize: QuickAccessCardSize
