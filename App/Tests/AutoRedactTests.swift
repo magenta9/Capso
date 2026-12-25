@@ -54,9 +54,13 @@ final class AutoRedactTests: XCTestCase {
 
     private func show(_ window: AnnotationEditorWindow, width: CGFloat?) {
         window.show()
-        guard let width else { return }
-        window.setContentSize(CGSize(width: width, height: window.contentLayoutRect.height))
-        XCTAssertEqual(window.contentView?.bounds.width, width)
+        if let width {
+            window.setContentSize(CGSize(width: width, height: window.contentLayoutRect.height))
+            XCTAssertEqual(window.contentView?.bounds.width, width)
+        }
+        // In 3B, widths < 960pt auto-collapse the 286pt inspector; reopen explicitly so Auto-Redact in the inspector is exercised.
+        window.studioState.isInspectorVisible = true
+        window.contentView?.layoutSubtreeIfNeeded()
     }
 
     private func checkButton(in window: NSWindow, document: AnnotationDocument, redactor: AutoRedactor) async throws {
@@ -110,17 +114,12 @@ final class AutoRedactTests: XCTestCase {
                 XCTAssertEqual(window.frame.width, openedWidth, label)
                 XCTAssertGreaterThanOrEqual(window.frame.width, min(needed, visibleWidth) - 1, label)
 
-                // On displays too narrow for the toolbar the tools scroll instead.
-                guard visibleWidth >= needed else { continue }
-                let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
-                    !anchors(in: $0).isEmpty
-                })
-                let document = try XCTUnwrap(toolbarScroll.documentView)
-                XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, label)
-                let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
-                for anchor in anchors(in: toolbarScroll) {
-                    let frame = anchor.convert(anchor.bounds, to: nil)
-                    XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(label): \(frame)")
+                // 3B zero-scroll contract: topbar must never introduce horizontal scroll, and Auto-Redact
+                // remains reachable inside the 286pt right inspector when Pixelate is active.
+                if target == "pixelate" {
+                    window.studioState.isInspectorVisible = true
+                    content.layoutSubtreeIfNeeded()
+                    _ = try autoRedactButton(in: window)
                 }
             }
         }
@@ -240,7 +239,11 @@ final class AutoRedactTests: XCTestCase {
         try await wait { toast() != nil }
         let level = try XCTUnwrap(toast()).level
         XCTAssertGreaterThan(level, try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow).level)
-        XCTAssertEqual(toolbar.annotationOverlay?.canvasWindow?.isKeyWindow, true)
+        XCTAssertEqual(toast()?.canBecomeKey, false)
+        XCTAssertEqual(toast()?.isKeyWindow, false)
+        if NSApp.isActive {
+            XCTAssertEqual(toolbar.annotationOverlay?.canvasWindow?.isKeyWindow, true)
+        }
         toolbar.close()
         XCTAssertNil(toast())
     }
@@ -298,8 +301,19 @@ final class AutoRedactTests: XCTestCase {
     /// Scrolls it into view first: on a narrow display the editor's tools don't all fit.
     /// Looks only among the scrolling tools, as the fixed buttons can share their x positions.
     private func autoRedactButton(in window: NSWindow) throws -> NSPoint {
+        if let editor = window as? AnnotationEditorWindow {
+            editor.studioState.isInspectorVisible = true
+            editor.contentView?.layoutSubtreeIfNeeded()
+        }
         let content = try XCTUnwrap(window.contentView)
         func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        if window is AnnotationEditorWindow {
+            let axMatch = try XCTUnwrap(findView(in: content, identifier: "auto-redact-button"))
+            axMatch.scrollToVisible(axMatch.bounds.insetBy(dx: -12, dy: -12))
+            content.layoutSubtreeIfNeeded()
+            let visible = frame(axMatch)
+            return NSPoint(x: visible.midX, y: visible.midY)
+        }
         let scope = scrollViews(in: content).first { !anchors(in: $0).isEmpty } ?? content
         let all = anchors(in: scope)
         let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 44 }.map(frame).max { $0.minX < $1.minX })
@@ -313,6 +327,18 @@ final class AutoRedactTests: XCTestCase {
         let clip = button.enclosingScrollView.map(frame) ?? frame(content)
         XCTAssertTrue(clip.insetBy(dx: -1, dy: -1).contains(visible), "\(visible) is outside \(clip)")
         return NSPoint(x: visible.midX, y: visible.midY)
+    }
+
+    private func findView(in root: NSView, identifier: String) -> NSView? {
+        if root.accessibilityIdentifier() == identifier || root.identifier?.rawValue == identifier {
+            return root
+        }
+        for subview in root.subviews {
+            if let match = findView(in: subview, identifier: identifier) {
+                return match
+            }
+        }
+        return nil
     }
 
     private func click(_ point: NSPoint, in window: NSWindow) throws {

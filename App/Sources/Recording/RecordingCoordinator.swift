@@ -53,6 +53,7 @@ final class RecordingCoordinator {
     private var selectionFlowToken: UInt64 = 0
     private var cockpitPanel: RecordingCockpitPanel?
     private var selectionBorderWindow: StageSelectionFrameWindow?
+    private var selectionDimensionBadgePanel: CaptureSelectionDimensionBadgePanel?
     private var teleprompterWindow: TeleprompterWindow?
     private var borderWindow: RecordingBorderWindow?
     private struct EditorSession {
@@ -205,6 +206,7 @@ final class RecordingCoordinator {
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
     var selectionModeWindowForTesting: RecordingSelectionModeWindow? { selectionModeWindow }
     var selectionBorderWindowForTesting: StageSelectionFrameWindow? { selectionBorderWindow }
+    var selectionDimensionBadgePanelForTesting: CaptureSelectionDimensionBadgePanel? { selectionDimensionBadgePanel }
     var borderWindowForTesting: RecordingBorderWindow? { borderWindow }
     var overlayWindowsForTesting: [CaptureOverlayWindow] { overlayWindows }
     var cockpitPanelForTesting: RecordingCockpitPanel? { cockpitPanel }
@@ -1042,6 +1044,27 @@ final class RecordingCoordinator {
             border.apply(.livePassive(selectionRect: globalSelectionRect), dragBounds: screen.frame)
         }
         selectionBorderWindow = border
+        updateSelectionDimensionBadge(globalSelectionRect: globalSelectionRect, screen: screen)
+    }
+
+    private func updateSelectionDimensionBadge(globalSelectionRect: CGRect, screen: NSScreen) {
+        let badge = selectionDimensionBadgePanel ?? CaptureSelectionDimensionBadgePanel(
+            level: OverlayWindowLevel.stageFrame
+        )
+        badge.update(
+            selectionRect: globalSelectionRect,
+            screenScale: screen.backingScaleFactor,
+            visibleFrame: screen.visibleFrame,
+            topExclusionY: cockpitPanel?.frame.minY
+        )
+        badge.orderFront(nil)
+        selectionDimensionBadgePanel = badge
+    }
+
+    private func closeSelectionDimensionBadgePanel() {
+        selectionDimensionBadgePanel?.orderOut(nil)
+        selectionDimensionBadgePanel?.close()
+        selectionDimensionBadgePanel = nil
     }
 
     private func handleCockpitModeSelected(_ mode: RecordingSelectionMode) {
@@ -1076,6 +1099,7 @@ final class RecordingCoordinator {
         )
         selectedTarget = .displayArea(displayID: screen.displayID, rect: selectedRect)
         cockpitPanel?.updateSelectionRect(globalRect, screen: screen)
+        updateSelectionDimensionBadge(globalSelectionRect: globalRect, screen: screen)
         cameraPiPWindow?.updateRecordingFrame(globalRect, reposition: false)
         if persistLastArea && currentSelectionStoresAsLastArea {
             settings.lastRecordingArea = .area(rect: viewRect, screenID: screen.displayID)
@@ -1199,9 +1223,11 @@ final class RecordingCoordinator {
         selectionBorderWindow?.apply(.hidden)
         selectionBorderWindow?.close()
         selectionBorderWindow = nil
+        closeSelectionDimensionBadgePanel()
     }
 
     private func showCountdownSelectionBorderIfNeeded(on screen: NSScreen) {
+        closeSelectionDimensionBadgePanel()
         guard let globalFrame = appKitRecordingFrame() else { return }
         let border = selectionBorderWindow ?? StageSelectionFrameWindow(
             screen: screen,
@@ -1303,7 +1329,11 @@ final class RecordingCoordinator {
     /// Hook allowing sibling modules (such as `CameraPiPWindow`'s quick pill) to register
     /// auxiliary recording windows for ScreenCaptureKit exclusion before `startRecording` runs.
     func additionalExcludedRecordingWindows() -> [NSWindow?] {
-        additionalExcludedRecordingWindowsProvider?() ?? []
+        var windows = additionalExcludedRecordingWindowsProvider?() ?? []
+        if let quickPill = cameraPiPWindow?.quickPillWindowForExclusion {
+            windows.append(quickPill)
+        }
+        return windows
     }
 
     // MARK: - Step 3: Start Recording
@@ -1393,6 +1423,7 @@ final class RecordingCoordinator {
     ) {
         // Ensure the pre-recording selection frame never occludes the attached disk-space sheet.
         selectionBorderWindow?.apply(.hidden)
+        closeSelectionDimensionBadgePanel()
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Your disk is almost full")
@@ -3045,6 +3076,7 @@ final class RecordingCoordinator {
         permissions: PermissionManager
     ) -> KeyPressOverlayPermissionDecision {
         selectionBorderWindow?.apply(.hidden)
+        closeSelectionDimensionBadgePanel()
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = String(localized: "Input Monitoring Needed")

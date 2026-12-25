@@ -383,6 +383,7 @@ final class RecordingCockpitTests: XCTestCase {
             size: CGSize(width: 320, height: 240)
         )
         _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        defer { coordinator.recordingPreviewWindow?.close() }
         await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: tempSource)
         // Allow the copy-failure observation task to run on MainActor.
         try await waitUntil { coordinator.recordingPreviewWindow?.state.delivery.failed == .copy }

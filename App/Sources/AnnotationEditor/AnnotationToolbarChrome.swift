@@ -354,9 +354,22 @@ struct AnnotationToolbarAutoRedactButton: View {
         .disabled(isRunning)
         .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
         .accessibilityIdentifier("auto-redact-button")
+        .background(AutoRedactAnchorMarker())
         .floatingHelp(showsLabel
             ? "Find and redact emails, phone numbers, card numbers, and keys"
             : "Auto-Redact Sensitive Data")
+    }
+
+    private struct AutoRedactAnchorMarker: NSViewRepresentable {
+        final class MarkerView: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        }
+        func makeNSView(context: Context) -> MarkerView {
+            let view = MarkerView()
+            view.identifier = NSUserInterfaceItemIdentifier("auto-redact-button")
+            return view
+        }
+        func updateNSView(_ nsView: MarkerView, context: Context) {}
     }
 
     private var labeledFace: some View {
