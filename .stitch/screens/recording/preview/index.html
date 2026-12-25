@@ -605,7 +605,7 @@ svg { display: block; flex: 0 0 auto; }
     <path id="ic-copy" d="M9 8v-4q0-2 2-2h5l5 5v10h-5m0-15v5h5M4 8h8l4 4v10H4zM12 8v4h4"/>
     <path id="ic-save" d="M12 2v12m-4-4 4 4 4-4m-9-3H5q-2 0-2 2v10q0 2 2 2h14q2 0 2-2V9q0-2-2-2h-2"/>
     <path id="ic-up" d="M7 17H6a4 4 0 1 1 0-8 6 6 0 0 1 12 0 4 4 0 0 1 0 8h-1m-5 4V10m-4 4 4-4 4 4"/>
-    <path id="ic-dir" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>
+    <path id="ic-save-as" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v5m-2.5-2.5L12 15l2.5-2.5"/>
     <path id="ic-trash" d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>
     <path id="ic-x" d="M5 5l14 14M19 5 5 19"/>
     <path id="ic-warn" d="M12 3 2 21h20ZM12 9v5m0 3v.2"/>
@@ -672,7 +672,7 @@ svg { display: block; flex: 0 0 auto; }
                 <svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-up"/></svg>
                 <kbd>⌘U</kbd>
               </button>
-              <button type="button" class="tool" aria-label="Show in Finder" title="Show in Finder"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
+              <button type="button" class="tool" aria-label="Save As…" title="Save As… (⇧⌘S)"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-save-as"/></svg></button>
               <button type="button" class="tool discard" aria-label="Discard recording" title="Discard"><svg class="ic" width="15" height="15" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
             </div>
           </div>
@@ -683,13 +683,13 @@ svg { display: block; flex: 0 0 auto; }
           <div class="slot-item"><span class="slot-num">2</span><span>Copy</span><small>⌘C</small></div>
           <div class="slot-item primary"><span class="slot-num">3</span><span>Save</span><small>#007AFF</small></div>
           <div class="slot-item"><span class="slot-num">4</span><span>Upload</span><small>⌘U</small></div>
-          <div class="slot-item"><span class="slot-num">5</span><span>Show in Finder</span><small>Reveal</small></div>
+          <div class="slot-item"><span class="slot-num">5</span><span>Save As…</span><small>⇧⌘S</small></div>
           <div class="slot-item danger"><span class="slot-num">6</span><span>Discard</span><small>Inline</small></div>
         </div>
 
         <div class="bay-notes">
-          <div class="note-row"><span class="note-dot"></span><span><b>Identical 288 × 200 footprint</b> to Quick Access with unobstructed 24 px FloatingCloseButton.</span></div>
-          <div class="note-row"><span class="note-dot"></span><span><b>Primary Save (#007AFF)</b> anchored cleanly beside Edit, Copy, Upload ⌘U, Finder, and Discard.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Identical 288 × 200 footprint</b> to Quick Access with Play (Space) on thumbnail and non-blocking Close.</span></div>
+          <div class="note-row"><span class="note-dot"></span><span><b>Unsaved temp clip honesty:</b> Save (#007AFF) and Save As… (⇧⌘S) write to user storage; no Finder reveal before save.</span></div>
         </div>
       </div>
     </section>
@@ -741,7 +741,7 @@ svg { display: block; flex: 0 0 auto; }
               <button type="button" class="c-tool" title="Copy"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-copy"/></svg></button>
               <button type="button" class="c-tool save" title="Save"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save"/></svg></button>
               <button type="button" class="c-tool" title="Upload ⌘U"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-up"/></svg></button>
-              <button type="button" class="c-tool" title="Show in Finder"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-dir"/></svg></button>
+              <button type="button" class="c-tool" title="Save As… (⇧⌘S)"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-save-as"/></svg></button>
               <button type="button" class="c-tool discard" title="Discard"><svg class="ic" width="13" height="13" viewBox="0 0 24 24"><use href="#ic-trash"/></svg></button>
             </div>
           </div>
@@ -796,14 +796,14 @@ svg { display: block; flex: 0 0 auto; }
             <div class="df-actions">
               <button type="button" class="df-btn">Save As…</button>
               <button type="button" class="df-btn primary">Retry</button>
-              <button type="button" class="df-btn">Dismiss</button>
+              <button type="button" class="df-btn">Back</button>
             </div>
           </div>
         </div>
 
         <div class="bay-notes">
           <div class="note-row"><span class="note-dot red"></span><span><b>Inline Discard confirmation</b> stays inside the 288 × 200 card with Esc dismiss and non-blocking Close.</span></div>
-          <div class="note-row"><span class="note-dot amber"></span><span><b>Adaptive #C76600 amber</b> on light glass with Save As…, Retry (#007AFF), and Dismiss.</span></div>
+          <div class="note-row"><span class="note-dot amber"></span><span><b>DeliveryFailureBar parity</b> on light glass with Save As…, Retry (#007AFF), and Back.</span></div>
         </div>
       </div>
     </section>

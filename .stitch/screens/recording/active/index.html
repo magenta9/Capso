@@ -259,29 +259,25 @@ svg { display: block; flex: 0 0 auto; }
   stroke: #fff;
 }
 
-/* Single Fused Top-Center Dynamic Island Active Cockpit */
-.cockpit {
+/* Panel 1: Compact 44px RecordingCockpitPanel (<= 400px, notch-safe, canBecomeKey = false, SCK-excluded) */
+.cockpit-panel {
   position: absolute;
-  top: 36px;
+  top: 44px;
   left: 50%;
   transform: translateX(-50%);
-  width: 748px;
-  z-index: 25;
-  color: #fff;
-  background: var(--glass);
-  backdrop-filter: blur(28px) saturate(150%);
-  border-radius: 14px;
-  box-shadow: var(--edge), var(--shadow);
-  overflow: hidden;
-}
-
-/* Tier 1: Top 44px Live Bar */
-.cockpit-bar {
+  width: 396px;
   height: 44px;
   padding: 6px 8px;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 5px;
+  z-index: 26;
+  color: #fff;
+  background: var(--glass);
+  backdrop-filter: blur(28px) saturate(150%);
+  border-radius: 13px;
+  box-shadow: var(--edge), var(--shadow);
 }
 .stop-btn {
   width: 30px;
@@ -294,11 +290,11 @@ svg { display: block; flex: 0 0 auto; }
 .rec-well {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 9px;
   border-radius: 8.5px;
-  background: rgba(0, 0, 0, .28);
+  background: rgba(0, 0, 0, .30);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
 }
 .rec-pulse {
@@ -309,7 +305,7 @@ svg { display: block; flex: 0 0 auto; }
   box-shadow: 0 0 0 3px rgba(255, 115, 115, .24);
 }
 .rec-tag {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: .05em;
   color: var(--record-coral);
@@ -322,132 +318,181 @@ svg { display: block; flex: 0 0 auto; }
 }
 .divider {
   width: 1px;
-  height: 19px;
+  height: 18px;
   background: rgba(255, 255, 255, .15);
-  margin: 0 2px;
+  margin: 0 1px;
   flex: none;
 }
 .ctrl-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 7.5px;
   background: rgba(255, 255, 255, .10);
   box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .12);
   color: #fff;
 }
+.ctrl-btn.active {
+  background: rgba(10, 132, 255, .42);
+  box-shadow: inset 0 0 0 1px rgba(10, 132, 255, .74);
+}
+.ctrl-btn.danger {
+  color: #ff8f89;
+  background: rgba(255, 59, 48, .15);
+  box-shadow: inset 0 0 0 .5px rgba(255, 59, 48, .34);
+}
 
 /* Inline Yellow Marker button + badge */
 .marker-chip {
-  height: 30px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 8px;
   border-radius: 7.5px;
   background: rgba(255, 214, 10, .14);
   box-shadow: inset 0 0 0 .5px rgba(255, 214, 10, .38);
   color: var(--marker-yellow);
-  font-size: 11.5px;
-  font-weight: 600;
-  gap: 5px;
-}
-.marker-chip .sep { opacity: .45; color: #fff; }
-.marker-chip .ts { color: rgba(255, 255, 255, .86); font-size: 11px; font-weight: 500; }
-
-/* Secondary Inline Discard / Restart confirmation pill with Esc safe dismiss */
-.confirm-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 30px;
-  padding: 2px 3px 2px 6px;
-  border-radius: 8.5px;
-  background: rgba(255, 59, 48, .12);
-  box-shadow: inset 0 0 0 .5px rgba(255, 59, 48, .36);
-}
-.confirm-pill .c-btn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
-  color: rgba(255, 255, 255, .92);
-  background: rgba(255, 255, 255, .11);
   gap: 4px;
 }
-.confirm-pill .c-btn.danger {
-  background: var(--red);
-  color: #fff;
-}
-.confirm-pill .esc-chip {
+.marker-chip .sep { opacity: .45; color: #fff; }
+.marker-chip .ts { color: rgba(255, 255, 255, .86); font-size: 10.5px; font-weight: 500; }
+
+/* Side-Docked Amber Mic-Silent Alert (zero vertical shift on Teleprompter reading guide) */
+.mic-warn-float {
+  position: absolute;
+  top: 48px;
+  left: 930px;
+  height: 36px;
+  padding: 0 8px 0 10px;
+  z-index: 26;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, .28);
-  color: rgba(255, 255, 255, .80);
-  font-size: 10.5px;
+  gap: 7px;
+  border-radius: 11px;
+  background: rgba(44, 30, 16, .92);
+  backdrop-filter: blur(26px) saturate(145%);
+  box-shadow:
+    inset 0 0 0 .5px rgba(255, 148, 0, .52),
+    0 10px 28px rgba(0, 0, 0, .38);
+  font-size: 11.5px;
   font-weight: 500;
+  color: rgba(255, 245, 232, .96);
 }
-.confirm-pill .esc-chip kbd {
-  font-family: var(--mono);
-  font-size: 9.5px;
-  font-weight: 700;
-  padding: 1px 4px;
-  border-radius: 3.5px;
-  background: rgba(255, 255, 255, .15);
-  color: #fff;
-}
-
-/* Tier 2: Fused Amber Mic-Muted / Low-Input Warning Strip */
-.mic-warn-strip {
-  height: 34px;
-  padding: 0 12px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(255, 148, 0, .15);
-  border-top: .5px solid rgba(255, 148, 0, .30);
-  border-bottom: .5px solid rgba(255, 148, 0, .24);
-  font-size: 12px;
-  color: rgba(255, 255, 255, .95);
-}
-.mic-warn-strip svg { color: var(--warning); }
+.mic-warn-float svg { color: var(--warning); }
 .warn-btn {
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
   background: rgba(255, 255, 255, .13);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .16);
   color: #fff;
   font-size: 11px;
   font-weight: 500;
 }
-.warn-btn.amber {
-  background: rgba(255, 148, 0, .26);
-  box-shadow: inset 0 0 0 .5px rgba(255, 148, 0, .46);
-  color: #ffd18c;
+.warn-btn.stop {
+  background: var(--record-red);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .20);
+  color: #fff;
   font-weight: 600;
 }
-.warn-btn.dismiss {
-  width: 22px;
-  padding: 0;
+
+/* Panel 2: Flush-Docked, Detachable TeleprompterWindow (stationary reading guide, 4px seam) */
+.teleprompter-panel {
+  position: absolute;
+  top: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 556px;
+  z-index: 25;
+  color: #fff;
+  background: rgba(16, 20, 28, .85);
+  backdrop-filter: blur(28px) saturate(145%);
+  border-radius: 13px;
+  box-shadow: var(--edge), 0 14px 36px rgba(0, 0, 0, .38), 0 2px 6px rgba(0, 0, 0, .22);
+  overflow: hidden;
+}
+.tp-chrome {
+  height: 24px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(255, 255, 255, .045);
+  border-bottom: .5px solid rgba(255, 255, 255, .11);
+  font-size: 10px;
+  color: rgba(255, 255, 255, .74);
+}
+.drag-grip {
+  color: rgba(255, 255, 255, .50);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+}
+.dock-pill {
+  height: 15px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(0, 214, 255, .15);
+  box-shadow: inset 0 0 0 .5px rgba(0, 214, 255, .36);
+  color: #9beeff;
+  font: 600 9px/15px var(--mono);
+}
+.opacity-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: rgba(255, 255, 255, .72);
+}
+.opacity-track {
+  width: 40px;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, .20);
+  position: relative;
+}
+.opacity-track i {
+  display: block;
+  width: 85%;
+  height: 100%;
+  border-radius: inherit;
+  background: rgba(255, 255, 255, .86);
+}
+.opacity-track b {
+  position: absolute;
+  top: -3px;
+  left: calc(85% - 4.5px);
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, .11);
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .42);
+}
+.detach-btn {
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, .09);
+  box-shadow: inset 0 0 0 .5px rgba(255, 255, 255, .13);
+  color: rgba(255, 255, 255, .86);
+  font-size: 9.5px;
+  font-weight: 500;
+  gap: 3px;
 }
 
-/* Tier 3: Docked Auto-Scrolling Teleprompter */
 .prompter-body {
   position: relative;
-  height: 94px;
-  padding: 5px 20px 8px 26px;
-  background: rgba(11, 14, 20, .58);
+  height: 88px;
+  padding: 4px 18px 6px 24px;
+  background: rgba(11, 14, 20, .48);
   overflow: hidden;
 }
 .reading-guide {
   position: absolute;
   left: 0;
   right: 0;
-  top: 33px;
-  height: 30px;
+  top: 29px;
+  height: 28px;
   background: linear-gradient(90deg, rgba(0, 214, 255, .17), rgba(10, 132, 255, .14));
   border-top: .5px solid rgba(0, 214, 255, .36);
   border-bottom: .5px solid rgba(10, 132, 255, .28);
@@ -456,8 +501,8 @@ svg { display: block; flex: 0 0 auto; }
 .reading-guide::before {
   content: "";
   position: absolute;
-  left: 9px;
-  top: 10px;
+  left: 8px;
+  top: 9px;
   width: 0;
   height: 0;
   border-top: 5px solid transparent;
@@ -466,8 +511,8 @@ svg { display: block; flex: 0 0 auto; }
 }
 .script-lines {
   position: relative;
-  font-size: 23px;
-  line-height: 29px;
+  font-size: 20px;
+  line-height: 27px;
   font-weight: 400;
   letter-spacing: -.01em;
   color: #fff;
@@ -480,13 +525,13 @@ svg { display: block; flex: 0 0 auto; }
 
 .prompter-foot {
   height: 28px;
-  padding: 0 12px;
-  background: rgba(10, 13, 19, .72);
+  padding: 0 10px;
+  background: rgba(10, 13, 19, .68);
   border-top: .5px solid rgba(255, 255, 255, .10);
   display: flex;
   align-items: center;
-  gap: 7px;
-  font-size: 11px;
+  gap: 6px;
+  font-size: 10.5px;
   color: rgba(255, 255, 255, .78);
 }
 .pf-btn {
@@ -517,7 +562,7 @@ svg { display: block; flex: 0 0 auto; }
   color: rgba(255, 255, 255, .82);
 }
 .speed-bar {
-  width: 44px;
+  width: 42px;
   height: 3px;
   border-radius: 99px;
   background: rgba(255, 255, 255, .20);
@@ -674,63 +719,75 @@ svg { display: block; flex: 0 0 auto; }
     <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3 20 13l-7 1 4 6-3 1-4-6-5 5z"/></svg>
   </div>
 
-  <!-- Single Fused Top-Center Dynamic Island Active Cockpit -->
-  <section class="cockpit" aria-label="Active Recording Cockpit">
-    <!-- Top 44px Live Bar -->
-    <div class="cockpit-bar" role="toolbar" aria-label="Live recording controls">
-      <button type="button" class="stop-btn" aria-label="Stop recording" title="Stop recording">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
-      </button>
+  <!-- Panel 1: Compact 44px RecordingCockpitPanel (<= 400px, canBecomeKey = false, SCK-excluded) -->
+  <section class="cockpit-panel" role="toolbar" aria-label="RecordingCockpitPanel live controls">
+    <button type="button" class="stop-btn" aria-label="Stop recording" title="Stop recording">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5"/></svg>
+    </button>
 
-      <div class="rec-well" aria-live="off">
-        <i class="rec-pulse" aria-hidden="true"></i>
-        <span class="rec-tag">REC</span>
-        <strong class="mono rec-clock">01:24</strong>
-      </div>
-
-      <span class="divider" aria-hidden="true"></span>
-
-      <button type="button" class="ctrl-btn" aria-label="Pause or resume recording" title="Pause / Resume">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
-      </button>
-
-      <button type="button" class="marker-chip" aria-label="Drop marker (Marker 2 at 00:16)" title="Add timeline marker">
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 22V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0"/></svg>
-        <span>M2</span>
-        <span class="sep">·</span>
-        <span class="mono ts">00:16</span>
-      </button>
-
-      <span class="flex"></span>
-
-      <!-- Secondary Inline Discard / Restart Confirmation Pill (Esc dismisses safely) -->
-      <div class="confirm-pill" role="group" aria-label="Inline discard or restart confirmation">
-        <button type="button" class="c-btn" title="Restart recording">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
-          Restart
-        </button>
-        <button type="button" class="c-btn danger" title="Discard current recording">Discard</button>
-        <button type="button" class="esc-chip" title="Press Esc to safely dismiss confirmation">
-          <kbd>Esc</kbd>
-          <span>Dismiss</span>
-        </button>
-      </div>
+    <div class="rec-well" aria-live="off">
+      <i class="rec-pulse" aria-hidden="true"></i>
+      <span class="rec-tag">REC</span>
+      <strong class="mono rec-clock">01:24</strong>
     </div>
 
-    <!-- Fused Amber Mic-Muted / Low-Input Warning Strip (inside same capsule border) -->
-    <div class="mic-warn-strip" role="alert">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3.2v.1"/></svg>
-      <span>Microphone muted or low input — no voice level detected</span>
+    <span class="divider" aria-hidden="true"></span>
+
+    <button type="button" class="ctrl-btn" aria-label="Pause or resume recording" title="Pause / Resume">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
+    </button>
+
+    <button type="button" class="marker-chip" aria-label="Drop marker (Marker 2 at 00:16)" title="Add timeline marker">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 22V4q3-2 7 0t7 0v10q-3 2-7 0t-7 0"/></svg>
+      <span>M2</span>
+      <span class="sep">·</span>
+      <span class="mono ts">00:16</span>
+    </button>
+
+    <span class="divider" aria-hidden="true"></span>
+
+    <button type="button" class="ctrl-btn active" aria-pressed="true" aria-label="TeleprompterWindow visible" title="Toggle TeleprompterWindow">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v15H3zM7 8h10M7 11.5h10M7 15h6"/></svg>
+    </button>
+
+    <button type="button" class="ctrl-btn" aria-label="Restart recording" title="Restart recording">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11v-7m0 7h7m-7 0a8 8 0 1 1 1 5"/></svg>
+    </button>
+
+    <button type="button" class="ctrl-btn danger" aria-label="Discard recording" title="Discard recording">
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>
+    </button>
+  </section>
+
+  <!-- Side-Docked Amber Microphone Warning (truthful Ignore / Stop actions; zero shift on reading guide) -->
+  <aside class="mic-warn-float" role="alert" aria-label="Microphone silent warning">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20ZM12 9v5m0 3.2v.1"/></svg>
+    <span>Microphone input silent</span>
+    <button type="button" class="warn-btn">Ignore</button>
+    <button type="button" class="warn-btn stop">Stop</button>
+  </aside>
+
+  <!-- Panel 2: Flush-Docked, Detachable TeleprompterWindow (stationary reading guide) -->
+  <section class="teleprompter-panel" role="region" aria-label="Docked detachable TeleprompterWindow">
+    <div class="tp-chrome">
+      <span class="drag-grip" title="Drag to detach TeleprompterWindow">
+        <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="4" cy="4" r="1.3"/><circle cx="10" cy="4" r="1.3"/><circle cx="4" cy="8" r="1.3"/><circle cx="10" cy="8" r="1.3"/><circle cx="4" cy="12" r="1.3"/><circle cx="10" cy="12" r="1.3"/></svg>
+        Teleprompter
+      </span>
+      <span class="dock-pill">DOCKED</span>
       <span class="flex"></span>
-      <button type="button" class="warn-btn amber">Unmute Mic</button>
-      <button type="button" class="warn-btn">Mute Alert</button>
-      <button type="button" class="warn-btn dismiss" aria-label="Dismiss audio warning" title="Dismiss">
-        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+      <div class="opacity-ctl" title="TeleprompterWindow opacity (85%)">
+        <span>Opacity</span>
+        <span class="opacity-track" aria-hidden="true"><i></i><b></b></span>
+        <span class="mono" style="color:#fff;font-weight:600">85%</span>
+      </div>
+      <button type="button" class="detach-btn" title="Detach to independent window or second display">
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 14 20 4M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></svg>
+        Detach
       </button>
     </div>
 
-    <!-- Docked Auto-Scrolling Teleprompter -->
-    <div class="prompter-body" role="region" aria-label="Auto-scrolling teleprompter">
+    <div class="prompter-body">
       <div class="reading-guide" aria-hidden="true"></div>
       <div class="script-lines">
         <span class="past">Welcome to the City Photo Walk.</span><br>
@@ -738,6 +795,7 @@ svg { display: block; flex: 0 0 auto; }
         <span class="next">We’ll follow the path to the harbor and capture reflections.</span>
       </div>
     </div>
+
     <div class="prompter-foot">
       <button type="button" class="pf-btn playing" title="Pause auto-scroll (Space)">
         <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
@@ -755,7 +813,7 @@ svg { display: block; flex: 0 0 auto; }
         <span class="mono">45 pt/s</span>
         <button type="button" aria-label="Faster">+</button>
       </div>
-      <span class="mono" style="font-size:10.5px;opacity:.75">23pt</span>
+      <span class="mono" style="font-size:10px;opacity:.75">23pt</span>
       <button type="button" class="pf-btn" aria-label="Collapse teleprompter" title="Collapse">
         <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>
       </button>
