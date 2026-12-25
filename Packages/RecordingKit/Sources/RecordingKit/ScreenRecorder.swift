@@ -24,7 +24,6 @@ public enum RecordingError: Error, LocalizedError {
     case noMatchingDisplay, writerSetupFailed(String), writerFailedToStart
     case writerFailed(Error?), notRecording, alreadyRecording, noFramesCaptured
     case windowNotFound(CGWindowID)
-    case cameraNotFound(String)
 
     public var errorDescription: String? {
         switch self {
@@ -36,7 +35,6 @@ public enum RecordingError: Error, LocalizedError {
         case .alreadyRecording: return "Already recording."
         case .noFramesCaptured: return "No frames captured."
         case .windowNotFound(let id): return "Window not found: \(id)."
-        case .cameraNotFound(let id): return "Camera not found: \(id)."
         }
     }
 }
@@ -135,7 +133,6 @@ public final class ScreenRecorder {
 
     private var stream: SCStream?
     private var streamOutput: StreamOutput?
-    private var cameraPipeline: CameraCapturePipeline?
     private var recordingQueue: DispatchQueue?
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
@@ -179,84 +176,40 @@ public final class ScreenRecorder {
                 .appendingPathComponent("capso_recording_\(UUID().uuidString).mov")
             outputFileURL = fileURL
 
-            if case .cameraOnly(let deviceID) = config.target {
-                let (_, normalized) = try CameraCapturePipeline.normalizedConfig(from: config)
-                let wr = writer
-                let monitor = audioMonitor
-                let pipeline = CameraCapturePipeline(
-                    writer: wr,
-                    audioMonitor: monitor,
-                    onInterrupted: { [weak self] interruptionError in
-                        Task { @MainActor [weak self] in
-                            self?.handleStreamStopped(error: interruptionError)
-                        }
-                    }
-                )
-                self.cameraPipeline = pipeline
-                self.recordingQueue = pipeline.recordingQueue
+            // Set up SCStream first (creates the dispatch queue)
+            let streamSetup = try await setupStream(config: config, excludeWindowIDs: excludeWindowIDs)
+            recordingSourceSize = streamSetup.sourceSize
 
-                let setup = try await pipeline.configure(deviceID: deviceID, config: normalized)
-                recordingSourceSize = setup.sourceSize
-
-                var writerConfig = normalized
-                writerConfig.captureMicrophone = normalized.captureMicrophone && setup.hasMicrophoneInput
-                recordingConfig = writerConfig
-
-                try await pipeline.setupWriter(
-                    outputURL: fileURL,
-                    config: writerConfig,
-                    dimensions: setup.dimensions,
-                    pauseTimeline: pauseTimeline,
-                    onFirstVideoFrame: onFirstVideoFrame
-                )
-                await pipeline.startRunning()
-                writer.activate()
-                InterruptedRecording.mark(
-                    fileURL,
-                    format: writerConfig.format,
-                    recordingAreaSize: setup.sourceSize
-                )
-                audioMonitor.start(
-                    expectMicrophone: writerConfig.captureMicrophone,
-                    expectSystemAudio: false,
-                    at: Date()
-                )
-            } else {
-                // Set up SCStream first (creates the dispatch queue)
-                let streamSetup = try await setupStream(config: config, excludeWindowIDs: excludeWindowIDs)
-                recordingSourceSize = streamSetup.sourceSize
-
-                // Create writer ON the recording dispatch queue (thread affinity —
-                // AVAssetWriter's AAC encoder must be created and used on same thread)
-                let wr = writer
-                let cfg = config
-                let timeline = pauseTimeline
-                let onFirstFrame = onFirstVideoFrame
-                let w = streamSetup.dimensions.w; let h = streamSetup.dimensions.h; let url = fileURL
-                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                    self.recordingQueue!.async {
-                        do {
-                            try wr.setup(
-                                outputURL: url, config: cfg, videoWidth: w, videoHeight: h,
-                                pauseTimeline: timeline, onFirstVideoFrame: onFirstFrame
-                            )
-                            cont.resume()
-                        } catch { cont.resume(throwing: error) }
-                    }
+            // Create writer ON the recording dispatch queue (thread affinity —
+            // AVAssetWriter's AAC encoder must be created and used on same thread)
+            let wr = writer
+            let cfg = config
+            let timeline = pauseTimeline
+            let onFirstFrame = onFirstVideoFrame
+            let w = streamSetup.dimensions.w; let h = streamSetup.dimensions.h; let url = fileURL
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                self.recordingQueue!.async {
+                    do {
+                        try wr.setup(
+                            outputURL: url, config: cfg, videoWidth: w, videoHeight: h,
+                            pauseTimeline: timeline, onFirstVideoFrame: onFirstFrame
+                        )
+                        cont.resume()
+                    } catch { cont.resume(throwing: error) }
                 }
-                try await stream?.startCapture()
-                writer.activate()
-                InterruptedRecording.mark(
-                    fileURL,
-                    format: config.format,
-                    recordingAreaSize: streamSetup.sourceSize
-                )
-                audioMonitor.start(
-                    expectMicrophone: config.captureMicrophone,
-                    expectSystemAudio: config.captureSystemAudio,
-                    at: Date()
-                )
             }
+            try await stream?.startCapture()
+            writer.activate()
+            InterruptedRecording.mark(
+                fileURL,
+                format: config.format,
+                recordingAreaSize: streamSetup.sourceSize
+            )
+            audioMonitor.start(
+                expectMicrophone: config.captureMicrophone,
+                expectSystemAudio: config.captureSystemAudio,
+                at: Date()
+            )
 
             state = .recording
             startElapsedTimer()
@@ -301,10 +254,6 @@ public final class ScreenRecorder {
             } catch {
                 capsoLog("stopCapture failed (continuing to finalize): \(error)")
             }
-        }
-        if let activeCamera = cameraPipeline {
-            await activeCamera.stopRunning()
-            cameraPipeline = nil
         }
 
         guard writer.hasWrittenFrames else {
@@ -464,9 +413,6 @@ public final class ScreenRecorder {
                 dimensions: dimensions,
                 sourceSize: sourceSize
             )
-
-        case .cameraOnly:
-            throw RecordingError.writerSetupFailed("Camera-only recording must use CameraCapturePipeline.")
         }
     }
 
@@ -647,10 +593,6 @@ public final class ScreenRecorder {
     private func cleanup(removeOutputFile: Bool = false) async {
         recordingSessionID &+= 1
         diskSpaceCheckInFlight = false
-        if let activeCamera = cameraPipeline {
-            await activeCamera.stopRunning()
-            cameraPipeline = nil
-        }
         if removeOutputFile, let url = outputFileURL {
             try? FileManager.default.removeItem(at: url)
         }

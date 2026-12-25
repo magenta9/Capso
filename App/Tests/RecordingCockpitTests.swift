@@ -353,22 +353,14 @@ final class RecordingCockpitTests: XCTestCase {
             coordinator.recordingPreviewWindow?.close()
         }
 
-        // 1. No Camera Found uses darkHUD warning Toast instead of NSAlert.runModal()
-        coordinator.availableCameraDeviceIDsProviderForTesting = { [] }
-        coordinator.selectCameraOnlyForRecording()
-        XCTAssertNil(NSApp.modalWindow)
-        let noCamToast = try XCTUnwrap(ToastPresenter.shared.activeToast)
-        XCTAssertEqual(noCamToast.appearance?.name, .darkAqua)
-        XCTAssertTrue(noCamToast.toastMessage.contains(String(localized: "No Camera Found")))
-
-        // 2. Post-stop Disk Space Low uses darkHUD warning Toast
+        // 1. Post-stop Disk Space Low uses darkHUD warning Toast
         coordinator.showDiskSpaceLowToast()
         XCTAssertNil(NSApp.modalWindow)
         let diskToast = try XCTUnwrap(ToastPresenter.shared.activeToast)
         XCTAssertEqual(diskToast.appearance?.name, .darkAqua)
         XCTAssertEqual(diskToast.toastMessage, String(localized: "Recording stopped because your disk is almost full"))
 
-        // 3. Auto-copy failure routes to RecordingPreviewWindow DeliveryFailureBar when preview exists
+        // 2. Auto-copy failure routes to RecordingPreviewWindow DeliveryFailureBar when preview exists
         let tempSource = FileManager.default.temporaryDirectory
             .appendingPathComponent("copy-fail-\(UUID().uuidString).mov")
         try Data("clip".utf8).write(to: tempSource)

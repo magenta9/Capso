@@ -199,38 +199,29 @@ final class SmartCaptureTests: XCTestCase {
         }
     }
 
-    func testDisconnectClearsStaleInputsAndRequiresCameraReselectionInCameraOnlyMode() throws {
+    func testDisconnectClearsStaleInputsWithoutMutatingSavedPreferences() throws {
         let suite = "RecordingDevices.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         settings.recordingMicEnabled = true
         settings.recordingMicDeviceID = "mic"
         let state = RecordingToolbarState(
-            settings: settings, isCameraOnly: true, initialCameraDeviceID: "camera", availableMicDeviceIDs: ["mic"]
+            settings: settings, initialCameraEnabled: true, initialCameraDeviceID: "camera", availableMicDeviceIDs: ["mic"]
         )
-        XCTAssertTrue(state.canRecord)
         state.removeDisconnectedInputs(microphoneIDs: ["mic"], cameraIDs: ["camera"])
         XCTAssertTrue(state.request().micEnabled)
+        XCTAssertTrue(state.request().cameraEnabled)
         state.removeDisconnectedInputs(microphoneIDs: ["other"], cameraIDs: ["new"])
-        XCTAssertFalse(state.canRecord)
-        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: true), String(localized: "Select a camera to start recording."))
-        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: false), String(localized: "No Camera Found"))
         XCTAssertFalse(state.micEnabled)
         XCTAssertNil(state.selectedMicID)
         XCTAssertNil(state.selectedCameraID)
         XCTAssertFalse(state.cameraEnabled)
         XCTAssertTrue(settings.recordingMicEnabled)
-        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: ["new"])
-        XCTAssertFalse(state.canRecord)
         state.selectedCameraID = "new"
         state.cameraEnabled = true
-        XCTAssertTrue(state.canRecord)
         XCTAssertEqual(state.request().cameraDeviceID, "new")
-        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: true), String(localized: "Press Return to record the camera in MP4."))
         XCTAssertFalse(state.request().micEnabled)
-        state.isCameraOnly = false
         state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: [])
-        XCTAssertTrue(state.canRecord)
         XCTAssertFalse(state.request().cameraEnabled)
     }
 
@@ -241,14 +232,9 @@ final class SmartCaptureTests: XCTestCase {
         let setup = RecordingToolbarState(settings: settings, sourceSize: .init(width: 641, height: 359),
                                           availableMicDeviceIDs: [])
         setup.format = .mp4
-        XCTAssertTrue(setup.recordingShortcutHelp(cameraAvailable: true).contains("GIF"))
+        XCTAssertTrue(setup.recordingShortcutHelp().contains("GIF"))
         setup.format = .gif
-        XCTAssertEqual(setup.recordingShortcutHelp(cameraAvailable: true), String(localized: "Press Return to record a silent GIF."))
-        setup.format = .mp4
-        setup.isCameraOnly = true
-        setup.selectedCameraID = "camera"
-        XCTAssertEqual(setup.request(forceGIF: true).profile.format, .mp4)
-        XCTAssertFalse(setup.recordingShortcutHelp(cameraAvailable: true).contains("GIF"))
+        XCTAssertEqual(setup.recordingShortcutHelp(), String(localized: "Press Return to record a silent GIF."))
         XCTAssertTrue(CaptureDimensions.selection(setup.sourceSize).contains("641 × 359 pt"))
         XCTAssertTrue(CaptureDimensions.output(width: 1282, height: 718).contains("1282 × 718 px"))
     }
@@ -821,8 +807,11 @@ final class SmartCaptureTests: XCTestCase {
                 UserDefaults.standard.removePersistentDomain(forName: suite)
                 try? FileManager.default.removeItem(at: source)
             }
-            recording.availableCameraDeviceIDsProviderForTesting = { ["mock-camera"] }
-            recording.selectCameraOnlyForRecording()
+            let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+            recording.startRecordingFlow(
+                withSelectedArea: CGRect(x: 100, y: 100, width: 320, height: 240),
+                screen: screen
+            )
             let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
             recording.startRecorderForTesting = { _, _ in }
             recording.startRecordingForTesting(request)

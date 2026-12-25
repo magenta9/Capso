@@ -118,7 +118,6 @@ final class RecordingCockpitPanel: NSPanel {
         screen: NSScreen,
         settings: AppSettings,
         recorder: ScreenRecorder,
-        isCameraOnly: Bool = false,
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
@@ -140,7 +139,6 @@ final class RecordingCockpitPanel: NSPanel {
         let toolbarState = RecordingToolbarState(
             settings: settings,
             sourceSize: windowSize ?? selectionRect.size,
-            isCameraOnly: isCameraOnly,
             initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
             teleprompterEnabled: teleprompterEnabled,
@@ -379,7 +377,7 @@ final class RecordingCockpitPanel: NSPanel {
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
         if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty || modifiers == .option {
-            if state.toolbarState.canRecord, !event.isARepeat {
+            if !event.isARepeat {
                 EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
                 onRecordAction(state.toolbarState.request(forceGIF: modifiers == .option))
             }

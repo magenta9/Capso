@@ -480,11 +480,6 @@ protocol CameraSessionControlling: AnyObject, Sendable {
     func configure(deviceID: String) -> Bool
     func startRunning()
     func stopRunningAndTeardown()
-    func setRecordingOutputEnabled(_ enabled: Bool)
-}
-
-extension CameraSessionControlling {
-    func setRecordingOutputEnabled(_ enabled: Bool) {}
 }
 
 @MainActor
@@ -510,10 +505,6 @@ public final class CameraManager {
         coordinator.captureSession
     }
 
-    /// Shared with the capture queue. Holds a recorder while the camera is being recorded.
-    @ObservationIgnored
-    private nonisolated let trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
-
     @ObservationIgnored
     private let coordinator: CameraSessionCoordinator
 
@@ -526,11 +517,7 @@ public final class CameraManager {
     private var deviceRefreshTask: Task<Void, Never>?
 
     public convenience init() {
-        let trackRecorder = OSAllocatedUnfairLock<CameraTrackRecorder?>(initialState: nil)
-        self.init(
-            backend: AVCaptureSessionController(trackRecorder: trackRecorder),
-            trackRecorder: trackRecorder
-        )
+        self.init(backend: AVCaptureSessionController())
     }
 
     init(
@@ -538,10 +525,8 @@ public final class CameraManager {
         sessionQueue: DispatchQueue = DispatchQueue(
             label: "com.capso.camera.session",
             qos: .userInitiated
-        ),
-        trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?> = OSAllocatedUnfairLock(initialState: nil)
+        )
     ) {
-        self.trackRecorder = trackRecorder
         self.coordinator = CameraSessionCoordinator(
             backend: backend,
             sessionQueue: sessionQueue
@@ -664,47 +649,6 @@ public final class CameraManager {
         await coordinator.waitUntilIdle()
         await Task.yield()
     }
-
-    // MARK: - Recording
-
-    /// Records the camera to its own movie. Frames are kept from `setRecordingOrigin(hostTime:)` on.
-    public func startRecording(to url: URL) {
-        discardRecording()
-        trackRecorder.withLock { $0 = CameraTrackRecorder(url: url) }
-        coordinator.setRecordingOutputEnabled(true)
-    }
-
-    /// Lines the camera movie up with the screen recording's first frame. Host time is in seconds.
-    public nonisolated func setRecordingOrigin(hostTime: TimeInterval) {
-        trackRecorder.withLock { $0 }?.setOrigin(hostTime: hostTime)
-    }
-
-    public nonisolated func pauseRecording(at hostTime: TimeInterval) {
-        trackRecorder.withLock { $0 }?.pause(at: hostTime)
-    }
-
-    public nonisolated func resumeRecording(at hostTime: TimeInterval) {
-        trackRecorder.withLock { $0 }?.resume(at: hostTime)
-    }
-
-    /// Returns the finished movie, or `nil` if the camera wasn't recorded or delivered no frames.
-    public func stopRecording() async -> URL? {
-        coordinator.setRecordingOutputEnabled(false)
-        return await takeTrackRecorder()?.finish()
-    }
-
-    /// Stops recording the camera and deletes its movie.
-    public func discardRecording() {
-        coordinator.setRecordingOutputEnabled(false)
-        takeTrackRecorder()?.discard()
-    }
-
-    private func takeTrackRecorder() -> CameraTrackRecorder? {
-        trackRecorder.withLock { current in
-            defer { current = nil }
-            return current
-        }
-    }
 }
 
 private final class CameraSessionCoordinator: @unchecked Sendable {
@@ -776,12 +720,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             sessionQueue.async {
                 continuation.resume()
             }
-        }
-    }
-
-    func setRecordingOutputEnabled(_ enabled: Bool) {
-        sessionQueue.async { [self] in
-            self.backend.setRecordingOutputEnabled(enabled)
         }
     }
 
@@ -865,21 +803,9 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
 
 private final class AVCaptureSessionController: CameraSessionControlling, @unchecked Sendable {
     let captureSession = AVCaptureSession()
-    private let trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
-    private let sampleQueue = DispatchQueue(label: "com.capso.camera.track-sample", qos: .userInteractive)
-    private var sampleDelegate: CameraTrackSampleDelegate?
-    private var videoDataOutput: AVCaptureVideoDataOutput?
-
-    init(trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?> = OSAllocatedUnfairLock(initialState: nil)) {
-        self.trackRecorder = trackRecorder
-    }
 
     var isRunningOnSessionQueue: Bool {
         captureSession.isRunning
-    }
-
-    func setRecordingOutputEnabled(_ enabled: Bool) {
-        videoDataOutput?.connection(with: .video)?.isEnabled = enabled
     }
 
     func configure(deviceID: String) -> Bool {
@@ -905,8 +831,6 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
         for existingOutput in captureSession.outputs {
             captureSession.removeOutput(existingOutput)
         }
-        sampleDelegate = nil
-        videoDataOutput = nil
 
         if captureSession.canAddInput(input) {
             captureSession.addInput(input)
@@ -915,24 +839,6 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             let preset = CameraManager.preferredPreset(isSupported: captureSession.canSetSessionPreset)
             if captureSession.canSetSessionPreset(preset) {
                 captureSession.sessionPreset = preset
-            }
-
-            let output = AVCaptureVideoDataOutput()
-            // Native NV12 avoids NV12->32BGRA->NV12 double conversion and cuts
-            // per-frame pixel bandwidth by 2.67x into VideoToolbox H.264.
-            output.videoSettings = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-            ]
-            output.alwaysDiscardsLateVideoFrames = true
-            let delegate = CameraTrackSampleDelegate(session: captureSession, trackRecorder: trackRecorder)
-            output.setSampleBufferDelegate(delegate, queue: sampleQueue)
-            if captureSession.canAddOutput(output) {
-                captureSession.addOutput(output)
-                // Only deliver frames to `sampleQueue` while recording is active so
-                // preview-only PiP stays purely zero-copy via `AVCaptureVideoPreviewLayer`.
-                output.connection(with: .video)?.isEnabled = trackRecorder.withLock { $0 != nil }
-                sampleDelegate = delegate
-                videoDataOutput = output
             }
         }
         captureSession.commitConfiguration()
@@ -953,8 +859,6 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
         if captureSession.isRunning {
             captureSession.stopRunning()
         }
-        sampleDelegate = nil
-        videoDataOutput = nil
         guard !captureSession.inputs.isEmpty || !captureSession.outputs.isEmpty else { return }
         captureSession.beginConfiguration()
         for existingInput in captureSession.inputs {
@@ -964,22 +868,5 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             captureSession.removeOutput(existingOutput)
         }
         captureSession.commitConfiguration()
-    }
-}
-
-private final class CameraTrackSampleDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    private weak var session: AVCaptureSession?
-    private let trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
-
-    init(
-        session: AVCaptureSession,
-        trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
-    ) {
-        self.session = session
-        self.trackRecorder = trackRecorder
-    }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        trackRecorder.withLock { $0 }?.append(sampleBuffer, clock: session?.synchronizationClock)
     }
 }

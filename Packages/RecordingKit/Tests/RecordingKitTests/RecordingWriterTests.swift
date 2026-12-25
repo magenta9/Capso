@@ -24,11 +24,11 @@ struct RecordingWriterTests {
         #expect(titles == [RecordingWriter.microphoneTrackTitle])
     }
 
-    @Test("Camera-only microphone recording tags its single audio track as Microphone")
-    func cameraOnlyMicrophoneMetadata() async throws {
+    @Test("Display area microphone recording tags its single audio track as Microphone")
+    func displayAreaMicrophoneMetadata() async throws {
         let titles = try await checkRecording(
             config: RecordingConfig(
-                target: .cameraOnly(deviceID: "cam-meta-test"),
+                target: .displayArea(displayID: 0, rect: CGRect(x: 0, y: 0, width: 160, height: 120)),
                 profile: .init(format: .mp4, resolution: .original, fps: 30),
                 captureSystemAudio: false,
                 captureMicrophone: true,

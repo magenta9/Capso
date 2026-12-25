@@ -115,59 +115,9 @@ final class W2RecordingUXTests: XCTestCase {
         )
     }
 
-    // MARK: - 2. Camera-Only Mode & Teleprompter & Codec
+    // MARK: - 2. Teleprompter & Codec
 
-    func testCameraOnlyModePresentAndShortcutRoutesToCameraOnlyTarget() throws {
-        XCTAssertTrue(RecordingSelectionMode.allCases.contains(.cameraOnly))
-        XCTAssertEqual(RecordingSelectionMode.cameraOnly.shortcut, "C")
-
-        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        var selectedModes: [RecordingSelectionMode] = []
-        let modeWindow = RecordingSelectionModeWindow(
-            screen: screen,
-            selectedMode: .area,
-            canUseLastArea: false,
-            onSelect: { selectedModes.append($0) },
-            onCancel: {}
-        )
-        defer { modeWindow.close() }
-
-        let keyC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: modeWindow.windowNumber,
-            context: nil,
-            characters: "c",
-            charactersIgnoringModifiers: "c",
-            isARepeat: false,
-            keyCode: 8
-        ))
-        modeWindow.keyDown(with: keyC)
-        XCTAssertEqual(selectedModes, [.cameraOnly])
-
-        let suite = "W2RecordingUXTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            closeAllRecordingWindows()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let settings = AppSettings(defaults: defaults)
-        let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.availableCameraDeviceIDsProviderForTesting = { ["mock-webcam-1", "mock-webcam-2"] }
-
-        coordinator.selectCameraOnlyForRecording()
-
-        XCTAssertEqual(coordinator.selectedTargetForTesting, .cameraOnly(deviceID: "mock-webcam-1"))
-        XCTAssertNil(coordinator.selectionBorderWindowForTesting)
-        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
-        XCTAssertTrue(toolbar.toolbarState.isCameraOnly)
-        XCTAssertEqual(toolbar.toolbarState.selectedCameraID, "mock-webcam-1")
-        XCTAssertFalse(toolbar.toolbarState.systemAudioEnabled)
-    }
-
-    func testToolbarPersistsVideoCodecAndPassesCodecAndCameraOnlyTargetToRecorder() async throws {
+    func testToolbarPersistsVideoCodecAndPassesCodecToRecorder() async throws {
         let suite = "W2RecordingUXTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer {
@@ -189,9 +139,12 @@ final class W2RecordingUXTests: XCTestCase {
         let req = state.request()
         XCTAssertEqual(req.codec, desiredCodec)
 
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.availableCameraDeviceIDsProviderForTesting = { ["studio-cam"] }
-        coordinator.selectCameraOnlyForRecording()
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
+            screen: screen
+        )
 
         var capturedConfig: RecordingConfig?
         var capturedExcludes: [CGWindowID] = []
@@ -209,9 +162,11 @@ final class W2RecordingUXTests: XCTestCase {
         await coordinator.recordingStartupTaskForTesting?.value
 
         let config = try XCTUnwrap(capturedConfig)
-        XCTAssertEqual(config.target, .cameraOnly(deviceID: "studio-cam"))
+        XCTAssertEqual(
+            config.target,
+            .displayArea(displayID: screen.displayID, rect: coordinator.selectedRectForTesting)
+        )
         XCTAssertEqual(config.codec, desiredCodec)
-        XCTAssertFalse(config.captureSystemAudio)
         // Teleprompter sets `sharingType = .none`, AND must remain in `excludeWindowIDs`
         // so `SCContentFilter(excludingWindows:)` explicitly excludes it whenever ScreenCaptureKit
         // lists it (while `ScreenRecorder.retryableExcludedWindowIDs` skips futile startup retries).
@@ -399,8 +354,11 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(coordinator.resolvedExportCodec(), .hevc)
 
         // Uses currentRequest.codec when set, even if settings changed afterward
-        coordinator.availableCameraDeviceIDsProviderForTesting = { ["studio-cam"] }
-        coordinator.selectCameraOnlyForRecording()
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
+            screen: screen
+        )
         coordinator.startRecorderForTesting = { _, _ in }
 
         let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
@@ -1075,7 +1033,7 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetY), 0.25, accuracy: 0.001)
     }
 
-    // MARK: - 9. P0 #3 & #4 Regression Coverage (Active Discard Escape, IME Pass-Through, Change Area Draft, Camera Only Teleprompter)
+    // MARK: - 9. P0 #3 & #4 Regression Coverage (Active Discard Escape, IME Pass-Through, Change Area Draft, Teleprompter)
 
     func testEscapeDismissesActiveRecordingDiscardConfirmationAndResumesRecording() async throws {
         let suite = "W2RecordingUXTests.DiscardEsc.\(UUID().uuidString)"
@@ -1268,7 +1226,7 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertFalse(defaultMonitor.isIMEComposing())
     }
 
-    func testChangeAreaPreservesUnsavedToolbarStateAndCameraOnlyKeepsTeleprompter() throws {
+    func testChangeAreaPreservesUnsavedToolbarStateAndTeleprompter() throws {
         let suite = "W2RecordingUXTests.ChangeAreaDraft.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer {
@@ -1282,7 +1240,6 @@ final class W2RecordingUXTests: XCTestCase {
 
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.availableCameraDeviceIDsProviderForTesting = { ["mock-webcam-1"] }
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         coordinator.startRecordingFlow(
@@ -1318,30 +1275,22 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(rebuiltToolbar.toolbarState.profile, customVideoProfile)
         rebuiltToolbar.toolbarState.format = .gif
 
-        // Open Teleprompter (with readable text so it starts in reading mode), then switch to Camera Only:
+        // Open Teleprompter (with readable text so it starts in reading mode), then change area again:
         // Teleprompter must stay open and unsaved draft preserved.
-        settings.teleprompterText = "Camera-only teleprompter script"
+        settings.teleprompterText = "Teleprompter script"
         coordinator.toggleTeleprompter()
         let teleprompter = try XCTUnwrap(coordinator.teleprompterWindowForTesting)
         XCTAssertFalse(teleprompter.state.isEditing)
         coordinator.triggerChangeAreaForTesting()
-        coordinator.selectCameraOnlyForRecording()
+        let secondOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        secondOverlay.onAreaSelected?(CGRect(x: 160, y: 140, width: 480, height: 320), screen)
 
         XCTAssertTrue(coordinator.teleprompterWindowForTesting === teleprompter)
-        let cameraOnlyToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
-        XCTAssertTrue(cameraOnlyToolbar.toolbarState.isCameraOnly)
-        XCTAssertTrue(cameraOnlyToolbar.toolbarState.teleprompterEnabled)
-        XCTAssertEqual(cameraOnlyToolbar.toolbarState.format, .mp4)
-        XCTAssertEqual(cameraOnlyToolbar.toolbarState.profile, customVideoProfile)
-        XCTAssertEqual(cameraOnlyToolbar.toolbarState.completion, .save)
-
-        // Switching back from Camera Only to Area restores the non-camera-only GIF & system-audio choices.
-        coordinator.triggerChangeAreaForTesting()
-        let backToAreaOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
-        backToAreaOverlay.onAreaSelected?(CGRect(x: 160, y: 140, width: 480, height: 320), screen)
         let restoredAreaToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        XCTAssertTrue(restoredAreaToolbar.toolbarState.teleprompterEnabled)
         XCTAssertEqual(restoredAreaToolbar.toolbarState.format, .gif)
         XCTAssertEqual(restoredAreaToolbar.toolbarState.profile, customGIFProfile)
+        XCTAssertEqual(restoredAreaToolbar.toolbarState.completion, .save)
         XCTAssertFalse(restoredAreaToolbar.toolbarState.systemAudioEnabled)
 
         // Cancelling discards the unsaved draft so a fresh flow reads defaults from AppSettings.

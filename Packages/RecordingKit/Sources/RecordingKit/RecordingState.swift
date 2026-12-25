@@ -25,7 +25,6 @@ public enum RecordingFormat: String, Sendable {
 public enum RecordingTarget: Sendable, Equatable {
     case displayArea(displayID: CGDirectDisplayID, rect: CGRect)
     case window(windowID: CGWindowID)
-    case cameraOnly(deviceID: String)
 }
 
 public struct RecordingConfig: Sendable {

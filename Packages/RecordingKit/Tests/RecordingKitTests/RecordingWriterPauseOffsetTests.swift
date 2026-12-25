@@ -274,11 +274,11 @@ struct RecordingWriterPauseOffsetTests {
     @Test("Invalid-duration video frames and mono microphone audio compensate pause offset cleanly")
     @MainActor
     func invalidDurationVideoAndMonoMicPauseCompensation() async throws {
-        try await withTemporaryDirectory(prefix: "capso-camera-pause") { dir in
-            let url = dir.url(named: "camera-pause.mov")
+        try await withTemporaryDirectory(prefix: "capso-monomic-pause") { dir in
+            let url = dir.url(named: "monomic-pause.mov")
             let fps = 10
             let config = RecordingConfig(
-                target: .cameraOnly(deviceID: "cam-test"),
+                target: .displayArea(displayID: 0, rect: CGRect(x: 0, y: 0, width: 160, height: 120)),
                 profile: .init(format: .mp4, resolution: .original, fps: fps),
                 captureSystemAudio: false,
                 captureMicrophone: true,

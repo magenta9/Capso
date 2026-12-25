@@ -8,7 +8,6 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
     case window
     case fullScreen
     case lastArea
-    case cameraOnly
 
     init(action: CaptureOverlayShortcutAction) {
         switch action {
@@ -16,7 +15,6 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .selectWindow: self = .window
         case .selectFullScreen: self = .fullScreen
         case .reuseLastArea: self = .lastArea
-        case .selectCameraOnly: self = .cameraOnly
         }
     }
 
@@ -26,7 +24,6 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "Window"
         case .fullScreen: "Full Screen"
         case .lastArea: "Last Area"
-        case .cameraOnly: "Camera"
         }
     }
 
@@ -36,7 +33,6 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "W"
         case .fullScreen: "F"
         case .lastArea: "R"
-        case .cameraOnly: "C"
         }
     }
 
@@ -46,7 +42,6 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "macwindow"
         case .fullScreen: "rectangle.inset.filled"
         case .lastArea: "arrow.counterclockwise"
-        case .cameraOnly: "video.fill"
         }
     }
 }

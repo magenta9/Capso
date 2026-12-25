@@ -112,7 +112,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
     }
 
-    func testCameraMenuBuilderRespectsAllowsNoneAndCameraPiPExposesDeviceSelection() throws {
+    func testCameraMenuBuilderAndCameraPiPExposeDeviceSelection() throws {
         let suite = "RecordingConsolidationTests.Camera.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -125,21 +125,20 @@ final class RecordingConsolidationTests: XCTestCase {
 
         var selectedID: String? = "unset"
         let builder = CameraMenuBuilder(settings: settings)
-        builder.allowsNone = false
         builder.camerasOverride = fakeCameras
         builder.selectedCameraID = "cam-1"
         builder.onCameraSelected = { selectedID = $0 }
-        let cameraOnlyMenu = builder.buildMenu()
-        let titles = cameraOnlyMenu.items.map(\.title)
-        XCTAssertFalse(titles.contains(String(localized: "None")))
+        let menu = builder.buildMenu()
+        let titles = menu.items.map(\.title)
+        XCTAssertTrue(titles.contains(String(localized: "None")))
         XCTAssertTrue(titles.contains("Studio Display Camera"))
         XCTAssertTrue(titles.contains("Continuity Camera"))
 
-        let secondItem = try XCTUnwrap(cameraOnlyMenu.items.first { $0.title == "Continuity Camera" })
+        let secondItem = try XCTUnwrap(menu.items.first { $0.title == "Continuity Camera" })
         _ = secondItem.target?.perform(secondItem.action, with: secondItem)
         XCTAssertEqual(selectedID, "cam-2")
 
-        // CameraPiPWindow context menu now restores camera device selection
+        // CameraPiPWindow context menu exposes camera device selection
         let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
         defer { pip.close() }
         var pipSelected: String? = "unset"
@@ -419,77 +418,8 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
     }
 
-    func testCaptureOverlayMapsUnmodifiedCShortcutAndCoordinatorRevertsHighlightWhenNoCamera() async throws {
-        // 1. CaptureOverlayShortcutAction maps unmodified C (keyCode 8) to .selectCameraOnly and ignores Shift/Cmd/Opt/Ctrl+C.
-        XCTAssertEqual(CaptureOverlayShortcutAction(keyCode: 8), .selectCameraOnly)
-        XCTAssertEqual(RecordingSelectionMode(action: .selectCameraOnly), .cameraOnly)
-
-        let suite = "RecordingConsolidationTests.CShortcut.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            for window in NSApp.windows where window is CaptureOverlayWindow
-                || window is RecordingSelectionModeWindow
-                || window is RecordingCockpitPanel {
-                window.close()
-            }
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let settings = AppSettings(defaults: defaults)
-        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        let overlay = CaptureOverlayWindow(
-            screen: screen,
-            settings: settings,
-            handlesGlobalKeyEvents: true,
-            presetsDisabled: true,
-            allowsMultiWindowSelection: false
-        )
-        defer { overlay.deactivate() }
-
-        var actions: [CaptureOverlayShortcutAction] = []
-        overlay.onShortcutAction = { actions.append($0) }
-
-        let shiftC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
-            windowNumber: overlay.windowNumber, context: nil,
-            characters: "C", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        XCTAssertNil(CaptureOverlayShortcutAction(event: shiftC))
-        XCTAssertNil(overlay.handleLocalKeyEvent(shiftC))
-        XCTAssertTrue(actions.isEmpty)
-
-        let plainC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: overlay.windowNumber, context: nil,
-            characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        XCTAssertNil(overlay.handleLocalKeyEvent(plainC))
-        XCTAssertEqual(actions, [.selectCameraOnly])
-
-        // 2. When no camera is available, selecting Camera Only reverts the selection highlight back to .area.
-        let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.availableCameraDeviceIDsProviderForTesting = { [] }
-        var alertCount = 0
-        coordinator.showNoCameraAvailableAlertForTesting = { alertCount += 1 }
-
-        coordinator.startRecordingFlow()
-        try await waitUntil { coordinator.selectionModeWindowForTesting != nil }
-
-        let modeWindow = try XCTUnwrap(coordinator.selectionModeWindowForTesting)
-        XCTAssertEqual(modeWindow.currentSelectedModeForTesting, .area)
-
-        let modeC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: modeWindow.windowNumber, context: nil,
-            characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        modeWindow.keyDown(with: modeC)
-
-        XCTAssertEqual(alertCount, 1)
-        XCTAssertEqual(
-            modeWindow.currentSelectedModeForTesting,
-            .area,
-            "Failed Camera Only selection must revert highlight instead of leaving it stuck on .cameraOnly"
-        )
+    func testCaptureOverlayIgnoresUnmappedCShortcut() {
+        XCTAssertNil(CaptureOverlayShortcutAction(keyCode: 8))
     }
 
     func testRecordingPreviewBlocksSaveSaveAsAndDiscardWhileCopyInProgress() async throws {
@@ -536,7 +466,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertEqual(banner.orderedActions.map(\.title), ["Don't Warn Again", "Ignore", "Stop"])
     }
 
-    func testRecordingToolbarCameraMenuHidesPiPOnlyOptionsInCameraOnlyMode() throws {
+    func testRecordingToolbarCameraMenuIncludesDevicesAndPiPOptions() throws {
         let suite = "RecordingConsolidationTests.ToolbarCameraMenu.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -547,43 +477,24 @@ final class RecordingConsolidationTests: XCTestCase {
         ]
 
         var picked: String?
-        let cameraOnlyBuilder = CameraMenuBuilder(settings: settings)
-        cameraOnlyBuilder.includesPiPOptions = false
-        cameraOnlyBuilder.allowsNone = false
-        cameraOnlyBuilder.camerasOverride = cameras
-        cameraOnlyBuilder.selectedCameraID = "cam-1"
-        cameraOnlyBuilder.onCameraSelected = { picked = $0 }
-        let cameraOnlyMenu = cameraOnlyBuilder.buildMenu()
-        let cameraOnlyTitles = cameraOnlyMenu.items.map(\.title)
-        XCTAssertEqual(cameraOnlyTitles, [
-            String(localized: "Camera").uppercased(),
-            "Studio Display Camera",
-            "External Webcam",
-        ])
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "None")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Shape").uppercased()))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Size").uppercased()))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Mirror")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Fade on Hover")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Click Through PiP")))
-
-        let externalItem = try XCTUnwrap(cameraOnlyMenu.items.first { $0.title == "External Webcam" })
-        _ = externalItem.target?.perform(externalItem.action, with: externalItem)
-        XCTAssertEqual(picked, "cam-2")
-
         let pipBuilder = CameraMenuBuilder(settings: settings)
-        pipBuilder.includesPiPOptions = true
-        pipBuilder.allowsNone = true
         pipBuilder.camerasOverride = cameras
         pipBuilder.selectedCameraID = "cam-1"
-        pipBuilder.onCameraSelected = { _ in }
+        pipBuilder.onCameraSelected = { picked = $0 }
         let pipMenu = pipBuilder.buildMenu()
         let pipTitles = pipMenu.items.map(\.title)
+        XCTAssertTrue(pipTitles.contains(String(localized: "None")))
+        XCTAssertTrue(pipTitles.contains("Studio Display Camera"))
+        XCTAssertTrue(pipTitles.contains("External Webcam"))
         XCTAssertTrue(pipTitles.contains(String(localized: "Shape").uppercased()))
         XCTAssertTrue(pipTitles.contains(String(localized: "Size").uppercased()))
         XCTAssertTrue(pipTitles.contains(String(localized: "Mirror")))
         XCTAssertTrue(pipTitles.contains(String(localized: "Fade on Hover")))
         XCTAssertTrue(pipTitles.contains(String(localized: "Click Through PiP")))
+
+        let externalItem = try XCTUnwrap(pipMenu.items.first { $0.title == "External Webcam" })
+        _ = externalItem.target?.perform(externalItem.action, with: externalItem)
+        XCTAssertEqual(picked, "cam-2")
     }
 
     func testTeleprompterIgnoresModifiedSpaceAndExitsEditingOnEscapeViaSendEvent() throws {

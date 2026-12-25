@@ -41,7 +41,6 @@ final class RecordingCoordinator {
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var selectionModeWindow: RecordingSelectionModeWindow?
     private var windowSelectionTask: Task<Void, Never>?
-    private var cameraSelectionTask: Task<Void, Never>?
     private var selectionFlowToken: UInt64 = 0
     private var cockpitPanel: RecordingCockpitPanel?
     private var selectionBorderWindow: StageSelectionFrameWindow?
@@ -139,8 +138,6 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var preflightKeyPressPermissionForTesting: (@MainActor () -> KeyPressOverlayPermissionDecision)?
     @ObservationIgnored
-    var availableCameraDeviceIDsProviderForTesting: (() -> [String])?
-    @ObservationIgnored
     var deviceCatalogForTesting: CaptureDeviceCatalog?
     @ObservationIgnored
     var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
@@ -170,8 +167,6 @@ final class RecordingCoordinator {
         }
         return cockpitPanel
     }
-    @ObservationIgnored
-    var showNoCameraAvailableAlertForTesting: (@MainActor () -> Void)?
     var selectedRectForTesting: CGRect { selectedRect }
     var selectedTargetForTesting: RecordingTarget? { selectedTarget }
 
@@ -227,11 +222,6 @@ final class RecordingCoordinator {
             }
 
             pip.show()
-            return
-        }
-
-        // Camera-only recording owns the hardware camera session directly via ScreenRecorder.
-        if isRecording, case .cameraOnly = selectedTarget {
             return
         }
 
@@ -386,8 +376,6 @@ final class RecordingCoordinator {
         selectionFlowToken &+= 1
         windowSelectionTask?.cancel()
         windowSelectionTask = nil
-        cameraSelectionTask?.cancel()
-        cameraSelectionTask = nil
     }
 
     private var floatingSelectionPanels: [NSWindow] {
@@ -564,142 +552,7 @@ final class RecordingCoordinator {
                 selectionModeWindow?.setSelectedMode(Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode))
                 NSSound.beep()
             }
-        case .cameraOnly:
-            selectCameraOnlyForRecording()
         }
-    }
-
-    func selectCameraOnlyForRecording() {
-        cancelPendingSelectionTasks()
-        let flowToken = selectionFlowToken
-        let fallbackMode = Self.windowEnumerationFallbackMode(
-            activeMode: activeSelectionMode ?? cockpitPanel?.state.selectionMode
-        )
-        let preferredDeviceID = cameraManager.selectedDeviceID
-        let targetScreen = CaptureOverlayWindow.screenUnderPointer ?? NSScreen.main ?? NSScreen.screens.first
-
-        if let provider = availableCameraDeviceIDsProviderForTesting {
-            completeCameraOnlySelection(
-                availableIDs: provider(),
-                preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen,
-                fallbackMode: fallbackMode
-            )
-            return
-        }
-
-        if let cached = CaptureDeviceCatalog.shared.cachedSnapshot(), !cached.cameras.isEmpty {
-            cameraManager.refreshDevices(force: false)
-            completeCameraOnlySelection(
-                availableIDs: cached.cameras.map(\.id),
-                preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen,
-                fallbackMode: fallbackMode
-            )
-            return
-        }
-
-        cameraSelectionTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let snapshot = await CaptureDeviceCatalog.shared.snapshotAsync(forceRefresh: false)
-            guard !Task.isCancelled, self.selectionFlowToken == flowToken else { return }
-            await self.cameraManager.refreshDevicesAsync(force: false)
-            guard !Task.isCancelled, self.selectionFlowToken == flowToken else { return }
-            let availableIDs: [String]
-            if !snapshot.cameras.isEmpty {
-                availableIDs = snapshot.cameras.map(\.id)
-            } else if let defaultID = await CaptureDeviceCatalog.shared.defaultCameraIDAsync() {
-                guard !Task.isCancelled, self.selectionFlowToken == flowToken else { return }
-                availableIDs = [defaultID]
-            } else {
-                availableIDs = []
-            }
-            guard self.selectionFlowToken == flowToken else { return }
-            self.cameraSelectionTask = nil
-            self.completeCameraOnlySelection(
-                availableIDs: availableIDs,
-                preferredDeviceID: preferredDeviceID,
-                targetScreen: targetScreen,
-                fallbackMode: fallbackMode
-            )
-        }
-    }
-
-    private func completeCameraOnlySelection(
-        availableIDs: [String],
-        preferredDeviceID: String?,
-        targetScreen: NSScreen?,
-        fallbackMode: RecordingSelectionMode
-    ) {
-        let resolvedDeviceID: String?
-        if let selectedID = preferredDeviceID, availableIDs.contains(selectedID) {
-            resolvedDeviceID = selectedID
-        } else {
-            resolvedDeviceID = availableIDs.first
-        }
-
-        guard let deviceID = resolvedDeviceID else {
-            selectionModeWindow?.setSelectedMode(fallbackMode)
-            cockpitPanel?.state.selectionMode = fallbackMode
-            showNoCameraAvailableAlert()
-            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
-            return
-        }
-
-        guard let screen = targetScreen ?? NSScreen.main ?? NSScreen.screens.first else {
-            selectionModeWindow?.setSelectedMode(fallbackMode)
-            return
-        }
-
-        dismissOverlay()
-        if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
-            pendingToolbarDraft = draft
-        }
-        dismissToolbarUI(keepTeleprompter: true, keepToolbarDraft: true)
-        selectedScreen = screen
-        selectedDisplayID = screen.displayID
-        currentSelectionStoresAsLastArea = false
-        selectedRect = CGRect(origin: .zero, size: screen.frame.size)
-        selectedTarget = .cameraOnly(deviceID: deviceID)
-        cameraManager.selectedDeviceID = deviceID
-
-        // Center the toolbar nicely on the lower third of the visible screen.
-        let visible = screen.visibleFrame
-        let anchorGlobalRect = CGRect(
-            x: visible.midX - 250,
-            y: visible.minY + 140,
-            width: 500,
-            height: 200
-        )
-        let anchorViewRect = CGRect(
-            x: anchorGlobalRect.origin.x - screen.frame.origin.x,
-            y: anchorGlobalRect.origin.y - screen.frame.origin.y,
-            width: anchorGlobalRect.width,
-            height: anchorGlobalRect.height
-        )
-        showToolbar(
-            selectionViewRect: anchorViewRect,
-            screen: screen,
-            selectionMode: .cameraOnly,
-            isCameraOnly: true,
-            initialCameraDeviceID: deviceID
-        )
-    }
-
-    private func showNoCameraAvailableAlert() {
-        if let showNoCameraAvailableAlertForTesting {
-            showNoCameraAvailableAlertForTesting()
-            return
-        }
-        ToastPresenter.shared.show(
-            message: String(localized: "No Camera Found") + " — " + String(localized: "Connect or enable a camera to use Camera Only recording mode."),
-            icon: "exclamationmark.triangle.fill",
-            iconColor: .recoveryWarning,
-            screen: selectedScreen ?? CaptureOverlayWindow.screenUnderPointer,
-            level: OverlayWindowLevel.stageControls,
-            surface: .darkHUD,
-            autoDismissAfter: 4.0
-        )
     }
 
     private func selectFullScreenForRecording() {
@@ -828,9 +681,7 @@ final class RecordingCoordinator {
         selectionViewRect: CGRect,
         screen: NSScreen,
         windowSize: CGSize? = nil,
-        selectionMode: RecordingSelectionMode = .area,
-        isCameraOnly: Bool = false,
-        initialCameraDeviceID: String? = nil
+        selectionMode: RecordingSelectionMode = .area
     ) {
         // `selectionViewRect` is view-local (0-based, bottom-left origin on
         // the given screen). Convert to GLOBAL AppKit screen coordinates for
@@ -843,18 +694,15 @@ final class RecordingCoordinator {
         )
 
         closeSelectionBorderWindow()
-        if !isCameraOnly {
-            showInteractiveSelectionBorder(globalSelectionRect: globalSelectionRect, screen: screen)
-        }
+        showInteractiveSelectionBorder(globalSelectionRect: globalSelectionRect, screen: screen)
 
-        let hasLiveCameraPiP = !isCameraOnly && cameraPiPWindow != nil
+        let hasLiveCameraPiP = cameraPiPWindow != nil
         if hasLiveCameraPiP, let pip = cameraPiPWindow {
             let currentPiPFrame = pip.restartRestorationState.restoredFrame
             let isInBounds = screen.visibleFrame.contains(currentPiPFrame)
             pip.updateRecordingFrame(globalSelectionRect, reposition: !isInBounds)
         }
-        let resolvedInitialCameraID = initialCameraDeviceID
-            ?? (hasLiveCameraPiP ? cameraManager.selectedDeviceID : nil)
+        let resolvedInitialCameraID = hasLiveCameraPiP ? cameraManager.selectedDeviceID : nil
         let initialDraft = pendingToolbarDraft
         pendingToolbarDraft = nil
 
@@ -868,7 +716,6 @@ final class RecordingCoordinator {
             screen: screen,
             settings: settings,
             recorder: recorder,
-            isCameraOnly: isCameraOnly,
             initialCameraEnabled: hasLiveCameraPiP,
             initialCameraDeviceID: resolvedInitialCameraID,
             teleprompterEnabled: teleprompterWindow != nil,
@@ -878,17 +725,10 @@ final class RecordingCoordinator {
                 self?.handleCockpitModeSelected(mode)
             },
             onRecord: { [weak self] request in
-                self?.handleToolbarRecord(request, isCameraOnly: isCameraOnly)
+                self?.handleToolbarRecord(request)
             },
             onCameraToggled: { [weak self] enabled, deviceID in
                 guard let self else { return false }
-                if case .cameraOnly = self.selectedTarget {
-                    if enabled, let deviceID {
-                        self.cameraManager.selectedDeviceID = deviceID
-                        self.selectedTarget = .cameraOnly(deviceID: deviceID)
-                    }
-                    return enabled
-                }
                 if enabled {
                     if let deviceID {
                         self.cameraManager.selectedDeviceID = deviceID
@@ -935,8 +775,7 @@ final class RecordingCoordinator {
         panel.onFrameDidChange = { [weak self, weak panel] frame in
             guard let self, let panel else { return }
             self.teleprompterWindow?.syncToCockpitFrame(frame)
-            if !isCameraOnly,
-               panel.state.phase == .setup,
+            if panel.state.phase == .setup,
                let activeScreen = self.selectedScreen,
                let rect = self.appKitRecordingFrame() {
                 self.updateSelectionDimensionBadge(globalSelectionRect: rect, screen: activeScreen)
@@ -944,9 +783,7 @@ final class RecordingCoordinator {
         }
         cockpitPanel = panel
         panel.show()
-        if !isCameraOnly {
-            updateSelectionDimensionBadge(globalSelectionRect: globalSelectionRect, screen: screen)
-        }
+        updateSelectionDimensionBadge(globalSelectionRect: globalSelectionRect, screen: screen)
         teleprompterWindow?.cockpitFrameProvider = { [weak self] in
             guard let cockpit = self?.cockpitPanel, cockpit.isVisible else { return nil }
             return cockpit.frame
@@ -1000,12 +837,6 @@ final class RecordingCoordinator {
     private func handleCockpitModeSelected(_ mode: RecordingSelectionMode) {
         if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
             pendingToolbarDraft = draft
-        }
-        if mode == .cameraOnly {
-            // Preserve the active selection border & cockpit until camera availability succeeds;
-            // `activateCameraOnlyMode` tears them down once a camera device is resolved.
-            handleRecordingModeRequest(mode)
-            return
         }
         dismissToolbarUI(
             keepCamera: true,
@@ -1130,20 +961,13 @@ final class RecordingCoordinator {
         showAreaSelectionOverlay()
     }
 
-    private func handleToolbarRecord(_ request: RecordingRequest, isCameraOnly: Bool) {
-        if case .cameraOnly(let existingID) = selectedTarget {
-            selectedTarget = .cameraOnly(deviceID: request.cameraDeviceID ?? existingID)
-        }
-        let keepCameraPiP = !isCameraOnly && request.cameraEnabled
-        if !keepCameraPiP {
+    private func handleToolbarRecord(_ request: RecordingRequest) {
+        if !request.cameraEnabled {
             standaloneCameraOverlayTask?.cancel()
             standaloneCameraOverlayTask = nil
             cameraPiPWindow?.close()
             cameraPiPWindow = nil
             cameraManager.stop()
-        }
-        if isCameraOnly {
-            closeSelectionBorderWindow()
         }
         // Pause recording Escape routing before running preflight confirmations
         // (low disk space, Input Monitoring permission). Routing is explicitly re-installed
@@ -1223,22 +1047,15 @@ final class RecordingCoordinator {
         guard let screen = selectedScreen ?? CaptureOverlayWindow.screenUnderPointer ?? NSScreen.main ?? NSScreen.screens.first else {
             return nil
         }
-        let isCameraOnly: Bool
-        if case .cameraOnly = selectedTarget {
-            isCameraOnly = true
-        } else {
-            isCameraOnly = false
-        }
         let panel = RecordingCockpitPanel(
             phase: phase,
-            selectionMode: isCameraOnly ? .cameraOnly : .area,
+            selectionMode: .area,
             canUseLastArea: canUseLastRecordingArea,
             selectionRect: appKitRecordingFrame() ?? .zero,
             screen: screen,
             settings: settings,
             recorder: recorder,
-            isCameraOnly: isCameraOnly,
-            initialCameraEnabled: !isCameraOnly && request.cameraEnabled,
+            initialCameraEnabled: request.cameraEnabled,
             initialCameraDeviceID: request.cameraDeviceID,
             teleprompterEnabled: teleprompterWindow != nil,
             deviceCatalog: deviceCatalogForTesting ?? .shared,
@@ -1409,16 +1226,8 @@ final class RecordingCoordinator {
     private func restoreSetupCockpitAfterAbort(_ panel: RecordingCockpitPanel) {
         panel.setPhase(.setup)
         if let screen = selectedScreen, let globalFrame = appKitRecordingFrame() {
-            let isCameraOnly: Bool
-            if case .cameraOnly = selectedTarget {
-                isCameraOnly = true
-            } else {
-                isCameraOnly = false
-            }
-            if !isCameraOnly {
-                closeSelectionBorderWindow()
-                showInteractiveSelectionBorder(globalSelectionRect: globalFrame, screen: screen)
-            }
+            closeSelectionBorderWindow()
+            showInteractiveSelectionBorder(globalSelectionRect: globalFrame, screen: screen)
         }
         _ = acquireRecordingPreFlightArbiterSlot()
         installEscapeMonitors()
@@ -1434,14 +1243,7 @@ final class RecordingCoordinator {
             return
         }
 
-        let isCameraOnly: Bool
-        if case .cameraOnly = selectedTarget {
-            isCameraOnly = true
-        } else {
-            isCameraOnly = false
-        }
-
-        let keyPressOverlayDecision = isCameraOnly ? .continueWithoutOverlay : prepareKeyPressOverlayPermission()
+        let keyPressOverlayDecision = prepareKeyPressOverlayPermission()
         guard keyPressOverlayDecision != .cancelRecording else {
             handlePreflightCancelledOrFailed(sessionToken: sessionToken)
             return
@@ -1449,13 +1251,13 @@ final class RecordingCoordinator {
         let keyPressOverlayReady = keyPressOverlayDecision == .showOverlay
 
         currentRecording = (request, selectedDisplayID)
-        let cameraEnabled = !isCameraOnly && request.cameraEnabled
+        let cameraEnabled = request.cameraEnabled
         var config = RecordingConfig(
             target: selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect),
             profile: request.profile,
-            captureSystemAudio: !isCameraOnly && request.systemAudioEnabled,
+            captureSystemAudio: request.systemAudioEnabled,
             captureMicrophone: request.micEnabled,
-            showCursor: !isCameraOnly && settings.showCursor,
+            showCursor: settings.showCursor,
             codec: request.codec
         )
         config.exportDirectoryURL = settings.exportLocation
@@ -1464,18 +1266,17 @@ final class RecordingCoordinator {
                 .flatMap { AVCaptureDevice(uniqueID: $0)?.uniqueID }
         }
 
-        // Start camera PiP if not already running from toolbar preview (screen recordings only).
-        // Camera-only mode lets ScreenRecorder's CameraCapturePipeline own the camera AVCaptureSession directly.
+        // Start camera PiP if not already running from toolbar preview.
         if cameraEnabled && cameraPiPWindow == nil {
             try? cameraManager.start()
             showCameraPiP(restorationState: restoredCameraPiPState)
         }
 
-        if !isCameraOnly && settings.hideDesktopIconsWhileRecording {
+        if settings.hideDesktopIconsWhileRecording {
             desktopIconsCover?.setHiddenForRecording(true)
         }
 
-        if !isCameraOnly, let screen = selectedScreen {
+        if let screen = selectedScreen {
             showCountdownSelectionBorderIfNeeded(on: screen)
         } else {
             closeSelectionBorderWindow()
@@ -1549,13 +1350,7 @@ final class RecordingCoordinator {
                 self.restorePreviousRecording()
             }
             do {
-                let isCameraOnly: Bool
-                if case .cameraOnly = config.target {
-                    isCameraOnly = true
-                } else {
-                    isCameraOnly = false
-                }
-                if !isCameraOnly && self.settings.hideDesktopIconsWhileRecording {
+                if self.settings.hideDesktopIconsWhileRecording {
                     await self.desktopIconsCover?.setHiddenForRecordingAndWait(true)
                 }
                 try Task.checkCancellation()
@@ -1568,16 +1363,12 @@ final class RecordingCoordinator {
                 // it gets composited into the first captured frames.
                 // Atomically swap out the passive countdown frame in the same
                 // transaction so there is zero blank flash between countdown and recording.
-                if !isCameraOnly {
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.showBorder()
-                    self.borderWindow?.displayIfNeeded()
-                    self.closeSelectionBorderWindow()
-                    CATransaction.commit()
-                } else {
-                    self.closeSelectionBorderWindow()
-                }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.showBorder()
+                self.borderWindow?.displayIfNeeded()
+                self.closeSelectionBorderWindow()
+                CATransaction.commit()
                 if keyPressOverlayReady {
                     self.startKeyPressOverlay()
                 }
@@ -1601,7 +1392,7 @@ final class RecordingCoordinator {
                     self.pendingRestart = nil
                     try? FileManager.default.removeItem(at: previous.result.fileURL)
                 }
-                if !isCameraOnly, self.recorder.state.isActive {
+                if self.recorder.state.isActive {
                     self.startClickHighlight()
                 }
                 // Unlock active controls ONLY after `startRecording` succeeds.
@@ -1662,13 +1453,7 @@ final class RecordingCoordinator {
     }
 
     func startRecordingForTesting(_ request: RecordingRequest) {
-        let isCameraOnly: Bool
-        if case .cameraOnly = selectedTarget {
-            isCameraOnly = true
-        } else {
-            isCameraOnly = false
-        }
-        handleToolbarRecord(request, isCameraOnly: isCameraOnly)
+        handleToolbarRecord(request)
     }
 
     func cancelPendingRecordingFlowForTesting() {
