@@ -55,6 +55,7 @@ final class CountdownWindow: NSPanel {
             defer: false
         )
 
+        self.applyCapsoTier(.darkHUD)
         self.animationBehavior = .none
         self.level = OverlayWindowLevel.countdownHUD
         self.isOpaque = false

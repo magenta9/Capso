@@ -23,6 +23,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     private let onAnnotate: ((CGImage, NSScreen?) -> Void)?
     private let onOCR: ((CGImage, NSScreen?) -> Void)?
     private let onTranslate: ((CGImage, NSScreen?) -> Void)?
+    private let onUpload: ((CGImage, NSWindow?) -> Void)?
     let activatesAppWhenShown: Bool
     var onDidClose: (UUID) -> Void
     private var screenshotView: PinnedScreenshotContentView!
@@ -35,18 +36,21 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     private var animationGeneration: UInt64 = 0
     private(set) var userOpacity: CGFloat = 1.0
     private(set) var isPinned: Bool
+    private(set) var isLocked = false
     var onFrameChanged: ((CGRect) -> Void)?
     var onAnimateFrame: ((CGRect) -> Void)?
     var onScaleChanged: ((Int) -> Void)?
     var onFocusControls: ((_ backwards: Bool) -> Void)?
     var onOpacityChanged: ((CGFloat) -> Void)?
     var onPinToggled: (() -> Void)?
+    var onLockToggled: (() -> Void)?
     private var dragStartWindowOrigin: NSPoint?
     private var dragStartMouse: NSPoint?
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
     private var isResizing = false
     private weak var pinMenuItem: NSMenuItem?
+    private weak var lockMenuItem: NSMenuItem?
     private var opacityMenuItems: [NSMenuItem] = []
 
     override var canBecomeKey: Bool { true }
@@ -141,6 +145,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
         onOCR: ((CGImage, NSScreen?) -> Void)? = nil,
         onTranslate: ((CGImage, NSScreen?) -> Void)? = nil,
+        onUpload: ((CGImage, NSWindow?) -> Void)? = nil,
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
@@ -150,6 +155,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         self.onAnnotate = onAnnotate
         self.onOCR = onOCR
         self.onTranslate = onTranslate
+        self.onUpload = onUpload
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
 
@@ -175,6 +181,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         )
 
         level = initiallyPinned ? .floating : .normal
+        applyCapsoTier(.darkHUD)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -201,6 +208,11 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     func setPinned(_ pinned: Bool) {
         isPinned = pinned
         level = pinned ? .floating : .normal
+        refreshMenuStates()
+    }
+
+    func setLocked(_ locked: Bool) {
+        isLocked = locked
         refreshMenuStates()
     }
 
@@ -234,14 +246,19 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             onFocusControls(event.modifierFlags.contains(.shift))
         } else if event.keyCode == 53 {
             close()
+        } else if event.keyCode == 49, flags.isEmpty {
+            guard !event.isARepeat else { return }
+            close()
         } else if flags == .command, event.keyCode == 13 {
             close()
-        } else if flags == .command, event.charactersIgnoringModifiers == "c" {
+        } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
             onCopy()
-        } else if flags == .command, event.charactersIgnoringModifiers == "s" {
+        } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "s" {
             onSave()
-        } else if flags == .command, event.charactersIgnoringModifiers == "p" {
+        } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "p" {
             onPinToggled?()
+        } else if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "u", let onUpload {
+            onUpload(image, self)
         } else if flags.contains(.command), event.charactersIgnoringModifiers == "=" || event.charactersIgnoringModifiers == "+" {
             adjustScale(by: 1.1)
         } else if flags.contains(.command), event.charactersIgnoringModifiers == "-" {
@@ -272,6 +289,16 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         menu.addItem(pinItem)
         pinMenuItem = pinItem
 
+        let lockItem = NSMenuItem(
+            title: isLocked ? String(localized: "Unlock") : String(localized: "Lock"),
+            action: #selector(toggleLockFromMenu),
+            keyEquivalent: ""
+        )
+        lockItem.target = self
+        lockItem.isHidden = !isPinned
+        menu.addItem(lockItem)
+        lockMenuItem = lockItem
+
         menu.addItem(.separator())
 
         let copyItem = NSMenuItem(title: String(localized: "Copy"), action: #selector(copyImage), keyEquivalent: "c")
@@ -295,6 +322,17 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             let translateItem = NSMenuItem(title: String(localized: "Translate"), action: #selector(translateImage), keyEquivalent: "")
             translateItem.target = self
             menu.addItem(translateItem)
+        }
+
+        if onUpload != nil {
+            let uploadItem = NSMenuItem(
+                title: String(localized: "Upload to Cloud"),
+                action: #selector(uploadImage),
+                keyEquivalent: "u"
+            )
+            uploadItem.keyEquivalentModifierMask = [.command]
+            uploadItem.target = self
+            menu.addItem(uploadItem)
         }
 
         let saveItem = NSMenuItem(title: String(localized: "Save"), action: #selector(saveImage), keyEquivalent: "s")
@@ -333,6 +371,8 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
 
     private func refreshMenuStates() {
         pinMenuItem?.title = isPinned ? String(localized: "Unpin") : String(localized: "Pin to Screen")
+        lockMenuItem?.title = isLocked ? String(localized: "Unlock") : String(localized: "Lock")
+        lockMenuItem?.isHidden = !isPinned
         for item in opacityMenuItems {
             guard let preset = item.representedObject as? Double else { continue }
             item.state = abs(Double(userOpacity) - preset) < 0.01 ? .on : .off
@@ -340,10 +380,12 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     }
 
     @objc private func togglePinFromMenu() { onPinToggled?() }
+    @objc private func toggleLockFromMenu() { onLockToggled?() }
     @objc private func copyImage() { onCopy() }
     @objc private func annotateImage() { onAnnotate?(image, screen) }
     @objc private func extractText() { onOCR?(image, screen) }
     @objc private func translateImage() { onTranslate?(image, screen) }
+    @objc private func uploadImage() { onUpload?(image, self) }
     @objc private func saveImage() { onSave() }
     @objc private func closeWindow() { close() }
 

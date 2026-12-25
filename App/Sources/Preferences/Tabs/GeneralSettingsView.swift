@@ -37,12 +37,15 @@ struct GeneralSettingsView: View {
                         LaunchAtLogin.Toggle { Text("") }
                             .toggleStyle(.switch)
                             .controlSize(.small)
+                            .labelsHidden()
+                            .accessibilityLabel(Text("Launch at Login"))
                     }
-                    SettingRow(label: "Show Menu Bar Icon", sublabel: "Hide for a minimalist menu bar — shortcuts still work", showDivider: true) {
-                        Toggle("", isOn: menuBarToggleBinding)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Show Menu Bar Icon",
+                        sublabel: "Hide for a minimalist menu bar — shortcuts still work",
+                        showDivider: true,
+                        isOn: menuBarToggleBinding
+                    )
                 }
             }
 
@@ -70,14 +73,11 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Automation") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Automation URLs",
-                        sublabel: "Allow Alfred, Raycast, Shortcuts, and other apps to trigger captures"
-                    ) {
-                        Toggle("", isOn: $viewModel.automationURLsEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        sublabel: "Allow Alfred, Raycast, Shortcuts, and other apps to trigger captures",
+                        isOn: $viewModel.automationURLsEnabled
+                    )
                     SettingRow(
                         label: "Supported URLs",
                         sublabel: "View all commands for Raycast, Alfred, and Shortcuts",
@@ -93,27 +93,24 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Sound") {
                 SettingCard {
-                    SettingRow(label: "Shutter Sound", sublabel: "Play sound after capture") {
-                        Toggle("", isOn: $viewModel.playShutterSound)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Shutter Sound",
+                        sublabel: "Play sound after capture",
+                        isOn: $viewModel.playShutterSound
+                    )
                 }
             }
 
             SettingGroup(title: "Privacy") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Offline Mode",
                         sublabel: viewModel.isOfflineModeManaged
                             ? "Managed by your organization"
-                            : "Disable update checks, Cloud Share, and online translation"
-                    ) {
-                        Toggle("", isOn: $viewModel.offlineMode)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .disabled(viewModel.isOfflineModeManaged)
-                    }
+                            : "Disable update checks, Cloud Share, and online translation",
+                        isOn: $viewModel.offlineMode,
+                        isDisabled: viewModel.isOfflineModeManaged
+                    )
                     if viewModel.offlineModeRequiresRelaunch {
                         Divider()
                             .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
@@ -142,11 +139,11 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Diagnostics") {
                 SettingCard {
-                    SettingRow(label: "Diagnostic Logging", sublabel: "Write local troubleshooting logs when enabled") {
-                        Toggle("", isOn: $viewModel.diagnosticLoggingEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Diagnostic Logging",
+                        sublabel: "Write local troubleshooting logs when enabled",
+                        isOn: $viewModel.diagnosticLoggingEnabled
+                    )
                     SettingRow(label: "Diagnostic Logs", sublabel: "Open Capso's local log folder", showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "folder") {
                             openDiagnosticLogs()

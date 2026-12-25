@@ -165,7 +165,8 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         XCTAssertEqual(testedCredentials?.secretKey, "secret-value-456")
 
         var refreshed = false
-        XCTAssertTrue(model.save(to: viewModel, refreshCoordinator: { refreshed = true }))
+        let didSave = await model.save(to: viewModel, refreshCoordinator: { refreshed = true })
+        XCTAssertTrue(didSave)
         XCTAssertTrue(refreshed)
         let saved = savedCredentials.withLock { $0 }
         XCTAssertEqual(saved?.provider, .s3)
@@ -242,6 +243,7 @@ final class PreferencesAndCloudShareTests: XCTestCase {
                 return .success(0.15)
             }
         )
+        await model.waitForStoredCredentialsRefresh()
 
         XCTAssertTrue(model.hasStoredCredentials)
         XCTAssertTrue(model.isUsingStoredCredentials)
@@ -269,15 +271,18 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         XCTAssertEqual(testedCredentials?.secretKey, "stored-secret")
         XCTAssertTrue(model.canSave)
 
-        XCTAssertTrue(model.save(to: viewModel, refreshCoordinator: {}))
+        let didSave = await model.save(to: viewModel, refreshCoordinator: {})
+        XCTAssertTrue(didSave)
         XCTAssertEqual(saveCallCount.withLock { $0 }, 0, "Existing Keychain entries must be preserved untouched")
         XCTAssertEqual(viewModel.cloudShareBucket, "new-bucket")
         XCTAssertEqual(viewModel.cloudShareURLPrefix, "https://cdn.example.com")
 
         // Switching to a different provider clears `hasStoredCredentials`.
         let switchedModel = CloudShareWizardModel(prefilling: viewModel, credentialStore: store)
+        await switchedModel.waitForStoredCredentialsRefresh()
         XCTAssertTrue(switchedModel.hasStoredCredentials)
         switchedModel.provider = .r2
+        await switchedModel.waitForStoredCredentialsRefresh()
         XCTAssertFalse(switchedModel.hasStoredCredentials)
         XCTAssertFalse(switchedModel.credentialsValid)
     }
@@ -350,14 +355,20 @@ final class PreferencesAndCloudShareTests: XCTestCase {
 
         let shouldFailSave = Mutex(true)
         let saveAttempts = Mutex(0)
-        var reentrantSaveResult: Bool?
+        let (saveEnteredStream, saveEnteredContinuation) = AsyncStream<Void>.makeStream()
+        let releaseSecondSave = DispatchSemaphore(value: 0)
+        let blockSecondSave = Mutex(false)
 
-        var modelRef: CloudShareWizardModel?
         let store = CloudShareCredentialStore(
             hasCredentials: { _ in false },
             load: { _ in nil },
             save: { _, _, _ in
                 saveAttempts.withLock { $0 += 1 }
+                if blockSecondSave.withLock({ $0 }) {
+                    saveEnteredContinuation.yield()
+                    saveEnteredContinuation.finish()
+                    releaseSecondSave.wait()
+                }
                 if shouldFailSave.withLock({ $0 }) {
                     throw MockKeychainError()
                 }
@@ -371,7 +382,6 @@ final class PreferencesAndCloudShareTests: XCTestCase {
                 .success(0.25)
             }
         )
-        modelRef = model
 
         // Step 1: no discard confirmation; Step 2 with empty unmodified form: no discard confirmation.
         XCTAssertFalse(model.shouldConfirmDiscardOnClose)
@@ -382,6 +392,7 @@ final class PreferencesAndCloudShareTests: XCTestCase {
 
         // Filling credentials triggers unsaved edits guard and binds Return to Test Connection (NOT Save & Finish).
         model.provider = .s3
+        await model.waitForStoredCredentialsRefresh()
         model.region = "us-east-1"
         model.bucket = "valid-bucket"
         model.accessKey = "AKIATEST123"
@@ -402,19 +413,32 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         XCTAssertEqual(model.credentialsReturnAction, .saveAndFinish)
 
         // Keychain write failure sets saveError WITHOUT invalidating passing testState!
-        XCTAssertFalse(model.save(to: viewModel, refreshCoordinator: {}))
+        let failedSave = await model.save(to: viewModel, refreshCoordinator: {})
+        XCTAssertFalse(failedSave)
         XCTAssertNotNil(model.saveError)
         XCTAssertEqual(model.testState, .success(roundTripSeconds: 0.25))
         XCTAssertTrue(model.canSave, "User must be able to retry Save without re-running network test")
         XCTAssertEqual(model.step, .credentials)
 
-        // Retrying Save succeeds and rejects re-entrant calls while saving is in progress.
+        // Retrying Save succeeds and rejects concurrent saves while saving is in progress.
         shouldFailSave.withLock { $0 = false }
-        let saved = model.save(to: viewModel) {
-            reentrantSaveResult = modelRef?.save(to: viewModel, refreshCoordinator: {})
+        blockSecondSave.withLock { $0 = true }
+        defer { releaseSecondSave.signal() }
+
+        let activeSaveTask = Task { @MainActor in
+            await model.save(to: viewModel, refreshCoordinator: {})
         }
+
+        var saveIterator = saveEnteredStream.makeAsyncIterator()
+        _ = await saveIterator.next()
+
+        XCTAssertTrue(model.isSaving)
+        let concurrentSaveResult = await model.save(to: viewModel, refreshCoordinator: {})
+        XCTAssertFalse(concurrentSaveResult, "Concurrent Save during active save must be rejected")
+
+        releaseSecondSave.signal()
+        let saved = await activeSaveTask.value
         XCTAssertTrue(saved)
-        XCTAssertEqual(reentrantSaveResult, false, "Re-entrant Save during active save must be rejected")
         XCTAssertNil(model.saveError)
         XCTAssertEqual(saveAttempts.withLock { $0 }, 2)
         XCTAssertEqual(model.step, .done)
@@ -528,6 +552,7 @@ final class PreferencesAndCloudShareTests: XCTestCase {
 
         // Start from a prior passing test so we verify both `canTest` and `canSave`
         // flip to false synchronously before Keychain finishes loading.
+        await model.waitForStoredCredentialsRefresh()
         model.testState = .success(roundTripSeconds: 0.1)
         XCTAssertTrue(model.canSave)
         XCTAssertTrue(model.canTest)
@@ -547,7 +572,8 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         }
         XCTAssertFalse(model.canTest)
         XCTAssertFalse(model.canSave)
-        XCTAssertFalse(model.save(to: viewModel, refreshCoordinator: {}))
+        let saveDuringValidation = await model.save(to: viewModel, refreshCoordinator: {})
+        XCTAssertFalse(saveDuringValidation)
 
         // Mutate form fields while Keychain load is suspended; the in-flight test
         // must execute against the frozen pre-await snapshot.
@@ -578,7 +604,7 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         )
     }
 
-    func testCloudShareWizardProviderSwitchAwayAndBackPreservesStoredCredentials() throws {
+    func testCloudShareWizardProviderSwitchAwayAndBackPreservesStoredCredentials() async throws {
         let (viewModel, _, suite) = try makeViewModel("providerSwitchRoundTrip")
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
 
@@ -596,6 +622,7 @@ final class PreferencesAndCloudShareTests: XCTestCase {
         )
 
         let model = CloudShareWizardModel(prefilling: viewModel, credentialStore: store)
+        await model.waitForStoredCredentialsRefresh()
         XCTAssertEqual(model.provider, .s3)
         XCTAssertTrue(model.hasStoredCredentials)
         XCTAssertTrue(model.isUsingStoredCredentials)
@@ -603,11 +630,13 @@ final class PreferencesAndCloudShareTests: XCTestCase {
 
         // Switching away to an unconfigured provider clears stored-credential state.
         model.provider = .r2
+        await model.waitForStoredCredentialsRefresh()
         XCTAssertFalse(model.hasStoredCredentials)
         XCTAssertFalse(model.isUsingStoredCredentials)
 
-        // Switching back to the configured provider restores `hasStoredCredentials`.
+        // Switching back to the configured provider restores both isolated draft and `hasStoredCredentials`.
         model.provider = .s3
+        await model.waitForStoredCredentialsRefresh()
         XCTAssertTrue(model.hasStoredCredentials)
         XCTAssertTrue(model.isUsingStoredCredentials)
         XCTAssertTrue(model.credentialsValid)

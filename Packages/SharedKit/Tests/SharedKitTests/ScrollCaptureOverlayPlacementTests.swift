@@ -82,8 +82,8 @@ struct ScrollCaptureOverlayPlacementTests {
         #expect(windowed.maxY < selection.minY)
     }
 
-    @Test("Preview prefers the left side of the selection")
-    func previewPrefersLeft() {
+    @Test("Preview prefers the right side of the selection at 252pt width")
+    func previewPrefersRight() {
         let selection = CGRect(x: 400, y: 200, width: 600, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
@@ -91,25 +91,46 @@ struct ScrollCaptureOverlayPlacementTests {
             visibleFrame: visibleFrame
         )
 
-        #expect(frame == CGRect(x: 208, y: 250, width: 180, height: 400))
+        #expect(frame == CGRect(x: 1_012, y: 250, width: 252, height: 400))
     }
 
-    @Test("Preview falls back to the right when the left side is blocked")
-    func previewFallsBackToRight() {
-        let selection = CGRect(x: 20, y: 200, width: 600, height: 500)
+    @Test("Preview falls back to the left when the right side is blocked")
+    func previewFallsBackToLeft() {
+        let selection = CGRect(x: 800, y: 200, width: 600, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
             selectionRect: selection,
             visibleFrame: visibleFrame
         )
 
-        #expect(frame?.origin.x == 632)
-        #expect(frame?.width == 180)
+        #expect(frame?.origin.x == 536)
+        #expect(frame?.width == 252)
     }
 
-    @Test("Preview is omitted when neither side fits")
+    @Test("Preview clamps to 240pt on narrow displays or tight side margins before collapsing")
+    func previewClampsTo240OnNarrowSpaceAndDisplay() {
+        // Tight right gap of exactly 240pt on a 1440px display clamps 252 -> 240 on the right.
+        let tightRightSelection = CGRect(x: 100, y: 200, width: 1_080, height: 500)
+        let clampedRight = ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: tightRightSelection,
+            visibleFrame: visibleFrame
+        )
+        #expect(clampedRight == CGRect(x: 1_192, y: 250, width: 240, height: 400))
+
+        // Narrow display (< 1280pt wide) uses 240pt width even with spare side margin.
+        let narrowDisplay = CGRect(x: 0, y: 70, width: 1_100, height: 700)
+        let narrowSelection = CGRect(x: 100, y: 150, width: 500, height: 400)
+        let narrowPreview = ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: narrowSelection,
+            visibleFrame: narrowDisplay
+        )
+        #expect(narrowPreview?.origin.x == 612)
+        #expect(narrowPreview?.width == 240)
+    }
+
+    @Test("Preview auto-collapses to nil when neither side fits 240pt")
     func previewOmittedWhenNoSideFits() {
-        let selection = CGRect(x: 8, y: 200, width: 1_424, height: 500)
+        let selection = CGRect(x: 120, y: 200, width: 1_160, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
             selectionRect: selection,
@@ -135,7 +156,7 @@ struct ScrollCaptureOverlayPlacementTests {
         #expect(!preview.intersects(selection))
     }
 
-    @Test("Opt-in preview fits on a small secondary display", arguments: [true, false])
+    @Test("Opt-in preview fits on a small secondary display at 240pt width", arguments: [true, false])
     func fullScreenPreview(preferTop: Bool) throws {
         let screen = CGRect(x: -480, y: -180, width: 480, height: 350)
         let controls = ScrollCaptureOverlayPlacement.controlsFrame(
@@ -146,7 +167,7 @@ struct ScrollCaptureOverlayPlacementTests {
             selectionRect: screen, visibleFrame: screen, avoiding: controls, allowInset: true
         ))
         #expect(screen.contains(preview))
-        #expect(preview.width == 180)
+        #expect(preview.width == 240)
         #expect(preview.height == 252)
         #expect(!preview.intersects(controls))
     }

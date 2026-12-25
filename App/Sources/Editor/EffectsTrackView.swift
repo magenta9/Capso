@@ -4,26 +4,30 @@ import MotionKit
 
 struct EffectsTrackView: View {
     @Bindable var coordinator: EditorCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var activeDrag: TimelineDragState?
 
     static let timelineCoordinateSpace = "EffectsTrackView.timeline"
+    static let trackHorizontalInset: CGFloat = 6
     static let laneHeight: Double = 24
     static let laneGap: Double = 4
-    static let importedVerticalPadding: Double = 6
     static let preferredHeight: Double = laneHeight * 5 + laneGap * 4
+    static let visualResizeHandleSize = CGSize(width: 9, height: laneHeight - 4)
+    static let resizeHandleHitSize = CGSize(width: 20, height: 24)
 
     static func verticalPadding(ownsSourceFile: Bool) -> CGFloat {
-        ownsSourceFile ? 0 : importedVerticalPadding
+        _ = ownsSourceFile
+        return 0
     }
 
     static func preferredHeight(ownsSourceFile: Bool) -> Double {
-        laneHeight * 5 + laneGap * 4 + (ownsSourceFile ? 0 : importedVerticalPadding * 2)
+        _ = ownsSourceFile
+        return preferredHeight
     }
 
-    private var usesCompactRecordingLayout: Bool { coordinator.ownsSourceFile }
     private let laneHeight: Double = EffectsTrackView.laneHeight
     private let laneGap: Double = EffectsTrackView.laneGap
-    private let handleWidth: Double = 9
+    private let handleWidth: Double = Double(EffectsTrackView.visualResizeHandleSize.width)
 
     private enum TimelineDragAction: Equatable {
         case move
@@ -42,7 +46,7 @@ struct EffectsTrackView: View {
         let timeline = coordinator.timelineSlice
         let lanes = timeline.partitionedLaneEffects
         GeometryReader { geo in
-            let trackWidth = max(1, geo.size.width - 12)
+            let trackWidth = max(1, geo.size.width - Double(Self.trackHorizontalInset * 2))
 
             ZStack(alignment: .leading) {
                 VStack(spacing: laneGap) {
@@ -71,15 +75,15 @@ struct EffectsTrackView: View {
                 if let snapTime = timeline.activeSnapGuideTime {
                     let snapX = timeToX(snapTime, in: trackWidth)
                     Rectangle()
-                        .fill(Color.yellow.opacity(0.85))
+                        .fill(CapsoPalette.playheadYellow.opacity(0.85))
                         .frame(width: 1.5)
                         .offset(x: max(0, min(trackWidth - 1.5, snapX)))
                         .allowsHitTesting(false)
                 }
             }
             .coordinateSpace(name: Self.timelineCoordinateSpace)
-            .padding(.horizontal, 6)
-            .padding(.vertical, Self.verticalPadding(ownsSourceFile: usesCompactRecordingLayout))
+            .padding(.horizontal, Self.trackHorizontalInset)
+            .padding(.vertical, Self.verticalPadding(ownsSourceFile: coordinator.ownsSourceFile))
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
             .onTapGesture {
@@ -87,10 +91,10 @@ struct EffectsTrackView: View {
                 coordinator.clearSelection()
             }
         }
-        .frame(height: Self.preferredHeight(ownsSourceFile: usesCompactRecordingLayout))
+        .frame(height: Self.preferredHeight(ownsSourceFile: coordinator.ownsSourceFile))
         .disabled(coordinator.isExporting)
         .allowsHitTesting(!coordinator.isExporting)
-        .animation(.default, value: timeline.timelineStructureVersion)
+        .animation(reduceMotion ? nil : .default, value: timeline.timelineStructureVersion)
     }
 
     // MARK: - Lane 1: Cut / Speed / Freeze
@@ -313,6 +317,7 @@ struct EffectsTrackView: View {
         let startX = timeToX(startTime, in: trackWidth)
         let endX = timeToX(endTime, in: trackWidth)
         let width = max(minWidth, endX - startX)
+        let handleOverflowX = (Self.resizeHandleHitSize.width - Self.visualResizeHandleSize.width) / 2
 
         return ZStack {
             RoundedRectangle(cornerRadius: 4)
@@ -329,14 +334,16 @@ struct EffectsTrackView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, handleWidth + 2)
                 .allowsHitTesting(false)
-
-            HStack {
-                leadingHandle()
-                Spacer()
-                trailingHandle()
-            }
         }
         .frame(width: width, height: laneHeight - 4)
+        .overlay(alignment: .leading) {
+            leadingHandle()
+                .offset(x: -handleOverflowX)
+        }
+        .overlay(alignment: .trailing) {
+            trailingHandle()
+                .offset(x: handleOverflowX)
+        }
         .offset(x: startX)
     }
 
@@ -696,10 +703,19 @@ struct EffectsTrackView: View {
         onResize: @escaping (TimeInterval) -> Void,
         onResizeEnd: ((TimeInterval) -> Void)? = nil
     ) -> some View {
-        resizeHandleChrome(isSelected: isSelected)
-            .frame(width: handleWidth, height: laneHeight - 4)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
+        ZStack {
+            Color.clear
+                .frame(width: Self.resizeHandleHitSize.width, height: Self.resizeHandleHitSize.height)
+
+            resizeHandleChrome(isSelected: isSelected)
+                .frame(
+                    width: Self.visualResizeHandleSize.width,
+                    height: Self.visualResizeHandleSize.height
+                )
+        }
+        .frame(width: Self.resizeHandleHitSize.width, height: Self.resizeHandleHitSize.height)
+        .contentShape(Rectangle())
+        .highPriorityGesture(
                 DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
                     .onChanged { value in
                         guard !coordinator.isExporting else { return }

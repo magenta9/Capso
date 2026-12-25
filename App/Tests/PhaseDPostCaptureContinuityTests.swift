@@ -376,4 +376,55 @@ final class PhaseDPostCaptureContinuityTests: XCTestCase {
             XCTFail("Expected .annotate output, got \(String(describing: receivedOutputs.first))")
         }
     }
+
+    func testOpenedFileAskFallbackWithoutHostWindowSavesCopyNonModallyWithoutBlocking() async throws {
+        let settings = try makeSettings(suitePrefix: "PhaseDNonModalFallback")
+        settings.openedImageSaveBehavior = .ask
+        let exportDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PhaseDNonModalFallback.\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDir) }
+        settings.setExportLocation(exportDir)
+        settings.screenshotMonthlyFolders = false
+
+        let originalURL = exportDir.appendingPathComponent("original.png")
+        let originalImage = makeImage(width: 24, height: 24, shade: 0.2)
+        let originalData = try XCTUnwrap(ImageEncoders.default.encode(originalImage, format: .png, quality: 1, pixelScale: 1))
+        try originalData.write(to: originalURL)
+
+        // Ensure no visible host window exists for the fallback path.
+        for window in NSApp.windows where window.isVisible {
+            window.orderOut(nil)
+        }
+        ToastPresenter.shared.dismissCurrent()
+        defer { ToastPresenter.shared.dismissCurrent() }
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        let rendered = makeImage(width: 32, height: 16, shade: 0.8)
+        let saveFinished = expectation(description: "non-modal fallback save completed")
+        var didSave = false
+
+        let returnedImmediately = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: originalURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date()
+        ) { success in
+            didSave = success
+            saveFinished.fulfill()
+        }
+
+        XCTAssertFalse(returnedImmediately)
+        await fulfillment(of: [saveFinished], timeout: 5.0)
+        XCTAssertTrue(didSave)
+        // Original file must remain intact while a new copy was written.
+        XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
+        let files = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        XCTAssertEqual(files.count, 2)
+    }
 }

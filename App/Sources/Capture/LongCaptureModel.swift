@@ -34,6 +34,7 @@ final class LongCaptureModel {
     private(set) var isTransitioning = false
     var canSwitchToSubtitles = true
     var previewVisible = true
+    private(set) var isPreviewDisplayed = false
     private(set) var previewImage: NSImage?
     private(set) var currentHeight = 0
     private(set) var frameCount = 0
@@ -58,11 +59,16 @@ final class LongCaptureModel {
     }
 
     var showsLeadingModeSlot: Bool {
-        onSwitchMode != nil && (phase == .ready || phase == .capturing || phase == .finishing)
+        onSwitchMode != nil && (
+            phase == .ready
+                || phase == .capturing
+                || phase == .confirmingDiscard
+                || phase == .finishing
+        )
     }
 
     var liveStatus: CaptureStageLiveStatus? {
-        guard phase == .capturing || phase == .finishing else { return nil }
+        guard phase == .capturing || phase == .confirmingDiscard || phase == .finishing else { return nil }
         if let subtitles {
             if subtitles.mode == .automatic && subtitles.activity != .scanning {
                 return CaptureStageLiveStatus(text: String(localized: "Paused"), isPaused: true)
@@ -148,6 +154,11 @@ final class LongCaptureModel {
         previewVisible.toggle()
         onPreviewVisibilityChanged?(previewVisible)
         onPresentationChange?()
+    }
+
+    func setPreviewDisplayed(_ displayed: Bool) {
+        guard isPreviewDisplayed != displayed else { return }
+        isPreviewDisplayed = displayed
     }
 
     func switchMode(_ mode: CaptureMode) {
@@ -310,6 +321,7 @@ final class LongCaptureModel {
     func close() {
         activeAction = nil
         isTransitioning = false
+        isPreviewDisplayed = false
         onPresentationChange = nil
         onPreviewVisibilityChanged = nil
         onStart = nil

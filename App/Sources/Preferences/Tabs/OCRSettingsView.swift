@@ -56,20 +56,17 @@ struct TextAndTranslationSettingsView: View {
 
             SettingGroup(title: "Text Recognition") {
                 SettingCard {
-                    SettingRow(label: "Keep Line Breaks", sublabel: "Preserve original line structure") {
-                        Toggle("", isOn: $viewModel.ocrKeepLineBreaks)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(
+                    SettingToggleRow(
+                        label: "Keep Line Breaks",
+                        sublabel: "Preserve original line structure",
+                        isOn: $viewModel.ocrKeepLineBreaks
+                    )
+                    SettingToggleRow(
                         label: "Detect Links",
                         sublabel: "Show links from text and QR codes below the editor",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.ocrDetectLinks)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.ocrDetectLinks
+                    )
                 }
             }
 
@@ -187,16 +184,16 @@ struct TextAndTranslationSettingsView: View {
                             EmptyView()
                         }
                     }
-                    SettingRow(label: "Auto-Copy Translation", sublabel: "Copy result to clipboard automatically") {
-                        Toggle("", isOn: $viewModel.translationAutoCopy)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Show Original Text", sublabel: "Display source text alongside translation") {
-                        Toggle("", isOn: $viewModel.translationShowOriginal)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Auto-Copy Translation",
+                        sublabel: "Copy result to clipboard automatically",
+                        isOn: $viewModel.translationAutoCopy
+                    )
+                    SettingToggleRow(
+                        label: "Show Original Text",
+                        sublabel: "Display source text alongside translation",
+                        isOn: $viewModel.translationShowOriginal
+                    )
                     SettingRow(label: "Auto-Dismiss", sublabel: "When to close the translation panel", showDivider: true) {
                         Picker("", selection: $viewModel.translationAutoDismiss) {
                             Text("Manual").tag(TranslationAutoDismiss.manual)

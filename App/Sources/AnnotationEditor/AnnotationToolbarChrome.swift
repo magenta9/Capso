@@ -15,10 +15,10 @@ enum AnnotationToolbarChrome {
         isPrimary: Bool = false,
         isEnabled: Bool = true
     ) -> Color {
-        if !isEnabled { return Color.white.opacity(0.06) }
-        if isPrimary { return Color.accentColor.opacity(0.82) }
-        if isActive { return Color.accentColor.opacity(0.45) }
-        return Color.white.opacity(0.10)
+        if !isEnabled { return Color.white.opacity(0.05) }
+        if isPrimary { return CapsoPalette.darkAccent }
+        if isActive { return CapsoPalette.darkAccent.opacity(0.45) }
+        return Color.white.opacity(0.09)
     }
 
     static func sizeRange(for tool: AnnotationTool, isFontSizeMode: Bool) -> ClosedRange<CGFloat> {
@@ -123,24 +123,23 @@ extension AnnotationTool {
 extension View {
     func annotationToolbarSurface() -> some View {
         self
-            .background(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.thinMaterial)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-            )
+            .background(CapsoPalette.studioChrome)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(CapsoPalette.studioHairline)
+                    .frame(height: 1)
+            }
             .environment(\.colorScheme, .dark)
     }
 }
 
 struct AnnotationToolbarDivider: View {
+    var height: CGFloat = 20
+
     var body: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.16))
-            .frame(width: 1, height: 30)
+            .fill(CapsoPalette.studioHairline)
+            .frame(width: 1, height: height)
     }
 }
 
@@ -192,7 +191,7 @@ struct AnnotationToolbarIconFace: View {
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
+            .font(.system(size: 13.5, weight: .semibold))
             .foregroundStyle(isGlyphHidden ? .clear : .white)
             .frame(width: 30, height: 28)
             .background(AnnotationToolbarChrome.buttonBackground(
@@ -200,7 +199,7 @@ struct AnnotationToolbarIconFace: View {
                 isPrimary: isPrimary,
                 isEnabled: effectiveEnabled
             ))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
             .opacity(effectiveEnabled ? 1 : 0.38)
     }
@@ -246,20 +245,26 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let itemWidth: CGFloat
     let help: LocalizedStringResource
     let itemHelp: (Option) -> String
+    var usesNeutralSelection = false
     @ViewBuilder let label: (Option) -> Label
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
+                let isSelected = selection == option
                 Button {
                     selection = option
                 } label: {
                     label(option)
-                        .foregroundStyle(.white)
-                        .frame(width: itemWidth, height: 26)
-                        .background(selection == option ? Color.accentColor.opacity(0.48) : Color.white.opacity(0.001))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .foregroundStyle(isSelected || !usesNeutralSelection ? .white : CapsoPalette.studioMutedText)
+                        .frame(width: itemWidth, height: 24)
+                        .background(
+                            isSelected
+                                ? (usesNeutralSelection ? CapsoPalette.studioNeutralThumb : CapsoPalette.darkAccent.opacity(0.48))
+                                : Color.white.opacity(0.001)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -268,8 +273,13 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
             }
         }
         .padding(2)
-        .background(Color.white.opacity(0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(usesNeutralSelection ? Color.black.opacity(0.26) : Color.white.opacity(0.09))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(usesNeutralSelection ? Color.white.opacity(0.10) : Color.clear, lineWidth: 0.5)
+                .allowsHitTesting(false)
+        )
         .opacity(isEnabled ? 1 : 0.4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(help))
@@ -299,6 +309,7 @@ struct AnnotationToolbarLoupeMagnificationControl: View {
     static let storageKey = AnnotationStyleDefaults.Key.loupeMagnification
 
     @Binding var selection: CGFloat
+    var usesNeutralSelection = false
 
     var body: some View {
         AnnotationToolbarSegmentedControl(
@@ -306,7 +317,8 @@ struct AnnotationToolbarLoupeMagnificationControl: View {
             selection: $selection,
             itemWidth: 38,
             help: "Magnification",
-            itemHelp: Self.title
+            itemHelp: Self.title,
+            usesNeutralSelection: usesNeutralSelection
         ) { magnification in
             Text(verbatim: Self.title(magnification))
                 .font(.system(size: 11, weight: .semibold))
@@ -342,9 +354,22 @@ struct AnnotationToolbarAutoRedactButton: View {
         .disabled(isRunning)
         .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
         .accessibilityIdentifier("auto-redact-button")
+        .background(AutoRedactAnchorMarker())
         .floatingHelp(showsLabel
             ? "Find and redact emails, phone numbers, card numbers, and keys"
             : "Auto-Redact Sensitive Data")
+    }
+
+    private struct AutoRedactAnchorMarker: NSViewRepresentable {
+        final class MarkerView: NSView {
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        }
+        func makeNSView(context: Context) -> MarkerView {
+            let view = MarkerView()
+            view.identifier = NSUserInterfaceItemIdentifier("auto-redact-button")
+            return view
+        }
+        func updateNSView(_ nsView: MarkerView, context: Context) {}
     }
 
     private var labeledFace: some View {
@@ -422,23 +447,52 @@ struct AnnotationToolbarUndoRedoGroup: View {
 
 struct AnnotationToolbarCopyActionButton: View {
     let isEditingText: Bool
+    var isInspectorTextInputFocused = false
     var isPrimary = false
+    var showsLabel = false
     var areShortcutsEnabled = true
+    var isReturnShortcutEnabled = true
     let action: () -> Void
 
+    private var blocksPlainCopyAndReturn: Bool {
+        isEditingText || isInspectorTextInputFocused
+    }
+
     var body: some View {
-        let baseButton = AnnotationToolbarIconButton(
-            systemName: "doc.on.doc",
-            help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
-            isPrimary: isPrimary,
-            action: action
-        )
+        let baseButton = Group {
+            if showsLabel {
+                Button(action: action) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Copy")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(AnnotationToolbarChrome.buttonBackground(isPrimary: isPrimary))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .floatingHelp("Copy Image and Close (⌘C · ⏎ · ⌘⇧C)")
+            } else {
+                AnnotationToolbarIconButton(
+                    systemName: "doc.on.doc",
+                    help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+                    isPrimary: isPrimary,
+                    action: action
+                )
+            }
+        }
 
         if !areShortcutsEnabled {
             // Suppress Return / ⌘C / ⌘⇧C completely while a confirmation banner or export lock is active.
             baseButton
-        } else if isEditingText {
-            // Leave ⌘C and Return to the text field being edited.
+        } else if blocksPlainCopyAndReturn {
+            // Leave ⌘C and Return to the active inline text editor or inspector TextField.
             baseButton
                 .keyboardShortcut("c", modifiers: [.command, .shift])
         } else {
@@ -446,7 +500,9 @@ struct AnnotationToolbarCopyActionButton: View {
                 .keyboardShortcut("c", modifiers: [.command, .shift])
                 .background {
                     ZStack {
-                        hiddenShortcut(.return, modifiers: [])
+                        if isReturnShortcutEnabled {
+                            hiddenShortcut(.return, modifiers: [])
+                        }
                         // Plain ⌘C only reaches here when the canvas declined it,
                         // i.e. no annotation object is selected (issue #236/#237).
                         hiddenShortcut(KeyEquivalent("c"), modifiers: .command)
@@ -459,12 +515,21 @@ struct AnnotationToolbarCopyActionButton: View {
         _ key: KeyEquivalent,
         modifiers: EventModifiers
     ) -> some View {
-        Button(action: action) { EmptyView() }
-            .keyboardShortcut(key, modifiers: modifiers)
-            .buttonStyle(.plain)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
+        Button {
+            guard !isEditingText,
+                  !isInspectorTextInputFocused,
+                  !StudioTextInputFocus.isInspectorTextInputFocused() else {
+                return
+            }
+            action()
+        } label: {
+            EmptyView()
+        }
+        .keyboardShortcut(key, modifiers: modifiers)
+        .buttonStyle(.plain)
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }
 

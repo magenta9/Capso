@@ -20,6 +20,7 @@ final class PinnedScreenshotChromeWindow: NSPanel {
         )
 
         level = initiallyPinned ? .floating : .normal
+        applyCapsoTier(.darkHUD)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -30,9 +31,10 @@ final class PinnedScreenshotChromeWindow: NSPanel {
 
         chromeView.autoresizingMask = [.width, .height]
         contentView = chromeView
+        chromeView.pinButton.nextKeyView = chromeView.lockButton
         chromeView.lockButton.nextKeyView = chromeView.closeButton
         chromeView.closeButton.nextKeyView = chromeView.actionBarHost
-        chromeView.actionBarHost.nextKeyView = chromeView.lockButton
+        chromeView.actionBarHost.nextKeyView = chromeView.pinButton
     }
 
     func setPinned(_ pinned: Bool) {
@@ -46,7 +48,7 @@ final class PinnedScreenshotChromeWindow: NSPanel {
         if backwards {
             makeFirstResponder(chromeView.isActionBarVisible ? chromeView.actionBarHost : chromeView.closeButton)
         } else {
-            makeFirstResponder(chromeView.lockButton.isHidden ? chromeView.closeButton : chromeView.lockButton)
+            makeFirstResponder(chromeView.pinButton)
         }
     }
 
@@ -60,7 +62,11 @@ final class PinnedScreenshotChromeWindow: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
-        if let parent, event.keyCode == 53 || event.modifierFlags.contains(.command) {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if let parent,
+           event.keyCode == 53
+            || event.modifierFlags.contains(.command)
+            || (event.keyCode == 49 && flags.isEmpty && !(firstResponder is NSButton)) {
             parent.keyDown(with: event)
         } else {
             super.keyDown(with: event)

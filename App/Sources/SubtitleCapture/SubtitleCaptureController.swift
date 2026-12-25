@@ -3,6 +3,7 @@ import AVFoundation
 import CaptureKit
 import Observation
 import SharedKit
+import ShareKit
 
 /// Pure state & media controller for subtitle capture (used directly by live
 /// screen `LongCaptureOverlay` and hosted inside `SubtitleCaptureWindow` for
@@ -14,9 +15,23 @@ final class SubtitleCaptureController {
     enum Activity { case idle, reading, scanning, choosingFile, exporting }
     enum Output { case done, annotate, copy, png(URL) }
 
+    /// Immutable snapshot of cloud-upload dependencies captured synchronously on `@MainActor`
+    /// before rendering the stitched `CGImage`.
+    struct UploadConfiguration {
+        let output: ScreenshotOutputOptions
+        let shareCoordinator: ShareCoordinator?
+        let networkPolicy: NetworkPolicy
+        let pixelScale: CGFloat
+        let editorWindow: NSWindow?
+    }
+
     let session: SubtitleSession
     let player: AVPlayer?
     var onOutput: ((CGImage, Output) throws -> Void)?
+    /// Captures the active upload configuration synchronously before rendering.
+    var uploadConfigurationProvider: (() -> UploadConfiguration)?
+    /// Dedicated awaited upload seam returning the uploaded `URL` on success or `nil` on failure.
+    var onUpload: ((CGImage, UploadConfiguration?) async -> URL?)?
     var onClose: (() -> Void)?
     @ObservationIgnored var onRequestCloseWindow: (() -> Void)?
     var mode: Mode = .manual {
@@ -25,6 +40,9 @@ final class SubtitleCaptureController {
         }
     }
     private(set) var activity: Activity = .idle
+    private(set) var isUploading = false
+    /// Monotonically increasing revision counter incremented whenever frames or strips mutate.
+    private(set) var stackRevision: UInt64 = 0
     private(set) var message: String?
     /// Discrete playback state separated from 10Hz `playhead` updates so root
     /// `SubtitleCaptureView` only re-evaluates on play/pause/end transitions.
@@ -36,10 +54,14 @@ final class SubtitleCaptureController {
     var isConfirmingDiscard = false
     @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
+    @ObservationIgnored private(set) var uploadTask: Task<Void, Never>?
+    @ObservationIgnored private var observedStackRevisionID: UUID
+    @ObservationIgnored private var isSessionEnded = false
     @ObservationIgnored private var timeObserver: Any?
 
     init(session: SubtitleSession) {
         self.session = session
+        self.observedStackRevisionID = session.stack.revisionID
         let source = session.source
         if let asset = source.videoAsset, let duration = source.duration {
             let item = AVPlayerItem(asset: asset)
@@ -48,6 +70,24 @@ final class SubtitleCaptureController {
         } else {
             self.player = nil
         }
+    }
+
+    var currentStackRevision: UInt64 {
+        session.stack.revisionID == observedStackRevisionID ? stackRevision : stackRevision &+ 1
+    }
+
+    @discardableResult
+    func syncStackRevision() -> UInt64 {
+        let latestID = session.stack.revisionID
+        if latestID != observedStackRevisionID {
+            observedStackRevisionID = latestID
+            stackRevision &+= 1
+        }
+        return stackRevision
+    }
+
+    var canUpload: Bool {
+        !isSessionEnded && !isUploading && !isConfirmingDiscard && activity == .idle && onUpload != nil
     }
 
     var canCapture: Bool {
@@ -88,6 +128,17 @@ final class SubtitleCaptureController {
         operation?.cancel()
         operation = nil
         activity = .idle
+        syncStackRevision()
+    }
+
+    func moveStrip(id: UUID, by offset: Int) {
+        session.stack.move(id: id, by: offset)
+        syncStackRevision()
+    }
+
+    func removeStrip(id: UUID) {
+        session.stack.remove(id: id)
+        syncStackRevision()
     }
 
     func replaceFirstFrame() {
@@ -161,7 +212,7 @@ final class SubtitleCaptureController {
     }
 
     func savePNG(onPanelChange: @escaping () -> Void = {}) {
-        guard activity == .idle, !SavePanelPresentation.isPresenting else { return }
+        guard activity == .idle, !isUploading, !SavePanelPresentation.isPresenting else { return }
         isConfirmingDiscard = false
         let pausedAt = stopPlayer()
         activity = .choosingFile
@@ -182,8 +233,49 @@ final class SubtitleCaptureController {
         }
     }
 
+    func upload() {
+        guard canUpload, let onUpload else { return }
+        message = nil
+        stopPlayer()
+        let frozenRevision = syncStackRevision()
+        let frozenStack = session.stack
+        let frozenConfig = uploadConfigurationProvider?()
+        isUploading = true
+        uploadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let rendered: CGImage
+            do {
+                rendered = try await Task.detached(priority: .userInitiated) {
+                    try frozenStack.render()
+                }.value
+            } catch {
+                self.isUploading = false
+                self.uploadTask = nil
+                guard !Task.isCancelled, !self.isSessionEnded else { return }
+                self.message = Self.describe(error)
+                return
+            }
+            guard !Task.isCancelled, !self.isSessionEnded else {
+                self.isUploading = false
+                self.uploadTask = nil
+                return
+            }
+            let uploadedURL = await onUpload(rendered, frozenConfig)
+            self.isUploading = false
+            self.uploadTask = nil
+            guard uploadedURL != nil,
+                  !self.isSessionEnded,
+                  !self.isConfirmingDiscard,
+                  self.activity == .idle,
+                  self.syncStackRevision() == frozenRevision else {
+                return
+            }
+            self.closeSessionOrWindow()
+        }
+    }
+
     func finish(_ output: Output) {
-        guard activity == .idle else { return }
+        guard activity == .idle, !isUploading else { return }
         isConfirmingDiscard = false
         stopPlayer()
         perform(.exporting) { [weak self] in
@@ -201,6 +293,7 @@ final class SubtitleCaptureController {
         message = nil
         activity = action
         operation = Task { [weak self] in
+            defer { self?.syncStackRevision() }
             do {
                 try await work()
             } catch {
@@ -228,7 +321,7 @@ final class SubtitleCaptureController {
 
     /// Interactive cancel request (shows inline discard confirmation when strips exist).
     func requestCancel() {
-        guard activity != .exporting, activity != .choosingFile else { return }
+        guard activity != .exporting, activity != .choosingFile, !isUploading else { return }
         if isConfirmingDiscard {
             keepEditing()
             return
@@ -247,6 +340,7 @@ final class SubtitleCaptureController {
     }
 
     func confirmDiscard() {
+        guard !isUploading else { return }
         isConfirmingDiscard = false
         closeSessionOrWindow()
     }
@@ -266,7 +360,11 @@ final class SubtitleCaptureController {
     }
 
     func endSession() {
+        isSessionEnded = true
         isConfirmingDiscard = false
+        uploadTask?.cancel()
+        uploadTask = nil
+        isUploading = false
         operation?.cancel()
         operation = nil
         stopPlayer()

@@ -528,7 +528,18 @@ final class CaptureCoordinator {
            annotationWindow.isVisible || presentSaveChoiceSheet != nil {
             return annotationWindow
         }
-        return nil
+        if let activeWindow = NSApp.keyWindow ?? NSApp.mainWindow,
+           activeWindow.isVisible,
+           activeWindow.attachedSheet == nil,
+           !(activeWindow is ToastWindow) {
+            return activeWindow
+        }
+        return NSApp.windows.first { window in
+            window.isVisible
+                && window.canBecomeKey
+                && window.attachedSheet == nil
+                && !(window is ToastWindow)
+        }
     }
 
     private func promptSaveChoice(
@@ -552,9 +563,14 @@ final class CaptureCoordinator {
     }
 
     private func promptSaveChoiceModalFallback(for url: URL) -> OpenedImageSaveChoice {
-        let alert = Self.makeSaveChoiceAlert(for: url)
-        NSApp.activate(ignoringOtherApps: true)
-        return Self.saveChoice(for: alert.runModal())
+        // Never block the app with a raw `NSAlert.runModal()` when no window is available
+        // to host a sheet; preserve the original file by saving a copy and notifying via toast.
+        showToast(
+            String(localized: "Save as New Copy"),
+            icon: "square.and.arrow.down",
+            iconColor: .systemGreen
+        )
+        return .saveAsCopy
     }
 
     @MainActor
@@ -1152,6 +1168,47 @@ final class CaptureCoordinator {
                         }
                         self.recordLastCaptureMetadata(for: result)
                     }
+                }
+                let uploadPixelScale: CGFloat = switch input {
+                case .video:
+                    1
+                case .screen:
+                    ImagePixelScale.ofDisplay(displayID)
+                }
+                controller.uploadConfigurationProvider = { [weak self, weak controller] in
+                    guard let self else {
+                        return SubtitleCaptureController.UploadConfiguration(
+                            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
+                            shareCoordinator: nil,
+                            networkPolicy: NetworkPolicy(isOffline: false),
+                            pixelScale: uploadPixelScale,
+                            editorWindow: nil
+                        )
+                    }
+                    let editorWindow: NSWindow? = if let window = self.subtitleWindow,
+                                                     window.controller === controller {
+                        window.panel
+                    } else {
+                        nil
+                    }
+                    return SubtitleCaptureController.UploadConfiguration(
+                        output: self.settings.screenshotOutputOptions,
+                        shareCoordinator: self.shareCoordinator,
+                        networkPolicy: self.networkPolicy,
+                        pixelScale: uploadPixelScale,
+                        editorWindow: editorWindow
+                    )
+                }
+                controller.onUpload = { image, configuration in
+                    guard let configuration else { return nil }
+                    return await EditedImageUpload.uploadFromEditor(
+                        image,
+                        pixelScale: configuration.pixelScale,
+                        output: configuration.output,
+                        using: configuration.shareCoordinator,
+                        networkPolicy: configuration.networkPolicy,
+                        editor: configuration.editorWindow
+                    )
                 }
                 self.subtitleController = controller
                 switch input {
@@ -4292,7 +4349,14 @@ final class CaptureCoordinator {
                 self?.openAnnotationEditor(result, anchorScreen: screen ?? anchorScreen)
             },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
-            onTranslate: translationCoordinator?.translate(image:anchorScreen:)
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:),
+            onUpload: { [weak self] pinnedImage, hostWindow in
+                self?.uploadFloatingImage(
+                    pinnedImage,
+                    pixelScale: result.pixelScale,
+                    hostWindow: hostWindow
+                )
+            }
         )
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
@@ -4539,12 +4603,39 @@ final class CaptureCoordinator {
             },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
             onTranslate: translationCoordinator?.translate(image:anchorScreen:),
+            onUpload: { [weak self] pinnedImage, hostWindow in
+                self?.uploadFloatingImage(
+                    pinnedImage,
+                    pixelScale: pixelScale,
+                    hostWindow: hostWindow
+                )
+            },
             onDidClose: { [weak self] controllerID in
                 self?.pinnedControllers.removeAll { $0.id == controllerID }
             }
         )
         pinnedControllers.append(controller)
         controller.show()
+    }
+
+    private func uploadFloatingImage(
+        _ image: CGImage,
+        pixelScale: CGFloat,
+        hostWindow: NSWindow?
+    ) {
+        let output = settings.screenshotOutputOptions
+        let coordinator = shareCoordinator
+        let policy = networkPolicy
+        Task { @MainActor in
+            _ = await EditedImageUpload.uploadFromEditor(
+                image,
+                pixelScale: pixelScale,
+                output: output,
+                using: coordinator,
+                networkPolicy: policy,
+                editor: hostWindow
+            )
+        }
     }
 
     var hasPins: Bool { !pinnedControllers.isEmpty }

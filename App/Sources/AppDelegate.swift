@@ -475,13 +475,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func relaunchApplication() {
         if recordingCoordinator?.isRecording == true {
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = String(localized: "Stop recording before restarting")
-            alert.informativeText = String(localized: "A screen recording is currently in progress. Stop the recording before restarting Capso.")
-            alert.addButton(withTitle: String(localized: "OK"))
-            alert.runModal()
+            ToastPresenter.shared.show(
+                message: String(localized: "Stop recording before restarting"),
+                icon: "exclamationmark.triangle.fill",
+                iconColor: .recoveryWarning,
+                surface: .darkHUD,
+                autoDismissAfter: 4.0
+            )
             return
         }
 
@@ -491,13 +491,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
             Task { @MainActor in
                 if let error {
-                    NSApp.activate(ignoringOtherApps: true)
-                    let alert = NSAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = String(localized: "Couldn't restart Capso")
-                    alert.informativeText = error.localizedDescription
-                    alert.addButton(withTitle: String(localized: "OK"))
-                    alert.runModal()
+                    let title = String(localized: "Couldn't restart Capso")
+                    let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let message = detail.isEmpty ? title : "\(title): \(detail)"
+                    ToastPresenter.shared.show(
+                        message: message,
+                        icon: "exclamationmark.triangle.fill",
+                        iconColor: .recoveryWarning,
+                        surface: .darkHUD,
+                        autoDismissAfter: 4.0
+                    )
                     return
                 }
                 NSApp.terminate(nil)

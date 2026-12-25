@@ -25,6 +25,15 @@ enum BeautifyBackgroundStyle: String, CaseIterable, Identifiable, Hashable, Send
         case .none: "None"
         }
     }
+
+    var localizedTitle: String {
+        switch self {
+        case .solid: String(localized: "Solid")
+        case .gradient: String(localized: "Gradient")
+        case .liquidGlass: String(localized: "Liquid Glass")
+        case .none: String(localized: "None")
+        }
+    }
 }
 
 /// Canvas proportions for the finished image.
@@ -41,6 +50,17 @@ enum BeautifyAspectRatio: String, CaseIterable, Identifiable, Hashable, Codable,
     var label: LocalizedStringKey {
         switch self {
         case .auto: "Auto"
+        case .square: "1:1"
+        case .landscape4x3: "4:3"
+        case .widescreen16x9: "16:9"
+        case .portrait4x5: "4:5"
+        case .vertical9x16: "9:16"
+        }
+    }
+
+    var localizedTitle: String {
+        switch self {
+        case .auto: String(localized: "Auto")
         case .square: "1:1"
         case .landscape4x3: "4:3"
         case .widescreen16x9: "16:9"

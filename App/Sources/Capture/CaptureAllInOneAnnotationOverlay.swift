@@ -497,6 +497,7 @@ final class CaptureAllInOneAnnotationOverlay {
             defer: false,
             allowsKeyWindow: false
         )
+        panel.applyCapsoTier(.darkHUD)
         panel.level = OverlayWindowLevel.stageControls
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -956,6 +957,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var maxAvailableMainBarWidth: CGFloat?
     @Published fileprivate(set) var measuredMainBarWidth: CGFloat
     @Published fileprivate(set) var slotCenters: [AllInOneToolSlot: CGFloat] = [:]
+    @Published fileprivate(set) var moreButtonCenterX: CGFloat?
     @Published var showsColorPopover = false
     @Published var showsSizePopover = false
     @Published var actions: CaptureAllInOneToolbarActions?
@@ -1932,7 +1934,7 @@ struct AllInOneUnifiedToolbarView: View {
     private let mainBarSpaceName = "allInOneMainBar"
 
     var body: some View {
-        let anchorX = session.slotCenters[session.subbarAnchorSlot]
+        let anchorX = session.slotCenters[session.subbarAnchorSlot] ?? session.moreButtonCenterX
 
         AnchoredToolbarStackLayout(
             spacing: CaptureAllInOneAnnotationOverlay.stackSpacing,
@@ -2047,10 +2049,8 @@ struct AllInOneUnifiedToolbarView: View {
                 Group {
                     if session.isConfirmingDiscard {
                         ViewThatFits(in: .horizontal) {
-                            discardConfirmationTray.fixedSize()
-                            ScrollView(.horizontal) { discardConfirmationTray.fixedSize() }
-                                .scrollIndicators(.hidden)
-                                .frame(height: 30)
+                            discardConfirmationTray(compact: false).fixedSize()
+                            discardConfirmationTray(compact: true).fixedSize()
                         }
                     } else {
                         stillActionTray
@@ -2074,17 +2074,24 @@ struct AllInOneUnifiedToolbarView: View {
                 session.slotCenters = centers
             }
         }
+        .onPreferenceChange(MoreButtonCenterPreferenceKey.self) { centerX in
+            if centerX != session.moreButtonCenterX {
+                session.moreButtonCenterX = centerX
+            }
+        }
     }
 
-    private var discardConfirmationTray: some View {
-        HStack(spacing: 8) {
+    private func discardConfirmationTray(compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.orange)
-            Text("Discard your edits?")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
+                .foregroundStyle(CapsoPalette.darkWarning)
+            if !compact {
+                Text("Discard your edits?")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
 
             Button {
                 session.dismissDiscardConfirmation()
@@ -2092,9 +2099,10 @@ struct AllInOneUnifiedToolbarView: View {
                 Text("Keep Editing")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
@@ -2105,9 +2113,10 @@ struct AllInOneUnifiedToolbarView: View {
                 Text("Discard")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(Color.red.opacity(0.88), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(CapsoPalette.destructiveRed, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
@@ -2115,15 +2124,81 @@ struct AllInOneUnifiedToolbarView: View {
         .padding(.horizontal, 4)
     }
 
+    /// Progressive folding order for the Still HUD dock (`Counter` → `Loupe` → `Pixelate/Spotlight`),
+    /// eliminating any horizontal `ScrollView` fallback while keeping core drawing tools & outputs pinned.
+    struct StillDockFoldConfiguration: Equatable {
+        let visibleSlots: [AllInOneToolSlot]
+        let foldedSlots: [AllInOneToolSlot]
+        let foldsUndoRedo: Bool
+        let compactStudioButton: Bool
+        let foldsOCRAndStudio: Bool
+
+        static let progression: [Self] = [
+            Self(
+                visibleSlots: AllInOneToolSlot.allCases,
+                foldedSlots: [],
+                foldsUndoRedo: false,
+                compactStudioButton: false,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .redact, .loupe, .text],
+                foldedSlots: [.counter],
+                foldsUndoRedo: false,
+                compactStudioButton: false,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .redact, .text],
+                foldedSlots: [.loupe, .counter],
+                foldsUndoRedo: false,
+                compactStudioButton: false,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .text],
+                foldedSlots: [.redact, .loupe, .counter],
+                foldsUndoRedo: false,
+                compactStudioButton: false,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .text],
+                foldedSlots: [.redact, .loupe, .counter],
+                foldsUndoRedo: false,
+                compactStudioButton: true,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .text],
+                foldedSlots: [.redact, .loupe, .counter],
+                foldsUndoRedo: true,
+                compactStudioButton: true,
+                foldsOCRAndStudio: false
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .vector, .brush, .text],
+                foldedSlots: [.redact, .loupe, .counter],
+                foldsUndoRedo: true,
+                compactStudioButton: true,
+                foldsOCRAndStudio: true
+            ),
+            Self(
+                visibleSlots: [.select, .shape, .text],
+                foldedSlots: [.vector, .brush, .redact, .loupe, .counter],
+                foldsUndoRedo: true,
+                compactStudioButton: true,
+                foldsOCRAndStudio: true
+            ),
+        ]
+    }
+
     private var stillActionTray: some View {
         HStack(spacing: 2) {
             ViewThatFits(in: .horizontal) {
-                stillMiddleToolTray.fixedSize()
-                ScrollView(.horizontal) {
-                    stillMiddleToolTray.fixedSize()
+                ForEach(Array(StillDockFoldConfiguration.progression.enumerated()), id: \.offset) { _, config in
+                    stillMiddleToolTray(config: config).fixedSize()
                 }
-                .scrollIndicators(.hidden)
-                .frame(height: 30)
             }
 
             if let actions = session.actions {
@@ -2152,56 +2227,62 @@ struct AllInOneUnifiedToolbarView: View {
         }
     }
 
-    private var stillMiddleToolTray: some View {
+    private func stillMiddleToolTray(config: StillDockFoldConfiguration) -> some View {
         HStack(spacing: 2) {
-            ForEach(AllInOneToolSlot.allCases) { slot in
+            ForEach(config.visibleSlots) { slot in
                 slotButton(slot)
             }
 
-            barDivider
+            if !config.foldsUndoRedo {
+                barDivider
 
-            compactIconButton(
-                systemName: "arrow.uturn.backward",
-                help: "Undo",
-                isEnabled: session.document.canUndo,
-                action: {
-                    session.document.undo()
-                    session.markChanged()
-                }
-            )
-            compactIconButton(
-                systemName: "arrow.uturn.forward",
-                help: "Redo",
-                isEnabled: session.document.canRedo,
-                action: {
-                    session.document.redo()
-                    session.markChanged()
-                }
-            )
+                compactIconButton(
+                    systemName: "arrow.uturn.backward",
+                    help: "Undo",
+                    isEnabled: session.document.canUndo,
+                    action: {
+                        session.document.undo()
+                        session.markChanged()
+                    }
+                )
+                compactIconButton(
+                    systemName: "arrow.uturn.forward",
+                    help: "Redo",
+                    isEnabled: session.document.canRedo,
+                    action: {
+                        session.document.redo()
+                        session.markChanged()
+                    }
+                )
+            }
 
             if let actions = session.actions {
                 barDivider
 
-                compactIconButton(
-                    systemName: "text.viewfinder",
-                    help: "Capture Text (OCR)",
-                    action: actions.onOCR
-                )
+                if !config.foldsOCRAndStudio {
+                    compactIconButton(
+                        systemName: "text.viewfinder",
+                        help: "Capture Text (OCR)",
+                        action: actions.onOCR
+                    )
+                }
 
-                moreActionsMenu(actions)
+                moreActionsMenu(actions, config: config)
 
-                if actions.onOpenStudio != nil {
+                if !config.foldsOCRAndStudio, actions.onOpenStudio != nil {
                     Button {
                         session.openInStudio()
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "macwindow.badge.plus")
                                 .font(.system(size: 12, weight: .semibold))
-                            Text("Studio")
-                                .font(.system(size: 12, weight: .semibold))
+                            if !config.compactStudioButton {
+                                Text("Studio")
+                                    .font(.system(size: 12, weight: .semibold))
+                            }
                         }
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, config.compactStudioButton ? 7 : 8)
                         .frame(height: 30)
                         .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
                         .overlay(
@@ -2258,8 +2339,53 @@ struct AllInOneUnifiedToolbarView: View {
         return slot.members.map(\.localizedShortcutHelpTitle).joined(separator: " / ")
     }
 
-    private func moreActionsMenu(_ actions: CaptureAllInOneToolbarActions) -> some View {
-        toolbarMenu(systemName: "ellipsis", help: "More actions") {
+    private func moreActionsMenu(
+        _ actions: CaptureAllInOneToolbarActions,
+        config: StillDockFoldConfiguration
+    ) -> some View {
+        let hasActiveFoldedTool = config.foldedSlots.contains { $0 == session.activeSlot }
+        return toolbarMenu(systemName: "ellipsis", help: "More actions", isActive: hasActiveFoldedTool) {
+            if !config.foldedSlots.isEmpty {
+                ForEach(config.foldedSlots) { slot in
+                    ForEach(slot.members, id: \.self) { tool in
+                        Button {
+                            session.switchTool(tool)
+                        } label: {
+                            if session.activeTool == tool {
+                                Label(tool.localizedToolName, systemImage: "checkmark")
+                            } else {
+                                Text(tool.localizedToolName)
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+
+            if config.foldsUndoRedo {
+                Button("Undo", systemImage: "arrow.uturn.backward") {
+                    session.document.undo()
+                    session.markChanged()
+                }
+                .disabled(!session.document.canUndo)
+                Button("Redo", systemImage: "arrow.uturn.forward") {
+                    session.document.redo()
+                    session.markChanged()
+                }
+                .disabled(!session.document.canRedo)
+                Divider()
+            }
+
+            if config.foldsOCRAndStudio {
+                Button("Capture Text (OCR)", systemImage: "text.viewfinder", action: actions.onOCR)
+                if actions.onOpenStudio != nil {
+                    Button("Open in Studio", systemImage: "macwindow.badge.plus") {
+                        session.openInStudio()
+                    }
+                }
+                Divider()
+            }
+
             Button("Translate", systemImage: "character.bubble") {
                 actions.onImageAction(.translate)
             }
@@ -2289,15 +2415,24 @@ struct AllInOneUnifiedToolbarView: View {
                 }
             }
         }
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: MoreButtonCenterPreferenceKey.self,
+                    value: proxy.frame(in: .named(mainBarSpaceName)).midX
+                )
+            }
+        )
     }
 
     private func toolbarMenu<Content: View>(
         systemName: String,
         help: LocalizedStringResource,
+        isActive: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         Menu(content: content) {
-            mainBarIconFace(systemName)
+            mainBarIconFace(systemName, isActive: isActive)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -2375,8 +2510,8 @@ struct AllInOneUnifiedToolbarView: View {
         .padding(.bottom, session.subbarPointsUp ? 6 : 12)
         .frame(height: CaptureAllInOneAnnotationOverlay.subbarHeight)
         .fixedSize(horizontal: true, vertical: false)
-        .background(shape.fill(.thinMaterial))
-        .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 0.5))
+        .background(shape.fill(CapsoPalette.darkHUDFill))
+        .overlay(shape.stroke(CapsoPalette.darkHUDRim, lineWidth: 0.5))
         .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
     }
 
@@ -2808,6 +2943,16 @@ struct AllInOneUnifiedToolbarView: View {
     }
 }
 
+private struct MoreButtonCenterPreferenceKey: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() {
+            value = next
+        }
+    }
+}
+
 private struct ActiveChipChrome: ViewModifier {
     let isActive: Bool
     let cornerRadius: CGFloat
@@ -2821,10 +2966,10 @@ private struct ActiveChipChrome: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .background(
-                shape.fill(isActive ? Color.accentColor.opacity(activeFillOpacity) : Color.white.opacity(inactiveFillOpacity))
+                shape.fill(isActive ? CapsoPalette.darkAccent.opacity(activeFillOpacity) : Color.white.opacity(inactiveFillOpacity))
             )
             .overlay(
-                shape.stroke(isActive ? Color.accentColor.opacity(activeStrokeOpacity) : Color.white.opacity(inactiveStrokeOpacity), lineWidth: strokeWidth)
+                shape.stroke(isActive ? CapsoPalette.darkAccent.opacity(activeStrokeOpacity) : Color.white.opacity(inactiveStrokeOpacity), lineWidth: strokeWidth)
             )
     }
 }

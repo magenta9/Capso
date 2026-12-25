@@ -268,9 +268,9 @@ final class SmartCaptureTests: XCTestCase {
 
         for flags: NSEvent.ModifierFlags in [[], .option, []] {
             var requests: [RecordingRequest] = []
-            let window = RecordingToolbarWindow(
+            let window = RecordingCockpitPanel(
                 selectionRect: CGRect(x: 30, y: 40, width: 1600, height: 900),
-                screen: screen, settings: settings, onRecord: { requests.append($0) },
+                screen: screen, settings: settings, recorder: ScreenRecorder(), onRecord: { requests.append($0) },
                 onCameraToggled: { _, _ in true }, onChangeArea: {}, onCancel: {}, onCameraSettingsChanged: {}
             )
             defer { window.close() }
@@ -406,7 +406,8 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertNil(saved)
         try await Task.sleep(for: .milliseconds(500))
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        let preview = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingPreviewWindow }.first { $0.isVisible })
+        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+        XCTAssertTrue(preview.isVisible)
         defer { preview.close() }
         XCTAssertEqual(preview.state.delivery.failed, .save)
         preview.requestClose()

@@ -2,10 +2,24 @@
 import Foundation
 import Security
 
-public enum KeychainError: Error, Equatable {
+public enum KeychainError: Error, Equatable, LocalizedError, Sendable {
     case unexpectedStatus(OSStatus)
     case dataEncodingFailed
     case interactionNotAllowed
+    case rollbackFailed(writeError: String, rollbackError: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unexpectedStatus(let status):
+            return "Keychain error (OSStatus \(status))"
+        case .dataEncodingFailed:
+            return "Keychain data encoding failed"
+        case .interactionNotAllowed:
+            return "Keychain interaction is not allowed"
+        case .rollbackFailed(let writeError, let rollbackError):
+            return "Write failed (\(writeError)) and rollback failed (\(rollbackError))"
+        }
+    }
 }
 
 public struct KeychainHelper: Sendable {
@@ -75,6 +89,63 @@ public struct KeychainHelper: Sendable {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainHelper.mapStatus(status)
+        }
+    }
+
+    /// Writes a primary/secondary credential pair atomically with safe rollback.
+    ///
+    /// Reads the existing `primaryAccount` with `throws` so real Keychain errors
+    /// (such as `interactionNotAllowed`) abort immediately instead of masquerading
+    /// as `errSecItemNotFound`. If writing `secondaryAccount` fails after
+    /// `primaryAccount` was updated, restores the prior `primaryAccount` value —
+    /// deleting it only when the prior lookup definitively returned `nil`
+    /// (`errSecItemNotFound`). Throws `KeychainError.rollbackFailed` if restoration
+    /// also fails.
+    public func setPair(
+        primaryValue: String,
+        primaryAccount: String,
+        secondaryValue: String,
+        secondaryAccount: String
+    ) throws {
+        try Self.writePairAtomically(
+            primaryValue: primaryValue,
+            primaryAccount: primaryAccount,
+            secondaryValue: secondaryValue,
+            secondaryAccount: secondaryAccount,
+            get: { try self.get(account: $0) },
+            set: { try self.set($0, account: $1) },
+            delete: { try self.delete(account: $0) }
+        )
+    }
+
+    public static func writePairAtomically(
+        primaryValue: String,
+        primaryAccount: String,
+        secondaryValue: String,
+        secondaryAccount: String,
+        get: (String) throws -> String?,
+        set: (String, String) throws -> Void,
+        delete: (String) throws -> Void
+    ) throws {
+        let priorPrimary = try get(primaryAccount)
+        try set(primaryValue, primaryAccount)
+
+        do {
+            try set(secondaryValue, secondaryAccount)
+        } catch let writeError {
+            do {
+                if let priorPrimary {
+                    try set(priorPrimary, primaryAccount)
+                } else {
+                    try delete(primaryAccount)
+                }
+            } catch let rollbackError {
+                throw KeychainError.rollbackFailed(
+                    writeError: writeError.localizedDescription,
+                    rollbackError: rollbackError.localizedDescription
+                )
+            }
+            throw writeError
         }
     }
 

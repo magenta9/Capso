@@ -32,37 +32,41 @@ struct RecordingEditorView: View {
 
     static let timelineContainerHeight: CGFloat = 294
 
-    static func bannerAlignment(ownsSourceFile: Bool) -> Alignment {
-        ownsSourceFile ? .topTrailing : .top
+    static func bannerAlignment(ownsSourceFile: Bool = true) -> Alignment {
+        _ = ownsSourceFile
+        return .topTrailing
     }
 
-    static func timelineStackSpacing(ownsSourceFile: Bool) -> CGFloat {
-        ownsSourceFile ? 6 : 8
+    static func timelineStackSpacing(ownsSourceFile: Bool = true) -> CGFloat {
+        _ = ownsSourceFile
+        return 6
     }
 
-    static func playbackControlsHeight(ownsSourceFile: Bool) -> CGFloat {
-        ownsSourceFile ? 30 : 32
+    static func playbackControlsHeight(ownsSourceFile: Bool = true) -> CGFloat {
+        _ = ownsSourceFile
+        return 30
     }
 
-    static func timelineVerticalPadding(ownsSourceFile: Bool) -> CGFloat {
-        ownsSourceFile ? 8 : 10
+    static func timelineVerticalPadding(ownsSourceFile: Bool = true) -> CGFloat {
+        _ = ownsSourceFile
+        return 8
     }
 
     static func showsRevealInFinder(
         for banner: EditorCoordinator.ExportCompletionBanner,
         ownsSourceFile: Bool = true
     ) -> Bool {
-        !ownsSourceFile || !banner.copiedToClipboard
+        _ = ownsSourceFile
+        return !banner.copiedToClipboard
     }
 
-    private var usesCompactRecordingLayout: Bool { coordinator.ownsSourceFile }
-    private var animate: Bool { !coordinator.ownsSourceFile || !reduceMotion }
+    private var animate: Bool { !reduceMotion }
 
     var body: some View {
         let canvas = coordinator.canvasSlice
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                ZStack(alignment: Self.bannerAlignment(ownsSourceFile: usesCompactRecordingLayout)) {
+                ZStack(alignment: Self.bannerAlignment(ownsSourceFile: coordinator.ownsSourceFile)) {
                     EditorPreviewView(coordinator: coordinator)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -81,6 +85,7 @@ struct RecordingEditorView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(CapsoPalette.studioCanvas)
                 .background(
                     GeometryReader { geo in
                         Color.clear.preference(
@@ -91,21 +96,28 @@ struct RecordingEditorView: View {
                 )
                 .animation(animate ? .easeInOut(duration: 0.2) : nil, value: coordinator.lastExportBanner?.id)
 
-                Divider()
+                Rectangle()
+                    .fill(CapsoPalette.studioHairline)
+                    .frame(height: 1)
 
                 timelineContainerContent
                     .frame(height: Self.timelineContainerHeight)
+                    .background(CapsoPalette.studioTimeline)
+                    .zIndex(coordinator.showingAcousticTrimSheet ? 20 : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider()
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(width: 1)
 
             EditorSettingsPanel(coordinator: coordinator)
                 .frame(width: 310)
+                .background(CapsoPalette.studioChrome)
         }
-        .sheet(isPresented: $coordinator.showingAcousticTrimSheet) {
-            AcousticTrimSheetView(coordinator: coordinator)
-        }
+        .background(CapsoPalette.studioChrome)
+        .tint(CapsoPalette.darkAccent)
+        .environment(\.colorScheme, .dark)
         .translationTask(coordinator.translationBridge.configuration) { session in
             await coordinator.translationBridge.handleTranslationTask(session: session)
         }
@@ -121,18 +133,17 @@ struct RecordingEditorView: View {
     }
 
     var timelineContainerContent: some View {
-        VStack(spacing: Self.timelineStackSpacing(ownsSourceFile: usesCompactRecordingLayout)) {
+        VStack(spacing: Self.timelineStackSpacing(ownsSourceFile: coordinator.ownsSourceFile)) {
             EditorPlaybackControls(coordinator: coordinator)
-                .frame(height: Self.playbackControlsHeight(ownsSourceFile: usesCompactRecordingLayout))
+                .frame(height: Self.playbackControlsHeight(ownsSourceFile: coordinator.ownsSourceFile))
             EditorTimelineView(coordinator: coordinator)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, Self.timelineVerticalPadding(ownsSourceFile: usesCompactRecordingLayout))
+        .padding(.vertical, Self.timelineVerticalPadding(ownsSourceFile: coordinator.ownsSourceFile))
     }
 
     func exportCompletionBanner(_ banner: EditorCoordinator.ExportCompletionBanner) -> some View {
-        let compact = usesCompactRecordingLayout
-        let bannerContent = HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.green)
@@ -141,16 +152,12 @@ struct RecordingEditorView: View {
                 Text(coordinator.completionMessage(for: banner))
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
-                    .truncationMode(compact ? .middle : .tail)
+                    .truncationMode(.middle)
 
                 Text(coordinator.recordingText("You can continue editing or export another format."))
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(compact ? 1 : nil)
-            }
-
-            if !compact {
-                Spacer(minLength: 8)
+                    .foregroundStyle(CapsoPalette.studioMutedText)
+                    .lineLimit(1)
             }
 
             if Self.showsRevealInFinder(for: banner, ownsSourceFile: coordinator.ownsSourceFile) {
@@ -173,27 +180,19 @@ struct RecordingEditorView: View {
                 )
             }
 
-            FloatingCloseButton(label: coordinator.recordingText("Dismiss")) {
+            FloatingCloseButton(label: coordinator.recordingText("Dismiss"), style: .darkHUD) {
                 coordinator.dismissExportBanner()
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(CapsoPalette.darkHUDFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.green.opacity(0.3), lineWidth: 0.75)
+                .strokeBorder(Color.green.opacity(0.35), lineWidth: 0.75)
         )
-        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
-
-        return Group {
-            if compact {
-                bannerContent
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                bannerContent
-            }
-        }
+        .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             GeometryReader { geo in
                 Color.clear.preference(
@@ -218,17 +217,18 @@ struct RecordingEditorView: View {
                         .font(.system(size: 13, weight: .medium))
                     Text("\(Int((coordinator.exportProgress * 100).rounded()))%")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(CapsoPalette.darkAccent)
                 }
 
                 ProgressView(value: coordinator.exportProgress)
                     .progressViewStyle(.linear)
+                    .tint(CapsoPalette.darkAccent)
                     .frame(width: 220)
 
                 if !coordinator.ownsSourceFile {
                     Text("The editor will stay open so you can export additional formats.")
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(CapsoPalette.studioMutedText)
                 }
 
                 Button("Cancel") {
@@ -239,8 +239,12 @@ struct RecordingEditorView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+            .background(CapsoPalette.studioChrome, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(CapsoPalette.studioHairline, lineWidth: 0.5)
+            )
+            .shadow(color: .black.opacity(0.28), radius: 18, y: 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.opacity)

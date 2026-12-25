@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 
 struct EditorSettingsPanel: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var lastAutoZoomRun: AutoZoomRunResult = .idle
     @State private var isAutoZoomRunning = false
@@ -28,7 +29,9 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     var body: some View {
         VStack(spacing: 0) {
             tabBar
-            Divider()
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     switch coordinator.selectedInspectorTab {
@@ -59,23 +62,27 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             }
 
             if let notice = coordinator.gifBudgetAdjustmentNotice {
-                Divider()
+                Rectangle()
+                    .fill(CapsoPalette.studioHairline)
+                    .frame(height: 1)
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "info.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(CapsoPalette.darkWarning)
                         .padding(.top, 1)
                     Text(notice)
                         .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(CapsoPalette.studioMutedText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.08))
+                .background(CapsoPalette.darkWarning.opacity(0.10))
             }
         }
+        .background(CapsoPalette.studioChrome)
+        .tint(CapsoPalette.darkAccent)
     }
 
     // MARK: - Compact 5-Tab Bar
@@ -96,10 +103,10 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .foregroundStyle(isSelected ? CapsoPalette.darkAccent : CapsoPalette.studioMutedText)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                            .fill(isSelected ? CapsoPalette.darkAccent.opacity(0.16) : Color.clear)
                     )
                 }
                 .buttonStyle(.plain)
@@ -295,8 +302,8 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: canvas.backgroundEnabled)
-            .animation(.easeInOut(duration: 0.15), value: canvas.backgroundShadowEnabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: canvas.backgroundEnabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: canvas.backgroundShadowEnabled)
         }
     }
 
@@ -366,7 +373,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.15), value: frame.kind)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: frame.kind)
             .onChange(of: focusedDeviceField) { previous, _ in
                 switch previous {
                 case .title:
@@ -521,7 +528,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 .overlay(
                     RoundedRectangle(cornerRadius: 4)
                         .strokeBorder(
-                            isSelected ? Color.accentColor : Color.white.opacity(0.15),
+                            isSelected ? CapsoPalette.darkAccent : Color.white.opacity(0.15),
                             lineWidth: isSelected ? 2 : 0.5
                         )
                 )
@@ -587,7 +594,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     .overlay(
                         RoundedRectangle(cornerRadius: 4)
                             .strokeBorder(
-                                isCustom ? Color.accentColor : Color.white.opacity(0.15),
+                                isCustom ? CapsoPalette.darkAccent : Color.white.opacity(0.15),
                                 lineWidth: isCustom ? 2 : 0.5
                             )
                     )
@@ -711,7 +718,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     )
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: cursor.cursorSmoothing.enabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: cursor.cursorSmoothing.enabled)
         }
     }
 
@@ -776,7 +783,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: overlay.enabled)
             .disabled(coordinator.isExporting)
         }
     }
@@ -861,8 +868,8 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     )
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
-            .animation(.easeInOut(duration: 0.15), value: overlay.shape)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: overlay.enabled)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: overlay.shape)
         }
     }
 
@@ -977,7 +984,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 .font(.system(size: 12))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.red)
+        .foregroundStyle(CapsoPalette.destructiveRed)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
@@ -1261,7 +1268,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             Text(autoZoomSubtext)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
-                .animation(.easeInOut(duration: 0.2), value: lastAutoZoomRun)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: lastAutoZoomRun)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

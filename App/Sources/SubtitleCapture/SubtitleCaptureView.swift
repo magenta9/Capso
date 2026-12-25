@@ -3,7 +3,14 @@ import CaptureKit
 import SwiftUI
 
 struct SubtitleCaptureView: View {
+    private enum WorkspaceView: Hashable {
+        case framePicker
+        case stitchedPreview
+    }
+
     @Bindable var controller: SubtitleCaptureController
+    @State private var workspaceView: WorkspaceView = .framePicker
+
     private var session: SubtitleSession { controller.session }
     private var idle: Bool { controller.activity == .idle }
     private var scanning: Bool { controller.activity == .scanning }
@@ -11,54 +18,308 @@ struct SubtitleCaptureView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                sourcePane
-                    .frame(maxWidth: .infinity)
-                Divider()
-                SubtitlePreview(session: session, editable: idle && !controller.isConfirmingDiscard)
-                    .frame(minWidth: 264, idealWidth: 320, maxWidth: 340)
-                    .background(.quaternary.opacity(0.35))
-            }
-            Divider()
+            topbar
+            hairlineHorizontal
             if controller.isConfirmingDiscard {
                 discardConfirmationBar
-            } else {
-                footer
+                hairlineHorizontal
             }
+            HStack(spacing: 0) {
+                mainCanvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(CapsoPalette.studioCanvas)
+                hairlineVertical
+                rightInspectorPane
+                    .frame(minWidth: 264, idealWidth: 286, maxWidth: 320)
+                    .background(CapsoPalette.studioChrome)
+            }
+        }
+        .background(CapsoPalette.studioCanvas)
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Unified 48pt Dark Studio Topbar
+
+    private var topbar: some View {
+        HStack(spacing: 8) {
+            workspaceModeSwitcher
+            topbarSeparator
+            CapsoNeutralSegmentedControl(
+                options: [
+                    .init(value: SubtitleCaptureController.Mode.manual, label: String(localized: "Manual")),
+                    .init(value: SubtitleCaptureController.Mode.automatic, label: String(localized: "Auto")),
+                ],
+                selection: $controller.mode,
+                fontSize: 11.5,
+                controlHeight: 26
+            )
+            .frame(width: 108)
+            .disabled((!idle && !scanning) || controller.isConfirmingDiscard)
+
+            setFirstFrameButton
+
+            Spacer(minLength: 6)
+
+            outputActionGroup
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 48)
+        .background(CapsoPalette.studioChrome)
+    }
+
+    private var workspaceModeSwitcher: some View {
+        HStack(spacing: 2) {
+            workspaceTabButton(title: String(localized: "Frame Picker"), view: .framePicker)
+            workspaceTabButton(title: String(localized: "Stitched Preview"), view: .stitchedPreview)
+        }
+        .padding(2)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.28))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private func workspaceTabButton(title: String, view: WorkspaceView) -> some View {
+        let isSelected = workspaceView == view
+        return Button {
+            workspaceView = view
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.74))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isSelected ? CapsoPalette.darkAccent : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var setFirstFrameButton: some View {
+        let isDisabled = !idle || !stack.strips.isEmpty || controller.isConfirmingDiscard
+        return ViewThatFits(in: .horizontal) {
+            Button(action: controller.replaceFirstFrame) {
+                HStack(spacing: 5) {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 12, weight: .medium))
+                    Text("Set First Frame")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .disabled(isDisabled)
+            .help("Set the first frame before adding any subtitles.")
+
+            Button(action: controller.replaceFirstFrame) {
+                Image(systemName: "photo.badge.plus")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .disabled(isDisabled)
+            .accessibilityLabel("Set First Frame")
+            .help("Set the first frame before adding any subtitles.")
         }
     }
 
-    private var discardConfirmationBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text("Discard this subtitle capture?")
-                .font(.callout.weight(.medium))
-            Spacer()
-            Button("Keep Editing", action: controller.keepEditing)
-                .keyboardShortcut(.cancelAction)
-            Button("Discard", role: .destructive, action: controller.confirmDiscard)
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+    private var outputActionGroup: some View {
+        let outputsDisabled = !idle || controller.isConfirmingDiscard || controller.isUploading
+        return HStack(spacing: 6) {
+            Button {
+                controller.finish(.annotate)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "pencil.tip.crop.circle")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Annotate")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .disabled(outputsDisabled)
+
+            Button {
+                controller.finish(.copy)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Copy")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .keyboardShortcut("c", modifiers: .command)
+            .disabled(outputsDisabled)
+
+            uploadOutputControl
+
+            Button {
+                controller.savePNG()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Save PNG")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: true))
+            .keyboardShortcut("s", modifiers: .command)
+            .disabled(outputsDisabled)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .background(.bar)
+    }
+
+    @ViewBuilder
+    private var uploadOutputControl: some View {
+        if controller.isUploading {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.75)
+            }
+            .frame(minWidth: 92)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.white.opacity(0.09))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
+            .accessibilityElement()
+            .accessibilityLabel("Uploading…")
+        } else {
+            Button(action: controller.upload) {
+                HStack(spacing: 5) {
+                    Image(systemName: "icloud.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Upload")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Text(verbatim: "⌘U")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.86))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.black.opacity(0.38))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
+                                .allowsHitTesting(false)
+                        )
+                }
+                .padding(.horizontal, 8)
+                .frame(minWidth: 92)
+            .frame(height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .keyboardShortcut("u", modifiers: .command)
+            .disabled(!controller.canUpload)
+            .help("Upload to Cloud (⌘U)")
+        }
+    }
+
+    private var topbarSeparator: some View {
+        Rectangle()
+            .fill(CapsoPalette.studioHairline)
+            .frame(width: 1, height: 18)
+    }
+
+    private var hairlineHorizontal: some View {
+        Rectangle()
+            .fill(CapsoPalette.studioHairline)
+            .frame(height: 1)
+    }
+
+    private var hairlineVertical: some View {
+        Rectangle()
+            .fill(CapsoPalette.studioHairline)
+            .frame(width: 1)
+    }
+
+    // MARK: - Inline Discard Confirmation
+
+    private var discardConfirmationBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(CapsoPalette.darkWarning)
+            Text("Discard this subtitle capture?")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.white)
+            Spacer()
+            Button(action: controller.keepEditing) {
+                Text("Keep Editing")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .keyboardShortcut(.cancelAction)
+
+            Button(role: .destructive, action: controller.confirmDiscard) {
+                Text("Discard")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(CapsoPalette.destructiveRed)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(
+            CapsoPalette.studioChrome
+                .overlay(CapsoPalette.darkWarning.opacity(0.08))
+        )
+    }
+
+    // MARK: - Main Canvas (Frame Picker / Stitched Preview)
+
+    @ViewBuilder
+    private var mainCanvas: some View {
+        switch workspaceView {
+        case .framePicker:
+            sourcePane
+        case .stitchedPreview:
+            stitchedPreviewCanvas
+        }
     }
 
     private var sourcePane: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Label("Video", systemImage: "film")
-                    .font(.headline)
-                Spacer()
-                Button(action: controller.replaceFirstFrame) {
-                    Label("Set First Frame", systemImage: "photo.badge.plus")
-                }
-                .disabled(!idle || !stack.strips.isEmpty || controller.isConfirmingDiscard)
-                .help("Set the first frame before adding any subtitles.")
-            }
-
+        VStack(spacing: 12) {
             ZStack {
                 Color.black
                 Image(decorative: session.currentFrame, scale: 1)
@@ -78,45 +339,88 @@ struct SubtitleCaptureView: View {
                         SubtitleBandOverlayHost(session: session, editable: idle && !controller.isConfirmingDiscard)
                     }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
 
-            if let duration = session.source.duration {
-                SubtitlePlaybackControls(controller: controller, duration: duration)
-                    .disabled(!idle || controller.isConfirmingDiscard)
-            }
-            HStack {
-                Text("Drag to select the subtitle strip. Drag its edges to resize.")
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Reset") { session.band = SubtitleBand(frameHeight: session.currentFrame.height) }
-                    .buttonStyle(.link)
-                    .disabled(!idle || controller.isConfirmingDiscard)
-            }
-            .font(.callout)
-
-            Divider()
-            HStack(spacing: 12) {
-                Picker("Capture Mode", selection: $controller.mode) {
-                    Text("Manual").tag(SubtitleCaptureController.Mode.manual)
-                    Text("Automatic").tag(SubtitleCaptureController.Mode.automatic)
+            HStack(spacing: 10) {
+                if let duration = session.source.duration {
+                    SubtitlePlaybackControls(controller: controller, duration: duration)
+                        .disabled(!idle || controller.isConfirmingDiscard)
+                } else {
+                    Spacer()
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 210, alignment: .leading)
-                .labelsHidden()
-                .disabled((!idle && !scanning) || controller.isConfirmingDiscard)
-                Spacer()
                 captureButton
             }
-            .controlSize(.large)
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(CapsoPalette.studioChrome)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+
+            HStack(spacing: 8) {
+                Text("Drag to select the subtitle strip. Drag its edges to resize.")
+                    .foregroundStyle(CapsoPalette.studioMutedText)
+                Spacer()
+                Button("Reset") {
+                    session.band = SubtitleBand(frameHeight: session.currentFrame.height)
+                }
+                .buttonStyle(.link)
+                .tint(CapsoPalette.darkAccent)
+                .disabled(!idle || controller.isConfirmingDiscard)
+            }
+            .font(.system(size: 11.5))
 
             Text(status)
-                .font(.callout)
-                .foregroundStyle(controller.message == nil ? Color.secondary : Color.red)
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .topLeading)
+                .font(.system(size: 11.5))
+                .foregroundStyle(controller.message == nil ? CapsoPalette.studioMutedText : CapsoPalette.destructiveRed)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
                 .lineLimit(2)
                 .help(status)
         }
-        .padding(20)
+        .padding(18)
+    }
+
+    private var stitchedPreviewCanvas: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                VStack(spacing: 0) {
+                    Image(decorative: stack.firstFrame, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .accessibilityLabel("First Frame")
+                    ForEach(stack.strips) { strip in
+                        Image(decorative: strip.image, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .accessibilityLabel("Subtitle Strip")
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+
+                Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(CapsoPalette.studioMutedText)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
     }
 
     private var status: String {
@@ -134,41 +438,127 @@ struct SubtitleCaptureView: View {
 
     private var captureButton: some View {
         Button(action: controller.capture) {
-            if controller.mode == .manual {
-                Label("Append Subtitle", systemImage: "plus")
-            } else if scanning {
-                Label("Pause", systemImage: "pause.fill")
-            } else {
-                Label("Start Scan", systemImage: "play.fill")
+            HStack(spacing: 5) {
+                if controller.mode == .manual {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11.5, weight: .bold))
+                    Text("Append Subtitle")
+                        .font(.system(size: 12, weight: .semibold))
+                } else if scanning {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Pause")
+                        .font(.system(size: 12, weight: .semibold))
+                } else {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Start Scan")
+                        .font(.system(size: 12, weight: .semibold))
+                }
             }
+            .padding(.horizontal, 11)
+            .frame(height: 28)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
         .keyboardShortcut(.return, modifiers: [])
         .disabled(!controller.canCapture)
     }
 
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Button("Cancel", action: controller.requestCancel)
-                .keyboardShortcut(.cancelAction)
-                .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
-            Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
-                .monospacedDigit().foregroundStyle(.secondary)
-            Spacer()
-            if !idle { ProgressView().controlSize(.small) }
-            Group {
-                Button("Annotate", systemImage: "pencil.tip.crop.circle") { controller.finish(.annotate) }
-                Button { controller.finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                    .keyboardShortcut("c", modifiers: .command)
-                Button("Save PNG…", systemImage: "square.and.arrow.down") { controller.savePNG() }
-                    .keyboardShortcut("s", modifiers: .command)
-                Button("Done", systemImage: "checkmark") { controller.finish(.done) }
-                    .help("Use your usual screenshot actions.")
-            }
-            .disabled(!idle)
+    // MARK: - Right Inspector Pane
+
+    private var rightInspectorPane: some View {
+        VStack(spacing: 0) {
+            SubtitlePreview(
+                session: session,
+                editable: idle && !controller.isConfirmingDiscard,
+                onMoveStrip: controller.moveStrip(id:by:),
+                onRemoveStrip: controller.removeStrip(id:)
+            )
+            hairlineHorizontal
+            inspectorFooter
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+    }
+
+    private var inspectorFooter: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                Spacer()
+                if !idle {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                }
+            }
+
+            HStack(spacing: 8) {
+                cancelButton
+                Button {
+                    controller.finish(.done)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Done")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                }
+                .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+                .disabled(!idle || controller.isConfirmingDiscard || controller.isUploading)
+                .help("Use your usual screenshot actions.")
+            }
+        }
+        .padding(12)
+        .background(CapsoPalette.studioChrome)
+    }
+
+    @ViewBuilder
+    private var cancelButton: some View {
+        let base = Button(action: controller.requestCancel) {
+            Text("Cancel")
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+        }
+        .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+        .disabled(controller.activity == .exporting || controller.activity == .choosingFile || controller.isUploading)
+
+        if controller.isConfirmingDiscard {
+            base
+        } else {
+            base.keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
+private struct SubtitleStudioOutputButtonStyle: ButtonStyle {
+    let prominent: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let fill: Color = if prominent {
+            configuration.isPressed ? CapsoPalette.darkAccent.opacity(0.84) : CapsoPalette.darkAccent
+        } else {
+            configuration.isPressed ? Color.white.opacity(0.16) : Color.white.opacity(0.09)
+        }
+        let border: Color = prominent ? Color.white.opacity(0.24) : Color.white.opacity(0.10)
+        configuration.label
+            .foregroundStyle(Color.white)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(fill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(border, lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
+            .opacity(isEnabled ? 1 : 0.38)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 
@@ -243,7 +633,7 @@ struct SubtitleBandOverlay: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(0.38).frame(height: top)
                 Color.black.opacity(0.38).frame(height: max(0, size.height - bottom)).offset(y: bottom)
-                Rectangle().strokeBorder(.cyan, lineWidth: 2)
+                Rectangle().strokeBorder(CapsoPalette.subtitleGuideCyan, lineWidth: 2)
                     .frame(height: bottom - top).offset(y: top)
                 ForEach(0..<2) { index in
                     let edge = index == 0 ? top : bottom
@@ -293,7 +683,7 @@ struct SubtitleBandOverlay: View {
                 .frame(width: 1, height: 11)
             Text(verbatim: "\(band.rows.count) px")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color(red: 0, green: 0.84, blue: 1))
+                .foregroundStyle(CapsoPalette.subtitleGuideCyan)
                 .fixedSize()
         }
         .padding(.horizontal, 9)
@@ -302,7 +692,7 @@ struct SubtitleBandOverlay: View {
         .background(Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.90), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(Color.cyan.opacity(0.55), lineWidth: 0.75)
+                .stroke(CapsoPalette.subtitleGuideCyan.opacity(0.55), lineWidth: 0.75)
         )
         .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
     }
@@ -345,6 +735,8 @@ struct SubtitlePreview: View {
     let session: SubtitleSession
     let editable: Bool
     var compact = false
+    var onMoveStrip: ((UUID, Int) -> Void)? = nil
+    var onRemoveStrip: ((UUID) -> Void)? = nil
     @State private var selection: UUID?
     @State private var deleteConfirmation = SubtitleStripDeleteConfirmation()
 
@@ -353,15 +745,20 @@ struct SubtitlePreview: View {
     private var isConfirmingDelete: Bool { editable && deleteConfirmation.isConfirming(selection) }
 
     var body: some View {
-        VStack(spacing: compact ? 6 : 14) {
+        VStack(spacing: compact ? 6 : 10) {
             if !compact {
-                HStack {
-                    Label("Preview", systemImage: "photo.stack").font(.headline)
-                    Spacer()
-                    Text("\(strips.count)").monospacedDigit().foregroundStyle(.secondary)
-                    Image(systemName: "captions.bubble").foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    CapsoInspectorSectionHeader("Preview")
+                    Text(verbatim: "\(strips.count)")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(CapsoPalette.subtitleGuideCyan)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(
+                            Capsule()
+                                .fill(CapsoPalette.subtitleGuideCyan.opacity(0.16))
+                        )
                 }
-                .frame(height: 22)
             }
 
             ScrollViewReader { proxy in
@@ -376,7 +773,7 @@ struct SubtitlePreview: View {
                                     .resizable().aspectRatio(contentMode: .fit)
                                     .overlay {
                                         if selection == strip.id && editable {
-                                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                                            Rectangle().strokeBorder(CapsoPalette.darkAccent, lineWidth: 2)
                                         }
                                     }
                             }
@@ -384,6 +781,19 @@ struct SubtitlePreview: View {
                             .accessibilityLabel("Subtitle Strip")
                             .id(strip.id)
                         }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .padding(compact ? 0 : 6)
+                .background {
+                    if !compact {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.black.opacity(0.32))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(CapsoPalette.studioCardBorder, lineWidth: 0.5)
+                                    .allowsHitTesting(false)
+                            )
                     }
                 }
                 .onAppear {
@@ -410,62 +820,139 @@ struct SubtitlePreview: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {
-                HStack(spacing: compact ? 6 : 14) {
-                    if isConfirmingDelete {
-                        Button {
-                            deleteConfirmation.cancel()
-                        } label: {
-                            if compact {
-                                Image(systemName: "xmark")
-                                    .accessibilityLabel("Cancel")
-                            } else {
-                                Text("Cancel")
-                            }
-                        }
-                        .help("Cancel")
-                        Spacer()
-                        Button(role: .destructive) {
-                            if let id = deleteConfirmation.confirmDelete(id: selection) {
-                                session.stack.remove(id: id)
-                            }
-                        } label: {
-                            if compact {
-                                Label("Delete", systemImage: "trash")
-                                    .font(.caption.weight(.semibold))
-                            } else {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .help("Delete")
-                    } else {
-                        Button { move(-1) } label: { Image(systemName: "arrow.up") }
-                            .disabled(index == nil || index == 0).help("Move Up")
-                        Button { move(1) } label: { Image(systemName: "arrow.down") }
-                            .disabled(index == nil || index == strips.count - 1).help("Move Down")
-                        Spacer()
-                        Button(role: .destructive) {
-                            deleteConfirmation.requestDelete(id: selection)
-                        } label: {
-                            if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
-                            else { Label("Delete", systemImage: "trash") }
-                        }
-                        .help("Delete")
-                        .disabled(selection == nil)
-                    }
-                }
-                .padding(.top, compact ? 2 : 0)
-                .padding(.bottom, compact ? 4 : 0)
-                .disabled(!editable)
+                stripControlRow
+                    .padding(.top, compact ? 2 : 0)
+                    .padding(.bottom, compact ? 4 : 0)
+                    .disabled(!editable)
             }
         }
-        .padding(compact ? 8 : 20)
+        .padding(compact ? 8 : 12)
+    }
+
+    @ViewBuilder
+    private var stripControlRow: some View {
+        if isConfirmingDelete {
+            HStack(spacing: compact ? 6 : 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: compact ? 11 : 12))
+                    .foregroundStyle(CapsoPalette.darkWarning)
+                    .accessibilityHidden(true)
+                Button {
+                    deleteConfirmation.cancel()
+                } label: {
+                    if compact {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                            .accessibilityLabel("Cancel")
+                    } else {
+                        Text("Cancel")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .frame(height: 24)
+                    }
+                }
+                .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+                .help("Cancel")
+
+                Spacer(minLength: 4)
+
+                Button(role: .destructive) {
+                    if let id = deleteConfirmation.confirmDelete(id: selection) {
+                        remove(id: id)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Delete")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(CapsoPalette.destructiveRed)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Delete")
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(CapsoPalette.darkWarning.opacity(0.12))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(CapsoPalette.darkWarning.opacity(0.38), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            )
+        } else {
+            HStack(spacing: compact ? 6 : 8) {
+                Button { move(-1) } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+                .disabled(index == nil || index == 0)
+                .help("Move Up")
+
+                Button { move(1) } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                }
+                .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+                .disabled(index == nil || index == strips.count - 1)
+                .help("Move Down")
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    deleteConfirmation.requestDelete(id: selection)
+                } label: {
+                    if compact {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 26, height: 24)
+                            .accessibilityLabel("Delete")
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("Delete")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                    }
+                }
+                .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+                .help("Delete")
+                .disabled(selection == nil)
+            }
+        }
     }
 
     private func move(_ offset: Int) {
         guard let selection else { return }
-        session.stack.move(id: selection, by: offset)
+        if let onMoveStrip {
+            onMoveStrip(selection, offset)
+        } else {
+            session.stack.move(id: selection, by: offset)
+        }
+    }
+
+    private func remove(id: UUID) {
+        if let onRemoveStrip {
+            onRemoveStrip(id)
+        } else {
+            session.stack.remove(id: id)
+        }
     }
 }
 
@@ -477,28 +964,48 @@ private struct SubtitlePlaybackControls: View {
     private var time: TimeInterval { scrub ?? controller.playhead ?? controller.session.position }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button(action: controller.togglePlayback) {
-                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill").frame(width: 16)
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
             }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
             .keyboardShortcut(.space, modifiers: [])
-            Button { controller.stepFrame(by: -1) } label: { Image(systemName: "backward.frame.fill") }
-                .keyboardShortcut(.leftArrow, modifiers: []).help("Previous Frame")
-                .disabled(time <= 0)
-            Button { controller.stepFrame(by: 1) } label: { Image(systemName: "forward.frame.fill") }
-                .keyboardShortcut(.rightArrow, modifiers: []).help("Next Frame")
-                .disabled(time >= duration)
+
+            Button { controller.stepFrame(by: -1) } label: {
+                Image(systemName: "backward.frame.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .keyboardShortcut(.leftArrow, modifiers: [])
+            .help("Previous Frame")
+            .disabled(time <= 0)
+
+            Button { controller.stepFrame(by: 1) } label: {
+                Image(systemName: "forward.frame.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(SubtitleStudioOutputButtonStyle(prominent: false))
+            .keyboardShortcut(.rightArrow, modifiers: [])
+            .help("Next Frame")
+            .disabled(time >= duration)
+
             Slider(value: Binding(get: { time }, set: { scrub = $0 }), in: 0...duration) { editing in
                 if !editing, let scrub {
                     controller.seek(to: scrub)
                     self.scrub = nil
                 }
             }
+            .tint(CapsoPalette.darkAccent)
             .accessibilityLabel("Video Position")
+
             Text(verbatim: "\(label(time)) / \(label(duration))")
-                .font(.caption.monospacedDigit())
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(CapsoPalette.studioMutedText)
         }
-        .buttonStyle(.plain)
     }
 
     private func label(_ value: TimeInterval) -> String {

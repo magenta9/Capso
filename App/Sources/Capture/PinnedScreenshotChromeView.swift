@@ -12,8 +12,9 @@ final class PinnedScreenshotChromeView: NSView {
     static let horizontalActionBarInset: CGFloat = 10
     static let minActionBarHeight: CGFloat = 100
 
-    let closeButton: NSButton = FloatingChromeButton()
+    let pinButton: NSButton = FloatingChromeButton()
     let lockButton: NSButton = FloatingChromeButton()
+    let closeButton: NSButton = FloatingChromeButton()
     let zoomBadge = NSTextField(labelWithString: "100%")
 
     private let actionBarModel = FloatingScreenshotActionBarModel()
@@ -37,6 +38,7 @@ final class PinnedScreenshotChromeView: NSView {
         didSet {
             actionBarModel.isPinned = isPinned
             lockButton.isHidden = !isPinned
+            updatePinButton()
             updateActionBarVisibility(animated: false)
         }
     }
@@ -53,24 +55,40 @@ final class PinnedScreenshotChromeView: NSView {
         actionBarHost.fittingSize
     }
 
-    static func estimatedActionBarWidth(secondaryCount: Int, compact: Bool) -> CGFloat {
+    static func estimatedActionBarWidth(
+        secondaryCount: Int,
+        hasUpload: Bool = true,
+        compact: Bool
+    ) -> CGFloat {
         if compact && secondaryCount > 0 {
-            // [Pin] | [Copy] [Save] [⋯] at 26pt each + 1 divider (5pt) + 4 gaps (2pt) + 10pt horizontal padding.
-            return 4 * 26 + 5 + 4 * 2 + 10
+            let buttonCount = 3 + (hasUpload ? 1 : 0)
+            let dividerCount = hasUpload ? 1 : 0
+            let itemCount = buttonCount + dividerCount
+            return CGFloat(buttonCount) * 26 + CGFloat(dividerCount) * 5 + CGFloat(max(0, itemCount - 1)) * 2 + 10
         }
-        let buttonCount = 3 + secondaryCount
-        let dividerCount = secondaryCount > 0 ? 2 : 1
+        let buttonCount = 2 + (hasUpload ? 1 : 0) + secondaryCount
+        let dividerCount: Int = if hasUpload && secondaryCount > 0 {
+            2
+        } else if hasUpload || secondaryCount > 0 {
+            1
+        } else {
+            0
+        }
         let itemCount = buttonCount + dividerCount
         return CGFloat(buttonCount) * 28 + CGFloat(dividerCount) * 5 + CGFloat(max(0, itemCount - 1)) * 2 + 10
     }
 
-    static func preferredActionBarMode(boundsSize: CGSize, secondaryCount: Int) -> ActionBarMode {
+    static func preferredActionBarMode(
+        boundsSize: CGSize,
+        secondaryCount: Int,
+        hasUpload: Bool = true
+    ) -> ActionBarMode {
         guard boundsSize.height >= minActionBarHeight else { return .hidden }
         let availableWidth = boundsSize.width - horizontalActionBarInset * 2
-        if availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, compact: false) {
+        if availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, hasUpload: hasUpload, compact: false) {
             return .full
         }
-        if secondaryCount > 0 && availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, compact: true) {
+        if secondaryCount > 0 && availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, hasUpload: hasUpload, compact: true) {
             return .compact
         }
         return .hidden
@@ -85,16 +103,16 @@ final class PinnedScreenshotChromeView: NSView {
     }
 
     func configureActions(
-        onPinToggle: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
+        onUpload: (() -> Void)? = nil,
         onAnnotate: (() -> Void)?,
         onOCR: (() -> Void)?,
         onTranslate: (() -> Void)?
     ) {
-        actionBarModel.onPinToggle = onPinToggle
         actionBarModel.onCopy = onCopy
         actionBarModel.onSave = onSave
+        actionBarModel.onUpload = onUpload
         actionBarModel.onAnnotate = onAnnotate
         actionBarModel.onOCR = onOCR
         actionBarModel.onTranslate = onTranslate
@@ -102,6 +120,20 @@ final class PinnedScreenshotChromeView: NSView {
         actionBarHost.invalidateIntrinsicContentSize()
         layoutActionBar()
         updateActionBarVisibility(animated: false)
+    }
+
+    private func updatePinButton() {
+        let name = isPinned ? "pin.fill" : "pin"
+        let label = isPinned ? String(localized: "Unpin") : String(localized: "Pin to Screen")
+        pinButton.image = Self.symbol(name)
+        if let chromeButton = pinButton as? FloatingChromeButton {
+            chromeButton.chromeStyle = .darkHUD
+            chromeButton.customTintColor = isPinned ? CapsoPalette.nsDarkAccent : nil
+        } else {
+            pinButton.contentTintColor = isPinned ? CapsoPalette.nsDarkAccent : .white
+        }
+        pinButton.toolTip = label
+        pinButton.setAccessibilityLabel(label)
     }
 
     private func updateLockButton() {
@@ -117,9 +149,10 @@ final class PinnedScreenshotChromeView: NSView {
             : String(localized: "Click-Through Off")
         lockButton.image = Self.symbol(name)
         if let chromeButton = lockButton as? FloatingChromeButton {
-            chromeButton.customTintColor = isLocked ? .systemBlue : nil
+            chromeButton.chromeStyle = .darkHUD
+            chromeButton.customTintColor = isLocked ? CapsoPalette.nsDarkAccent : nil
         } else {
-            lockButton.contentTintColor = isLocked ? .systemBlue : .floatingChromeInk
+            lockButton.contentTintColor = isLocked ? CapsoPalette.nsDarkAccent : .white
         }
         lockButton.toolTip = tooltip
         lockButton.setAccessibilityLabel(action)
@@ -133,10 +166,17 @@ final class PinnedScreenshotChromeView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
+        updatePinButton()
+        pinButton.frame = NSRect(x: 12, y: 12, width: 32, height: 32)
+        addSubview(pinButton)
+
         updateLockButton()
-        lockButton.frame = NSRect(x: 12, y: 12, width: 32, height: 32)
+        lockButton.frame = NSRect(x: 50, y: 12, width: 32, height: 32)
         addSubview(lockButton)
 
+        if let closeChrome = closeButton as? FloatingChromeButton {
+            closeChrome.chromeStyle = .darkHUD
+        }
         closeButton.image = Self.symbol("xmark")
         closeButton.setAccessibilityLabel(String(localized: "Close"))
         closeButton.toolTip = String(localized: "Close")
@@ -147,18 +187,20 @@ final class PinnedScreenshotChromeView: NSView {
         zoomBadge.alignment = .center
         zoomBadge.font = .systemFont(ofSize: 14, weight: .bold)
         zoomBadge.textColor = .white
-        zoomBadge.backgroundColor = NSColor.black.withAlphaComponent(0.55)
+        zoomBadge.backgroundColor = CapsoPalette.nsDarkHUDControlFill
         zoomBadge.drawsBackground = true
         zoomBadge.isBordered = false
         zoomBadge.isBezeled = false
         zoomBadge.isEditable = false
         zoomBadge.wantsLayer = true
         zoomBadge.layer?.cornerRadius = 14
+        zoomBadge.layer?.borderWidth = 0.5
+        zoomBadge.layer?.borderColor = CapsoPalette.nsDarkHUDRim.cgColor
         zoomBadge.layer?.masksToBounds = true
         zoomBadge.frame = NSRect(x: frameRect.midX - 34, y: 14, width: 68, height: 28)
         zoomBadge.autoresizingMask = [.minXMargin, .maxXMargin]
         zoomBadge.alphaValue = 0
-        addSubview(zoomBadge, positioned: .below, relativeTo: lockButton)
+        addSubview(zoomBadge, positioned: .below, relativeTo: pinButton)
 
         actionBarHost.wantsLayer = true
         actionBarHost.layer?.backgroundColor = NSColor.clear.cgColor
@@ -197,6 +239,10 @@ final class PinnedScreenshotChromeView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         // Keep transparent areas click-through so dragging, resizing, zoom, and
         // context menus pass straight to the screenshot panel underneath.
+        // Pin stays visible and clickable even while locked so the user can always unpin.
+        if !pinButton.isHidden, pinButton.frame.contains(point) {
+            return pinButton
+        }
         if !lockButton.isHidden, lockButton.frame.contains(point) {
             return lockButton
         }
@@ -240,8 +286,13 @@ final class PinnedScreenshotChromeView: NSView {
     @discardableResult
     private func layoutActionBar() -> ActionBarMode {
         let secondaryCount = secondaryActionCount
+        let hasUpload = actionBarModel.onUpload != nil
         let availableWidth = max(0, bounds.width - Self.horizontalActionBarInset * 2)
-        var mode = Self.preferredActionBarMode(boundsSize: bounds.size, secondaryCount: secondaryCount)
+        var mode = Self.preferredActionBarMode(
+            boundsSize: bounds.size,
+            secondaryCount: secondaryCount,
+            hasUpload: hasUpload
+        )
 
         if mode != .hidden {
             setActionBarCompact(mode == .compact)
@@ -337,9 +388,9 @@ final class FloatingScreenshotActionBarModel {
     var isPinned = true
     var isLocked = false
     var isCompact = false
-    @ObservationIgnored var onPinToggle: (() -> Void)?
     @ObservationIgnored var onCopy: (() -> Void)?
     @ObservationIgnored var onSave: (() -> Void)?
+    @ObservationIgnored var onUpload: (() -> Void)?
     @ObservationIgnored var onAnnotate: (() -> Void)?
     @ObservationIgnored var onOCR: (() -> Void)?
     @ObservationIgnored var onTranslate: (() -> Void)?
@@ -358,16 +409,19 @@ struct FloatingScreenshotActionBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            actionButton(
-                symbol: model.isPinned ? "pin.fill" : "pin",
-                label: model.isPinned ? String(localized: "Unpin") : String(localized: "Pin to Screen"),
-                tint: model.isPinned ? Color(nsColor: .systemBlue) : nil
-            ) {
-                model.onPinToggle?()
+            if let onUpload = model.onUpload {
+                actionButton(
+                    symbol: "icloud.and.arrow.up",
+                    label: String(localized: "Upload to Cloud"),
+                    helpText: String(localized: "Upload to Cloud") + " (⌘U)",
+                    action: onUpload
+                )
             }
 
             if !model.isCompact && model.hasSecondaryActions {
-                divider
+                if model.onUpload != nil {
+                    divider
+                }
 
                 if let onAnnotate = model.onAnnotate {
                     actionButton(
@@ -392,7 +446,9 @@ struct FloatingScreenshotActionBar: View {
                 }
             }
 
-            divider
+            if model.onUpload != nil || (!model.isCompact && model.hasSecondaryActions) {
+                divider
+            }
 
             actionButton(
                 symbol: "doc.on.doc",
@@ -414,9 +470,7 @@ struct FloatingScreenshotActionBar: View {
         }
         .padding(.horizontal, 5)
         .padding(.vertical, 3)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(Color(nsColor: .floatingChromeBorder), lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+        .capsoDarkHUDGlass(cornerRadius: 999, shadowRadius: 6, shadowY: 2)
     }
 
     private var compactOverflowMenu: some View {
@@ -441,7 +495,7 @@ struct FloatingScreenshotActionBar: View {
 
     private var divider: some View {
         Rectangle()
-            .fill(Color.primary.opacity(0.14))
+            .fill(Color.white.opacity(0.16))
             .frame(width: 1, height: 14)
             .padding(.horizontal, 2)
     }
@@ -449,6 +503,7 @@ struct FloatingScreenshotActionBar: View {
     private func actionButton(
         symbol: String,
         label: String,
+        helpText: String? = nil,
         primary: Bool = false,
         tint: Color? = nil,
         action: @escaping () -> Void
@@ -456,6 +511,7 @@ struct FloatingScreenshotActionBar: View {
         FloatingBarIconButton(
             symbol: symbol,
             label: label,
+            helpText: helpText ?? label,
             width: buttonWidth,
             primary: primary,
             tint: tint,
@@ -467,6 +523,7 @@ struct FloatingScreenshotActionBar: View {
 private struct FloatingBarIconButton: View {
     let symbol: String
     let label: String
+    let helpText: String
     var width: CGFloat = 28
     var primary = false
     var tint: Color?
@@ -478,12 +535,12 @@ private struct FloatingBarIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: width < 28 ? 12 : 13, weight: .medium))
-                .foregroundStyle(primary ? Color.white : (tint ?? Color.primary.opacity(hovered ? 1 : 0.85)))
+                .foregroundStyle(primary ? Color.white : (tint ?? Color.white.opacity(hovered ? 1 : 0.85)))
                 .frame(width: width, height: 26)
                 .background(
                     primary
-                        ? Color.accentColor.opacity(hovered ? 0.96 : 0.88)
-                        : Color.primary.opacity(hovered ? 0.12 : 0),
+                        ? CapsoPalette.darkAccent.opacity(hovered ? 1.0 : 0.90)
+                        : (hovered ? CapsoPalette.darkHUDControlHover : Color.clear),
                     in: Capsule()
                 )
                 .contentShape(Rectangle())
@@ -491,7 +548,7 @@ private struct FloatingBarIconButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .accessibilityLabel(Text(label))
-        .help(Text(label))
+        .help(Text(helpText))
     }
 }
 
@@ -506,9 +563,9 @@ private struct FloatingBarOverflowMenu<Content: View>: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.primary.opacity(hovered ? 1 : 0.85))
+                .foregroundStyle(Color.white.opacity(hovered ? 1 : 0.85))
                 .frame(width: width, height: 26)
-                .background(Color.primary.opacity(hovered ? 0.12 : 0), in: Capsule())
+                .background(hovered ? CapsoPalette.darkHUDControlHover : Color.clear, in: Capsule())
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)

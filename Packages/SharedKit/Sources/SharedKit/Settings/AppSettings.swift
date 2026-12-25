@@ -355,6 +355,7 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: General
+    public static let menuBarOptionalItemsMigratedV1Key = "menuBarOptionalItemsMigratedV1"
     @Setting("playShutterSound", default: true) public var playShutterSound: Bool
     @Setting("showMenuBarIcon", default: true) public var showMenuBarIcon: Bool
     @Setting("menuBarLeftClickAction", default: .showMenu) public var menuBarLeftClickAction: MenuBarClickAction
@@ -455,7 +456,7 @@ public final class AppSettings: @unchecked Sendable {
         return screenshotFormat == .jpeg ? .standardJPEG : nil
     }
 
-    public static let teleprompterOpacityRange: ClosedRange<Double> = 0.30...0.95
+    public static let teleprompterOpacityRange: ClosedRange<Double> = 0.30...1.0
     public static let defaultTeleprompterOpacity: Double = 0.78
 
     @Setting("recordingFormat", default: .mp4) public var recordingFormat: RecordingFormat

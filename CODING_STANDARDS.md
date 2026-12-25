@@ -18,7 +18,7 @@ Read during diff and PR review. Mechanical checks (12-locale `.xcstrings` comple
 
 - **Keep user content and external diagnostics verbatim.** Custom preset names, custom HTML template IDs/parameters, and provider error bodies (including `%`, `%@`, newlines) bypass localization and format-string interpolation; match built-in presets/templates by explicit identity rather than display name.
 - **Report real status codes only.** Preserve provider error text and surface an HTTP status code only when the response actually supplied one.
-- **Protect imported-video parity.** Recording-only presentation, wording, and coordinate adjustments stay gated behind `project.ownsSourceFile`; imported videos keep their existing layout and strings.
+- **Protect imported-video parity.** Recording-only wording (`recordingText`), duration/time-formatting and coordinate semantics, close-confirmation/temp-file deletion safety, source-file overwrite guards, and imported transport picker widths (`EditorPlaybackControls.LayoutMetrics.forMode(ownsSourceFile:)`) stay gated behind `project.ownsSourceFile`. Narrowly enumerated exceptions unified across both recordings and imported videos: locked `.darkAqua` Dark Studio chrome, the `<= 294 pt` 5-lane timeline height/spacing budget (`preferredHeight = 136`, `verticalPadding = 0`, `timelineStackSpacing = 6`, `playbackControlsHeight = 30`, `timelineVerticalPadding = 8`), unconditional Reduce Motion parity (`!reduceMotion`), `⌘S` = Save Project, and the compact `.topTrailing` export completion banner hiding `Reveal in Finder` on clipboard exports.
 
 ## 4. Floating Panel Layout & Stable Drag Coordinates
 

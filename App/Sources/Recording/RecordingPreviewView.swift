@@ -189,7 +189,7 @@ struct RecordingPreviewView: View {
     private var compactActionRow: some View {
         actionRow(buttonSize: CGSize(width: 24, height: 24))
             .padding(2)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .capsoDarkHUDGlass(cornerRadius: 8, shadowRadius: 4, shadowY: 1)
     }
 
     @ViewBuilder
@@ -219,7 +219,14 @@ struct RecordingPreviewView: View {
             .help(Text("Link Copied!"))
             .accessibilityLabel(Text("Link Copied!"))
         case .idle, .failed:
-            actionButton("Upload to Cloud", icon: "icloud.and.arrow.up", key: "u", buttonSize: buttonSize, action: action)
+            actionButton(
+                "Upload to Cloud",
+                helpText: String(localized: "Upload to Cloud") + " (⌘U)",
+                icon: "icloud.and.arrow.up",
+                key: "u",
+                buttonSize: buttonSize,
+                action: action
+            )
         }
     }
 
@@ -250,6 +257,7 @@ struct RecordingPreviewView: View {
 
     private func actionButton(
         _ title: LocalizedStringKey,
+        helpText: String? = nil,
         icon: String,
         key: KeyEquivalent,
         modifiers: EventModifiers = .command,
@@ -262,7 +270,7 @@ struct RecordingPreviewView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredIcon = $0 ? icon : nil }
-        .help(Text(title))
+        .help(helpText.map { Text($0) } ?? Text(title))
         .accessibilityLabel(Text(title))
         .keyboardShortcut(key, modifiers: modifiers)
     }

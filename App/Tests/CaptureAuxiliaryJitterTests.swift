@@ -322,7 +322,12 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         XCTAssertTrue(coordinator.isStartingRecording)
         XCTAssertFalse(coordinator.canStartRecordingFlow)
         coordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
-        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        XCTAssertFalse(
+            NSApp.windows.contains { window in
+                guard let cockpit = window as? RecordingCockpitPanel, cockpit.isVisible else { return false }
+                return cockpit.state.phase == .setup
+            }
+        )
 
         let continuation = resumeWallpaperCapture
         resumeWallpaperCapture = nil
@@ -331,8 +336,10 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
 
         XCTAssertEqual(recorderStartCount, 1)
         XCTAssertFalse(coordinator.isStartingRecording)
-        XCTAssertTrue(coordinator.canStartRecordingFlow)
+        XCTAssertEqual(coordinator.cockpitPanelForTesting?.state.phase, .setup)
         XCTAssertFalse(cover.areIconsHidden)
+        coordinator.cancelPendingRecordingFlowForTesting()
+        XCTAssertTrue(coordinator.canStartRecordingFlow)
     }
 
     func testCancellingPendingRecordingStartupRestoresFlowGuardWithoutStartingRecorder() async throws {
@@ -465,6 +472,8 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
 
         XCTAssertEqual(recorderStartCount, 1)
         XCTAssertFalse(coordinator.isStartingRecording)
+        XCTAssertEqual(coordinator.cockpitPanelForTesting?.state.phase, .active)
+        coordinator.hideRecordingUIForTesting()
         XCTAssertTrue(coordinator.canStartRecordingFlow)
     }
 

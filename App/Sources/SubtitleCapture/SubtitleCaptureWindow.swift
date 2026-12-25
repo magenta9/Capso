@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     let controller: SubtitleCaptureController
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private var isForceClosing = false
 
     init(controller: SubtitleCaptureController) {
@@ -29,7 +29,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
             panel.makeKeyAndOrderFront(nil)
         } else {
             let bounds = screen.visibleFrame
-            let size = CGSize(width: min(940, bounds.width - 32), height: min(570, bounds.height - 64))
+            let size = CGSize(width: min(1040, bounds.width - 32), height: min(640, bounds.height - 64))
             let rect = CGRect(
                 x: bounds.midX - size.width / 2,
                 y: bounds.midY - size.height / 2,
@@ -43,6 +43,8 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
                 defer: false
             )
             panel.title = String(localized: "Subtitle Capture")
+            panel.applyCapsoTier(.darkStudio)
+            panel.backgroundColor = CapsoPalette.nsStudioCanvas
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.identifier = DockPresenceController.windowIdentifier
@@ -67,7 +69,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if isForceClosing { return true }
-        guard controller.activity != .exporting, controller.activity != .choosingFile else { return false }
+        guard controller.activity != .exporting, controller.activity != .choosingFile, !controller.isUploading else { return false }
         if controller.activity == .scanning { controller.stopCapture() }
         guard !controller.session.stack.strips.isEmpty else { return true }
         controller.requestCancel()

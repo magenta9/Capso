@@ -3,6 +3,15 @@ import SwiftUI
 import SharedKit
 
 struct PermissionSettingsView: View {
+    static let canonicalOrder: [PermissionKind] = [
+        .screenRecording,
+        .accessibility,
+        .microphone,
+        .camera,
+        .inputMonitoring,
+        .speechRecognition,
+    ]
+
     @Bindable var viewModel: PreferencesViewModel
 
     var body: some View {
@@ -19,47 +28,15 @@ struct PermissionSettingsView: View {
 
             SettingGroup(title: "Privacy & Security") {
                 SettingCard {
-                    permissionRow(
-                        kind: .screenRecording,
-                        title: "Screen Recording",
-                        subtitle: "Required for screenshots and recording",
-                        status: viewModel.permissionStatus(for: .screenRecording)
-                    )
-                    permissionRow(
-                        kind: .accessibility,
-                        title: "Accessibility",
-                        subtitle: "Required for selected text translation",
-                        status: viewModel.permissionStatus(for: .accessibility),
-                        showDivider: true
-                    )
-                    permissionRow(
-                        kind: .inputMonitoring,
-                        title: "Input Monitoring",
-                        subtitle: "Required to show key presses while recording",
-                        status: viewModel.permissionStatus(for: .inputMonitoring),
-                        showDivider: true
-                    )
-                    permissionRow(
-                        kind: .camera,
-                        title: "Camera",
-                        subtitle: "Required for camera overlay",
-                        status: viewModel.permissionStatus(for: .camera),
-                        showDivider: true
-                    )
-                    permissionRow(
-                        kind: .microphone,
-                        title: "Microphone",
-                        subtitle: "Required for microphone recording",
-                        status: viewModel.permissionStatus(for: .microphone),
-                        showDivider: true
-                    )
-                    permissionRow(
-                        kind: .speechRecognition,
-                        title: "Speech Recognition",
-                        subtitle: "Required for on-device subtitle transcription",
-                        status: viewModel.permissionStatus(for: .speechRecognition),
-                        showDivider: true
-                    )
+                    ForEach(Array(Self.canonicalOrder.enumerated()), id: \.element) { index, kind in
+                        permissionRow(
+                            kind: kind,
+                            title: Self.rowTitle(for: kind),
+                            subtitle: Self.rowSubtitle(for: kind),
+                            status: viewModel.permissionStatus(for: kind),
+                            showDivider: index > 0
+                        )
+                    }
                 }
             }
         }
@@ -99,15 +76,44 @@ struct PermissionSettingsView: View {
     }
 
     private func statusBadge(_ isGranted: Bool) -> some View {
+        Self.statusBadgeView(
+            isGranted: isGranted,
+            label: isGranted ? "Allowed" : "Needs Access"
+        )
+    }
+
+    static func statusBadgeView(isGranted: Bool, label: LocalizedStringKey) -> some View {
         HStack(spacing: 5) {
             Circle()
                 .fill(isGranted ? Color.green : Color(nsColor: .recoveryWarning))
                 .frame(width: 7, height: 7)
-            Text(isGranted ? "Allowed" : "Needs Access")
+            Text(label)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isGranted ? .secondary : .primary)
         }
-        .frame(width: 96, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private static func rowTitle(for kind: PermissionKind) -> LocalizedStringKey {
+        switch kind {
+        case .screenRecording: "Screen Recording"
+        case .accessibility: "Accessibility"
+        case .microphone: "Microphone"
+        case .camera: "Camera"
+        case .inputMonitoring: "Input Monitoring"
+        case .speechRecognition: "Speech Recognition"
+        }
+    }
+
+    private static func rowSubtitle(for kind: PermissionKind) -> LocalizedStringKey {
+        switch kind {
+        case .screenRecording: "Required for screenshots and recording"
+        case .accessibility: "Required for selected text translation"
+        case .microphone: "Required for microphone recording"
+        case .camera: "Required for camera overlay"
+        case .inputMonitoring: "Required to show key presses while recording"
+        case .speechRecognition: "Required for on-device subtitle transcription"
+        }
     }
 
     static func actionTitle(for kind: PermissionKind, status: PermissionAuthorizationStatus) -> LocalizedStringKey {

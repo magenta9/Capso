@@ -106,7 +106,13 @@ enum EditedImageUpload {
         editor: NSWindow?
     ) {
         toastWindow?.close()
-        let toast = ToastWindow(message: message, icon: icon, iconColor: color, screen: editor?.screen)
+        let toast = ToastWindow(
+            message: message,
+            icon: icon,
+            iconColor: color,
+            screen: editor?.screen,
+            surface: .darkHUD
+        )
         toast.level = NSWindow.Level(rawValue: max(toast.level.rawValue, (editor?.level.rawValue ?? 0) + 1))
         toastWindow = toast
         toast.show(autoDismissAfter: duration)

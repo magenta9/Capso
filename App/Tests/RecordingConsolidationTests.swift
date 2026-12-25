@@ -1,6 +1,7 @@
 // App/Tests/RecordingConsolidationTests.swift
 import AppKit
 import CameraKit
+import CaptureKit
 import RecordingKit
 import ShareKit
 import SharedKit
@@ -49,16 +50,19 @@ final class RecordingConsolidationTests: XCTestCase {
         }
     }
 
-    func testRecordingControlsWindowHostsMarkersWarningsAndInlineDiscardWithoutStealingFocus() throws {
+    func testRecordingCockpitHostsMarkersWarningsAndInlineDiscardWithoutStealingFocusOrVerticalShift() throws {
+        let suite = "RecordingConsolidationTests.Cockpit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let recorder = ScreenRecorder()
-        let window = RecordingControlsWindow(
-            recordingFrame: CGRect(x: 200, y: 200, width: 400, height: 300),
+        let window = RecordingCockpitPanel(
+            phase: .active,
+            selectionRect: CGRect(x: 200, y: 200, width: 400, height: 300),
             screen: screen,
-            recorder: recorder,
-            onStop: {},
-            onRestart: {},
-            onDelete: {}
+            settings: settings,
+            recorder: recorder
         )
         defer { window.close() }
 
@@ -66,22 +70,29 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertFalse(window.canBecomeKey)
         XCTAssertFalse(window.canBecomeMain)
         let baseHeight = window.frame.height
+        let baseWidth = window.frame.width
         let baseMinY = window.frame.minY
+        XCTAssertEqual(baseHeight, RecordingCockpitLayout.barHeight, accuracy: 0.5)
 
-        // Warning expands upward keeping bottom strip anchored
+        // Side-docked warning expands horizontally INSIDE cockpitPanel with 0pt vertical shift
         window.showWarning(
-            message: "Microphone muted",
-            actions: [RecordingControlsWarningAction(title: "Ignore", isProminent: false, perform: {})]
+            message: "Microphone input silent",
+            actions: [
+                RecordingCockpitWarningAction(title: "Ignore", isProminent: false, perform: {}),
+                RecordingCockpitWarningAction(title: "Stop", isProminent: true, perform: {}),
+            ]
         )
         XCTAssertNotNil(window.state.activeWarning)
-        XCTAssertGreaterThan(window.frame.height, baseHeight)
-        XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 1.0)
+        XCTAssertGreaterThan(window.frame.width, baseWidth)
+        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
 
         window.dismissWarning()
         XCTAssertNil(window.state.activeWarning)
-        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 1.0)
+        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
 
-        // Inline discard confirmation replaces blocking modal NSAlert
+        // Inline discard confirmation replaces blocking modal NSAlert with 0pt vertical shift
         var confirmed = false
         var cancelled = false
         window.showDiscardConfirmation(
@@ -90,14 +101,16 @@ final class RecordingConsolidationTests: XCTestCase {
             onCancel: { cancelled = true }
         )
         XCTAssertEqual(window.state.pendingDiscard?.action, .restart)
-        XCTAssertGreaterThan(window.frame.height, baseHeight)
+        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
 
         window.state.onCancelDiscard?()
         XCTAssertTrue(cancelled)
         XCTAssertFalse(confirmed)
         window.dismissDiscardConfirmation()
         XCTAssertNil(window.state.pendingDiscard)
-        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 1.0)
+        XCTAssertEqual(window.frame.height, baseHeight, accuracy: 0.5)
+        XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
     }
 
     func testCameraMenuBuilderRespectsAllowsNoneAndCameraPiPExposesDeviceSelection() throws {
@@ -275,13 +288,12 @@ final class RecordingConsolidationTests: XCTestCase {
         // 3. Window levels keep controls and teleprompter strictly above fullscreen camera presentation.
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let recordingFrame = CGRect(x: 100, y: 100, width: 640, height: 480)
-        let controls = RecordingControlsWindow(
-            recordingFrame: recordingFrame,
+        let controls = RecordingCockpitPanel(
+            phase: .active,
+            selectionRect: recordingFrame,
             screen: screen,
-            recorder: ScreenRecorder(),
-            onStop: {},
-            onRestart: {},
-            onDelete: {}
+            settings: settings,
+            recorder: ScreenRecorder()
         )
         let teleprompter = TeleprompterWindow(screen: screen, settings: settings)
         defer {
@@ -421,7 +433,7 @@ final class RecordingConsolidationTests: XCTestCase {
         defer {
             for window in NSApp.windows where window is CaptureOverlayWindow
                 || window is RecordingSelectionModeWindow
-                || window is RecordingToolbarWindow {
+                || window is RecordingCockpitPanel {
                 window.close()
             }
             UserDefaults.standard.removePersistentDomain(forName: suite)
@@ -519,15 +531,15 @@ final class RecordingConsolidationTests: XCTestCase {
     }
 
     func testWarningBannerOrdersSecondaryActionsLeftAndPrimaryActionRight() {
-        let banner = RecordingControlsState.WarningBanner(
-            message: "Microphone silent",
+        let banner = RecordingCockpitState.WarningBanner(
+            message: "Microphone input silent",
             actions: [
-                RecordingControlsWarningAction(title: "Stop Recording", isProminent: true, perform: {}),
-                RecordingControlsWarningAction(title: "Don't Warn Again", isProminent: false, perform: {}),
-                RecordingControlsWarningAction(title: "Ignore", isProminent: false, perform: {}),
+                RecordingCockpitWarningAction(title: "Stop", isProminent: true, perform: {}),
+                RecordingCockpitWarningAction(title: "Don't Warn Again", isProminent: false, perform: {}),
+                RecordingCockpitWarningAction(title: "Ignore", isProminent: false, perform: {}),
             ]
         )
-        XCTAssertEqual(banner.orderedActions.map(\.title), ["Don't Warn Again", "Ignore", "Stop Recording"])
+        XCTAssertEqual(banner.orderedActions.map(\.title), ["Don't Warn Again", "Ignore", "Stop"])
     }
 
     func testRecordingToolbarCameraMenuHidesPiPOnlyOptionsInCameraOnlyMode() throws {

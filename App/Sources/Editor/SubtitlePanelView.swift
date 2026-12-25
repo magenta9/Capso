@@ -59,6 +59,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(CapsoPalette.darkAccent)
                 .controlSize(.small)
                 .disabled(coordinator.isTranscribing)
 
@@ -66,7 +67,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(error)
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(CapsoPalette.darkWarning)
                         if coordinator.transcriptionNeedsPermissionSettings {
                             Button {
                                 coordinator.openSpeechRecognitionSettings()
@@ -132,7 +133,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                 if let error = captions.translationError {
                     Text(error)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(CapsoPalette.darkWarning)
                 }
             }
             .padding(.horizontal, 14)
@@ -199,20 +200,20 @@ struct SubtitlePanelView: EditorInspectorStyling {
             if style.enabled {
                 cardDivider
 
-                settingPickerRow(
+                settingSegmentedRow(
                     Text("Position"),
                     selection: coordinator.undoableBinding(
                         reading: captions,
                         \.subtitleStyle.position,
                         writing: \.subtitleStyle.position
                     ),
-                    width: 150,
-                    style: .segmented
-                ) {
-                    Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
-                    Text("Center").tag(SubtitlePosition.center)
-                    Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
-                }
+                    options: [
+                        .init(value: SubtitlePosition.top, label: coordinator.recordingText("Top")),
+                        .init(value: SubtitlePosition.center, label: String(localized: "Center")),
+                        .init(value: SubtitlePosition.bottom, label: coordinator.recordingText("Bottom")),
+                    ],
+                    width: 150
+                )
 
                 cardDivider
 
@@ -362,7 +363,7 @@ private struct SubtitleCueRowView: View {
                     } label: {
                         Text("\(coordinator.formatTime(cue.startTime)) – \(coordinator.formatTime(cue.endTime))")
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                            .foregroundStyle(isSelected ? CapsoPalette.darkAccent : CapsoPalette.studioMutedText)
                     }
                     .buttonStyle(.plain)
 
@@ -373,7 +374,7 @@ private struct SubtitleCueRowView: View {
                     } label: {
                         Image(systemName: "trash")
                             .font(.system(size: 10))
-                            .foregroundStyle(.red.opacity(0.8))
+                            .foregroundStyle(CapsoPalette.destructiveRed.opacity(0.85))
                             .frame(minWidth: 24, minHeight: 24)
                             .contentShape(Rectangle())
                     }
@@ -423,11 +424,12 @@ private struct SubtitleCueRowView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
+            .background(isSelected ? CapsoPalette.darkAccent.opacity(0.10) : Color.clear)
 
             if !isLast {
-                Divider()
-                    .opacity(0.35)
+                Rectangle()
+                    .fill(CapsoPalette.studioHairline)
+                    .frame(height: 0.5)
                     .padding(.leading, 14)
             }
         }

@@ -14,6 +14,8 @@ struct EditorPlaybackLayoutSnapshot: Equatable {
 
     var exportMode: ExportMode?
     var estimatedSizeFrame: CGRect = .zero
+    var copyButtonFrame: CGRect = .zero
+    var saveButtonFrame: CGRect = .zero
 }
 
 struct EditorPlaybackLayoutSnapshotKey: PreferenceKey {
@@ -26,6 +28,12 @@ struct EditorPlaybackLayoutSnapshotKey: PreferenceKey {
         }
         if next.estimatedSizeFrame != .zero {
             value.estimatedSizeFrame = next.estimatedSizeFrame
+        }
+        if next.copyButtonFrame != .zero {
+            value.copyButtonFrame = next.copyButtonFrame
+        }
+        if next.saveButtonFrame != .zero {
+            value.saveButtonFrame = next.saveButtonFrame
         }
     }
 }
@@ -150,8 +158,9 @@ struct EditorPlaybackControls: View {
                 timecode
             }
 
-            Divider()
-                .frame(height: 16)
+            Rectangle()
+                .fill(CapsoPalette.studioHairline)
+                .frame(width: 1, height: 16)
 
             undoRedo
             if isRecording {
@@ -442,16 +451,32 @@ struct EditorPlaybackControls: View {
         Button(action: { coordinator.saveExport() }) {
             Label("Save", systemImage: "square.and.arrow.down")
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.small)
+        .buttonStyle(EditorTransportActionButtonStyle(prominent: true))
+        .accessibilityIdentifier("editor.playback.saveButton")
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: EditorPlaybackLayoutSnapshotKey.self,
+                    value: EditorPlaybackLayoutSnapshot(saveButtonFrame: geo.frame(in: .global))
+                )
+            }
+        )
     }
 
     private var copyButton: some View {
         Button(action: exportToClipboard) {
             Label("Copy", systemImage: "doc.on.doc")
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
+        .buttonStyle(EditorTransportActionButtonStyle(prominent: false))
+        .accessibilityIdentifier("editor.playback.copyButton")
+        .background(
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: EditorPlaybackLayoutSnapshotKey.self,
+                    value: EditorPlaybackLayoutSnapshot(copyButtonFrame: geo.frame(in: .global))
+                )
+            }
+        )
     }
 
     private func exportToClipboard() {
@@ -521,14 +546,56 @@ extension EditorCoordinator {
     }
 
     @MainActor
-    fileprivate func showExportError(_ error: Error) {
+    func showExportError(
+        _ error: Error,
+        in window: NSWindow? = nil,
+        toastPresenter: ToastPresenter = .shared
+    ) {
         if error is CancellationError { return }
         if case ExportError.cancelled = error { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Export Failed")
-        alert.informativeText = project.ownsSourceFile ? editorErrorMessage(error) : String(describing: error)
-        alert.alertStyle = .warning
-        alert.runModal()
+        let title = String(localized: "Export Failed")
+        let message = project.ownsSourceFile ? editorErrorMessage(error) : String(describing: error)
+        let hostWindow = window ?? RecordingEditorWindow.hostWindow(for: self)
+        if let hostWindow, hostWindow.isVisible, hostWindow.attachedSheet == nil {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = message
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.beginSheetModal(for: hostWindow)
+        } else {
+            let toastMessage = message.isEmpty ? title : "\(title): \(message)"
+            toastPresenter.show(
+                message: toastMessage,
+                icon: "exclamationmark.triangle.fill",
+                iconColor: .recoveryWarning,
+                surface: .darkHUD,
+                autoDismissAfter: 4.0
+            )
+        }
+    }
+}
+
+private struct EditorTransportActionButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        configuration.label
+            .font(.system(size: 11.5, weight: prominent ? .semibold : .medium))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                shape.fill(prominent ? CapsoPalette.darkAccent : Color.white.opacity(0.12))
+            )
+            .overlay(
+                shape.stroke(Color.white.opacity(prominent ? 0.14 : 0.12), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            )
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
     }
 }
 

@@ -296,27 +296,31 @@ final class W2RecordingUXTests: XCTestCase {
     // MARK: - 3. Recording Markers (⌃⌥M)
 
     func testRapidMarkersKeepTheSameWindowAndStripAnchor() async throws {
+        let suite = "W2RecordingUXTests.Markers.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main)
         let recorder = ScreenRecorder()
-        let controls = RecordingControlsWindow(
-            recordingFrame: CGRect(x: 200, y: 200, width: 400, height: 300),
+        let controls = RecordingCockpitPanel(
+            phase: .active,
+            selectionRect: CGRect(x: 200, y: 200, width: 400, height: 300),
             screen: screen,
-            recorder: recorder,
-            onStop: {},
-            onRestart: {},
-            onDelete: {}
+            settings: settings,
+            recorder: recorder
         )
         defer { controls.close() }
         let host = try XCTUnwrap(controls.contentView)
         let initialMinY = controls.frame.minY
+        let initialHeight = controls.frame.height
         for index in [2, 12, 123, 1234] {
             controls.flashMarker(index: index, timestamp: Double(index) * 5)
             await Task.yield()
             controls.layoutIfNeeded()
             XCTAssertTrue(host === controls.contentView)
             XCTAssertEqual(controls.state.activeMarker?.index, index)
-            XCTAssertEqual(controls.frame.minY, initialMinY, accuracy: 1.0)
-            XCTAssertGreaterThan(controls.frame.height, RecordingControlsWindow.stripHeight)
+            XCTAssertEqual(controls.frame.minY, initialMinY, accuracy: 0.5)
+            XCTAssertEqual(controls.frame.height, initialHeight, accuracy: 0.5)
         }
     }
 
@@ -1733,10 +1737,9 @@ final class W2RecordingUXTests: XCTestCase {
     private func closeAllRecordingWindows() {
         for window in NSApp.windows where window is CaptureOverlayWindow
             || window is RecordingSelectionModeWindow
-            || window is RecordingToolbarWindow
+            || window is RecordingCockpitPanel
             || window is StageSelectionFrameWindow
             || window is TeleprompterWindow
-            || window is RecordingControlsWindow
             || window is RecordingPreviewWindow
             || window is RecordingEditorWindow {
             window.close()

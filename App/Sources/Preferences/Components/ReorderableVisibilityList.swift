@@ -13,6 +13,7 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
     @Binding var orderRaw: String
     @Binding var hiddenRaw: String
     let hint: LocalizedStringKey
+    let accessibilityLabel: (Item) -> String
     @ViewBuilder let label: (Item) -> Label
 
     /// The row being dragged. A reference, so the drag-end watcher below
@@ -37,10 +38,10 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Reset") {
                     orderRaw = ""
-                    hiddenRaw = ""
+                    hiddenRaw = layout.defaultHiddenRaw
                 }
                 .controlSize(.small)
-                .disabled(orderRaw.isEmpty && hiddenRaw.isEmpty)
+                .disabled(orderRaw.isEmpty && hiddenRaw == layout.defaultHiddenRaw)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -84,10 +85,13 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
             .buttonStyle(.borderless)
             .disabled(index == order.count - 1)
             .help("Move Down")
-            Toggle("", isOn: visibilityBinding(for: item))
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .labelsHidden()
+            Toggle(isOn: visibilityBinding(for: item)) {
+                Text(verbatim: accessibilityLabel(item))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .labelsHidden()
+            .accessibilityLabel(Text(verbatim: accessibilityLabel(item)))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

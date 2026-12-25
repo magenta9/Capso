@@ -79,16 +79,26 @@ extension AcousticCutKind {
 }
 
 struct AcousticAnalysisOptions: Equatable, Sendable {
-    var minPauseDuration: TimeInterval = 0.45
+    static let defaultMinPauseDuration: TimeInterval = 0.6
+    static let defaultSilenceThresholdDBFS: Double = -38.0
+    static let silenceThresholdRange: ClosedRange<Double> = -55.0 ... -20.0
+
+    var minPauseDuration: TimeInterval = defaultMinPauseDuration
     var breathingBuffer: TimeInterval = 0.08
+    /// Optional fixed dBFS silence threshold (`-55...-20 dB`). When `nil`, SpeechKit uses adaptive noise-floor estimation.
+    var silenceThresholdDBFS: Double? = defaultSilenceThresholdDBFS
     var includeSilencePauses: Bool = true
     var includeFillerWords: Bool = true
     var includeRepeatedTakes: Bool = true
 
     func makeConfig(trackSelection: AudioTrackSelection = .microphone) -> AcousticAnalysisConfig {
-        AcousticAnalysisConfig(
+        let clampedFixedThreshold: Float? = silenceThresholdDBFS.map { value in
+            Float(min(Self.silenceThresholdRange.upperBound, max(Self.silenceThresholdRange.lowerBound, value)))
+        }
+        return AcousticAnalysisConfig(
             minSilenceDuration: minPauseDuration,
             speechPadding: breathingBuffer,
+            fixedSilenceThresholdDBFS: clampedFixedThreshold,
             trackSelection: trackSelection,
             detectSilencePauses: includeSilencePauses,
             detectFillerWords: includeFillerWords,

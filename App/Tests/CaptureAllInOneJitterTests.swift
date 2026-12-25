@@ -800,6 +800,13 @@ final class CaptureAllInOneJitterTests: XCTestCase {
             XCTAssertLessThanOrEqual(innerWidth, narrowWidth + 0.5)
             XCTAssertEqual(innerHeight, CaptureAllInOneAnnotationOverlay.mainBarHeight, accuracy: 0.5)
         }
+
+        // Progressive fold order: Counter -> Loupe -> Pixelate/Spotlight before compacting Studio.
+        let tiers = AllInOneUnifiedToolbarView.StillDockFoldConfiguration.progression
+        XCTAssertEqual(tiers[0].foldedSlots, [])
+        XCTAssertEqual(tiers[1].foldedSlots, [.counter])
+        XCTAssertEqual(tiers[2].foldedSlots, [.loupe, .counter])
+        XCTAssertEqual(tiers[3].foldedSlots, [.redact, .loupe, .counter])
     }
 
     func testRightEdgeMorphShortCircuitsDuplicateInFlightAnimation() throws {

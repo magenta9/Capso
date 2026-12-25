@@ -150,6 +150,103 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(MenuBarController.normalizedClickAction(.allInOne), .allInOne)
     }
 
+    func testFreshInstallHidesOptionalItemsAndPreservesElevenItemFlatDefault() {
+        XCTAssertFalse(defaults.bool(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key))
+
+        let actions = rows
+        let nonSeparatorCount = actions.filter { $0 != "|" }.count
+        XCTAssertEqual(nonSeparatorCount, 11, "Idle default menu must have exact 11 flat items")
+        XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
+        XCTAssertFalse(actions.contains("captureOCR"))
+        XCTAssertFalse(actions.contains("captureScrolling"))
+        XCTAssertFalse(actions.contains("captureSelfTimer"))
+        XCTAssertTrue(defaults.bool(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key))
+        XCTAssertEqual(
+            MenuBarGroup.allInOne.layout.hidden(from: defaults.string(forKey: MenuBarGroup.allInOne.hiddenKey) ?? ""),
+            [.captureText, .scrollingCapture, .selfTimer]
+        )
+    }
+
+    func testLegacyCustomizedUserUpgradeUnionsOptionalHiddenItemsOnce() {
+        // Legacy user hid Translate Text before optional items existed (no migration marker).
+        defaults.set("translateText", forKey: MenuBarGroup.allInOne.hiddenKey)
+        defaults.removeObject(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key)
+
+        let upgradedActions = rows
+        XCTAssertTrue(defaults.bool(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key))
+        XCTAssertFalse(upgradedActions.contains("translateText"))
+        XCTAssertFalse(upgradedActions.contains("captureOCR"))
+        XCTAssertFalse(upgradedActions.contains("captureScrolling"))
+        XCTAssertFalse(upgradedActions.contains("captureSelfTimer"))
+        XCTAssertTrue(upgradedActions.contains("captureAllInOne"))
+
+        // Migration runs only once: unhiding OCR afterwards persists cleanly.
+        let currentHidden = defaults.string(forKey: MenuBarGroup.allInOne.hiddenKey) ?? ""
+        let updatedHidden = MenuBarGroup.allInOne.layout.rawHidden(
+            from: currentHidden,
+            setting: .captureText,
+            hidden: false
+        )
+        defaults.set(updatedHidden, forKey: MenuBarGroup.allInOne.hiddenKey)
+
+        let afterUnhide = rows
+        XCTAssertTrue(afterUnhide.contains("captureOCR"))
+        XCTAssertFalse(afterUnhide.contains("translateText"))
+        XCTAssertFalse(afterUnhide.contains("captureScrolling"))
+        XCTAssertFalse(afterUnhide.contains("captureSelfTimer"))
+    }
+
+    func testExplicitShowAllOptionalItemsRoundTripsCleanly() {
+        // Complete initial migration, then explicitly show every item in Capture.
+        _ = rows
+        var raw = defaults.string(forKey: MenuBarGroup.allInOne.hiddenKey) ?? ""
+        for optionalItem in [MenuBarItem.captureText, .scrollingCapture, .selfTimer] {
+            raw = MenuBarGroup.allInOne.layout.rawHidden(from: raw, setting: optionalItem, hidden: false)
+        }
+        XCTAssertEqual(raw, "", "Showing all items stores clean empty hidden string")
+        defaults.set(raw, forKey: MenuBarGroup.allInOne.hiddenKey)
+
+        let shownAllFirst = rows
+        XCTAssertTrue(shownAllFirst.contains("captureAllInOne"))
+        XCTAssertTrue(shownAllFirst.contains("translateText"))
+        XCTAssertTrue(shownAllFirst.contains("captureOCR"))
+        XCTAssertTrue(shownAllFirst.contains("captureScrolling"))
+        XCTAssertTrue(shownAllFirst.contains("captureSelfTimer"))
+        XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
+
+        // Repeated updates must keep all optional items visible without re-hiding them.
+        let shownAllSecond = rows
+        XCTAssertEqual(shownAllSecond, shownAllFirst)
+    }
+
+    func testResetAllRestoresDefaultHiddenOptionalItems() {
+        _ = rows
+        defaults.set("", forKey: MenuBarGroup.allInOne.hiddenKey)
+        defaults.set("selfTimer,scrollingCapture,captureText,translateText,allInOne", forKey: MenuBarGroup.allInOne.orderKey)
+        XCTAssertTrue(rows.contains("captureOCR"))
+
+        MenuBarGroup.resetAll(in: defaults)
+        let afterReset = rows
+        XCTAssertEqual(afterReset, [
+            "captureAllInOne", "translateText", "|",
+            "recordArea", "toggleCameraOverlay", "|",
+            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "toggleDesktopIcons",
+        ] + footer)
+        XCTAssertEqual(
+            MenuBarGroup.allInOne.layout.hidden(from: defaults.string(forKey: MenuBarGroup.allInOne.hiddenKey) ?? ""),
+            [.captureText, .scrollingCapture, .selfTimer]
+        )
+    }
+
+    func testToolbarItemLayoutKeepsGenericEmptyHiddenEncodingCleanWithDefaultHidden() {
+        let layout = MenuBarGroup.allInOne.layout
+        XCTAssertEqual(layout.defaultHidden, [.captureText, .scrollingCapture, .selfTimer])
+        XCTAssertEqual(layout.defaultHiddenRaw, "captureText,scrollingCapture,selfTimer")
+        XCTAssertEqual(layout.hidden(from: ""), [])
+        XCTAssertEqual(layout.rawHidden([]), "")
+    }
+
     private func hideGroup(_ group: MenuBarGroup) {
         defaults.set(group.layout.rawHidden(Set(group.layout.defaultOrder)), forKey: group.hiddenKey)
     }

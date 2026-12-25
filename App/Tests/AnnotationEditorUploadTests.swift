@@ -191,7 +191,10 @@ final class AnnotationEditorUploadTests: XCTestCase {
     }
 
     private func sendCommandU() throws {
-        NSApp.sendEvent(try commandU(windowNumber: NSApp.keyWindow?.windowNumber ?? 0))
+        let targetWindowNumber = NSApp.keyWindow?.windowNumber
+            ?? NSApp.windows.first { $0.isVisible && $0.level == .screenSaver + 1 }?.windowNumber
+            ?? 0
+        NSApp.sendEvent(try commandU(windowNumber: targetWindowNumber))
     }
 
     private func commandU(windowNumber: Int) throws -> NSEvent {

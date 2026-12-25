@@ -1,5 +1,6 @@
 // App/Sources/Recording/TeleprompterWindow.swift
 import AppKit
+import CaptureKit
 import Observation
 import SharedKit
 import SwiftUI
@@ -162,6 +163,11 @@ final class TeleprompterWindow: NSPanel {
 
     let state: TeleprompterState
     var onClose: (() -> Void)?
+    var cockpitFrameProvider: (() -> CGRect?)?
+    var onDockStateChanged: ((Bool) -> Void)?
+    private(set) var isDockedToCockpit: Bool = false
+    private var isApplyingProgrammaticFrame = false
+    private var moveObserver: NSObjectProtocol?
 
     @MainActor
     private final class DisplayLinkTargetProxy: NSObject {
@@ -197,9 +203,24 @@ final class TeleprompterWindow: NSPanel {
     private let displayLinkHolder = DisplayLinkHolder()
     private var lastTickTimestamp: TimeInterval?
 
-    init(screen: NSScreen, settings: AppSettings) {
+    init(
+        screen: NSScreen,
+        settings: AppSettings,
+        dockedBelowCockpitFrame cockpitFrame: CGRect? = nil
+    ) {
         self.state = TeleprompterState(settings: settings)
-        let frame = Self.topCenterFrame(size: Self.defaultSize, visibleFrame: screen.visibleFrame)
+        let frame: CGRect
+        if let cockpitFrame {
+            self.isDockedToCockpit = true
+            frame = RecordingCockpitLayout.dockedTeleprompterFrame(
+                cockpitFrame: cockpitFrame,
+                teleprompterSize: Self.defaultSize,
+                visibleFrame: screen.visibleFrame
+            )
+        } else {
+            self.isDockedToCockpit = false
+            frame = Self.topCenterFrame(size: Self.defaultSize, visibleFrame: screen.visibleFrame)
+        }
 
         super.init(
             contentRect: frame,
@@ -208,6 +229,7 @@ final class TeleprompterWindow: NSPanel {
             defer: false
         )
 
+        applyCapsoTier(.darkHUD)
         level = NSWindow.Level.statusBar + 1
         isOpaque = false
         backgroundColor = .clear
@@ -230,6 +252,16 @@ final class TeleprompterWindow: NSPanel {
         contentMinSize = Self.minimumSize
         state.onScrollingChanged = { [weak self] scrolling in
             self?.setScrollTimer(active: scrolling)
+        }
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: self,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isApplyingProgrammaticFrame else { return }
+                self.handleUserDragMoved()
+            }
         }
     }
 
@@ -266,9 +298,57 @@ final class TeleprompterWindow: NSPanel {
         )
     }
 
-    func snapToTopCenterNearWebcam(animated: Bool = true) {
+    /// Syncs this teleprompter flush `4 pt` below `cockpitFrame.minY` while docked.
+    /// Does nothing when the user has dragged the teleprompter to detach it.
+    func syncToCockpitFrame(_ cockpitFrame: CGRect, animated: Bool = false) {
+        guard isDockedToCockpit else { return }
         guard let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
-        let targetFrame = Self.topCenterFrame(size: frame.size, visibleFrame: targetScreen.visibleFrame)
+        let targetFrame = RecordingCockpitLayout.dockedTeleprompterFrame(
+            cockpitFrame: cockpitFrame,
+            teleprompterSize: frame.size,
+            visibleFrame: targetScreen.visibleFrame
+        )
+        applyProgrammaticFrame(targetFrame, animated: animated)
+    }
+
+    /// Evaluates drag-to-detach (`> 16 pt`) and snap-dock (`<= 16 pt`) after a user move.
+    func handleUserDragMoved(snapIfWithinThreshold: Bool = false) {
+        guard let cockpitFrame = cockpitFrameProvider?() else { return }
+        let withinSnap = RecordingCockpitLayout.shouldSnapTeleprompterToCockpit(
+            teleprompterFrame: frame,
+            cockpitFrame: cockpitFrame
+        )
+        if !withinSnap {
+            if isDockedToCockpit {
+                isDockedToCockpit = false
+                onDockStateChanged?(false)
+            }
+        } else if snapIfWithinThreshold {
+            dock(below: cockpitFrame, animated: false)
+        }
+    }
+
+    /// Deterministically moves the window as if the user dragged it to `newFrame` and released.
+    func applyUserDraggedFrame(_ newFrame: CGRect) {
+        isApplyingProgrammaticFrame = true
+        setFrame(newFrame, display: true)
+        isApplyingProgrammaticFrame = false
+        handleUserDragMoved(snapIfWithinThreshold: true)
+    }
+
+    func dock(below cockpitFrame: CGRect, animated: Bool = false) {
+        let changed = !isDockedToCockpit
+        isDockedToCockpit = true
+        syncToCockpitFrame(cockpitFrame, animated: animated)
+        if changed {
+            onDockStateChanged?(true)
+        }
+    }
+
+    private func applyProgrammaticFrame(_ targetFrame: CGRect, animated: Bool) {
+        guard frame != targetFrame else { return }
+        isApplyingProgrammaticFrame = true
+        defer { isApplyingProgrammaticFrame = false }
         if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.2
@@ -278,6 +358,16 @@ final class TeleprompterWindow: NSPanel {
         } else {
             setFrame(targetFrame, display: true)
         }
+    }
+
+    func snapToTopCenterNearWebcam(animated: Bool = true) {
+        if let cockpitFrame = cockpitFrameProvider?() {
+            dock(below: cockpitFrame, animated: animated)
+            return
+        }
+        guard let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let targetFrame = Self.topCenterFrame(size: frame.size, visibleFrame: targetScreen.visibleFrame)
+        applyProgrammaticFrame(targetFrame, animated: animated)
     }
 
     private var hasFocusedTextInput: Bool {
@@ -359,6 +449,9 @@ final class TeleprompterWindow: NSPanel {
             return
         }
         super.sendEvent(event)
+        if event.type == .leftMouseUp {
+            handleUserDragMoved(snapIfWithinThreshold: true)
+        }
     }
 
     private func setScrollTimer(active: Bool) {
@@ -385,6 +478,10 @@ final class TeleprompterWindow: NSPanel {
     }
 
     override func close() {
+        if let moveObserver {
+            NotificationCenter.default.removeObserver(moveObserver)
+            self.moveObserver = nil
+        }
         state.flushScriptPersistence()
         state.isScrolling = false
         displayLinkHolder.invalidate()
@@ -424,7 +521,7 @@ private struct TeleprompterView: View {
                 symbol: state.isScrolling ? "pause.fill" : "play.fill",
                 title: state.isScrolling ? String(localized: "Pause Auto-Scroll") : String(localized: "Start Auto-Scroll"),
                 shortcut: state.isEditing ? nil : "␣",
-                fill: state.isScrolling ? .accentColor : .white.opacity(0.1), action: state.toggleScrolling
+                fill: state.isScrolling ? CapsoPalette.darkAccent : .white.opacity(0.1), action: state.toggleScrolling
             )
             CaptureIconButton(symbol: "arrow.counterclockwise", title: String(localized: "Reset Scroll to Top"),
                               action: state.resetScroll)
@@ -435,7 +532,7 @@ private struct TeleprompterView: View {
                     .fixedSize()
                     .padding(.horizontal, 8)
                     .frame(height: 32)
-                    .background(state.isEditing ? Color.accentColor : .white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                    .background(state.isEditing ? CapsoPalette.darkAccent : .white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
             .help(state.isEditing ? String(localized: "Finish editing script") : String(localized: "Edit script"))
@@ -453,7 +550,7 @@ private struct TeleprompterView: View {
             Spacer(minLength: 2)
             CaptureIconButton(symbol: "arrow.up.to.line", title: String(localized: "Snap to Top Center near Webcam"),
                               action: onSnapToCamera)
-            FloatingCloseButton(label: String(localized: "Close Teleprompter"), hitSize: 32, action: onClose)
+            FloatingCloseButton(label: String(localized: "Close Teleprompter"), hitSize: 32, style: .darkHUD, action: onClose)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -501,7 +598,7 @@ private struct TeleprompterView: View {
                 ZStack(alignment: .topLeading) {
                     // Subtle reading eye-line indicator near the top third (closest to webcam)
                     Rectangle()
-                        .fill(Color.accentColor.opacity(0.18))
+                        .fill(CapsoPalette.darkAccent.opacity(0.28))
                         .frame(height: 2)
                         .offset(y: min(44, geo.size.height * 0.28))
                         .allowsHitTesting(false)

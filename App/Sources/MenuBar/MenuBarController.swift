@@ -246,6 +246,10 @@ final class MenuBarController: NSObject {
         translationCoordinator.translateTypedText()
     }
 
+    @objc private func captureOCR() {
+        ocrCoordinator.startAreaOCR()
+    }
+
     @objc private func captureScrolling() {
         captureCoordinator.captureScrolling()
     }
@@ -311,6 +315,7 @@ extension MenuBarController: NSMenuDelegate {
         var cameraOverlayVisible = false
 
         func update(_ menu: NSMenu, defaults: UserDefaults = .standard) {
+            MenuBarGroup.migrateOptionalItemsIfNeeded(in: defaults)
             menu.removeAllItems()
 
             for group in MenuBarGroup.allCases {
@@ -351,6 +356,12 @@ extension MenuBarController: NSMenuDelegate {
                 return item(#selector(MenuBarController.captureAllInOne), shortcut: .captureAllInOne)
             case .translateText:
                 return item(#selector(MenuBarController.translateText), shortcut: .translateTypedText)
+            case .captureText:
+                return item(#selector(MenuBarController.captureOCR), shortcut: .captureText)
+            case .scrollingCapture:
+                return item(#selector(MenuBarController.captureScrolling), shortcut: .captureScrolling)
+            case .selfTimer:
+                return item(#selector(MenuBarController.captureSelfTimer), shortcut: .selfTimerCapture)
             case .recordArea:
                 return item(#selector(MenuBarController.recordArea), shortcut: .recordScreen)
             case .cameraPiP:

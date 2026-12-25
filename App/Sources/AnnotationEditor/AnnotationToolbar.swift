@@ -2,33 +2,30 @@
 import AppKit
 import SwiftUI
 import AnnotationKit
+import SharedKit
 
+/// Single-row `48pt` zero-scroll Dark Studio topbar (Container 3 Locked Decision `3B`).
+/// Left: `Annotate | Crop | Beautify` mode switcher (`#0A84FF` active segment).
+/// Center (in `Annotate`): 8-slot grouped `AllInOneToolSlot` strip with `5pt` lower-right
+/// group indicator + `Undo / Redo`.
+/// Right: progressive `⋯` More menu, `⌘I` Inspector toggle, and pinned `28pt` (`6pt` radius)
+/// `Copy · Pin · Upload ⌘U · Save` outputs (`#0A84FF` primary `Save`).
 struct AnnotationToolbar: View {
+    let mode: StudioSessionState.Mode
+    let onSelectMode: (StudioSessionState.Mode) -> Void
     @Binding var currentTool: AnnotationTool
-    @Binding var currentColor: AnnotationColor
-    @Binding var lineWidth: CGFloat
-    @Binding var strokePattern: StrokePattern
-    @Binding var arrowHead: ArrowHeadStyle
-    @Binding var filled: Bool
-    @Binding var textFillEnabled: Bool
-    @Binding var textOutlineEnabled: Bool
-    @Binding var textStrokeEnabled: Bool
-    @Binding var redactionMode: RedactionMode
-    @Binding var loupeMagnification: CGFloat
-    let showsLoupeMagnification: Bool
-    let isAutoRedacting: Bool
-    let onAutoRedact: () -> Void
-    @Binding var showBeautifyPanel: Bool
-    /// True when an inline text edit is active (either via the text tool or
-    /// by double-clicking an existing TextObject in select mode). When set,
-    /// the size slider behaves as a Font Size control regardless of the
-    /// currently selected tool — so users can keep tuning size while typing.
+    let isInspectorVisible: Bool
+    let onToggleInspector: () -> Void
+    let availableWidth: CGFloat
+
     var isEditingText: Bool = false
+    var isInspectorTextInputFocused: Bool = false
     let canUndo: Bool
     let canRedo: Bool
     let onUndo: () -> Void
     let onRedo: () -> Void
     let onSave: () -> Void
+    var onSaveAs: () -> Void = {}
     let onCopy: () -> Void
     let onPin: () -> Void
     var onOCR: (() -> Void)?
@@ -40,246 +37,202 @@ struct AnnotationToolbar: View {
     let onDragStarted: (UUID) -> Void
     let onDragEnded: (Bool, UUID) -> Void
     let isDragDisabled: Bool
-    var onSizeSliderEditingChanged: (Bool) -> Void = { _ in }
-    let onCancel: () -> Void
-    let onCrop: () -> Void
-    var presets: [AnnotationStylePreset] = []
-    var onApplyPreset: (AnnotationStylePreset) -> Void = { _ in }
-    var onSavePreset: () -> Void = {}
-    var onRemovePreset: (AnnotationStylePreset) -> Void = { _ in }
-    var selectedObject: (any AnnotationObject)? = nil
+    var isTransformingImage: Bool = false
     var areActionShortcutsEnabled: Bool = true
 
-    /// The size slider serves multiple tools: in text / editing mode it means
-    /// font size; for other tools it retains its existing role.
-    private var isFontSizeMode: Bool {
-        currentTool == .text || isEditingText
+    @State private var slotSelections: [AllInOneToolSlot: AnnotationTool] = Self.loadStoredSlotSelections()
+
+    private var plan: StudioTopbarFoldingPlan {
+        StudioTopbarFoldingPlan.resolve(forWidth: availableWidth, hasOCR: onOCR != nil)
     }
 
-    private var showsColorControl: Bool {
-        AnnotationToolbarChrome.showsColorControl(
-            for: currentTool,
-            isFontSizeMode: isFontSizeMode,
-            selectedObject: selectedObject
-        )
-    }
-
-    private var showsSizeControl: Bool {
-        AnnotationToolbarChrome.showsSizeControl(
-            for: currentTool,
-            isFontSizeMode: isFontSizeMode,
-            redactionMode: redactionMode,
-            selectedObject: selectedObject
-        )
-    }
-
-    private var showsFillToggle: Bool {
-        AnnotationToolbarChrome.showsFillToggle(
-            for: currentTool,
-            isFontSizeMode: isFontSizeMode,
-            selectedObject: selectedObject
-        )
-    }
-
-    private var showsStrokeGroup: Bool {
-        showsSizeControl
-            || (currentTool == .pixelate && !isFontSizeMode)
-            || currentTool == .arrow
-            || currentTool == .line
-            || isFontSizeMode
-            || showsLoupeMagnification
-            || showsFillToggle
+    private var activeSlot: AllInOneToolSlot {
+        AllInOneToolSlot.slot(containing: currentTool)
     }
 
     var body: some View {
-        HStack(spacing: 4) {
-            // Only the editing tools scroll. The actions stay pinned so
-            // Save/Copy/Close never slide out of reach on a display too
-            // narrow for the toolbar's full width (issue #236).
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    toolGroup
-                    AnnotationToolbarDivider()
-                        .opacity(showsColorControl ? 1 : 0)
-                    AnnotationColorControls(
-                        currentColor: $currentColor,
-                        swatchSize: 17,
-                        spacing: 1,
-                        selectedRingColor: .white
-                    )
-                    .opacity(showsColorControl ? 1 : 0)
-                    .disabled(!showsColorControl)
-                    .allowsHitTesting(showsColorControl)
-                    .accessibilityHidden(!showsColorControl)
-                    AnnotationToolbarDivider()
-                        .opacity(showsStrokeGroup ? 1 : 0)
-                    strokeGroup
-                        .opacity(showsStrokeGroup ? 1 : 0)
-                        .disabled(!showsStrokeGroup)
-                        .allowsHitTesting(showsStrokeGroup)
-                        .accessibilityHidden(!showsStrokeGroup)
-                    AnnotationToolbarDivider()
-                    editGroup
+        HStack(spacing: plan.usesCompactLabels ? 6 : 8) {
+            modeSwitcher
+
+            if mode == .annotate {
+                AnnotationToolbarDivider()
+                toolSlotStrip
+                if plan.showsUndoRedoInTopbar {
                     AnnotationToolbarDivider()
                     undoGroup
                 }
+            } else if mode == .crop && plan.showsUndoRedoInTopbar {
+                AnnotationToolbarDivider()
+                undoGroup
             }
-            Spacer(minLength: 0)
-            actionGroup
+
+            Spacer(minLength: 4)
+
+            trailingCluster
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 10)
+        .padding(.horizontal, plan.usesCompactLabels ? 8 : 12)
+        .frame(height: StudioLayoutMetrics.topbarHeight)
         .annotationToolbarSurface()
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .background(foldedShortcutHandlers)
         .onHover { hovering in
             if hovering {
                 NSCursor.arrow.set()
             }
         }
-        .onChange(of: currentTool) { _, _ in
+        .onChange(of: currentTool) { _, newTool in
             NSCursor.arrow.set()
+            rememberSlotSelection(for: newTool)
+        }
+        .onAppear {
+            rememberSlotSelection(for: currentTool)
         }
     }
 
-    private var toolGroup: some View {
-        AnnotationToolbarToolGroup(
-            currentTool: currentTool,
-            onSelect: { currentTool = $0 }
+    // MARK: - Left: Mode Switcher
+
+    private var modeSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(StudioSessionState.Mode.allCases) { targetMode in
+                let isSelected = mode == targetMode
+                Button {
+                    onSelectMode(targetMode)
+                } label: {
+                    Text(targetMode.localizedTitle)
+                        .font(.system(size: plan.usesCompactLabels ? 11 : 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.white : CapsoPalette.studioMutedText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, plan.usesCompactLabels ? 7 : 10)
+                        .frame(height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? CapsoPalette.darkAccent : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isTransformingImage && targetMode != mode)
+                .accessibilityLabel(targetMode.localizedTitle)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.28))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                .allowsHitTesting(false)
         )
     }
 
-    private var strokeGroup: some View {
-        HStack(spacing: 6) {
-            if showsSizeControl {
-                Slider(
-                    value: $lineWidth,
-                    in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
-                    step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode),
-                    onEditingChanged: onSizeSliderEditingChanged
-                )
-                .frame(width: AnnotationToolbarChrome.sliderWidth)
-                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
-                    for: currentTool,
-                    isFontSizeMode: isFontSizeMode,
-                    value: lineWidth
-                ))
-            } else {
-                Color.clear
-                    .frame(width: AnnotationToolbarChrome.sliderWidth, height: 28)
-                    .accessibilityHidden(true)
-            }
+    // MARK: - Center: 8-Slot Grouped Tool Strip
 
-            if currentTool == .pixelate && !isFontSizeMode {
-                AnnotationToolbarRedactionModeControl(selection: $redactionMode)
-                AnnotationToolbarAutoRedactButton(isRunning: isAutoRedacting, showsLabel: false, action: onAutoRedact)
+    private var toolSlotStrip: some View {
+        let slotWidth: CGFloat = plan.usesCompactLabels ? 26 : 30
+        return HStack(spacing: plan.usesCompactLabels ? 2 : 3) {
+            ForEach(plan.visibleSlots) { slot in
+                slotButton(slot, width: slotWidth)
             }
+        }
+    }
 
-            if currentTool == .arrow || currentTool == .line {
-                AnnotationToolbarStrokePatternControl(selection: $strokePattern, itemWidth: 26)
+    private func slotButton(_ slot: AllInOneToolSlot, width: CGFloat) -> some View {
+        let displayedTool = displayedTool(for: slot)
+        let isActive = activeSlot == slot
+        return Button {
+            tapSlot(slot)
+        } label: {
+            ZStack {
+                AnnotationToolGlyph(tool: displayedTool)
+                    .foregroundStyle(.white)
+
+                if slot.isGrouped {
+                    StudioSlotGroupTriangle()
+                        .fill(Color.white.opacity(isActive ? 0.92 : 0.55))
+                        .frame(width: 5, height: 5)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .padding(3)
+                }
             }
-
-            if currentTool == .arrow {
-                Menu {
-                    ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
-                        Button {
-                            arrowHead = style
-                        } label: {
-                            HStack {
-                                Text(style.localizedName)
-                                if arrowHead == style {
-                                    Image(systemName: "checkmark")
-                                }
+            .frame(width: width, height: 30)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isActive ? CapsoPalette.darkAccent.opacity(0.45) : Color.white.opacity(0.001))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(isActive ? CapsoPalette.darkAccent.opacity(0.75) : Color.clear, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(displayedTool.localizedToolName)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+        .floatingHelp(verbatim: displayedTool.localizedShortcutHelpTitle)
+        .contextMenu {
+            if slot.isGrouped {
+                ForEach(slot.members, id: \.self) { member in
+                    Button {
+                        selectTool(member)
+                    } label: {
+                        HStack {
+                            Text(member.localizedToolName)
+                            if currentTool == member {
+                                Image(systemName: "checkmark")
                             }
                         }
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        ArrowHeadGlyph(style: arrowHead)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.65))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 28)
-                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .accessibilityLabel("Arrow Style")
-                .floatingHelp("Arrow Style")
             }
-
-            if isFontSizeMode {
-                AnnotationToolbarTextEffects(
-                    fill: $textFillEnabled,
-                    outline: $textOutlineEnabled,
-                    trace: $textStrokeEnabled
-                )
-            }
-
-            if showsLoupeMagnification {
-                AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
-            } else if showsFillToggle {
-                AnnotationToolbarIconButton(
-                    systemName: filled ? "square.fill" : "square",
-                    help: "Fill Shape",
-                    isActive: filled,
-                    action: { filled.toggle() }
-                )
-            }
-        }
-        .frame(width: AnnotationToolbarChrome.strokeGroupWidth, alignment: .leading)
-    }
-
-    private var editGroup: some View {
-        HStack(spacing: 4) {
-            presetsMenu
-
-            AnnotationToolbarIconButton(
-                systemName: "crop",
-                help: "Crop",
-                isEnabled: !isEditingText,
-                action: onCrop
-            )
-
-            AnnotationToolbarIconButton(
-                systemName: showBeautifyPanel ? "sparkles.rectangle.stack.fill" : "sparkles",
-                help: "Beautify",
-                isActive: showBeautifyPanel,
-                action: { showBeautifyPanel.toggle() }
-            )
         }
     }
 
-    private var presetsMenu: some View {
-        Menu {
-            ForEach(presets) { preset in
-                Button { onApplyPreset(preset) } label: {
-                    Label { Text(preset.title) } icon: { Image(nsImage: preset.swatch) }
-                        .labelStyle(.titleAndIcon)
-                }
-            }
-            if !presets.isEmpty { Divider() }
-            Button("Save Current Style", action: onSavePreset)
-            if !presets.isEmpty {
-                Menu("Remove") {
-                    ForEach(presets) { preset in
-                        Button(preset.title) { onRemovePreset(preset) }
-                    }
-                }
-            }
-        } label: {
-            AnnotationToolbarIconFace(systemName: "bookmark", isEnabled: !isEditingText)
+    private func displayedTool(for slot: AllInOneToolSlot) -> AnnotationTool {
+        if activeSlot == slot {
+            return currentTool
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .floatingHelp("Style Presets")
-        .disabled(isEditingText)
+        return slotSelections[slot] ?? slot.defaultTool
+    }
+
+    private func tapSlot(_ slot: AllInOneToolSlot) {
+        if activeSlot == slot, slot.isGrouped, let currentIndex = slot.members.firstIndex(of: currentTool) {
+            let nextIndex = (currentIndex + 1) % slot.members.count
+            selectTool(slot.members[nextIndex])
+        } else {
+            selectTool(slotSelections[slot] ?? slot.defaultTool)
+        }
+    }
+
+    private func selectTool(_ tool: AnnotationTool) {
+        rememberSlotSelection(for: tool)
+        currentTool = tool
+    }
+
+    private func rememberSlotSelection(for tool: AnnotationTool) {
+        let slot = AllInOneToolSlot.slot(containing: tool)
+        if slotSelections[slot] != tool {
+            slotSelections[slot] = tool
+            UserDefaults.standard.set(tool.rawValue, forKey: slot.defaultsKey)
+        }
+    }
+
+    private static func loadStoredSlotSelections() -> [AllInOneToolSlot: AnnotationTool] {
+        var result: [AllInOneToolSlot: AnnotationTool] = [:]
+        for slot in AllInOneToolSlot.allCases {
+            if let raw = UserDefaults.standard.string(forKey: slot.defaultsKey),
+               let tool = AnnotationTool(rawValue: raw),
+               slot.members.contains(tool) {
+                result[slot] = tool
+            } else {
+                result[slot] = slot.defaultTool
+            }
+        }
+        return result
     }
 
     private var undoGroup: some View {
@@ -291,40 +244,207 @@ struct AnnotationToolbar: View {
         )
     }
 
-    private var actionGroup: some View {
-        HStack(spacing: 4) {
-            AnnotationToolbarIconButton(systemName: "xmark", help: "Close", action: onCancel)
+    // MARK: - Right: More, Inspector Toggle, Pinned Outputs
 
-            dragActionButton
+    private var trailingCluster: some View {
+        HStack(spacing: plan.usesCompactLabels ? 4 : 6) {
+            if plan.showsMoreMenu {
+                moreMenuButton
+            }
 
-            if let onOCR {
+            inspectorToggleButton
+
+            AnnotationToolbarDivider()
+
+            if plan.showsDragInTopbar {
+                dragActionButton
+            }
+
+            if plan.showsOCRInTopbar, let onOCR {
                 AnnotationToolbarIconButton(systemName: "text.viewfinder", help: "Extract Text", action: onOCR)
                     .accessibilityLabel("Extract Text")
             }
 
-            AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
-                .keyboardShortcut("p", modifiers: .command)
+            AnnotationToolbarCopyActionButton(
+                isEditingText: isEditingText,
+                isInspectorTextInputFocused: isInspectorTextInputFocused,
+                isPrimary: false,
+                showsLabel: !plan.usesCompactLabels,
+                areShortcutsEnabled: areActionShortcutsEnabled,
+                isReturnShortcutEnabled: mode != .crop,
+                action: onCopy
+            )
 
-            if isUploading {
-                AnnotationToolbarUploadProgress()
-            } else {
-                AnnotationToolbarIconButton(
-                    systemName: "icloud.and.arrow.up",
-                    help: "Upload to Cloud",
-                    action: onUpload
-                )
-                .keyboardShortcut("u", modifiers: .command)
+            if plan.showsPinInTopbar {
+                AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
+                    .keyboardShortcut("p", modifiers: .command)
             }
 
-            AnnotationToolbarIconButton(
-                systemName: "square.and.arrow.down",
-                help: "Save",
-                action: onSave
-            )
-            .keyboardShortcut("s", modifiers: .command)
+            if plan.showsUploadInTopbar {
+                uploadActionButton
+            }
 
-            copyActionButton
+            saveActionButton
         }
+    }
+
+    private var moreMenuButton: some View {
+        Menu {
+            if mode == .annotate && !plan.foldedSlots.isEmpty {
+                Section("Toolbar Tools") {
+                    ForEach(plan.foldedSlots) { slot in
+                        ForEach(slot.members, id: \.self) { tool in
+                            Button {
+                                selectTool(tool)
+                            } label: {
+                                HStack {
+                                    Text(tool.localizedToolName)
+                                    if currentTool == tool {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !plan.showsUndoRedoInTopbar {
+                Divider()
+                Button("Undo", action: onUndo)
+                    .disabled(!canUndo)
+                Button("Redo", action: onRedo)
+                    .disabled(!canRedo)
+            }
+
+            if !plan.showsPinInTopbar || !plan.showsUploadInTopbar || (!plan.showsOCRInTopbar && onOCR != nil) {
+                Divider()
+                if !plan.showsOCRInTopbar, let onOCR {
+                    Button("Extract Text", action: onOCR)
+                }
+                if !plan.showsPinInTopbar {
+                    Button("Pin", action: onPin)
+                }
+                if !plan.showsUploadInTopbar {
+                    Button("Upload to Cloud (⌘U)", action: onUpload)
+                        .disabled(isUploading)
+                }
+            }
+
+            Divider()
+            Button("Save As…", action: onSaveAs)
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(plan.foldedSlots.contains(activeSlot) && mode == .annotate
+                            ? CapsoPalette.darkAccent.opacity(0.45)
+                            : Color.white.opacity(0.09))
+                )
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("studio-more-menu")
+        .floatingHelp("More actions")
+    }
+
+    private var inspectorToggleButton: some View {
+        Button(action: onToggleInspector) {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(isInspectorVisible ? .white : CapsoPalette.studioMutedText)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isInspectorVisible ? CapsoPalette.studioNeutralThumb : Color.white.opacity(0.09))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("i", modifiers: .command)
+        .accessibilityLabel("Toggle Inspector")
+        .accessibilityIdentifier("studio-inspector-toggle")
+        .floatingHelp("Toggle Inspector")
+    }
+
+    @ViewBuilder
+    private var uploadActionButton: some View {
+        if isUploading {
+            HStack(spacing: 5) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.8)
+            }
+            .frame(minWidth: plan.showsUploadInlineKeycap ? 76 : 30, maxHeight: 28)
+            .frame(height: 28)
+            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .accessibilityLabel("Upload to Cloud")
+        } else if plan.showsUploadInlineKeycap {
+            Button(action: onUpload) {
+                HStack(spacing: 5) {
+                    Image(systemName: "icloud.and.arrow.up")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Upload")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Text(verbatim: "⌘U")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(AnnotationToolbarChrome.buttonBackground())
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("u", modifiers: .command)
+            .accessibilityLabel("Upload to Cloud")
+            .floatingHelp("Upload to Cloud (⌘U)")
+        } else {
+            AnnotationToolbarIconButton(
+                systemName: "icloud.and.arrow.up",
+                help: "Upload to Cloud (⌘U)",
+                action: onUpload
+            )
+            .keyboardShortcut("u", modifiers: .command)
+            .accessibilityLabel("Upload to Cloud")
+        }
+    }
+
+    private var saveActionButton: some View {
+        Button(action: onSave) {
+            HStack(spacing: 5) {
+                Image(systemName: "square.and.arrow.down")
+                    .font(.system(size: 12, weight: .semibold))
+                if !plan.usesCompactLabels {
+                    Text("Save")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, plan.usesCompactLabels ? 0 : 10)
+            .frame(minWidth: 30, minHeight: 28)
+            .frame(height: 28)
+            .background(CapsoPalette.darkAccent, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut("s", modifiers: .command)
+        .accessibilityLabel("Save")
+        .floatingHelp("Save")
     }
 
     private var dragActionButton: some View {
@@ -349,13 +469,49 @@ struct AnnotationToolbar: View {
         .accessibilityLabel("Drag Edited Image")
     }
 
-    private var copyActionButton: some View {
-        AnnotationToolbarCopyActionButton(
-            isEditingText: isEditingText,
-            isPrimary: true,
-            areShortcutsEnabled: areActionShortcutsEnabled,
-            action: onCopy
-        )
+    /// Preserves keyboard shortcuts when actions fold into `⋯` More at `< 640pt`.
+    @ViewBuilder
+    private var foldedShortcutHandlers: some View {
+        if areActionShortcutsEnabled {
+            ZStack {
+                if !plan.showsUndoRedoInTopbar {
+                    hiddenActionShortcut("z", modifiers: .command, enabled: canUndo, action: onUndo)
+                    hiddenActionShortcut("z", modifiers: [.command, .shift], enabled: canRedo, action: onRedo)
+                }
+                if !plan.showsPinInTopbar {
+                    hiddenActionShortcut("p", modifiers: .command, enabled: true, action: onPin)
+                }
+                if !plan.showsUploadInTopbar && !isUploading {
+                    hiddenActionShortcut("u", modifiers: .command, enabled: true, action: onUpload)
+                }
+            }
+        }
+    }
+
+    private func hiddenActionShortcut(
+        _ key: KeyEquivalent,
+        modifiers: EventModifiers,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) { EmptyView() }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .disabled(!enabled)
+            .buttonStyle(.plain)
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct StudioSlotGroupTriangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 

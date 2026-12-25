@@ -1,5 +1,37 @@
 import CoreGraphics
 
+/// Deterministic chrome metrics for the Container 3 Image Studio (`3B` single-row
+/// `48pt` topbar + collapsible `286pt` right inspector + `28pt` zoom bar).
+public struct StudioLayoutMetrics: Equatable, Sendable {
+    public static let topbarHeight: CGFloat = 48
+    public static let zoomBarHeight: CGFloat = 28
+    public static let inspectorWidth: CGFloat = 286
+    public static let inspectorAutoCollapseThreshold: CGFloat = 960
+    public static let compactFoldThreshold: CGFloat = 640
+    public static let minimumWindowWidth: CGFloat = 480
+    public static let minimumWindowHeight: CGFloat = 320
+    public static let defaultMinimumStudioWidth: CGFloat = 960
+    public static let defaultMinimumStudioHeight: CGFloat = 460
+
+    public let topbarHeight: CGFloat
+    public let zoomBarHeight: CGFloat
+    public let inspectorWidth: CGFloat
+
+    public var chromeHeight: CGFloat {
+        topbarHeight + zoomBarHeight
+    }
+
+    public init(
+        topbarHeight: CGFloat = Self.topbarHeight,
+        zoomBarHeight: CGFloat = Self.zoomBarHeight,
+        isInspectorVisible: Bool = true
+    ) {
+        self.topbarHeight = topbarHeight
+        self.zoomBarHeight = zoomBarHeight
+        self.inspectorWidth = isInspectorVisible ? Self.inspectorWidth : 0
+    }
+}
+
 /// Pure layout math for the full-screen-independent Annotate window.
 ///
 /// Two things have to line up for the window to open centered (issue #236):
@@ -122,5 +154,52 @@ public enum AnnotationEditorWindowGeometry {
         let scaleX = availW / contentPixelSize.width
         let scaleY = availH / contentPixelSize.height
         return max(minScale, min(scaleX, scaleY, 1.0))
+    }
+
+    /// Deterministic Image Studio content size for an image with `StudioLayoutMetrics`,
+    /// replacing throwaway SwiftUI toolbar measurements while keeping the window
+    /// clamped inside `visibleSize` and wide enough for the default Studio chrome.
+    public static func studioContentSize(
+        imagePixelSize: CGSize,
+        backingScaleFactor: CGFloat,
+        visibleSize: CGSize,
+        metrics: StudioLayoutMetrics,
+        minimumStudioWidth: CGFloat = StudioLayoutMetrics.defaultMinimumStudioWidth,
+        minimumStudioHeight: CGFloat = StudioLayoutMetrics.defaultMinimumStudioHeight,
+        maxViewportFraction: CGFloat = 0.8
+    ) -> CGSize {
+        guard imagePixelSize.width > 0,
+              imagePixelSize.height > 0,
+              visibleSize.width > 0,
+              visibleSize.height > 0,
+              maxViewportFraction > 0 else {
+            return .zero
+        }
+
+        let scaleFactor = max(backingScaleFactor, 1)
+        let pointWidth = imagePixelSize.width / scaleFactor
+        let pointHeight = imagePixelSize.height / scaleFactor
+
+        let inspectorW = max(metrics.inspectorWidth, 0)
+        let chromeH = max(metrics.chromeHeight, 0)
+        let maxCanvasWidth = max(0, visibleSize.width * maxViewportFraction - inspectorW)
+        let maxCanvasHeight = max(0, visibleSize.height * maxViewportFraction - chromeH)
+
+        let preferredWidth: CGFloat
+        let preferredHeight: CGFloat
+        if maxCanvasWidth > 0, maxCanvasHeight > 0 {
+            let fitScale = min(1, min(maxCanvasWidth / pointWidth, maxCanvasHeight / pointHeight))
+            preferredWidth = pointWidth * fitScale + inspectorW
+            preferredHeight = pointHeight * fitScale + chromeH
+        } else {
+            preferredWidth = inspectorW
+            preferredHeight = chromeH
+        }
+
+        return resolvedContentSize(
+            preferred: CGSize(width: preferredWidth, height: preferredHeight),
+            fitting: CGSize(width: minimumStudioWidth, height: minimumStudioHeight),
+            visibleSize: visibleSize
+        )
     }
 }

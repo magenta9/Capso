@@ -1338,7 +1338,7 @@ final class EditorCoordinator {
         cursorOverlayGeneration &+= 1
         transcriptionGeneration &+= 1
         translationGeneration &+= 1
-        acousticAnalysisGeneration &+= 1
+        currentAcousticOptionsGeneration &+= 1
 
         // Remove AVFoundation / NotificationCenter observers immediately.
         if let timeObserver {
@@ -1375,6 +1375,8 @@ final class EditorCoordinator {
         translationTask = nil
         cancelActiveTranslation?()
         cancelActiveTranslation = nil
+        acousticReanalysisDebounceTask?.cancel()
+        acousticReanalysisDebounceTask = nil
         acousticAnalysisTask?.cancel()
         acousticAnalysisTask = nil
         cancelActiveAcousticAnalysis?()
@@ -1405,7 +1407,9 @@ final class EditorCoordinator {
 
         isTranscribing = false
         isTranslatingSubtitles = false
+        isAcousticReanalysisPending = false
         isAnalyzingAcoustics = false
+        activeAcousticPreviewCandidateID = nil
         hasPendingDeferredCursorRebuild = false
         audioMixDebouncePending = false
         activeUndoGroupOwner = nil
@@ -1459,8 +1463,10 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranscription: (@Sendable () -> Void)?
     @ObservationIgnored nonisolated(unsafe) private var translationTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranslation: (@Sendable () -> Void)?
+    @ObservationIgnored nonisolated(unsafe) private var acousticReanalysisDebounceTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var acousticAnalysisTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var cancelActiveAcousticAnalysis: (@Sendable () -> Void)?
+    @ObservationIgnored var acousticReanalysisDebounceNanoseconds: UInt64 = 150_000_000
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
     @ObservationIgnored private var isEditingAudioMixSlider: Bool = false
     @ObservationIgnored private var audioMixDebouncePending: Bool = false
@@ -1468,7 +1474,6 @@ final class EditorCoordinator {
     @ObservationIgnored var audioMixDebounceNanoseconds: UInt64 = 100_000_000
     @ObservationIgnored private var transcriptionGeneration: UInt64 = 0
     @ObservationIgnored private var translationGeneration: UInt64 = 0
-    @ObservationIgnored private var acousticAnalysisGeneration: UInt64 = 0
     @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
     /// Incremented only when subtitle cue identities, ordering, or time bounds change.
     private(set) var subtitleTimingRevision: UInt64 {
@@ -1724,6 +1729,7 @@ final class EditorCoordinator {
         cancelActiveTranscription?()
         translationTask?.cancel()
         cancelActiveTranslation?()
+        acousticReanalysisDebounceTask?.cancel()
         acousticAnalysisTask?.cancel()
         cancelActiveAcousticAnalysis?()
         undoCoalesceIdleTask?.cancel()
@@ -4156,9 +4162,22 @@ final class EditorCoordinator {
 
     var acousticCandidates: [AcousticCutCandidate] = []
     var isAnalyzingAcoustics: Bool = false
+    var isAcousticReanalysisPending: Bool = false
     var acousticAnalysisError: String?
     var acousticOptions = AcousticAnalysisOptions()
     var showingAcousticTrimSheet: Bool = false
+    private(set) var currentAcousticOptionsGeneration: UInt64 = 0
+    private(set) var analyzedAcousticGeneration: UInt64?
+    private(set) var activeAcousticPreviewCandidateID: UUID?
+
+    var canApplyAcousticCuts: Bool {
+        !isExporting
+            && !isAnalyzingAcoustics
+            && !isAcousticReanalysisPending
+            && analyzedAcousticGeneration != nil
+            && analyzedAcousticGeneration == currentAcousticOptionsGeneration
+            && acousticCandidates.contains(where: \.isSelected)
+    }
 
     func openSpeechRecognitionSettings() {
         NSWorkspace.shared.open(PermissionKind.speechRecognition.settingsURL)
@@ -4180,14 +4199,75 @@ final class EditorCoordinator {
         }
     }
 
+    func openSmartCutPopover() {
+        guard !isShutDown, !isExporting else { return }
+        showingAcousticTrimSheet = true
+        startAcousticAnalysis()
+    }
+
+    func dismissSmartCutPopover() {
+        cancelAcousticAnalysis()
+        showingAcousticTrimSheet = false
+    }
+
     func startAcousticAnalysis() {
-        guard !isShutDown, !isAnalyzingAcoustics else { return }
+        guard !isShutDown, !isExporting else { return }
+        let frozenOptions = acousticOptions
         stopAcousticCandidatePreview()
+        acousticReanalysisDebounceTask?.cancel()
+        acousticReanalysisDebounceTask = nil
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
+        currentAcousticOptionsGeneration &+= 1
+        let generation = currentAcousticOptionsGeneration
+        isAcousticReanalysisPending = false
+        isAnalyzingAcoustics = true
         acousticCandidates = []
         acousticAnalysisError = nil
-        acousticAnalysisTask?.cancel()
         acousticAnalysisTask = Task { @MainActor [weak self] in
-            await self?.analyzeAcousticCuts()
+            await self?.runAcousticAnalysis(generation: generation, frozenOptions: frozenOptions)
+        }
+    }
+
+    func scheduleAcousticReanalysis(options: AcousticAnalysisOptions? = nil) {
+        guard !isShutDown, !isExporting else { return }
+        if let options {
+            acousticOptions = options
+        }
+        let frozenOptions = acousticOptions
+        stopAcousticCandidatePreview()
+        acousticReanalysisDebounceTask?.cancel()
+        acousticReanalysisDebounceTask = nil
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
+        currentAcousticOptionsGeneration &+= 1
+        let generation = currentAcousticOptionsGeneration
+        isAnalyzingAcoustics = false
+        isAcousticReanalysisPending = true
+        acousticAnalysisError = nil
+
+        let debounceNanoseconds = acousticReanalysisDebounceNanoseconds
+        acousticReanalysisDebounceTask = Task { @MainActor [weak self] in
+            if debounceNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            }
+            guard let self,
+                  !self.isShutDown,
+                  !Task.isCancelled,
+                  self.currentAcousticOptionsGeneration == generation else {
+                return
+            }
+            self.acousticReanalysisDebounceTask = nil
+            self.isAcousticReanalysisPending = false
+            self.isAnalyzingAcoustics = true
+            self.acousticCandidates = []
+            self.acousticAnalysisTask = Task { @MainActor [weak self] in
+                await self?.runAcousticAnalysis(generation: generation, frozenOptions: frozenOptions)
+            }
         }
     }
 
@@ -4195,17 +4275,21 @@ final class EditorCoordinator {
         let hadPreviewTask = candidatePreviewTask != nil
         candidatePreviewTask?.cancel()
         candidatePreviewTask = nil
+        activeAcousticPreviewCandidateID = nil
         if hadPreviewTask || isPlaying {
             pause()
         }
     }
 
     func cancelAcousticAnalysis() {
-        acousticAnalysisGeneration &+= 1
+        currentAcousticOptionsGeneration &+= 1
+        acousticReanalysisDebounceTask?.cancel()
+        acousticReanalysisDebounceTask = nil
         acousticAnalysisTask?.cancel()
         acousticAnalysisTask = nil
         cancelActiveAcousticAnalysis?()
         cancelActiveAcousticAnalysis = nil
+        isAcousticReanalysisPending = false
         isAnalyzingAcoustics = false
         stopAcousticCandidatePreview()
     }
@@ -4365,15 +4449,30 @@ final class EditorCoordinator {
     }
 
     func analyzeAcousticCuts() async {
-        guard !isShutDown, !isAnalyzingAcoustics else { return }
+        guard !isShutDown, !isExporting else { return }
+        let frozenOptions = acousticOptions
         stopAcousticCandidatePreview()
-        acousticAnalysisGeneration &+= 1
-        let generation = acousticAnalysisGeneration
+        acousticReanalysisDebounceTask?.cancel()
+        acousticReanalysisDebounceTask = nil
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
+        currentAcousticOptionsGeneration &+= 1
+        let generation = currentAcousticOptionsGeneration
+        isAcousticReanalysisPending = false
         acousticCandidates = []
         isAnalyzingAcoustics = true
         acousticAnalysisError = nil
+        await runAcousticAnalysis(generation: generation, frozenOptions: frozenOptions)
+    }
+
+    private func runAcousticAnalysis(
+        generation: UInt64,
+        frozenOptions: AcousticAnalysisOptions
+    ) async {
         defer {
-            if acousticAnalysisGeneration == generation {
+            if currentAcousticOptionsGeneration == generation {
                 isAnalyzingAcoustics = false
                 acousticAnalysisTask = nil
                 cancelActiveAcousticAnalysis = nil
@@ -4383,23 +4482,23 @@ final class EditorCoordinator {
         let analyzer = services.acousticAnalyzer
         let sourceURL = project.sourceVideoURL
         let words = transcriptWords
-        let options = acousticOptions
 
         let outcome: Result<[AcousticCutCandidate], Error> = await runManagedOperation(
             registerCancel: { [weak self] cancel in
-                guard let self, self.acousticAnalysisGeneration == generation else { return }
+                guard let self, self.currentAcousticOptionsGeneration == generation else { return }
                 self.cancelActiveAcousticAnalysis = cancel
             },
             operation: {
-                try await analyzer(sourceURL, words, options)
+                try await analyzer(sourceURL, words, frozenOptions)
             }
         )
 
-        guard !isShutDown, !Task.isCancelled, acousticAnalysisGeneration == generation else { return }
+        guard !isShutDown, !Task.isCancelled, currentAcousticOptionsGeneration == generation else { return }
 
         switch outcome {
         case .success(let candidates):
             acousticCandidates = candidates
+            analyzedAcousticGeneration = generation
         case .failure(let error):
             if !(error is CancellationError) {
                 acousticAnalysisError = editorErrorMessage(error)
@@ -4408,7 +4507,7 @@ final class EditorCoordinator {
     }
 
     func applySelectedAcousticCuts() {
-        guard !isAnalyzingAcoustics else { return }
+        guard canApplyAcousticCuts else { return }
         let selected = acousticCandidates.filter(\.isSelected)
         guard !selected.isEmpty else { return }
         stopAcousticCandidatePreview()
@@ -4423,7 +4522,9 @@ final class EditorCoordinator {
     }
 
     func previewAcousticCandidate(_ candidate: AcousticCutCandidate) {
+        guard !isShutDown, !isExporting else { return }
         candidatePreviewTask?.cancel()
+        activeAcousticPreviewCandidateID = candidate.id
         let leadIn = max(0, candidate.startTime - 0.35)
         let previewEnd = min(duration, candidate.endTime + 0.35)
         play(from: leadIn)
@@ -4431,6 +4532,9 @@ final class EditorCoordinator {
         candidatePreviewTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(holdDuration))
             guard !Task.isCancelled, let self else { return }
+            if self.activeAcousticPreviewCandidateID == candidate.id {
+                self.activeAcousticPreviewCandidateID = nil
+            }
             self.pause()
         }
     }
@@ -5356,6 +5460,7 @@ final class EditorCoordinator {
             )
         }
         let exportSessionToken = beginExportCallbackSession()
+        dismissSmartCutPopover()
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription

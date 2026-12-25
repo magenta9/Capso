@@ -1,4 +1,5 @@
 import AppKit
+import CaptureKit
 import Observation
 import SwiftUI
 
@@ -88,12 +89,14 @@ final class RecordingSelectionModeWindow: NSPanel {
         self.modeState = RecordingSelectionModeState(selectedMode: selectedMode)
 
         let visible = screen.visibleFrame
-        let size = NSSize(width: min(630, visible.width - 24), height: 48)
-        let frame = NSRect(
-            x: visible.midX - size.width / 2,
-            y: visible.maxY - size.height - 24,
-            width: size.width,
-            height: size.height
+        let initialSize = NSSize(
+            width: min(RecordingCockpitLayout.maxSetupWidth, visible.width - RecordingCockpitLayout.horizontalScreenMargin * 2),
+            height: RecordingCockpitLayout.barHeight
+        )
+        let frame = RecordingCockpitLayout.topCenterFrame(
+            panelSize: initialSize,
+            screenFrame: screen.frame,
+            visibleFrame: visible
         )
 
         super.init(
@@ -103,6 +106,7 @@ final class RecordingSelectionModeWindow: NSPanel {
             defer: false
         )
 
+        applyCapsoTier(.darkHUD)
         level = OverlayWindowLevel.stageCanvas
         isOpaque = false
         backgroundColor = .clear
@@ -113,9 +117,18 @@ final class RecordingSelectionModeWindow: NSPanel {
         isReleasedWhenClosed = false
 
         let host = makeContentView()
-        contentView = host
-        let width = min(visible.width - 24, max(size.width, ceil(host.fittingSize.width)))
-        setFrame(NSRect(x: visible.midX - width / 2, y: frame.minY, width: width, height: size.height), display: false)
+        installContent(host)
+        let measuredWidth = ceil(host.fittingSize.width)
+        let targetFrame = RecordingCockpitLayout.topCenterFrame(
+            panelSize: CGSize(
+                width: max(360, measuredWidth),
+                height: RecordingCockpitLayout.barHeight
+            ),
+            screenFrame: screen.frame,
+            visibleFrame: visible
+        )
+        setFrame(targetFrame, display: false)
+        invalidateShadow()
     }
 
     override var canBecomeKey: Bool { true }
@@ -169,7 +182,7 @@ final class RecordingSelectionModeWindow: NSPanel {
         onHover(false)
     }
 
-    private func makeContentView() -> NSView {
+    private func makeContentView() -> NSHostingView<RecordingSelectionModeRail> {
         let view = NSHostingView(rootView: RecordingSelectionModeRail(
             state: modeState,
             canUseLastArea: canUseLastArea,
@@ -196,8 +209,10 @@ private struct RecordingSelectionModeRail: View {
             modes(showTitle: true)
             modes(showTitle: false)
         }
-        .padding(8)
-        .captureSurface()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(height: RecordingCockpitLayout.barHeight)
+        .capsoDarkHUDGlass(cornerRadius: 13, shadowRadius: 0, shadowY: 0)
     }
 
     private func modes(showTitle: Bool) -> some View {
@@ -220,7 +235,7 @@ private struct RecordingSelectionModeRail: View {
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity, minHeight: 32)
                     .foregroundStyle(.white)
-                    .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .background(selected ? CapsoPalette.darkAccent : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(RecordingModeButtonStyle())

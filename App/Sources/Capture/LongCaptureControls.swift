@@ -57,34 +57,17 @@ struct LongCaptureControls: View {
 
     var body: some View {
         VStack(spacing: 7) {
-            if model.phase == .confirmingDiscard {
-                Text(subtitles != nil
-                    ? String(localized: "Discard this subtitle capture?")
-                    : String(localized: "Discard this scrolling capture?"))
-                    .font(.callout.weight(.medium))
-                    .frame(maxWidth: availableWidth - 20)
+            if model.phase != .confirmingDiscard, let error = subtitles?.message {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(CapsoPalette.darkWarning)
+                    .font(.callout)
+                    .frame(width: min(availableWidth - 24, 400))
                     .fixedSize(horizontal: false, vertical: true)
-                let layout = availableWidth < 420 ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
-                layout {
-                    action("Keep Editing", icon: "arrow.uturn.backward", perform: model.cancel)
-                    action("Discard", icon: "trash", color: .red, perform: model.discard)
-                }
-            } else {
-                if let error = subtitles?.message {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(Color(nsColor: .recoveryWarning))
-                        .font(.callout)
-                        .frame(width: min(availableWidth - 24, 400))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if narrow, let subtitles, model.phase == .ready || model.phase == .capturing {
-                    modePicker(subtitles)
-                }
-                LongCaptureRowLayout(availableWidth: availableWidth - 16) {
-                    controls
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            LongCaptureRowLayout(availableWidth: availableWidth - 16) {
+                controls
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 8)
@@ -115,14 +98,20 @@ struct LongCaptureControls: View {
                 captureModeSwitcher.fixedSize()
                 Color.white.opacity(0.16).frame(width: 1, height: 18)
             }
-            ViewThatFits(in: .horizontal) {
-                if !narrow || subtitles == nil {
-                    actions(iconsOnly: false)
+            Group {
+                if model.phase == .confirmingDiscard {
+                    ViewThatFits(in: .horizontal) {
+                        discardConfirmationTray(style: .full)
+                        discardConfirmationTray(style: .compact)
+                        discardConfirmationTray(style: .iconsOnly)
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        actions(iconsOnly: false, foldSecondaryIntoMore: false)
+                        actions(iconsOnly: true, foldSecondaryIntoMore: false)
+                        actions(iconsOnly: true, foldSecondaryIntoMore: true)
+                    }
                 }
-                actions(iconsOnly: true)
-                ScrollView(.horizontal) { actions(iconsOnly: true) }
-                    .scrollIndicators(.hidden)
-                    .frame(height: 32)
             }
             .captureStageRightTrayMotion(
                 key: trayMotionKey,
@@ -133,32 +122,105 @@ struct LongCaptureControls: View {
         }
     }
 
-    private func actions(iconsOnly: Bool) -> some View {
+    private enum DiscardTrayStyle {
+        case full
+        case compact
+        case iconsOnly
+    }
+
+    private func discardConfirmationTray(style: DiscardTrayStyle) -> some View {
+        HStack(spacing: style == .full ? 8 : 6) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(CapsoPalette.darkWarning)
+            if style == .full {
+                Text("Discard your edits?")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+            Button(action: model.cancel) {
+                Group {
+                    if style == .iconsOnly {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 12, weight: .semibold))
+                    } else {
+                        Text("Keep Editing")
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, style == .iconsOnly ? 9 : 10)
+                .frame(height: 28)
+                .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LongCapturePlainButtonStyle())
+            .focusEffectDisabled()
+            .accessibilityLabel("Keep Editing")
+            .help("Keep Editing")
+
+            Button(action: model.discard) {
+                Group {
+                    if style == .iconsOnly {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .semibold))
+                    } else {
+                        Text("Discard")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, style == .iconsOnly ? 9 : 10)
+                .frame(height: 28)
+                .background(CapsoPalette.destructiveRed, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(LongCapturePlainButtonStyle())
+            .focusEffectDisabled()
+            .accessibilityLabel("Discard")
+            .help("Discard")
+        }
+        .frame(height: 32)
+        .padding(.horizontal, 2)
+        .fixedSize()
+    }
+
+    private func actions(iconsOnly: Bool, foldSecondaryIntoMore: Bool) -> some View {
         HStack(spacing: iconsOnly || narrow ? 2 : (compact ? 6 : 9)) {
             action(
                 "Cancel", icon: "xmark", iconOnly: iconsOnly || narrow || (compact && subtitles != nil),
                 perform: model.cancel
             )
                 .disabled(subtitles?.activity == .exporting || subtitles?.activity == .choosingFile)
-            previewButton
+            if !foldSecondaryIntoMore {
+                previewButton
+            }
             if case .adjusting = model.phase {
                 resetButton
-                action("Apply", icon: "checkmark", color: .accentColor, perform: model.applyBand)
+                action("Apply", icon: "checkmark", color: CapsoPalette.darkAccent, perform: model.applyBand)
             } else {
                 if let subtitles {
-                    subtitleControls(subtitles, iconsOnly: iconsOnly || compact)
-                } else if model.phase == .capturing && !model.previewVisible {
-                    scrollOutputMenu
+                    subtitleControls(
+                        subtitles,
+                        iconsOnly: iconsOnly || compact,
+                        foldSecondaryIntoMore: foldSecondaryIntoMore
+                    )
+                } else if (model.phase == .capturing && !model.isPreviewDisplayed) || foldSecondaryIntoMore {
+                    scrollOutputMenu(includePreviewToggle: foldSecondaryIntoMore)
                 }
                 if model.phase == .ready {
                     action(
-                        "Start Capture", icon: "play.fill", color: .green, foreground: .black.opacity(0.88),
+                        "Start Capture", icon: "play.fill", color: CapsoPalette.startCaptureGreen,
+                        foreground: .black.opacity(0.88),
                         iconOnly: iconsOnly, perform: model.start
                     )
                     .disabled(model.isBusy)
                 } else {
                     action(
-                        "Done", icon: "checkmark", color: .accentColor, iconOnly: iconsOnly,
+                        "Done", icon: "checkmark", color: CapsoPalette.darkAccent, iconOnly: iconsOnly,
                         inProgress: model.isExecuting(.done),
                         perform: { model.perform(.done) }
                     )
@@ -170,7 +232,7 @@ struct LongCaptureControls: View {
     }
 
     private var isMoreExportInProgress: Bool {
-        !model.previewVisible && (
+        !model.isPreviewDisplayed && (
             model.isExecuting(.annotate)
                 || model.isExecuting(.copy)
                 || model.isExecuting(.savePNG)
@@ -200,9 +262,19 @@ struct LongCaptureControls: View {
             .contentShape(Rectangle())
     }
 
-    private var scrollOutputMenu: some View {
+    private func scrollOutputMenu(includePreviewToggle: Bool) -> some View {
         Menu {
-            exportMenuItems
+            if includePreviewToggle {
+                Button(
+                    model.isPreviewDisplayed ? String(localized: "Hide Preview") : String(localized: "Show Preview"),
+                    systemImage: "photo.stack",
+                    action: model.togglePreview
+                )
+            }
+            if model.phase == .capturing && !model.isPreviewDisplayed {
+                if includePreviewToggle { Divider() }
+                exportMenuItems
+            }
         } label: {
             moreMenuLabel
         }
@@ -211,7 +283,7 @@ struct LongCaptureControls: View {
         .fixedSize()
         .accessibilityLabel("More")
         .help("More")
-        .disabled(!model.canExport)
+        .disabled(!includePreviewToggle && !model.canExport)
     }
 
     private var previewButton: some View {
@@ -220,19 +292,19 @@ struct LongCaptureControls: View {
                 Image(systemName: "photo.stack")
                 if let subtitles {
                     Text(verbatim: "\(subtitles.session.stack.strips.count)").monospacedDigit()
-                } else if !model.previewVisible, model.currentHeight > 0 {
+                } else if !model.isPreviewDisplayed, model.currentHeight > 0 {
                     Text(verbatim: "\(model.currentHeight) px").monospacedDigit()
                 }
             }
             .padding(.horizontal, 7)
             .frame(height: 32)
-            .background(.white.opacity(model.previewVisible ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .background(.white.opacity(model.isPreviewDisplayed ? 0.16 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(LongCapturePlainButtonStyle())
-        .help(model.previewVisible ? String(localized: "Hide Preview") : String(localized: "Show Preview"))
+        .help(model.isPreviewDisplayed ? String(localized: "Hide Preview") : String(localized: "Show Preview"))
         .accessibilityLabel("Preview")
-        .accessibilityAddTraits(model.previewVisible ? .isSelected : [])
+        .accessibilityAddTraits(model.isPreviewDisplayed ? .isSelected : [])
     }
 
     private func modePicker(_ controller: SubtitleCaptureController) -> some View {
@@ -247,23 +319,58 @@ struct LongCaptureControls: View {
     }
 
     /// Subtitle `More` menu hides `Annotate` / `Copy` / `Save PNG…` while `LongCapturePreview`
-    /// is visible so export actions are not duplicated across both panels.
-    static func showsSubtitleMoreExportActions(previewVisible: Bool) -> Bool {
-        !previewVisible
+    /// is actually displayed so export actions are not duplicated across both panels, while
+    /// keeping exports reachable whenever preview is hidden OR auto-collapsed.
+    static func showsSubtitleMoreExportActions(isPreviewDisplayed: Bool) -> Bool {
+        !isPreviewDisplayed
     }
 
-    @ViewBuilder private func subtitleControls(_ controller: SubtitleCaptureController, iconsOnly: Bool) -> some View {
-        if !narrow { modePicker(controller) }
-        if model.phase == .ready {
-            resetButton
-        } else {
-            action("Subtitle Strip", icon: "crop", iconOnly: true, perform: model.adjustBand)
-                .disabled(controller.activity != .idle)
+    @ViewBuilder private func subtitleControls(
+        _ controller: SubtitleCaptureController,
+        iconsOnly: Bool,
+        foldSecondaryIntoMore: Bool
+    ) -> some View {
+        if !foldSecondaryIntoMore {
+            modePicker(controller)
+            if model.phase == .ready {
+                resetButton
+            } else {
+                action("Subtitle Strip", icon: "crop", iconOnly: true, perform: model.adjustBand)
+                    .disabled(controller.activity != .idle)
+            }
         }
         Menu {
+            if foldSecondaryIntoMore {
+                Button(
+                    model.isPreviewDisplayed ? String(localized: "Hide Preview") : String(localized: "Show Preview"),
+                    systemImage: "photo.stack",
+                    action: model.togglePreview
+                )
+                Button(
+                    "Manual",
+                    systemImage: controller.mode == .manual ? "checkmark" : "hand.tap"
+                ) {
+                    model.setMode(.manual)
+                }
+                .disabled(model.isBusy)
+                Button(
+                    "Automatic",
+                    systemImage: controller.mode == .automatic ? "checkmark" : "sparkles"
+                ) {
+                    model.setMode(.automatic)
+                }
+                .disabled(model.isBusy)
+                if model.phase == .ready {
+                    Button("Reset", systemImage: "arrow.counterclockwise", action: model.resetBand)
+                } else {
+                    Button("Subtitle Strip", systemImage: "crop", action: model.adjustBand)
+                        .disabled(controller.activity != .idle)
+                }
+                Divider()
+            }
             Button("Retake First Frame", systemImage: "photo.badge.plus", action: model.retakeFirstFrame)
                 .disabled(!model.canRetakeFirstFrame)
-            if Self.showsSubtitleMoreExportActions(previewVisible: model.previewVisible) {
+            if Self.showsSubtitleMoreExportActions(isPreviewDisplayed: model.isPreviewDisplayed) {
                 Divider()
                 exportMenuItems
             }
@@ -366,7 +473,9 @@ struct LongCapturePreview: View {
             }
 
             if model.subtitles != nil || model.previewImage != nil {
-                Divider()
+                Rectangle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 0.5)
                 VStack(spacing: 6) {
                     Text(model.statusText)
                         .font(.caption.monospacedDigit())
@@ -401,11 +510,11 @@ struct LongCapturePreview: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .background(Color.white.opacity(0.04))
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .captureSurface()
+        .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .capsoDarkHUDGlass(cornerRadius: 15)
         .onChange(of: model.subtitles?.activity) { _, _ in
             model.clearActiveActionIfIdle()
         }
@@ -427,7 +536,7 @@ struct LongCapturePreview: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 26)
                 .background(
-                    isPrimary ? Color.accentColor : Color.white.opacity(0.14),
+                    isPrimary ? CapsoPalette.darkAccent : Color.white.opacity(0.14),
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
                 )
                 .contentShape(Rectangle())

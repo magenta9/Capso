@@ -334,7 +334,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
         XCTAssertEqual(AnnotationStyleDefaults.loadWidth(for: .arrow, defaults: defaults), 3)
     }
 
-    // MARK: - B7: Full AnnotationToolbar width stability
+    // MARK: - B7: Single-row 48pt Studio topbar width stability & zero horizontal scroll
 
     func testFullAnnotationToolbarFittingWidthIsStableAcrossTools() throws {
         let dummyImage = NSImage(size: NSSize(width: 16, height: 16))
@@ -342,21 +342,12 @@ final class AnnotationEditorJitterTests: XCTestCase {
 
         for tool in AnnotationTool.allCases {
             let view = AnnotationToolbar(
+                mode: .annotate,
+                onSelectMode: { _ in },
                 currentTool: .constant(tool),
-                currentColor: .constant(.red),
-                lineWidth: .constant(4),
-                strokePattern: .constant(.solid),
-                arrowHead: .constant(.standard),
-                filled: .constant(false),
-                textFillEnabled: .constant(false),
-                textOutlineEnabled: .constant(false),
-                textStrokeEnabled: .constant(true),
-                redactionMode: .constant(tool == .pixelate ? .solid : .pixelate),
-                loupeMagnification: .constant(LoupeObject.defaultMagnification),
-                showsLoupeMagnification: tool == .loupe,
-                isAutoRedacting: false,
-                onAutoRedact: {},
-                showBeautifyPanel: .constant(false),
+                isInspectorVisible: true,
+                onToggleInspector: {},
+                availableWidth: 1080,
                 canUndo: false,
                 canRedo: false,
                 onUndo: {},
@@ -370,17 +361,20 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 dragThumbnail: dummyImage,
                 onDragStarted: { _ in },
                 onDragEnded: { _, _ in },
-                isDragDisabled: false,
-                onCancel: {},
-                onCrop: {}
+                isDragDisabled: false
             )
             let hosting = NSHostingView(rootView: view)
             hosting.layoutSubtreeIfNeeded()
             widths[tool] = hosting.fittingSize.width
+            XCTAssertEqual(hosting.fittingSize.height, StudioLayoutMetrics.topbarHeight, accuracy: 1.0)
+            XCTAssertNil(
+                hosting.firstSubview(of: NSScrollView.self),
+                "3B single-row Studio topbar must not contain a horizontal ScrollView"
+            )
         }
 
         let reference = try XCTUnwrap(widths[.arrow])
-        XCTAssertLessThanOrEqual(reference, 1440, "The editor must fit both OCR and Upload on a 1440 pt display")
+        XCTAssertLessThanOrEqual(reference, 1080, "The 3B Studio topbar must fit cleanly without horizontal scrolling")
         for (tool, width) in widths {
             XCTAssertEqual(
                 width,

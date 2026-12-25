@@ -530,6 +530,58 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertEqual(canvas.currentTool, .arrow)
     }
 
+    func testInspectorTextFieldFocusBlocksCopyReturnAndCanvasFocusStealing() throws {
+        var copyCount = 0
+        var closeCount = 0
+        let image = try makeImage(size: CGSize(width: 400, height: 300))
+        let editor = AnnotationEditorWindow(
+            image: image,
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in true },
+            onCopy: { _ in copyCount += 1 },
+            onPin: { _, _ in },
+            onClose: { closeCount += 1 }
+        )
+        defer {
+            editor.close()
+            editor.contentView = nil
+            pumpRunLoop()
+        }
+
+        editor.show()
+        editor.contentView?.layoutSubtreeIfNeeded()
+        pumpRunLoop()
+
+        // Focus a real NSTextField inside the editor window (simulating inspector #HEX / W×H input).
+        let textField = NSTextField(frame: NSRect(x: 10, y: 10, width: 100, height: 24))
+        textField.stringValue = "#FF3B30"
+        editor.contentView?.addSubview(textField)
+        defer { textField.removeFromSuperview() }
+
+        XCTAssertTrue(editor.makeFirstResponder(textField))
+        XCTAssertTrue(StudioTextInputFocus.isInspectorTextInputFocused(in: editor))
+        XCTAssertTrue(editor.studioState.isInspectorTextInputFocused)
+
+        // Pressing Return and ⌘C while inspector TextField is focused must NOT trigger Copy & Close.
+        let returnEvent = try keyEvent(character: "\r", keyCode: 36, modifiers: [], windowNumber: editor.windowNumber)
+        XCTAssertFalse(editor.performKeyEquivalent(with: returnEvent))
+        let cmdCEvent = try keyEvent(character: "c", keyCode: 8, modifiers: .command, windowNumber: editor.windowNumber)
+        _ = editor.performKeyEquivalent(with: cmdCEvent)
+        pumpRunLoop()
+
+        XCTAssertEqual(copyCount, 0, "Return / ⌘C in an inspector TextField must not trigger Copy Image & Close")
+        XCTAssertEqual(closeCount, 0)
+
+        // Canvas focus restoration (viewDidMoveToWindow / commitTextEditing) must NOT steal firstResponder from inspector TextField.
+        let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.viewDidMoveToWindow()
+        XCTAssertTrue(
+            StudioTextInputFocus.isInspectorTextInputFocused(in: editor),
+            "AnnotationCanvasNSView.viewDidMoveToWindow must not steal firstResponder from focused inspector TextField"
+        )
+    }
+
     private func makeHostedShortcutWindow(state: ShortcutHostState) -> NSPanel {
         let panel = TestFocusablePanel(
             contentRect: NSRect(x: 60, y: 60, width: 200, height: 120),
