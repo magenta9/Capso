@@ -3,7 +3,7 @@ import SharedKit
 
 // Item and group raw values are persisted independently of the localized titles.
 enum MenuBarItem: String {
-    case allInOne, translateText
+    case allInOne, translateText, captureText, scrollingCapture, selfTimer
     case recordArea, cameraPiP
     case togglePins
     case saveAllQuickAccess, closeAllQuickAccess, reopenQuickAccess
@@ -14,6 +14,9 @@ enum MenuBarItem: String {
         switch self {
         case .allInOne: String(localized: "Smart Screenshot")
         case .translateText: String(localized: "Translate Text…")
+        case .captureText: String(localized: "Capture Text (OCR)")
+        case .scrollingCapture: String(localized: "Scrolling Capture")
+        case .selfTimer: String(localized: "Self-Timer")
         case .recordArea: String(localized: "Smart Recording")
         case .cameraPiP: String(localized: "Toggle Camera Overlay")
         case .togglePins: String(localized: "Hide All Pins")
@@ -32,6 +35,12 @@ enum MenuBarItem: String {
 enum MenuBarGroup: String, CaseIterable {
     case allInOne, recording, screenshots, other
 
+    /// Optional capture commands hidden by default so the menu preserves its
+    /// compact 11-item flat default until the user explicitly opts in.
+    static let defaultHiddenOptionalItems: Set<MenuBarItem> = [
+        .captureText, .scrollingCapture, .selfTimer,
+    ]
+
     private var keyPrefix: String {
         "menuBar\(rawValue.prefix(1).uppercased())\(rawValue.dropFirst())"
     }
@@ -40,23 +49,23 @@ enum MenuBarGroup: String, CaseIterable {
     var hiddenKey: String { "\(keyPrefix)Hidden" }
 
     var layout: ToolbarItemLayout<MenuBarItem> {
-        let items: [MenuBarItem] = switch self {
-        case .allInOne: [
-            .allInOne, .translateText,
-        ]
-        case .recording: [
-            .recordArea, .cameraPiP,
-        ]
-        case .screenshots: [
-            .togglePins,
-            .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
-            .editClipboardImage, .openImageFile, .openVideoFile, .stitchVideoSubtitles,
-        ]
-        case .other: [
-            .hideDesktopIcons,
-        ]
+        switch self {
+        case .allInOne:
+            return ToolbarItemLayout(
+                defaultOrder: [.allInOne, .translateText, .captureText, .scrollingCapture, .selfTimer],
+                defaultHidden: Self.defaultHiddenOptionalItems
+            )
+        case .recording:
+            return ToolbarItemLayout(defaultOrder: [.recordArea, .cameraPiP])
+        case .screenshots:
+            return ToolbarItemLayout(defaultOrder: [
+                .togglePins,
+                .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
+                .editClipboardImage, .openImageFile, .openVideoFile, .stitchVideoSubtitles,
+            ])
+        case .other:
+            return ToolbarItemLayout(defaultOrder: [.hideDesktopIcons])
         }
-        return ToolbarItemLayout(defaultOrder: items)
     }
 
     func order(from raw: String) -> [MenuBarItem] {
@@ -65,10 +74,28 @@ enum MenuBarGroup: String, CaseIterable {
         return layout.order(from: raw).filter { layout.defaultOrder.contains($0) }
     }
 
+    /// One-time migration that unions optional capture items into `menuBarAllInOneHidden`
+    /// so fresh installs and upgraded users with custom hidden lists do not unexpectedly
+    /// expose `OCR / Scroll / Self-Timer`, while explicit show-all round-trips cleanly.
+    static func migrateOptionalItemsIfNeeded(in defaults: UserDefaults) {
+        guard !defaults.bool(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key) else { return }
+        let group = MenuBarGroup.allInOne
+        let existing = group.layout.hidden(from: defaults.string(forKey: group.hiddenKey) ?? "")
+        let merged = existing.union(group.layout.defaultHidden)
+        defaults.set(group.layout.rawHidden(merged), forKey: group.hiddenKey)
+        defaults.set(true, forKey: AppSettings.menuBarOptionalItemsMigratedV1Key)
+    }
+
     static func resetAll(in defaults: UserDefaults) {
         for group in allCases {
             defaults.removeObject(forKey: group.orderKey)
-            defaults.removeObject(forKey: group.hiddenKey)
+            let defaultHiddenRaw = group.layout.defaultHiddenRaw
+            if defaultHiddenRaw.isEmpty {
+                defaults.removeObject(forKey: group.hiddenKey)
+            } else {
+                defaults.set(defaultHiddenRaw, forKey: group.hiddenKey)
+            }
         }
+        defaults.set(true, forKey: AppSettings.menuBarOptionalItemsMigratedV1Key)
     }
 }

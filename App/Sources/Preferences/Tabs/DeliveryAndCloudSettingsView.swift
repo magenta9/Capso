@@ -85,29 +85,25 @@ struct DeliveryAndCloudSettingsView: View {
                         .fixedSize()
                     }
 
-                    SettingRow(label: "Follow Pointer Across Displays", showDivider: true) {
-                        Toggle("", isOn: $viewModel.quickAccessFollowsPointer)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .accessibilityLabel(Text("Follow Pointer Across Displays"))
-                    }
+                    SettingToggleRow(
+                        label: "Follow Pointer Across Displays",
+                        showDivider: true,
+                        isOn: $viewModel.quickAccessFollowsPointer
+                    )
 
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Swipe Gestures",
                         sublabel: "Swipe a preview toward the screen edge to close it, or down to tuck it away",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.quickAccessSwipeGestures)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .accessibilityLabel(Text("Swipe Gestures"))
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.quickAccessSwipeGestures
+                    )
 
-                    SettingRow(label: "Auto-Close Preview", sublabel: "Unsaved recordings stay open", showDivider: true) {
-                        Toggle("", isOn: $viewModel.quickAccessAutoClose)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Auto-Close Preview",
+                        sublabel: "Unsaved recordings stay open",
+                        showDivider: true,
+                        isOn: $viewModel.quickAccessAutoClose
+                    )
 
                     SettingRow(label: "Close After", showDivider: true) {
                         Picker("", selection: $viewModel.quickAccessAutoCloseInterval) {
@@ -121,15 +117,12 @@ struct DeliveryAndCloudSettingsView: View {
                         .disabled(!viewModel.quickAccessAutoClose)
                     }
 
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Close After Dragging",
                         sublabel: "Close the preview once it's dropped into another app",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.quickAccessCloseAfterDrag)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.quickAccessCloseAfterDrag
+                    )
                 }
             }
 
@@ -151,15 +144,12 @@ struct DeliveryAndCloudSettingsView: View {
                             .controlSize(.small)
                         }
                     }
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Monthly Screenshot Folders",
                         sublabel: "Save screenshots into yyyy-MM subfolders",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.screenshotMonthlyFolders)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.screenshotMonthlyFolders
+                    )
                 }
             }
 
@@ -343,25 +333,19 @@ struct DeliveryAndCloudSettingsView: View {
             }
 
             SettingCard {
-                SettingRow(
+                SettingToggleRow(
                     label: "Automatically Upload New Captures",
-                    sublabel: "Upload new screenshots and recordings, then copy the share link"
-                ) {
-                    Toggle("", isOn: automaticUploadBinding)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(viewModel.isOfflineModeActive)
-                }
-                SettingRow(
+                    sublabel: "Upload new screenshots and recordings, then copy the share link",
+                    isOn: automaticUploadBinding,
+                    isDisabled: viewModel.isOfflineModeActive
+                )
+                SettingToggleRow(
                     label: "Copy Link When Upload Starts",
                     sublabel: "Paste the link right away; it works once the upload finishes",
-                    showDivider: true
-                ) {
-                    Toggle("", isOn: $viewModel.cloudShareCopyLinkWhenUploadStarts)
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
-                        .disabled(viewModel.isOfflineModeActive)
-                }
+                    showDivider: true,
+                    isOn: $viewModel.cloudShareCopyLinkWhenUploadStarts,
+                    isDisabled: viewModel.isOfflineModeActive
+                )
             }
 
             SettingCard {

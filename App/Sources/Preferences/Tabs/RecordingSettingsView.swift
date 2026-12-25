@@ -13,25 +13,19 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Cursor") {
                 SettingCard {
-                    SettingRow(label: "Show Cursor") {
-                        Toggle("", isOn: $viewModel.showCursor)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Highlight Clicks", sublabel: "Radial pulse on mouse click", showDivider: true) {
-                        Toggle("", isOn: $viewModel.highlightClicks)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(
+                    SettingToggleRow(label: "Show Cursor", isOn: $viewModel.showCursor)
+                    SettingToggleRow(
+                        label: "Highlight Clicks",
+                        sublabel: "Radial pulse on mouse click",
+                        showDivider: true,
+                        isOn: $viewModel.highlightClicks
+                    )
+                    SettingToggleRow(
                         label: "Show Key Presses",
                         sublabel: "KeyCastr-style overlay of keys while recording. Requires Input Monitoring. Off by default.",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.showKeyPressesWhileRecording)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.showKeyPressesWhileRecording
+                    )
                 }
             }
 
@@ -46,16 +40,18 @@ struct RecordingSettingsView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 140)
                     }
-                    SettingRow(label: "Show Countdown", sublabel: "3-second countdown before recording", showDivider: true) {
-                        Toggle("", isOn: $viewModel.showCountdown)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Hide Desktop Icons", sublabel: "Cover desktop icons with the wallpaper while recording", showDivider: true) {
-                        Toggle("", isOn: $viewModel.hideDesktopIconsWhileRecording)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Show Countdown",
+                        sublabel: "3-second countdown before recording",
+                        showDivider: true,
+                        isOn: $viewModel.showCountdown
+                    )
+                    SettingToggleRow(
+                        label: "Hide Desktop Icons",
+                        sublabel: "Cover desktop icons with the wallpaper while recording",
+                        showDivider: true,
+                        isOn: $viewModel.hideDesktopIconsWhileRecording
+                    )
                     SettingRow(label: "After Recording", showDivider: true) {
                         Picker("", selection: $viewModel.recordingCompletion) {
                             ForEach(RecordingCompletion.allCases, id: \.self) { action in
@@ -65,42 +61,33 @@ struct RecordingSettingsView: View {
                         .labelsHidden()
                         .fixedSize()
                     }
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Copy to Clipboard",
                         sublabel: "Copy the finished recording as an MP4 or GIF file",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.recordingAutoCopy)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Remember Last Recording Area", showDivider: true) {
-                        Toggle("", isOn: $viewModel.rememberLastRecordingArea)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.recordingAutoCopy
+                    )
+                    SettingToggleRow(
+                        label: "Remember Last Recording Area",
+                        showDivider: true,
+                        isOn: $viewModel.rememberLastRecordingArea
+                    )
                 }
             }
 
             SettingGroup(title: "Camera PiP") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Fade on Hover",
-                        sublabel: "Solid until you hover — then nearly transparent so you can see behind it. Stays solid in fullscreen. Recorded output matches what you see."
-                    ) {
-                        Toggle("", isOn: $viewModel.cameraPiPFadeOnHover)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(
+                        sublabel: "Solid until you hover — then nearly transparent so you can see behind it. Stays solid in fullscreen. Recorded output matches what you see.",
+                        isOn: $viewModel.cameraPiPFadeOnHover
+                    )
+                    SettingToggleRow(
                         label: "Click Through PiP",
                         sublabel: "While the pointer is over the small camera view, clicks pass through to whatever is behind it. Independent of Fade on Hover. Never applies in fullscreen.",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.cameraPiPClickThrough)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.cameraPiPClickThrough
+                    )
                 }
             }
 

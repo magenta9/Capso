@@ -66,34 +66,33 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Smart Screenshot") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Quick Screenshot",
-                        sublabel: "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead."
-                    ) {
-                        Toggle("", isOn: $viewModel.quickScreenshot)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        sublabel: "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead.",
+                        isOn: $viewModel.quickScreenshot
+                    )
                 }
             }
 
             SettingGroup(title: "After Capture") {
                 SettingCard {
-                    SettingRow(label: "Show Preview", sublabel: "Display thumbnail with quick actions") {
-                        Toggle("", isOn: $viewModel.screenshotShowPreview)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Open Editor After Capture", sublabel: "Copy or save from the editor instead of the preview", showDivider: true) {
-                        Toggle("", isOn: $viewModel.openEditorAfterCapture)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Copy to Clipboard", sublabel: "Copy screenshot immediately", showDivider: true) {
-                        Toggle("", isOn: $viewModel.screenshotAutoCopy)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Show Preview",
+                        sublabel: "Display thumbnail with quick actions",
+                        isOn: $viewModel.screenshotShowPreview
+                    )
+                    SettingToggleRow(
+                        label: "Open Editor After Capture",
+                        sublabel: "Copy or save from the editor instead of the preview",
+                        showDivider: true,
+                        isOn: $viewModel.openEditorAfterCapture
+                    )
+                    SettingToggleRow(
+                        label: "Copy to Clipboard",
+                        sublabel: "Copy screenshot immediately",
+                        showDivider: true,
+                        isOn: $viewModel.screenshotAutoCopy
+                    )
                     SettingRow(
                         label: "Clipboard Content",
                         sublabel: clipboardContentDescription,
@@ -123,11 +122,12 @@ struct ScreenshotSettingsView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    SettingRow(label: "Auto Save", sublabel: "Save to file automatically", showDivider: true) {
-                        Toggle("", isOn: $viewModel.screenshotAutoSave)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Auto Save",
+                        sublabel: "Save to file automatically",
+                        showDivider: true,
+                        isOn: $viewModel.screenshotAutoSave
+                    )
                 }
             }
 
@@ -188,36 +188,38 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Capture") {
                 SettingCard {
-                    SettingRow(label: "Show Cursor", sublabel: "Include the mouse pointer in screenshots") {
-                        Toggle("", isOn: $viewModel.screenshotShowsCursor)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Dim Screen While Selecting", showDivider: true) {
-                        Toggle("", isOn: $viewModel.dimScreenWhileSelecting)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Capture Window Shadow", sublabel: "Include shadow in window captures", showDivider: true) {
-                        Toggle("", isOn: $viewModel.captureWindowShadow)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Show Magnifier", sublabel: "Show pixel magnifier and color value while selecting", showDivider: true) {
-                        Toggle("", isOn: $viewModel.showMagnifier)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Show Cursor",
+                        sublabel: "Include the mouse pointer in screenshots",
+                        isOn: $viewModel.screenshotShowsCursor
+                    )
+                    SettingToggleRow(
+                        label: "Dim Screen While Selecting",
+                        showDivider: true,
+                        isOn: $viewModel.dimScreenWhileSelecting
+                    )
+                    SettingToggleRow(
+                        label: "Capture Window Shadow",
+                        sublabel: "Include shadow in window captures",
+                        showDivider: true,
+                        isOn: $viewModel.captureWindowShadow
+                    )
+                    SettingToggleRow(
+                        label: "Show Magnifier",
+                        sublabel: "Show pixel magnifier and color value while selecting",
+                        showDivider: true,
+                        isOn: $viewModel.showMagnifier
+                    )
                 }
             }
 
             SettingGroup(title: "Timestamp") {
                 SettingCard {
-                    SettingRow(label: "Add Timestamp", sublabel: "Draw the capture time onto screenshots") {
-                        Toggle("", isOn: $viewModel.screenshotTimestampEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                    SettingToggleRow(
+                        label: "Add Timestamp",
+                        sublabel: "Draw the capture time onto screenshots",
+                        isOn: $viewModel.screenshotTimestampEnabled
+                    )
 
                     if viewModel.screenshotTimestampEnabled {
                         SettingRow(label: "Position", showDivider: true) {
@@ -280,14 +282,11 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Beautify") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Beautify Every Screenshot",
-                        sublabel: "Uses the background, padding, corners and shadow last set in the editor's Beautify panel"
-                    ) {
-                        Toggle("", isOn: $viewModel.autoBeautifyScreenshots)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        sublabel: "Uses the background, padding, corners and shadow last set in the editor's Beautify panel",
+                        isOn: $viewModel.autoBeautifyScreenshots
+                    )
                 }
             }
 
@@ -309,15 +308,12 @@ struct ScreenshotSettingsView: View {
                             .labelsHidden()
                         }
                     }
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Tick Sound",
                         sublabel: "Play a sound on each second of the countdown",
-                        showDivider: true
-                    ) {
-                        Toggle("", isOn: $viewModel.selfTimerPlayTickSound)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        showDivider: true,
+                        isOn: $viewModel.selfTimerPlayTickSound
+                    )
                 }
 
                 Text("Useful for capturing menus, hover states, and other UI that disappears the moment you move the mouse.")
@@ -328,21 +324,17 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Capture Presets") {
                 SettingCard {
-                    SettingRow(
+                    SettingToggleRow(
                         label: "Capture Presets",
-                        sublabel: "Constrain area capture to preset aspect ratios or fixed sizes"
-                    ) {
-                        Toggle("", isOn: $viewModel.capturePresetsEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
+                        sublabel: "Constrain area capture to preset aspect ratios or fixed sizes",
+                        isOn: $viewModel.capturePresetsEnabled
+                    )
                 }
 
                 if viewModel.capturePresetsEnabled {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label("Press **R** to cycle presets during area capture", systemImage: "keyboard")
+                        Label("Click the **Preset** chip beside the selection dimensions to switch presets during capture", systemImage: "aspectratio")
                         Label("**Right-click** to open the preset picker", systemImage: "cursorarrow.click.2")
-                        Label("**Shift + R** to cycle in reverse", systemImage: "arrow.left.arrow.right")
                     }
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -358,11 +350,10 @@ struct ScreenshotSettingsView: View {
                         }
                         ForEach(Array(aspectRatios.enumerated()), id: \.element.id) { index, preset in
                             let isHidden = hiddenPresets.contains(preset)
-                            SettingRow(
-                                label: "\(preset.localizedDisplayName(isBuiltIn: true))",
-                                showDivider: index > 0
-                            ) {
-                                Toggle("", isOn: Binding(
+                            SettingToggleRow(
+                                verbatimLabel: preset.localizedDisplayName(isBuiltIn: true),
+                                showDivider: index > 0,
+                                isOn: Binding(
                                     get: { !isHidden },
                                     set: { isOn in
                                         if isOn {
@@ -371,20 +362,17 @@ struct ScreenshotSettingsView: View {
                                             viewModel.hiddenBuiltinPresets.insert(preset)
                                         }
                                     }
-                                ))
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                            }
+                                )
+                            )
                         }
 
                         // Built-in fixed sizes
                         ForEach(Array(CapturePreset.builtinFixedSizes.enumerated()), id: \.element.id) { _, preset in
                             let isHidden = hiddenPresets.contains(preset)
-                            SettingRow(
-                                label: "\(preset.localizedDisplayName(isBuiltIn: true))",
-                                showDivider: true
-                            ) {
-                                Toggle("", isOn: Binding(
+                            SettingToggleRow(
+                                verbatimLabel: preset.localizedDisplayName(isBuiltIn: true),
+                                showDivider: true,
+                                isOn: Binding(
                                     get: { !isHidden },
                                     set: { isOn in
                                         if isOn {
@@ -393,10 +381,8 @@ struct ScreenshotSettingsView: View {
                                             viewModel.hiddenBuiltinPresets.insert(preset)
                                         }
                                     }
-                                ))
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                            }
+                                )
+                            )
                         }
 
                         // Custom presets

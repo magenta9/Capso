@@ -13,8 +13,20 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
     /// Every item in its default order.
     public let defaultOrder: [Item]
 
-    public init(defaultOrder: [Item]) {
+    /// Items hidden by default when resetting to defaults.
+    /// Generic empty-set encoding (`hidden(from: "") == []`, `rawHidden([]) == ""`)
+    /// remains unchanged; callers with non-empty `defaultHidden` manage one-time
+    /// initialization/migration explicitly.
+    public let defaultHidden: Set<Item>
+
+    public init(defaultOrder: [Item], defaultHidden: Set<Item> = []) {
         self.defaultOrder = defaultOrder
+        self.defaultHidden = defaultHidden.intersection(defaultOrder)
+    }
+
+    /// The stored form of `defaultHidden`, in default order; empty when nothing is hidden by default.
+    public var defaultHiddenRaw: String {
+        rawHidden(defaultHidden)
     }
 
     // MARK: Order
