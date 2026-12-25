@@ -1,7 +1,8 @@
 import AppKit
+import RecordingKit
+import SharedKit
 import XCTest
 @testable import Capso
-import SharedKit
 
 @MainActor
 final class RecordingToolbarShortcutTests: XCTestCase {
@@ -36,13 +37,15 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main)
-        var recordedFormats: [RecordingFormat] = []
+        var recordedFormats: [SharedKit.RecordingFormat] = []
         var cancelCount = 0
 
-        let window = RecordingToolbarWindow(
+        let window = RecordingCockpitPanel(
+            phase: .setup,
             selectionRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             screen: screen,
             settings: settings,
+            recorder: ScreenRecorder(),
             onRecord: { recordedFormats.append($0.profile.format) },
             onCameraToggled: { _, _ in true },
             onChangeArea: {},
@@ -141,12 +144,14 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main)
-        var recordedFormats: [RecordingFormat] = []
+        var recordedFormats: [SharedKit.RecordingFormat] = []
 
-        let window = RecordingToolbarWindow(
+        let window = RecordingCockpitPanel(
+            phase: .setup,
             selectionRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             screen: screen,
             settings: settings,
+            recorder: ScreenRecorder(),
             onRecord: { request in
                 recordedFormats.append(request.profile.format)
             },
@@ -237,9 +242,9 @@ final class CaptureWindowPolicyTests: XCTestCase {
 
 @MainActor
 private struct RecordingToolbarHarness {
-    let window: RecordingToolbarWindow
+    let window: RecordingCockpitPanel
     let suiteName: String
-    let recordedFormats: () -> [RecordingFormat]
+    let recordedFormats: () -> [SharedKit.RecordingFormat]
 
     func cleanUp() {
         window.close()

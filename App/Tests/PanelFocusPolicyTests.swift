@@ -16,7 +16,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         defer { context.cleanUp() }
 
         let panels: [(String, NSPanel)] = [
-            ("RecordingControlsWindow", makeRecordingControlsWindow(context)),
+            ("RecordingCockpitPanel(active)", makeActiveRecordingCockpitPanel(context)),
             ("RecordingBorderWindow", RecordingBorderWindow(frame: context.sampleRect, screen: context.screen)),
             ("CountdownWindow", CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)),
             ("StageSelectionFrameWindow", StageSelectionFrameWindow(screen: context.screen, level: OverlayWindowLevel.selectionOverlay)),
@@ -51,7 +51,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         let keyWindowBefore = NSApp.keyWindow
 
-        let controls = makeRecordingControlsWindow(context)
+        let controls = makeActiveRecordingCockpitPanel(context)
         let selectionBorder = StageSelectionFrameWindow(screen: context.screen, level: OverlayWindowLevel.selectionOverlay)
         let countdown = CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)
         let preview = makeRecordingPreviewWindow(context)
@@ -76,7 +76,7 @@ final class PanelFocusPolicyTests: XCTestCase {
         toast.show(autoDismissAfter: 60)
 
         let overlays: [(String, NSPanel)] = [
-            ("RecordingControlsWindow", controls),
+            ("RecordingCockpitPanel(active)", controls),
             ("StageSelectionFrameWindow", selectionBorder),
             ("CountdownWindow", countdown),
             ("RecordingPreviewWindow", preview),
@@ -94,39 +94,41 @@ final class PanelFocusPolicyTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.45))
     }
 
-    func testRecordingToolbarWindowIsNonActivatingKeyableFloatingPanel() throws {
+    func testRecordingCockpitPanelIsKeyableInSetupAndDropsKeyFocusOutsideSetup() throws {
         let context = try makeTestContext()
         defer { context.cleanUp() }
 
         var cancelled = false
         var recordedFormats: [SharedKit.RecordingFormat] = []
-        let toolbar = RecordingToolbarWindow(
+        let cockpit = RecordingCockpitPanel(
+            phase: .setup,
             selectionRect: context.sampleRect,
             screen: context.screen,
             settings: context.settings,
+            recorder: ScreenRecorder(),
             onRecord: { recordedFormats.append($0.profile.format) },
             onCameraToggled: { _, _ in true },
             onChangeArea: {},
             onCancel: { cancelled = true },
             onCameraSettingsChanged: {}
         )
-        defer { toolbar.close() }
+        defer { cockpit.close() }
 
-        XCTAssertTrue(toolbar.styleMask.contains(.nonactivatingPanel))
-        XCTAssertFalse(toolbar.hidesOnDeactivate)
-        XCTAssertTrue(toolbar.canBecomeKey)
-        XCTAssertFalse(toolbar.canBecomeMain)
+        XCTAssertTrue(cockpit.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(cockpit.hidesOnDeactivate)
+        XCTAssertTrue(cockpit.canBecomeKey)
+        XCTAssertFalse(cockpit.canBecomeMain)
 
-        toolbar.show()
-        XCTAssertTrue(toolbar.isVisible)
-        XCTAssertTrue(toolbar.firstResponder === toolbar.contentView)
+        cockpit.show()
+        XCTAssertTrue(cockpit.isVisible)
+        XCTAssertTrue(cockpit.firstResponder === cockpit.contentView)
 
         let escEvent = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
             modifierFlags: [],
             timestamp: 0,
-            windowNumber: toolbar.windowNumber,
+            windowNumber: cockpit.windowNumber,
             context: nil,
             characters: "\u{1B}",
             charactersIgnoringModifiers: "\u{1B}",
@@ -136,6 +138,12 @@ final class PanelFocusPolicyTests: XCTestCase {
         NSApp.sendEvent(escEvent)
         XCTAssertTrue(cancelled)
         XCTAssertTrue(recordedFormats.isEmpty)
+
+        for nonSetupPhase: RecordingCockpitState.Phase in [.preflighting, .countdown, .starting, .active, .paused] {
+            cockpit.setPhase(nonSetupPhase)
+            XCTAssertFalse(cockpit.canBecomeKey, "Phase \(nonSetupPhase) must drop key capability")
+            XCTAssertFalse(cockpit.isKeyWindow, "Phase \(nonSetupPhase) must resign key status")
+        }
     }
 
     func testTitledInteractivePanelsRemainKeyableAndVisibleOnDeactivate() throws {
@@ -277,14 +285,13 @@ final class PanelFocusPolicyTests: XCTestCase {
         return TestContext(screen: screen, suiteName: suiteName, settings: settings, sampleRect: sampleRect)
     }
 
-    private func makeRecordingControlsWindow(_ context: TestContext) -> RecordingControlsWindow {
-        RecordingControlsWindow(
-            recordingFrame: context.sampleRect,
+    private func makeActiveRecordingCockpitPanel(_ context: TestContext) -> RecordingCockpitPanel {
+        RecordingCockpitPanel(
+            phase: .active,
+            selectionRect: context.sampleRect,
             screen: context.screen,
-            recorder: ScreenRecorder(),
-            onStop: {},
-            onRestart: {},
-            onDelete: {}
+            settings: context.settings,
+            recorder: ScreenRecorder()
         )
     }
 

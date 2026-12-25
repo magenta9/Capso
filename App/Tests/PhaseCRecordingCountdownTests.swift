@@ -105,11 +105,14 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         coordinator.cancelPendingRecordingFlowForTesting()
         XCTAssertNil(coordinator.selectionBorderWindowForTesting)
 
-        // Preflight rejection must also tear down the retained selection border cleanly.
+        // Preflight rejection from setup restores `.setup` cleanly; cancelling tears down border.
         coordinator.preflightLowDiskConfirmationForTesting = { false }
         coordinator.startRecordingFlow(withSelectedArea: viewRect, screen: screen)
         XCTAssertNotNil(coordinator.selectionBorderWindowForTesting)
         coordinator.startRecordingForTesting(request)
+        XCTAssertEqual(coordinator.cockpitPanelForTesting?.state.phase, .setup)
+        XCTAssertNotNil(coordinator.selectionBorderWindowForTesting)
+        coordinator.cancelPendingRecordingFlowForTesting()
         XCTAssertNil(coordinator.selectionBorderWindowForTesting)
     }
 
@@ -150,7 +153,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         XCTAssertNil(coordinator.selectionBorderWindowForTesting)
         coordinator.hideRecordingUIForTesting()
 
-        // Startup error must close both passive selection border and recording border.
+        // Startup error must close the recording border and restore `.setup` on the cockpit.
         struct MockStartError: Error {}
         var didAttemptThrow = false
         coordinator.startRecorderForTesting = { _, _ in
@@ -160,8 +163,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         coordinator.startRecordingFlow(withSelectedArea: viewRect, screen: screen)
         coordinator.startRecordingForTesting(request)
         try await waitUntil { didAttemptThrow && coordinator.recordingStartupTaskForTesting == nil }
-        XCTAssertNil(coordinator.selectionBorderWindowForTesting)
         XCTAssertNil(coordinator.borderWindowForTesting)
+        XCTAssertEqual(coordinator.cockpitPanelForTesting?.state.phase, .setup)
+        coordinator.cancelPendingRecordingFlowForTesting()
+        XCTAssertNil(coordinator.selectionBorderWindowForTesting)
+        XCTAssertNil(coordinator.cockpitPanelForTesting)
     }
 
     func testInPlaceAreaWindowSwitchReusesOverlayWindowsAndPreservesPointerOverPanel() throws {
@@ -269,10 +275,12 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         let settings = try makeSettings()
 
         var toggleCount = 0
-        let toolbar = RecordingToolbarWindow(
+        let toolbar = RecordingCockpitPanel(
+            phase: .setup,
             selectionRect: CGRect(x: screen.frame.origin.x + 120, y: screen.frame.origin.y + 120, width: 400, height: 300),
             screen: screen,
             settings: settings,
+            recorder: ScreenRecorder(),
             initialCameraEnabled: true,
             initialCameraDeviceID: "mock-cam",
             onRecord: { _ in },

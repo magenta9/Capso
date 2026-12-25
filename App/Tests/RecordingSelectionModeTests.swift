@@ -228,14 +228,21 @@ final class RecordingSelectionModeTests: XCTestCase {
 
         coordinator.startRecordingFlow()
         try await Task.sleep(for: .milliseconds(250))
-        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
         let modeWindow = try XCTUnwrap(
             NSApp.windows.first { $0 is RecordingSelectionModeWindow && $0.isVisible }
                 as? RecordingSelectionModeWindow
         )
+        let modeMinY = modeWindow.frame.minY
+        let modeMaxY = modeWindow.frame.maxY
         modeWindow.keyDown(with: try makeKeyEvent("r", keyCode: 15, windowNumber: modeWindow.windowNumber))
 
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        let cockpit = try XCTUnwrap(
+            NSApp.windows.first { $0 is RecordingCockpitPanel && $0.isVisible }
+                as? RecordingCockpitPanel
+        )
+        XCTAssertEqual(cockpit.frame.minY, modeMinY, accuracy: 0.5)
+        XCTAssertEqual(cockpit.frame.maxY, modeMaxY, accuracy: 0.5)
     }
 
     func testFullScreenShortcutShowsRecordingToolbar() async throws {
@@ -255,7 +262,7 @@ final class RecordingSelectionModeTests: XCTestCase {
         )
         modeWindow.keyDown(with: try makeKeyEvent("f", keyCode: 3, windowNumber: modeWindow.windowNumber))
 
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
     }
 
     func testDirectFullScreenRecordingSkipsSelectionAndShowsToolbar() async throws {
@@ -272,7 +279,7 @@ final class RecordingSelectionModeTests: XCTestCase {
 
         XCTAssertFalse(NSApp.windows.contains { $0 is RecordingSelectionModeWindow && $0.isVisible })
         XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
     }
 
     func testRepeatedRecordingShortcutKeepsTheCurrentSetup() async throws {
@@ -286,12 +293,12 @@ final class RecordingSelectionModeTests: XCTestCase {
         coordinator.startRecordingFlow(
             withSelectedArea: CGRect(x: 50, y: 50, width: 460, height: 280), screen: try XCTUnwrap(NSScreen.main)
         )
-        let setup = try XCTUnwrap(NSApp.windows.first { $0 is RecordingToolbarWindow && $0.isVisible })
+        let setup = try XCTUnwrap(NSApp.windows.first { $0 is RecordingCockpitPanel && $0.isVisible })
         coordinator.startRecordingFlow()
         coordinator.startFullScreenRecordingFlow()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(setup.isVisible)
-        XCTAssertEqual(NSApp.windows.filter { $0 is RecordingToolbarWindow && $0.isVisible }.count, 1)
+        XCTAssertEqual(NSApp.windows.filter { $0 is RecordingCockpitPanel && $0.isVisible }.count, 1)
         XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
     }
 
@@ -418,7 +425,7 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertNil(pointerOverlay.handleLocalKeyEvent(
             try makeKeyEvent("f", keyCode: 3, windowNumber: pointerOverlay.windowNumber)
         ))
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
     }
 
     private func makeKeyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) throws -> NSEvent {
@@ -439,7 +446,7 @@ final class RecordingSelectionModeTests: XCTestCase {
     private func closeRecordingSelectionWindows() {
         for window in NSApp.windows where window is CaptureOverlayWindow
             || window is RecordingSelectionModeWindow
-            || window is RecordingToolbarWindow {
+            || window is RecordingCockpitPanel {
             window.close()
         }
     }

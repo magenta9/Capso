@@ -1,10 +1,259 @@
 // App/Sources/Recording/RecordingToolbar.swift
-import SwiftUI
 import AVFoundation
 import CameraKit
+import CaptureKit
+import Observation
 import SharedKit
+import SwiftUI
 
 import enum RecordingKit.RecordingVideoGeometry
+
+struct RecordingRequest {
+    let profile: RecordingProfile
+    let completion: RecordingCompletion
+    let cameraEnabled: Bool
+    let cameraDeviceID: String?
+    let micEnabled: Bool
+    let microphoneDeviceID: String?
+    let systemAudioEnabled: Bool
+    let codec: VideoCodec
+
+    init(
+        profile: RecordingProfile,
+        completion: RecordingCompletion,
+        cameraEnabled: Bool,
+        cameraDeviceID: String?,
+        micEnabled: Bool,
+        microphoneDeviceID: String?,
+        systemAudioEnabled: Bool,
+        codec: VideoCodec = .h264
+    ) {
+        self.profile = profile
+        self.completion = completion
+        self.cameraEnabled = cameraEnabled
+        self.cameraDeviceID = cameraDeviceID
+        self.micEnabled = micEnabled
+        self.microphoneDeviceID = microphoneDeviceID
+        self.systemAudioEnabled = systemAudioEnabled
+        self.codec = codec
+    }
+}
+
+struct RecordingToolbarDraft: Equatable {
+    let videoProfile: RecordingProfile
+    let gifProfile: RecordingProfile
+    let format: RecordingFormat
+    let codec: VideoCodec
+    let completion: RecordingCompletion
+    let systemAudioEnabled: Bool
+    let micEnabled: Bool
+    let selectedMicID: String?
+    let userModifiedMicSelection: Bool
+    let hasResolvedMicSelection: Bool
+}
+
+@Observable
+@MainActor
+final class RecordingToolbarState {
+    private let settings: AppSettings
+    private var video: RecordingProfile
+    private var gif: RecordingProfile
+    var sourceSize: CGSize
+    var isCameraOnly: Bool
+    let isHEVCSupported: Bool
+    @ObservationIgnored private var nonCameraOnlyFormat: RecordingFormat
+    @ObservationIgnored private var nonCameraOnlySystemAudioEnabled: Bool
+    var format: RecordingFormat {
+        didSet {
+            if !isCameraOnly {
+                nonCameraOnlyFormat = format
+            }
+        }
+    }
+    var codec: VideoCodec {
+        didSet { settings.recordingVideoCodec = codec }
+    }
+    var completion: RecordingCompletion
+    var cameraEnabled = false
+    var selectedCameraID: String?
+    var micEnabled: Bool
+    var selectedMicID: String?
+    var systemAudioEnabled: Bool {
+        didSet {
+            if !isCameraOnly {
+                nonCameraOnlySystemAudioEnabled = systemAudioEnabled
+            }
+        }
+    }
+    var teleprompterEnabled: Bool = false
+    @ObservationIgnored private var hasAppliedInitialMicCatalog = false
+    @ObservationIgnored private var userModifiedMicSelection = false
+
+    init(
+        settings: AppSettings,
+        sourceSize: CGSize = .zero,
+        isCameraOnly: Bool = false,
+        initialCameraEnabled: Bool = false,
+        initialCameraDeviceID: String? = nil,
+        teleprompterEnabled: Bool = false,
+        initialDraft: RecordingToolbarDraft? = nil,
+        availableMicDeviceIDs: [String]? = nil,
+        defaultMicDeviceID: String? = nil,
+        deviceCatalog: CaptureDeviceCatalog = .shared,
+        isHEVCSupported: Bool = VideoCodec.hevc.isHardwareSupported
+    ) {
+        self.settings = settings
+        self.sourceSize = sourceSize
+        self.isCameraOnly = isCameraOnly
+        self.isHEVCSupported = isHEVCSupported
+        self.teleprompterEnabled = teleprompterEnabled
+        video = initialDraft?.videoProfile ?? settings.recordingProfile(for: .mp4)
+        gif = initialDraft?.gifProfile ?? settings.recordingProfile(for: .gif)
+        let restoredFormat = initialDraft?.format ?? settings.recordingFormat
+        nonCameraOnlyFormat = restoredFormat
+        format = isCameraOnly ? .mp4 : restoredFormat
+        let storedCodec = initialDraft?.codec ?? settings.recordingVideoCodec
+        codec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
+        completion = initialDraft?.completion ?? settings.recordingCompletion
+        let restoredSystemAudio = initialDraft?.systemAudioEnabled ?? settings.recordingSystemAudioEnabled
+        nonCameraOnlySystemAudioEnabled = restoredSystemAudio
+        systemAudioEnabled = isCameraOnly ? false : restoredSystemAudio
+        if initialCameraEnabled || (isCameraOnly && initialCameraDeviceID != nil) {
+            cameraEnabled = true
+            selectedCameraID = initialCameraDeviceID
+        }
+        let availableMics: [String]
+        let defaultMic: String?
+        let hasMicCatalogSnapshot: Bool
+        if let availableMicDeviceIDs {
+            availableMics = availableMicDeviceIDs
+            defaultMic = defaultMicDeviceID
+            hasMicCatalogSnapshot = true
+        } else if let cached = deviceCatalog.cachedSnapshot() {
+            availableMics = cached.microphones.map(\.id)
+            defaultMic = defaultMicDeviceID ?? cached.defaultMicrophoneID
+            hasMicCatalogSnapshot = true
+            deviceCatalog.prewarm()
+        } else {
+            availableMics = []
+            defaultMic = defaultMicDeviceID
+            hasMicCatalogSnapshot = false
+            deviceCatalog.prewarm()
+        }
+        // Only treat a Change Area draft's microphone state as authoritative if either the user
+        // explicitly changed it or the initial device catalog had already resolved; otherwise a
+        // cold-discovery placeholder must not override the user's saved microphone intent.
+        let hasAuthoritativeDraftMic = initialDraft.map {
+            $0.hasResolvedMicSelection || $0.userModifiedMicSelection
+        } ?? false
+        let micSourceEnabled = hasAuthoritativeDraftMic
+            ? (initialDraft?.micEnabled ?? settings.recordingMicEnabled)
+            : settings.recordingMicEnabled
+        let micSourceDeviceID = hasAuthoritativeDraftMic
+            ? initialDraft?.selectedMicID
+            : settings.recordingMicDeviceID
+        if let initialDraft, hasAuthoritativeDraftMic, !hasMicCatalogSnapshot {
+            micEnabled = initialDraft.micEnabled
+            selectedMicID = initialDraft.selectedMicID
+        } else {
+            let mic = RecordingMicSelection.restored(
+                enabled: micSourceEnabled,
+                storedDeviceID: micSourceDeviceID,
+                availableDeviceIDs: availableMics,
+                defaultDeviceID: defaultMic
+            )
+            micEnabled = mic.enabled
+            selectedMicID = mic.deviceID
+        }
+        hasAppliedInitialMicCatalog = hasMicCatalogSnapshot || (initialDraft?.hasResolvedMicSelection == true)
+        if let initialDraft, initialDraft.userModifiedMicSelection {
+            userModifiedMicSelection = true
+        }
+    }
+
+    func draftSnapshot() -> RecordingToolbarDraft {
+        RecordingToolbarDraft(
+            videoProfile: video,
+            gifProfile: gif,
+            format: isCameraOnly ? nonCameraOnlyFormat : format,
+            codec: codec,
+            completion: completion,
+            systemAudioEnabled: isCameraOnly ? nonCameraOnlySystemAudioEnabled : systemAudioEnabled,
+            micEnabled: micEnabled,
+            selectedMicID: selectedMicID,
+            userModifiedMicSelection: userModifiedMicSelection,
+            hasResolvedMicSelection: hasAppliedInitialMicCatalog || userModifiedMicSelection
+        )
+    }
+
+    func applyInitialDeviceSnapshotIfNeeded(_ snapshot: CaptureDeviceSnapshot) {
+        guard !hasAppliedInitialMicCatalog, !userModifiedMicSelection else { return }
+        hasAppliedInitialMicCatalog = true
+        let mic = RecordingMicSelection.restored(
+            enabled: settings.recordingMicEnabled,
+            storedDeviceID: settings.recordingMicDeviceID,
+            availableDeviceIDs: snapshot.microphones.map(\.id),
+            defaultDeviceID: snapshot.defaultMicrophoneID
+        )
+        micEnabled = mic.enabled
+        selectedMicID = mic.deviceID
+    }
+
+    func markUserModifiedMicSelection() {
+        userModifiedMicSelection = true
+    }
+
+    var profile: RecordingProfile {
+        get { format == .mp4 ? video : gif }
+        set {
+            if newValue.format == .mp4 { video = newValue } else { gif = newValue }
+        }
+    }
+
+    var canRecord: Bool { !isCameraOnly || selectedCameraID != nil }
+
+    /// Unplugging an input disarms this take without changing the saved preference.
+    func removeDisconnectedInputs(microphoneIDs: [String], cameraIDs: [String]) {
+        if microphoneIDs.isEmpty || selectedMicID.map({ !microphoneIDs.contains($0) }) == true {
+            micEnabled = false
+            selectedMicID = nil
+        }
+        if let selectedCameraID, !cameraIDs.contains(selectedCameraID) {
+            cameraEnabled = false
+            self.selectedCameraID = nil
+        }
+    }
+
+    func recordingShortcutHelp(cameraAvailable: Bool) -> String {
+        if !canRecord {
+            return cameraAvailable ? String(localized: "Select a camera to start recording.") : String(localized: "No Camera Found")
+        }
+        if isCameraOnly { return String(localized: "Press Return to record the camera in MP4.") }
+        if format == .gif { return String(localized: "Press Return to record a silent GIF.") }
+        return String(localized: "Return to record the selected format · ⌥Return for GIF")
+    }
+
+    func request(forceGIF: Bool = false) -> RecordingRequest {
+        let chosen = (forceGIF && !isCameraOnly) ? gif : profile
+        let withAudio = chosen.format == .mp4
+        settings.saveRecordingProfile(chosen)
+        settings.recordingVideoCodec = codec
+        settings.recordingCompletion = completion
+        if withAudio && !isCameraOnly {
+            settings.recordingSystemAudioEnabled = systemAudioEnabled
+        }
+        return RecordingRequest(
+            profile: chosen,
+            completion: completion,
+            cameraEnabled: isCameraOnly ? true : cameraEnabled,
+            cameraDeviceID: selectedCameraID,
+            micEnabled: withAudio && micEnabled,
+            microphoneDeviceID: withAudio && micEnabled ? selectedMicID : nil,
+            systemAudioEnabled: withAudio && !isCameraOnly && systemAudioEnabled,
+            codec: codec
+        )
+    }
+}
 
 /// Microphone choice shown in the recording toolbar, restored from settings.
 struct RecordingMicSelection: Equatable {
@@ -56,6 +305,18 @@ extension RecordingResolution {
         case .gif720: "720 px"
         }
     }
+
+    var compactChipTitle: String {
+        switch self {
+        case .original: "Orig"
+        case .uhd4K: "4K"
+        case .hd1080: "1080p"
+        case .hd720: "720p"
+        case .gif1920: "1920"
+        case .gif1080: "1080"
+        case .gif720: "720"
+        }
+    }
 }
 
 struct RecordingInputControl {
@@ -85,140 +346,72 @@ private extension View {
     func recordingInputMenu(_ input: RecordingInputControl) -> some View {
         menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
-            .frame(width: 36, height: 32)
-            .background(input.isOn ? .white.opacity(0.15) : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .frame(width: 28, height: 28)
+            .background(input.isOn ? CapsoPalette.darkAccent.opacity(0.32) : Color.clear)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(input.isOn ? CapsoPalette.darkAccent.opacity(0.65) : Color.clear, lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .disabled(!input.available)
             .help(input.help)
             .accessibilityLabel(Text(input.help))
     }
 }
 
+/// Compact `<= 560 pt` single-row setup strip hosted inside `RecordingCockpitPanel`.
 struct RecordingToolbarView: View {
     let displayScale: CGFloat
     let settings: AppSettings
     @Bindable var state: RecordingToolbarState
+    var deviceCatalog: CaptureDeviceCatalog = .shared
+    var selectionMode: RecordingSelectionMode = .area
+    var canUseLastArea: Bool = false
+    var controlsDisabled: Bool = false
     let onRecord: (RecordingRequest) -> Void
     let onCameraToggled: (Bool, String?) async -> Bool
+    var onSelectMode: ((RecordingSelectionMode) -> Void)? = nil
     let onChangeArea: () -> Void
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
     let onToggleTeleprompter: () -> Void
 
+    @State private var showsOutputPopover = false
     @State private var cameraToggleTask: Task<Void, Never>?
     @State private var deviceRefreshTask: Task<Void, Never>?
     @State private var pendingRemoveDisconnected = false
-    @State private var availableMics: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.microphones ?? []
-    @State private var availableCameras: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.cameras ?? []
+    @State private var availableMics: [CaptureDeviceDescriptor] = []
+    @State private var availableCameras: [CaptureDeviceDescriptor] = []
 
     var body: some View {
-        VStack(spacing: 11) {
-            HStack(spacing: 8) {
-                RecordingSourceDimensionsButton(
-                    displayScale: displayScale,
-                    state: state,
-                    onChangeArea: onChangeArea
-                )
-                Spacer()
-                if state.format == .mp4 {
-                    micMenuButton
-                    if !state.isCameraOnly {
-                        toolbarToggle(
-                            icon: state.systemAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                            isOn: $state.systemAudioEnabled, tooltip: "System Audio"
-                        )
-                    }
-                } else {
-                    Label("No audio", systemImage: "speaker.slash")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        HStack(spacing: 6) {
+            modeDimensionChip
+
+            cockpitDivider
+
+            HStack(spacing: 3) {
+                micMenuButton
+                systemAudioButton
                 cameraMenuButton
                 teleprompterButton
-                Divider().frame(height: 16)
-                CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             }
-            HStack(spacing: 8) {
-                if !state.isCameraOnly {
-                    Picker("Format", selection: $state.format) {
-                        Text("MP4").tag(RecordingFormat.mp4)
-                        Text("GIF").tag(RecordingFormat.gif)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 112)
-                }
-                Picker("Resolution", selection: $state.profile.resolution) {
-                    ForEach(state.format.resolutions, id: \.self) { resolution in
-                        Text(resolution.title).tag(resolution)
-                    }
-                }
-                .help(state.format == .gif
-                      ? "Maximum length of the longer edge. Smaller selections stay at their original size."
-                      : "Fits the selection without stretching or enlarging it.")
-                Picker("Frame Rate", selection: $state.profile.fps) {
-                    ForEach(state.format.frameRates, id: \.self) { rate in
-                        Text(verbatim: "\(rate) fps").tag(rate)
-                    }
-                }
-                .frame(width: 88)
-                .help(state.format == .gif
-                      ? "Long GIFs may use fewer frames to stay within the 600-frame limit."
-                      : "Maximum frames per second. Static content may use fewer frames.")
-                if state.format == .mp4 {
-                    Picker("Video Codec", selection: $state.codec) {
-                        Text("H.264").tag(VideoCodec.h264)
-                        if state.isHEVCSupported {
-                            Text("HEVC").tag(VideoCodec.hevc)
-                        }
-                    }
-                    .frame(width: 82)
-                    .help("Video codec: H.264 for maximum compatibility, HEVC (H.265) for smaller files.")
-                }
-            }
-            .labelsHidden()
-            .controlSize(.regular)
-            Divider()
-            HStack(spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    Text("After Recording")
-                    Image(systemName: "arrow.right.circle")
-                }
-                .font(.system(size: 12))
-                .accessibilityHidden(true)
-                Picker("After Recording", selection: $state.completion) {
-                    ForEach(RecordingCompletion.allCases, id: \.self) { value in
-                        Text(value.title).tag(value)
-                    }
-                }
-                .labelsHidden()
-                .fixedSize()
-                .help(state.completion == .save ? settings.exportLocation.path : String(localized: "After Recording"))
-                Spacer(minLength: 4)
-                Button {
-                    onRecord(state.request())
-                } label: {
-                    HStack(spacing: 7) {
-                        Circle().fill(.white).frame(width: 9, height: 9)
-                        Text("Start Recording").font(.system(size: 13, weight: .semibold))
-                        Image(systemName: "return").font(.caption).opacity(0.8)
-                    }
-                    .lineLimit(1)
-                    .padding(.horizontal, 14)
-                    .frame(height: 32)
-                    .background(Color(red: 0.79, green: 0.15, blue: 0.2), in: RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 8, hoverOpacity: 0.12))
-                .fixedSize()
-                .disabled(!state.canRecord)
-                .help(state.recordingShortcutHelp(cameraAvailable: !availableCameras.isEmpty))
-            }
+
+            cockpitDivider
+
+            outputSummaryButton
+
+            cockpitDivider
+
+            recordButton
+
+            cancelButton
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 15)
-        .padding(.vertical, 12)
-        .frame(width: 506)
-        .captureSurface()
-        .padding(12)
+        .padding(.horizontal, 8)
+        .frame(height: RecordingCockpitLayout.barHeight)
+        .disabled(controlsDisabled)
+        .opacity(controlsDisabled ? 0.65 : 1.0)
         .onChange(of: state.cameraEnabled) { _, enabled in
             guard !state.isCameraOnly else { return }
             updateCamera(enabled: enabled, deviceID: state.selectedCameraID)
@@ -226,6 +419,11 @@ struct RecordingToolbarView: View {
         .onChange(of: state.selectedCameraID) { _, deviceID in
             if state.cameraEnabled {
                 updateCamera(enabled: true, deviceID: deviceID)
+            }
+        }
+        .onChange(of: controlsDisabled) { _, disabled in
+            if disabled {
+                showsOutputPopover = false
             }
         }
         .onAppear { refreshAvailableDevices(forceRefresh: false, removeDisconnected: false) }
@@ -241,47 +439,239 @@ struct RecordingToolbarView: View {
         }
     }
 
-    private func refreshAvailableDevices(forceRefresh: Bool, removeDisconnected: Bool) {
-        if removeDisconnected {
-            pendingRemoveDisconnected = true
-        }
-        if !forceRefresh, let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
-            availableMics = cached.microphones
-            availableCameras = cached.cameras
-            state.applyInitialDeviceSnapshotIfNeeded(cached)
-        }
-        deviceRefreshTask?.cancel()
-        deviceRefreshTask = Task { @MainActor in
-            let snapshot = await CaptureDeviceCatalog.shared.snapshotAsync(forceRefresh: forceRefresh)
-            guard !Task.isCancelled else { return }
-            availableMics = snapshot.microphones
-            availableCameras = snapshot.cameras
-            state.applyInitialDeviceSnapshotIfNeeded(snapshot)
-            if pendingRemoveDisconnected {
-                pendingRemoveDisconnected = false
-                state.removeDisconnectedInputs(
-                    microphoneIDs: snapshot.microphones.map(\.id),
-                    cameraIDs: snapshot.cameras.map(\.id)
-                )
+    private var cockpitDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.15))
+            .frame(width: 1, height: 18)
+    }
+
+    // MARK: - Mode / Dimension Chip
+
+    private var modeDimensionChip: some View {
+        Menu {
+            ForEach(RecordingSelectionMode.allCases, id: \.self) { mode in
+                let unavailable = mode == .lastArea && !canUseLastArea
+                Button {
+                    if let onSelectMode {
+                        onSelectMode(mode)
+                    } else if mode == .area {
+                        onChangeArea()
+                    }
+                } label: {
+                    if selectionMode == mode {
+                        Label(mode.title, systemImage: "checkmark")
+                    } else {
+                        Label(mode.title, systemImage: mode.systemImage)
+                    }
+                }
+                .disabled(unavailable)
             }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: state.isCameraOnly ? "video.fill" : selectionMode.systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                if state.isCameraOnly {
+                    Text("Camera Only")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                } else {
+                    let size = RecordingVideoGeometry.dimensions(
+                        for: CGRect(origin: .zero, size: state.sourceSize),
+                        pointPixelScale: displayScale,
+                        resolution: state.profile.resolution
+                    )
+                    Text(verbatim: "\(size.w)×\(size.h)")
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(state.isCameraOnly
+              ? String(localized: "Switch Recording Mode")
+              : String(localized: "Change Area") + " · " + CaptureDimensions.selection(state.sourceSize))
+        .accessibilityLabel(state.isCameraOnly ? String(localized: "Camera Only") : String(localized: "Switch Recording Mode"))
+    }
+
+    // MARK: - Output Popover
+
+    private var outputSummaryText: String {
+        let fmt = state.format == .mp4 ? "MP4" : "GIF"
+        return "\(fmt) · \(state.profile.resolution.compactChipTitle)"
+    }
+
+    private var outputSummaryButton: some View {
+        Button {
+            showsOutputPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(verbatim: outputSummaryText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                showsOutputPopover ? CapsoPalette.darkAccent.opacity(0.28) : Color.white.opacity(0.08),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.12))
+        .fixedSize()
+        .help(String(localized: "Output"))
+        .accessibilityLabel(String(localized: "Output"))
+        .popover(isPresented: $showsOutputPopover, arrowEdge: .bottom) {
+            outputPopoverContent
         }
     }
 
-    private func updateCamera(enabled: Bool, deviceID: String?) {
-        cameraToggleTask?.cancel()
-        cameraToggleTask = Task { @MainActor in
-            let didApply = await onCameraToggled(enabled, deviceID)
-            guard !Task.isCancelled else { return }
-            if enabled && !didApply {
-                state.cameraEnabled = false
-                state.selectedCameraID = nil
+    private var outputPopoverContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !state.isCameraOnly {
+                HStack {
+                    Text("Format")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Spacer(minLength: 12)
+                    Picker("Format", selection: $state.format) {
+                        Text("MP4").tag(RecordingFormat.mp4)
+                        Text("GIF").tag(RecordingFormat.gif)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 116)
+                }
+            }
+
+            HStack {
+                Text("Resolution")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 12)
+                Picker("Resolution", selection: $state.profile.resolution) {
+                    ForEach(state.format.resolutions, id: \.self) { resolution in
+                        Text(resolution.title).tag(resolution)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 132)
+            }
+
+            if state.format == .mp4 {
+                HStack {
+                    Text("Video Codec")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Spacer(minLength: 12)
+                    Picker("Video Codec", selection: $state.codec) {
+                        Text("H.264").tag(VideoCodec.h264)
+                        if state.isHEVCSupported {
+                            Text("HEVC").tag(VideoCodec.hevc)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 132)
+                }
+            }
+
+            HStack {
+                Text("Frame Rate")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 12)
+                Picker("Frame Rate", selection: $state.profile.fps) {
+                    ForEach(state.format.frameRates, id: \.self) { rate in
+                        Text(verbatim: "\(rate) fps").tag(rate)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 132)
+            }
+
+            Divider().background(.white.opacity(0.12))
+
+            HStack {
+                Text("After Recording")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer(minLength: 12)
+                Picker("After Recording", selection: $state.completion) {
+                    ForEach(RecordingCompletion.allCases, id: \.self) { value in
+                        Text(value.title).tag(value)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 132)
+                .help(state.completion == .save ? settings.exportLocation.path : String(localized: "After Recording"))
             }
         }
+        .padding(12)
+        .frame(width: 264)
+        .environment(\.colorScheme, .dark)
     }
-    // MARK: - Mic Menu
+
+    // MARK: - Primary Record & Cancel
+
+    private var recordButton: some View {
+        Button {
+            onRecord(state.request())
+        } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(.white)
+                    .frame(width: 7, height: 7)
+                Text("Record")
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(CapsoPalette.recordActionRed, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 7, hoverOpacity: 0.14))
+        .fixedSize()
+        .disabled(!state.canRecord)
+        .help(state.recordingShortcutHelp(cameraAvailable: !availableCameras.isEmpty))
+        .accessibilityLabel(String(localized: "Start Recording"))
+    }
+
+    private var cancelButton: some View {
+        Button(action: onCancel) {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.14))
+        .help(String(localized: "Cancel") + " (Esc)")
+        .accessibilityLabel(String(localized: "Cancel"))
+    }
+
+    // MARK: - Source Toggles (Mic, System Audio, Camera, Teleprompter)
 
     private var micMenuButton: some View {
-        let input = RecordingInputControl(device: .microphone, available: !availableMics.isEmpty, enabled: state.micEnabled)
+        let supportsAudio = state.format == .mp4
+        let input = RecordingInputControl(
+            device: .microphone,
+            available: supportsAudio && !availableMics.isEmpty,
+            enabled: supportsAudio && state.micEnabled
+        )
         return Menu {
             Button {
                 state.markUserModifiedMicSelection()
@@ -313,17 +703,38 @@ struct RecordingToolbarView: View {
                 }
             }
         } label: {
-            Image(systemName: input.symbol).font(.system(size: 14))
+            Image(systemName: input.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(input.isOn ? .white : .white.opacity(0.6))
         }
         .recordingInputMenu(input)
     }
 
-    private func persistMicSelection() {
-        settings.recordingMicEnabled = state.micEnabled
-        settings.recordingMicDeviceID = state.micEnabled ? state.selectedMicID : nil
+    private var systemAudioButton: some View {
+        let available = state.format == .mp4 && !state.isCameraOnly
+        let isOn = available && state.systemAudioEnabled
+        return Button {
+            guard available else { return }
+            state.systemAudioEnabled.toggle()
+        } label: {
+            Image(systemName: isOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(isOn ? .white : .white.opacity(0.6))
+                .frame(width: 28, height: 28)
+                .background(isOn ? CapsoPalette.darkAccent.opacity(0.32) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isOn ? CapsoPalette.darkAccent.opacity(0.65) : Color.clear, lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.12))
+        .disabled(!available)
+        .help(available ? Text("System Audio") : Text("No audio"))
+        .accessibilityLabel(Text("System Audio"))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
-
-    // MARK: - Camera Menu (unified via CameraMenuBuilder)
 
     private var cameraMenuButton: some View {
         let input = RecordingInputControl(device: .camera, available: !availableCameras.isEmpty, enabled: state.cameraEnabled)
@@ -344,9 +755,14 @@ struct RecordingToolbarView: View {
             },
             onCameraSettingsChanged: onCameraSettingsChanged
         )
-        .frame(width: 36, height: 32)
-        .background(input.isOn ? .white.opacity(0.15) : .clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .frame(width: 28, height: 28)
+        .background(input.isOn ? CapsoPalette.darkAccent.opacity(0.32) : Color.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(input.isOn ? CapsoPalette.darkAccent.opacity(0.65) : Color.clear, lineWidth: 0.75)
+                .allowsHitTesting(false)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .help(input.help)
         .accessibilityLabel(Text(input.help))
     }
@@ -354,32 +770,65 @@ struct RecordingToolbarView: View {
     private var teleprompterButton: some View {
         Button(action: onToggleTeleprompter) {
             Image(systemName: "text.justify.left")
-                .font(.system(size: 14))
-                .foregroundStyle(state.teleprompterEnabled ? .white : .white.opacity(0.4))
-                .frame(width: 36, height: 32)
-                .background(state.teleprompterEnabled ? .white.opacity(0.15) : .clear)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(state.teleprompterEnabled ? .white : .white.opacity(0.6))
+                .frame(width: 28, height: 28)
+                .background(state.teleprompterEnabled ? CapsoPalette.darkAccent.opacity(0.32) : Color.clear)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(state.teleprompterEnabled ? CapsoPalette.darkAccent.opacity(0.65) : Color.clear, lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
-        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
+        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.12))
         .help("Teleprompter")
         .accessibilityLabel("Teleprompter")
+        .accessibilityAddTraits(state.teleprompterEnabled ? .isSelected : [])
     }
 
-    // MARK: - Helpers
+    private func persistMicSelection() {
+        settings.recordingMicEnabled = state.micEnabled
+        settings.recordingMicDeviceID = state.micEnabled ? state.selectedMicID : nil
+    }
 
-    private func toolbarToggle(icon: String, isOn: Binding<Bool>, tooltip: LocalizedStringKey) -> some View {
-        Button(action: { isOn.wrappedValue.toggle() }) {
-            Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.8))
-                .frame(width: 36, height: 32)
-                .background(isOn.wrappedValue ? .white.opacity(0.15) : .clear)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+    private func refreshAvailableDevices(forceRefresh: Bool, removeDisconnected: Bool) {
+        if removeDisconnected {
+            pendingRemoveDisconnected = true
         }
-        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
-        .help(tooltip)
-        .accessibilityLabel(tooltip)
-        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+        if !forceRefresh, let cached = deviceCatalog.cachedSnapshot() {
+            availableMics = cached.microphones
+            availableCameras = cached.cameras
+            state.applyInitialDeviceSnapshotIfNeeded(cached)
+        }
+        deviceRefreshTask?.cancel()
+        let catalog = deviceCatalog
+        deviceRefreshTask = Task { @MainActor in
+            let snapshot = await catalog.snapshotAsync(forceRefresh: forceRefresh)
+            guard !Task.isCancelled else { return }
+            availableMics = snapshot.microphones
+            availableCameras = snapshot.cameras
+            state.applyInitialDeviceSnapshotIfNeeded(snapshot)
+            if pendingRemoveDisconnected {
+                pendingRemoveDisconnected = false
+                state.removeDisconnectedInputs(
+                    microphoneIDs: snapshot.microphones.map(\.id),
+                    cameraIDs: snapshot.cameras.map(\.id)
+                )
+            }
+        }
+    }
+
+    private func updateCamera(enabled: Bool, deviceID: String?) {
+        cameraToggleTask?.cancel()
+        cameraToggleTask = Task { @MainActor in
+            let didApply = await onCameraToggled(enabled, deviceID)
+            guard !Task.isCancelled else { return }
+            if enabled && !didApply {
+                state.cameraEnabled = false
+                state.selectedCameraID = nil
+            }
+        }
     }
 }
 
@@ -401,7 +850,7 @@ private struct RecordingToolbarButtonStyle: ButtonStyle {
         var body: some View {
             configuration.label
                 .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .fill(Color.white.opacity(isEnabled && isHovered ? hoverOpacity : 0))
                         .allowsHitTesting(false)
                 )
@@ -411,38 +860,6 @@ private struct RecordingToolbarButtonStyle: ButtonStyle {
                     if !enabled { isHovered = false }
                 }
         }
-    }
-}
-
-private struct RecordingSourceDimensionsButton: View {
-    let displayScale: CGFloat
-    let state: RecordingToolbarState
-    let onChangeArea: () -> Void
-
-    var body: some View {
-        Button(action: onChangeArea) {
-            if state.isCameraOnly {
-                Label("Camera Only", systemImage: "video.fill")
-            } else {
-                let size = RecordingVideoGeometry.dimensions(
-                    for: CGRect(origin: .zero, size: state.sourceSize),
-                    pointPixelScale: displayScale, resolution: state.profile.resolution
-                )
-                Label {
-                    Text(CaptureDimensions.output(width: size.w, height: size.h))
-                        .monospacedDigit()
-                } icon: {
-                    Image(systemName: "viewfinder")
-                }
-            }
-        }
-        .buttonStyle(RecordingToolbarButtonStyle(cornerRadius: 6, hoverOpacity: 0.10))
-        .font(.system(size: 13, weight: .semibold))
-        .lineLimit(1)
-        .minimumScaleFactor(0.85)
-        .help(state.isCameraOnly
-              ? String(localized: "Switch Recording Mode")
-              : String(localized: "Change Area") + " · " + CaptureDimensions.selection(state.sourceSize))
     }
 }
 
@@ -511,7 +928,7 @@ private final class CameraMenuButtonNSView: NSButton {
         onCameraSelected: @escaping (String?) -> Void,
         onCameraSettingsChanged: @escaping () -> Void
     ) {
-        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
         isEnabled = enabled
