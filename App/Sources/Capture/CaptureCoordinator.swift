@@ -1169,6 +1169,47 @@ final class CaptureCoordinator {
                         self.recordLastCaptureMetadata(for: result)
                     }
                 }
+                let uploadPixelScale: CGFloat = switch input {
+                case .video:
+                    1
+                case .screen:
+                    ImagePixelScale.ofDisplay(displayID)
+                }
+                controller.uploadConfigurationProvider = { [weak self, weak controller] in
+                    guard let self else {
+                        return SubtitleCaptureController.UploadConfiguration(
+                            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
+                            shareCoordinator: nil,
+                            networkPolicy: NetworkPolicy(isOffline: false),
+                            pixelScale: uploadPixelScale,
+                            editorWindow: nil
+                        )
+                    }
+                    let editorWindow: NSWindow? = if let window = self.subtitleWindow,
+                                                     window.controller === controller {
+                        window.panel
+                    } else {
+                        nil
+                    }
+                    return SubtitleCaptureController.UploadConfiguration(
+                        output: self.settings.screenshotOutputOptions,
+                        shareCoordinator: self.shareCoordinator,
+                        networkPolicy: self.networkPolicy,
+                        pixelScale: uploadPixelScale,
+                        editorWindow: editorWindow
+                    )
+                }
+                controller.onUpload = { image, configuration in
+                    guard let configuration else { return nil }
+                    return await EditedImageUpload.uploadFromEditor(
+                        image,
+                        pixelScale: configuration.pixelScale,
+                        output: configuration.output,
+                        using: configuration.shareCoordinator,
+                        networkPolicy: configuration.networkPolicy,
+                        editor: configuration.editorWindow
+                    )
+                }
                 self.subtitleController = controller
                 switch input {
                 case .screen(_, _, let app):

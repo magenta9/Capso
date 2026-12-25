@@ -4,6 +4,7 @@ import CaptureKit
 import ImageIO
 import Observation
 import SharedKit
+import ShareKit
 import XCTest
 @testable import Capso
 
@@ -330,4 +331,298 @@ final class SubtitleCaptureTests: XCTestCase {
             )
         )
     }
+
+    func testSubtitleCaptureWindowAppliesDarkStudioAppearanceToInternalPanel() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let movie = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: movie) }
+
+        let session = try await SubtitleSession(source: .video(url: movie))
+        let window = SubtitleCaptureWindow(session: session)
+        window.show(on: screen)
+        defer { window.forceClose() }
+
+        let panel = try XCTUnwrap(window.panel)
+        XCTAssertEqual(panel.appearance?.name, .darkAqua)
+        XCTAssertEqual(panel.backgroundColor, CapsoPalette.nsStudioCanvas)
+    }
+
+    func testStackRevisionIncrementsMonotonicallyOnMutations() async throws {
+        let frame = makeFrame(0.5)
+        let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
+        let controller = SubtitleCaptureController(session: session)
+
+        XCTAssertEqual(controller.stackRevision, 0)
+        XCTAssertEqual(controller.currentStackRevision, 0)
+
+        controller.replaceFirstFrame()
+        await controller.operation?.value
+        XCTAssertEqual(controller.stackRevision, 1)
+
+        controller.capture()
+        await controller.operation?.value
+        XCTAssertEqual(controller.stackRevision, 2)
+
+        controller.capture()
+        await controller.operation?.value
+        XCTAssertEqual(controller.stackRevision, 3)
+
+        let secondID = try XCTUnwrap(session.stack.strips.last?.id)
+        controller.moveStrip(id: secondID, by: -1)
+        XCTAssertEqual(controller.stackRevision, 4)
+
+        controller.removeStrip(id: secondID)
+        XCTAssertEqual(controller.stackRevision, 5)
+
+        let remainingID = try XCTUnwrap(session.stack.strips.first?.id)
+        session.stack.remove(id: remainingID)
+        XCTAssertEqual(controller.currentStackRevision, 6)
+        XCTAssertEqual(controller.syncStackRevision(), 6)
+    }
+
+    func testCommandUUploadReentrancyLockAndClosesWindowWhenRevisionUnchanged() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let movie = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: movie) }
+
+        let session = try await SubtitleSession(source: .video(url: movie))
+        let controller = SubtitleCaptureController(session: session)
+        let uploadGate = PendingSubtitleUpload()
+        controller.onUpload = { _, _ in await uploadGate.run() }
+        var closeCount = 0
+        controller.onClose = { closeCount += 1 }
+
+        let window = SubtitleCaptureWindow(controller: controller)
+        window.show(on: screen)
+        defer { window.forceClose() }
+        let panel = try XCTUnwrap(window.panel)
+
+        try pressCommandU(in: panel)
+        try await waitUntil { uploadGate.count == 1 }
+        XCTAssertTrue(controller.isUploading)
+        XCTAssertFalse(controller.canUpload)
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertNotNil(window.panel)
+
+        // Second ⌘U and direct upload() are both rejected while uploading.
+        try pressCommandU(in: panel)
+        controller.upload()
+        try await Task.sleep(for: .milliseconds(80))
+        XCTAssertEqual(uploadGate.count, 1)
+        XCTAssertEqual(closeCount, 0)
+
+        uploadGate.finish(URL(string: "https://example.com/stitched.png"))
+        try await waitUntil { closeCount == 1 }
+        XCTAssertFalse(controller.isUploading)
+        XCTAssertNil(window.panel)
+    }
+
+    func testUploadFailureKeepsSubtitleWindowOpenAndAllowsRetry() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let movie = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: movie) }
+
+        let session = try await SubtitleSession(source: .video(url: movie))
+        let controller = SubtitleCaptureController(session: session)
+        controller.capture()
+        await controller.operation?.value
+        XCTAssertEqual(session.stack.strips.count, 1)
+
+        let uploadGate = PendingSubtitleUpload()
+        controller.onUpload = { _, _ in await uploadGate.run() }
+        var closeCount = 0
+        controller.onClose = { closeCount += 1 }
+
+        let window = SubtitleCaptureWindow(controller: controller)
+        window.show(on: screen)
+        defer { window.forceClose() }
+        let panel = try XCTUnwrap(window.panel)
+
+        try pressCommandU(in: panel)
+        try await waitUntil { uploadGate.count == 1 }
+        uploadGate.finish(nil)
+        try await waitUntil { !controller.isUploading }
+
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertNotNil(window.panel)
+        XCTAssertEqual(session.stack.strips.count, 1)
+
+        // Retry succeeds and closes window.
+        try pressCommandU(in: panel)
+        try await waitUntil { uploadGate.count == 2 }
+        uploadGate.finish(URL(string: "https://example.com/retry.png"))
+        try await waitUntil { closeCount == 1 }
+        XCTAssertNil(window.panel)
+    }
+
+    func testMidUploadStripMutationKeepsSubtitleWindowOpenEvenOnUploadSuccess() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let movie = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: movie) }
+
+        let session = try await SubtitleSession(source: .video(url: movie))
+        let controller = SubtitleCaptureController(session: session)
+        controller.capture()
+        await controller.operation?.value
+        XCTAssertEqual(session.stack.strips.count, 1)
+
+        let uploadGate = PendingSubtitleUpload()
+        controller.onUpload = { _, _ in await uploadGate.run() }
+        var closeCount = 0
+        controller.onClose = { closeCount += 1 }
+
+        let window = SubtitleCaptureWindow(controller: controller)
+        window.show(on: screen)
+        defer { window.forceClose() }
+        let panel = try XCTUnwrap(window.panel)
+
+        // 1. Append a strip while upload is in flight -> window stays open on success.
+        try pressCommandU(in: panel)
+        try await waitUntil { uploadGate.count == 1 }
+
+        controller.capture()
+        await controller.operation?.value
+        XCTAssertEqual(session.stack.strips.count, 2)
+
+        uploadGate.finish(URL(string: "https://example.com/first.png"))
+        try await waitUntil { !controller.isUploading }
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertNotNil(window.panel)
+        XCTAssertEqual(session.stack.strips.count, 2)
+
+        // 2. Remove a strip while upload is in flight -> window also stays open on success.
+        try pressCommandU(in: panel)
+        try await waitUntil { uploadGate.count == 2 }
+
+        let stripID = try XCTUnwrap(session.stack.strips.last?.id)
+        controller.removeStrip(id: stripID)
+        XCTAssertEqual(session.stack.strips.count, 1)
+
+        uploadGate.finish(URL(string: "https://example.com/second.png"))
+        try await waitUntil { !controller.isUploading }
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertNotNil(window.panel)
+        XCTAssertEqual(session.stack.strips.count, 1)
+    }
+
+    func testCoordinatorFreezesUploadConfigurationAndKeepsWindowOpenOnOfflineFailure() async throws {
+        let movie = try EditorVideoFixture.make()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let savedClipboard = NSPasteboard.general.string(forType: .string)
+        defer {
+            try? FileManager.default.removeItem(at: movie)
+            defaults.removePersistentDomain(forName: suite)
+            if let savedClipboard {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(savedClipboard, forType: .string)
+            }
+        }
+
+        // 1. Frozen config captured before render/await survives mid-upload settings/coordinator mutation.
+        let settings = AppSettings(defaults: defaults)
+        settings.screenshotFormat = .png
+        let onlinePolicy = NetworkPolicy(isOffline: false)
+        let coordinator = CaptureCoordinator(settings: settings, networkPolicy: onlinePolicy)
+        let uploadGate = PendingSubtitleUpload()
+        let destination = StubSubtitleShareDestination(gate: uploadGate)
+        coordinator.shareCoordinator = ShareCoordinator(destination: destination, networkPolicy: onlinePolicy)
+
+        let editor = try await openMovie(movie, on: coordinator)
+        editor.capture()
+        await editor.operation?.value
+        editor.upload()
+        try await waitUntil { uploadGate.count == 1 }
+
+        // Mutate live settings & share coordinator while upload is in flight.
+        settings.screenshotFormat = .jpeg
+        coordinator.shareCoordinator = nil
+
+        uploadGate.finish(URL(string: "https://example.com/frozen.png"))
+        try await waitUntil { coordinator.subtitleWindow == nil && coordinator.subtitleController == nil }
+        XCTAssertEqual(destination.receivedContentTypes, ["image/png"])
+
+        // 2. Offline failure returns nil and keeps SubtitleCaptureWindow open with edits intact.
+        let offlineCoordinator = CaptureCoordinator(
+            settings: settings,
+            networkPolicy: NetworkPolicy(isOffline: true)
+        )
+        let offlineEditor = try await openMovie(movie, on: offlineCoordinator)
+        defer { offlineEditor.cancel() }
+        offlineEditor.capture()
+        await offlineEditor.operation?.value
+        offlineEditor.upload()
+        await offlineEditor.uploadTask?.value
+        XCTAssertNotNil(offlineCoordinator.subtitleWindow)
+        XCTAssertTrue(offlineCoordinator.subtitleController === offlineEditor)
+        XCTAssertEqual(offlineEditor.session.stack.strips.count, 1)
+    }
+
+    // MARK: - Upload Test Helpers
+
+    private func pressCommandU(in window: NSWindow) throws {
+        window.contentView?.layoutSubtreeIfNeeded()
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "u",
+            charactersIgnoringModifiers: "u",
+            isARepeat: false,
+            keyCode: 32
+        ))
+        _ = window.performKeyEquivalent(with: event)
+    }
+
+    private func waitUntil(_ condition: () throws -> Bool) async throws {
+        for _ in 0..<150 {
+            if try condition() { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTFail("Timed out waiting for condition")
+    }
+}
+
+@MainActor
+private final class PendingSubtitleUpload {
+    private(set) var count = 0
+    private var continuation: CheckedContinuation<URL?, Never>?
+
+    func run() async -> URL? {
+        count += 1
+        return await withCheckedContinuation { continuation = $0 }
+    }
+
+    func finish(_ url: URL?) {
+        continuation?.resume(returning: url)
+        continuation = nil
+    }
+}
+
+@MainActor
+private final class StubSubtitleShareDestination: @unchecked Sendable, ShareDestination {
+    let gate: PendingSubtitleUpload
+    private(set) var receivedContentTypes: [String] = []
+
+    init(gate: PendingSubtitleUpload) {
+        self.gate = gate
+    }
+
+    nonisolated func publicURL(for key: String) -> URL {
+        URL(string: "https://example.com")!.appendingPathComponent(key)
+    }
+
+    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        receivedContentTypes.append(contentType)
+        guard let url = await gate.run() else {
+            throw ShareError.invalidCredentials
+        }
+        return url
+    }
+
+    nonisolated func delete(key: String) async throws {}
+    nonisolated func validateConfig() async throws {}
 }
