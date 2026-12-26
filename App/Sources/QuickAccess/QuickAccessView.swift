@@ -34,6 +34,7 @@ struct QuickAccessView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     let onSaveAs: () -> Void
+    let onRetrySaveAs: () -> Void
     let onAnnotate: () -> Void
     let onOCR: () -> Void
     let onTranslate: () -> Void
@@ -71,6 +72,7 @@ struct QuickAccessView: View {
             delivery: delivery,
             page: page,
             onSaveAs: onSaveAs,
+            onRetrySaveAs: onRetrySaveAs,
             onBack: onFailureDismissed,
             onHoverChanged: { hovering in
                 isCardHovered = hovering

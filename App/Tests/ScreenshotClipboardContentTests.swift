@@ -98,7 +98,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         func retry() {
             window.delivery.retry(
                 copy: { XCTFail("Unexpected copy") }, save: { XCTFail("Unexpected default save") },
-                saveAs: window.onSaveAs
+                saveAs: window.onRetrySaveAs
             )
         }
 

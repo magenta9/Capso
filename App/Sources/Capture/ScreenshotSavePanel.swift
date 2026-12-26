@@ -1,7 +1,8 @@
 import AppKit
 import SharedKit
+import UniformTypeIdentifiers
 
-/// "Save As…" for screenshots: the user picks the name and folder each time.
+/// "Save As…" for screenshots. The format choice applies only to this file.
 @MainActor
 enum ScreenshotSavePanel {
     /// Each accepted panel request has one outcome. Success and cancellation
@@ -12,6 +13,7 @@ enum ScreenshotSavePanel {
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
+        allowedFormats: [ScreenshotOutputFormat] = ScreenshotOutputFormat.allCases,
         pixelScale: CGFloat = 1,
         date: Date,
         sourceAppName: String?,
@@ -23,17 +25,23 @@ enum ScreenshotSavePanel {
         onFailure: (@MainActor (Error, URL) -> Void)? = nil,
         completion: @escaping @MainActor (SavedScreenshotFile?) -> Void
     ) {
-        let fileFormat = output.format.fileFormat
+        let formats = allowedFormats.filter(\.isAvailable)
+        guard let initial = formats.first(where: { $0 == output.format }) ?? formats.first else {
+            completion(nil)
+            return
+        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FileNaming.generateFileName(
             for: .screenshot,
-            format: fileFormat,
+            format: initial.fileFormat,
             date: date,
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
             template: template
         )
-        panel.allowedContentTypes = [fileFormat.contentType]
+        panel.allowedContentTypes = formats.map(\.fileFormat.contentType)
+        panel.showsContentTypes = formats.count > 1
+        panel.currentContentType = initial.fileFormat.contentType
         panel.canCreateDirectories = true
 
         presentation.present(panel, retrying: destination) { url in
@@ -42,12 +50,20 @@ enum ScreenshotSavePanel {
                 return
             }
 
-            onConfirm?()
+            // A typed extension wins. Never relabel the bytes or silently change the confirmed path.
+            let requested = FileFormat(pathExtension: url.pathExtension)
+                ?? formats.first { $0.fileFormat.contentType == panel.currentContentType }?.fileFormat
+                ?? initial.fileFormat
+            let options = formats.first { $0.fileFormat == requested }.map {
+                ScreenshotOutputOptions(format: $0, quality: output.quality)
+            }
             let destination = ScreenshotFileDestination(chosen: url)
+            onConfirm?()
             Task { @MainActor in
                 do {
+                    guard let options else { throw CocoaError(.fileWriteInvalidFileName) }
                     let written = try await Task.detached(priority: .userInitiated) {
-                        try encodeAndWrite(image, output: output, pixelScale: pixelScale, to: destination)
+                        try encodeAndWrite(image, output: options, pixelScale: pixelScale, to: destination)
                     }.value
                     completion(written)
                 } catch {

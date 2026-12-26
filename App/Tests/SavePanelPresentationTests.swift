@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SharedKit
 import UniformTypeIdentifiers
 import XCTest
@@ -141,6 +142,127 @@ final class SavePanelPresentationTests: XCTestCase {
         let url = try XCTUnwrap(saved?.currentURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(try Data(contentsOf: url).isEmpty)
+    }
+
+    func testScreenshotPanelOffersWritableFormatsAndStartsWithTheEffectivePreference() throws {
+        let suite = "ScreenshotFormats.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let image = try makeImage(width: 64, height: 40)
+        let encoders = try XCTUnwrap(CGImageDestinationCopyTypeIdentifiers() as? [String])
+        let types: [UTType] = encoders.contains("public.heic") ? [.png, .jpeg, .heic] : [.png, .jpeg]
+        let cases: [(ScreenshotOutputFormat, UTType)] = [(.png, .png), (.jpeg, .jpeg), (.heic, .heic)]
+        for (preference, type) in cases {
+            settings.screenshotOutputFormat = preference
+            let expected = types.contains(type) ? type : .png
+            var presented: NSSavePanel?
+            ScreenshotSavePanel.save(
+                image, output: settings.screenshotOutputOptions,
+                date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
+                presentation: .init(schedule: { $0() }, chooseURL: { presented = $0; return nil }),
+                onConfirm: { XCTFail("Cancellation must not confirm a write") }
+            ) { XCTAssertNil($0) }
+            let panel = try XCTUnwrap(presented)
+            XCTAssertTrue(panel.showsContentTypes)
+            XCTAssertEqual(panel.allowedContentTypes, types)
+            XCTAssertEqual(panel.currentContentType, expected)
+            XCTAssertEqual(UTType(filenameExtension: (panel.nameFieldStringValue as NSString).pathExtension), expected)
+        }
+    }
+
+    func testScreenshotEncodingFollowsTheFinalExtensionThenTheConfirmedSelection() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let image = try makeImage(width: 96, height: 64)
+        let original = ScreenshotOutputOptions(format: .png, quality: 0.57)
+        let jpeg = try XCTUnwrap(ImageIOEncoder().encode(image, format: .jpeg, quality: 0.57, pixelScale: 2))
+        var choices: [(String, UTType, UTType)] = [
+            ("Shot.jpg", .png, .jpeg),
+            ("Lower.jpeg", .png, .jpeg),
+            ("Shot.JpEg", .png, .jpeg),
+            ("Typed.JPG", .png, .jpeg),
+            ("Name.with.dots.PnG", .jpeg, .png),
+            ("NoExtension", .jpeg, .jpeg),
+            ("Shot.unknown", .jpeg, .jpeg),
+        ]
+        if ScreenshotOutputFormat.heic.isAvailable {
+            choices += [("Typed.HEIC", .png, .heic), ("Alias.heif", .jpeg, .heic), ("Menu", .heic, .heic)]
+        }
+        // The original at this path is still the file the user confirmed replacing.
+        try Data([1]).write(to: directory.appendingPathComponent("Typed.JPG"))
+        for (name, selection, expected) in choices {
+            let url = directory.appendingPathComponent(name)
+            let done = expectation(description: name)
+            var saved: SavedScreenshotFile?
+            var presented: NSSavePanel?
+            let presentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { panel in
+                presented = panel
+                XCTAssertEqual(panel.currentContentType, .png)
+                panel.currentContentType = selection
+                return url
+            })
+            ScreenshotSavePanel.save(
+                image, output: original, pixelScale: 2,
+                date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
+                presentation: presentation
+            ) { file in
+                saved = file
+                done.fulfill()
+            }
+            presented?.currentContentType = .png
+            await fulfillment(of: [done], timeout: 5)
+
+            XCTAssertEqual(saved?.currentURL, url)
+            let data = try Data(contentsOf: url)
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, expected.identifier, name)
+            let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(decoded.width, 96)
+            XCTAssertEqual(decoded.height, 64)
+            XCTAssertEqual(ImagePixelScale.ofImageFile(at: url), 2)
+            if expected == .jpeg { XCTAssertEqual(data, jpeg, name) }
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files.sorted(), choices.map(\.0).sorted())
+    }
+
+    func testDisallowedImageExtensionCannotRelabelOrRedirectAConfirmedWrite() async throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = Data([1, 2, 3])
+        let cases: [(String, [ScreenshotOutputFormat], UTType)] = [
+            ("Unavailable.HEIC", [.png, .jpeg], .jpeg),
+            ("Fixed.jpg", [.png], .png),
+        ]
+        for (name, allowed, selection) in cases {
+            let url = directory.appendingPathComponent(name)
+            try original.write(to: url)
+            let failed = expectation(description: name)
+            ScreenshotSavePanel.save(
+                try makeImage(width: 96, height: 64), output: .init(format: .heic, quality: 0.85),
+                allowedFormats: allowed, date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
+                presentation: .init(schedule: { $0() }, chooseURL: { panel in
+                    XCTAssertEqual(panel.currentContentType, .png)
+                    XCTAssertEqual(panel.nameFieldStringValue, "Shot.png")
+                    XCTAssertFalse(panel.allowedContentTypes.contains(.heic))
+                    panel.currentContentType = selection
+                    return url
+                }),
+                onFailure: { error, destination in
+                    XCTAssertEqual(destination, url)
+                    XCTAssertEqual((error as? CocoaError)?.code, .fileWriteInvalidFileName)
+                    failed.fulfill()
+                }
+            ) { _ in
+                XCTFail("Disallowed format must support Save As retry")
+                failed.fulfill()
+            }
+            await fulfillment(of: [failed], timeout: 5)
+            XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(files.sorted(), ["Fixed.jpg", "Unavailable.HEIC"])
     }
 
     func testScreenshotSaveCancelWritesNothing() throws {

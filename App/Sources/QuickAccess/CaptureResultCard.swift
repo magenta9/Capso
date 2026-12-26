@@ -32,6 +32,7 @@ final class CaptureDelivery {
         let action: Action
         let reason: String?
         let destination: URL?
+        let fixedOutput: ScreenshotOutputOptions?
     }
 
     private(set) var active: Action?
@@ -65,9 +66,11 @@ final class CaptureDelivery {
         progress = nil
     }
 
-    func fail(_ reason: String? = nil, destination: URL? = nil) {
+    func fail(
+        _ reason: String? = nil, destination: URL? = nil, fixedOutput: ScreenshotOutputOptions? = nil
+    ) {
         guard let active else { return }
-        failure = Failure(action: active, reason: reason, destination: destination)
+        failure = Failure(action: active, reason: reason, destination: destination, fixedOutput: fixedOutput)
         finish(showSuccess: false)
     }
 
@@ -263,6 +266,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     var page: CapturePreviewPage?
     var confirmingDiscard = false
     var onSaveAs: (() -> Void)?
+    var onRetrySaveAs: (() -> Void)?
     var onBack: () -> Void = {}
     var onHoverChanged: (Bool) -> Void = { _ in }
     let onCopy: () -> Void
@@ -292,7 +296,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
             reason: delivery.failureReason,
             secondaryTitle: showSaveAs ? String(localized: "Save As…") : nil,
             onSecondary: showSaveAs ? onSaveAs : nil,
-            onRetry: { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) },
+            onRetry: { delivery.retry(copy: onCopy, save: onSave, saveAs: onRetrySaveAs ?? onSaveAs) },
             dismissLabel: String(localized: "Back"),
             onDismiss: {
                 delivery.clearFailure()
