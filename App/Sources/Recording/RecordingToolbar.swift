@@ -53,11 +53,6 @@ struct RecordingToolbarDraft: Equatable {
     let hasResolvedMicSelection: Bool
 }
 
-struct RecordingCameraSelection: Equatable {
-    let enabled: Bool
-    let deviceID: String?
-}
-
 @Observable
 @MainActor
 final class RecordingToolbarState {
@@ -69,7 +64,6 @@ final class RecordingToolbarState {
     let isHEVCSupported: Bool
     var format: RecordingFormat
     @ObservationIgnored private var isSyncingExternalCodec = false
-    @ObservationIgnored private var reconciledCameraSyncTarget: RecordingCameraSelection?
     var codec: VideoCodec {
         didSet {
             guard !isSyncingExternalCodec else { return }
@@ -79,9 +73,7 @@ final class RecordingToolbarState {
     var completion: RecordingCompletion
     var cameraEnabled = false
     var selectedCameraID: String?
-    var cameraSelection: RecordingCameraSelection {
-        RecordingCameraSelection(enabled: cameraEnabled, deviceID: selectedCameraID)
-    }
+    @ObservationIgnored var onCameraSelectionAction: (@MainActor (Bool, String?) -> Void)?
     var micEnabled: Bool
     var selectedMicID: String?
     var systemAudioEnabled: Bool
@@ -221,8 +213,7 @@ final class RecordingToolbarState {
             selectedMicID = nil
         }
         if let selectedCameraID, !cameraIDs.contains(selectedCameraID) {
-            cameraEnabled = false
-            self.selectedCameraID = nil
+            setCameraSelectionFromAction(enabled: false, deviceID: nil)
         }
     }
 
@@ -232,29 +223,18 @@ final class RecordingToolbarState {
     }
 
     func syncCameraSelectionFromLiveState(enabled: Bool, deviceID: String?) {
-        let target = RecordingCameraSelection(enabled: enabled, deviceID: deviceID)
-        guard cameraSelection != target else {
-            reconciledCameraSyncTarget = nil
-            return
-        }
-        reconciledCameraSyncTarget = target
         cameraEnabled = enabled
         selectedCameraID = deviceID
     }
 
     func setCameraSelectionFromAction(enabled: Bool, deviceID: String?) {
-        reconciledCameraSyncTarget = nil
+        let wasEnabled = cameraEnabled
+        let previousDeviceID = selectedCameraID
+        guard wasEnabled != enabled || previousDeviceID != deviceID else { return }
         cameraEnabled = enabled
         selectedCameraID = deviceID
-    }
-
-    func consumeReconciledCameraSyncIfMatching(_ selection: RecordingCameraSelection) -> Bool {
-        guard reconciledCameraSyncTarget == selection else {
-            reconciledCameraSyncTarget = nil
-            return false
-        }
-        reconciledCameraSyncTarget = nil
-        return true
+        guard enabled || wasEnabled else { return }
+        onCameraSelectionAction?(enabled, deviceID)
     }
 
     func syncCodecFromSettings() {
@@ -400,7 +380,6 @@ struct RecordingToolbarView: View {
     var canUseLastArea: Bool = false
     var controlsDisabled: Bool = false
     let onRecord: (RecordingRequest) -> Void
-    let onCameraToggled: (Bool, String?) async -> Bool
     var onSelectMode: ((RecordingSelectionMode) -> Void)? = nil
     let onChangeArea: () -> Void
     let onCancel: () -> Void
@@ -408,7 +387,6 @@ struct RecordingToolbarView: View {
     let onToggleTeleprompter: () -> Void
 
     @State private var showsOutputPopover = false
-    @State private var cameraToggleTask: Task<Void, Never>?
     @State private var deviceRefreshTask: Task<Void, Never>?
     @State private var pendingRemoveDisconnected = false
     @State private var availableMics: [CaptureDeviceDescriptor] = []
@@ -442,11 +420,6 @@ struct RecordingToolbarView: View {
         .frame(height: RecordingCockpitLayout.barHeight)
         .disabled(controlsDisabled)
         .opacity(controlsDisabled ? 0.65 : 1.0)
-        .onChange(of: state.cameraSelection) { oldSelection, newSelection in
-            guard !state.consumeReconciledCameraSyncIfMatching(newSelection) else { return }
-            guard newSelection.enabled || oldSelection.enabled else { return }
-            updateCamera(enabled: newSelection.enabled, deviceID: newSelection.deviceID)
-        }
         .onChange(of: controlsDisabled) { _, disabled in
             if disabled {
                 showsOutputPopover = false
@@ -460,7 +433,6 @@ struct RecordingToolbarView: View {
             refreshAvailableDevices(forceRefresh: true, removeDisconnected: true)
         }
         .onDisappear {
-            cameraToggleTask?.cancel()
             deviceRefreshTask?.cancel()
         }
     }
@@ -823,17 +795,6 @@ struct RecordingToolbarView: View {
                     microphoneIDs: snapshot.microphones.map(\.id),
                     cameraIDs: snapshot.cameras.map(\.id)
                 )
-            }
-        }
-    }
-
-    private func updateCamera(enabled: Bool, deviceID: String?) {
-        cameraToggleTask?.cancel()
-        cameraToggleTask = Task { @MainActor in
-            let didApply = await onCameraToggled(enabled, deviceID)
-            guard !Task.isCancelled else { return }
-            if enabled && !didApply {
-                state.syncCameraSelectionFromLiveState(enabled: false, deviceID: nil)
             }
         }
     }

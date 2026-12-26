@@ -102,6 +102,8 @@ final class RecordingCockpitPanel: NSPanel {
     private var targetScreen: NSScreen
     private let onCancelAction: () -> Void
     private let onRecordAction: (RecordingRequest) -> Void
+    private var onCameraToggledAction: ((Bool, String?) async -> Bool)?
+    private var cameraToggleTask: Task<Void, Never>?
     private let hostingView: NSHostingView<RecordingCockpitView>
     private var isApplyingProgrammaticFrame = false
     private var moveObserver: NSObjectProtocol?
@@ -156,6 +158,7 @@ final class RecordingCockpitPanel: NSPanel {
         self.targetScreen = screen
         self.onCancelAction = onCancel
         self.onRecordAction = onRecord
+        self.onCameraToggledAction = onCameraToggled
         self.onPauseForTesting = onPause
         self.onResumeForTesting = onResume
 
@@ -166,7 +169,6 @@ final class RecordingCockpitPanel: NSPanel {
             state: cockpitState,
             onSelectMode: onSelectMode,
             onRecord: onRecord,
-            onCameraToggled: onCameraToggled,
             onChangeArea: onChangeArea,
             onCancel: onCancel,
             onCameraSettingsChanged: onCameraSettingsChanged,
@@ -209,6 +211,10 @@ final class RecordingCockpitPanel: NSPanel {
 
         installContent(host)
         resizeToFitContent(recenterTop: true)
+
+        toolbarState.onCameraSelectionAction = { [weak self] enabled, deviceID in
+            self?.handleCameraSelectionAction(enabled: enabled, deviceID: deviceID)
+        }
 
         moveObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didMoveNotification,
@@ -296,6 +302,20 @@ final class RecordingCockpitPanel: NSPanel {
 
     func setCameraSelection(enabled: Bool, deviceID: String?) {
         state.toolbarState.setCameraSelectionFromAction(enabled: enabled, deviceID: deviceID)
+    }
+
+    private func handleCameraSelectionAction(enabled: Bool, deviceID: String?) {
+        cameraToggleTask?.cancel()
+        guard let onCameraToggled = onCameraToggledAction else { return }
+        cameraToggleTask = Task { @MainActor [weak self] in
+            let didApply = await onCameraToggled(enabled, deviceID)
+            guard let self, !Task.isCancelled else { return }
+            if enabled && !didApply,
+               self.state.toolbarState.cameraEnabled == enabled,
+               self.state.toolbarState.selectedCameraID == deviceID {
+                self.state.toolbarState.syncCameraSelectionFromLiveState(enabled: false, deviceID: nil)
+            }
+        }
     }
 
     /// Shows an in-panel trailing horizontal silence/audio warning extension (`0 pt` vertical shift).
@@ -402,6 +422,10 @@ final class RecordingCockpitPanel: NSPanel {
     }
 
     override func close() {
+        cameraToggleTask?.cancel()
+        cameraToggleTask = nil
+        onCameraToggledAction = nil
+        state.toolbarState.onCameraSelectionAction = nil
         if let moveObserver {
             NotificationCenter.default.removeObserver(moveObserver)
             self.moveObserver = nil
@@ -424,7 +448,6 @@ private struct RecordingCockpitView: View {
     @Bindable var state: RecordingCockpitState
     let onSelectMode: (RecordingSelectionMode) -> Void
     let onRecord: (RecordingRequest) -> Void
-    let onCameraToggled: (Bool, String?) async -> Bool
     let onChangeArea: () -> Void
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
@@ -447,7 +470,6 @@ private struct RecordingCockpitView: View {
                     canUseLastArea: state.canUseLastArea,
                     controlsDisabled: state.isActionControlsDisabled,
                     onRecord: onRecord,
-                    onCameraToggled: onCameraToggled,
                     onSelectMode: onSelectMode,
                     onChangeArea: onChangeArea,
                     onCancel: onCancel,
