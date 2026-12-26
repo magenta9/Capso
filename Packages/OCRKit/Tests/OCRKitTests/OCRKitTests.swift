@@ -100,6 +100,35 @@ struct OCRKitTests {
         #expect(!TextRecognizer.fastSupports(["ko-KR"], fastLanguages: []))
     }
 
+    @Test("Interface language changes never enable or disable the system OCR fallback")
+    func interfaceLanguageDoesNotChangeFastFallback() throws {
+        final class LanguageDefaults: UserDefaults {
+            var system: [String] = []
+            var app: [String] = []
+            override func persistentDomain(forName name: String) -> [String: Any]? {
+                ["AppleLanguages": name == UserDefaults.globalDomain ? system : app]
+            }
+        }
+        let defaults = try #require(LanguageDefaults(suiteName: "ocr.languages.\(UUID())"))
+        let fast = ["en-US", "de-DE"]
+        for script in ["ja-JP", "zh-Hans-CN", "ko-KR"] {
+            defaults.system = ["en-US"]
+            defaults.app = [script, "en-US"]
+            let english = TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: defaults.app)
+            #expect(TextRecognizer.fastSupports(english, fastLanguages: fast))
+
+            defaults.system = [script, "en-US"]
+            defaults.app = ["en-US", script]
+            let multilingual = TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: defaults.app)
+            #expect(!TextRecognizer.fastSupports(multilingual, fastLanguages: fast))
+        }
+        defaults.app = []
+        #expect(TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: ["de-DE"]) == ["de-DE"])
+        defaults.app = ["en-US"]
+        defaults.system = []
+        #expect(TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: ["ja-JP"]) == ["ja-JP"])
+    }
+
     /// A successful `.accurate` request must not pay for a second pass.
     @Test("Accurate success does not fall back")
     func accurateSuccessDoesNotFallBack() async throws {

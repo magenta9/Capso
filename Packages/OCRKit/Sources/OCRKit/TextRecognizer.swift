@@ -116,7 +116,17 @@ public enum TextRecognizer {
     }
 
     static func fastReadsPreferredLanguages() -> Bool {
-        fastSupports(Locale.preferredLanguages, fastLanguages: fastLanguages())
+        let languages = preferredRecognitionLanguages(in: .standard, preferred: Locale.preferredLanguages)
+        return fastSupports(languages, fastLanguages: fastLanguages())
+    }
+
+    /// The app's interface language can prepend an unrelated script to Locale.preferredLanguages.
+    static func preferredRecognitionLanguages(in defaults: UserDefaults, preferred: [String]) -> [String] {
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        guard let app = defaults.persistentDomain(forName: domain)?["AppleLanguages"] as? [String], !app.isEmpty,
+              let system = defaults.persistentDomain(forName: UserDefaults.globalDomain)?["AppleLanguages"] as? [String],
+              !system.isEmpty else { return preferred }
+        return system
     }
 
     /// True when every preferred language is one the `.fast` level can read.
