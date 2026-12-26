@@ -14,6 +14,29 @@ final class CapturePreviewPage {
     var isCollapsed = false
     var onExpand: (() -> Void)?
     @ObservationIgnored var onHeightChange: ((CGFloat) -> Void)?
+    @ObservationIgnored var acceptsMeasuredHeights = true
+    @ObservationIgnored private var pendingHeightChange: (() -> Void)?
+    @ObservationIgnored private var heightChangeScheduled = false
+
+    // SwiftUI can report several heights inside NSHostingView.layout. Resizing
+    // the window there would lay out the same view again before it returns.
+    func scheduleHeightChange(_ change: @escaping () -> Void) {
+        guard acceptsMeasuredHeights else { return }
+        pendingHeightChange = change
+        guard !heightChangeScheduled else { return }
+        heightChangeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let change = self.pendingHeightChange
+            self.pendingHeightChange = nil
+            self.heightChangeScheduled = false
+            change?()
+        }
+    }
+
+    func cancelPendingHeightChange() {
+        pendingHeightChange = nil
+    }
 }
 
 /// One chronological stack per display. Both capture modes participate in

@@ -347,7 +347,11 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
         .frame(width: cardSize.panelSize.width)
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height in
-            page?.onHeightChange?(height)
+            let hasFailure = delivery.failed != nil
+            page?.scheduleHeightChange { [weak page, weak delivery] in
+                guard let delivery, (delivery.failed != nil) == hasFailure else { return }
+                page?.onHeightChange?(height)
+            }
         }
         .capsoDarkHUDGlass(cornerRadius: CaptureResultMetrics.radius)
         .overlay(alignment: .top) {

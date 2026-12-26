@@ -17,7 +17,13 @@ class CaptureResultPanel: NSPanel {
     var onClose: (() -> Void)?
     /// Asks for all cards to be tucked away (`true`) or brought back (`false`).
     var onCollapseRequested: ((Bool) -> Void)?
-    var onResize: (() -> Void)?
+    var onResize: (() -> Void)? {
+        didSet {
+            // A detached card must not fall back to standalone positioning.
+            page.acceptsMeasuredHeights = onResize != nil
+            if onResize == nil { page.cancelPendingHeightChange() }
+        }
+    }
     private(set) var expandedSize: CGSize
 
     private var autoDismissTimer: Timer?
@@ -199,7 +205,9 @@ class CaptureResultPanel: NSPanel {
         self.animationBehavior = .none
         self.hidesOnDeactivate = false
         page.onHeightChange = { [weak self] height in
-            guard let self, height >= self.cardSize.panelSize.height, height != self.expandedSize.height else { return }
+            guard let self, !self.isClosing, height >= self.cardSize.panelSize.height else { return }
+            self.page.cancelPendingHeightChange()
+            guard height != self.expandedSize.height else { return }
             self.expandedSize.height = height
             if let onResize = self.onResize {
                 onResize()
@@ -630,6 +638,7 @@ class CaptureResultPanel: NSPanel {
     func beginClosing() -> UUID? {
         guard !isClosing else { return nil }
         isClosing = true
+        page.cancelPendingHeightChange()
         accessoryPanel = nil
         isTemporarilyHidden = false
         ignoresMouseEvents = true

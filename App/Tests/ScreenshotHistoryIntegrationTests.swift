@@ -219,6 +219,78 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         XCTAssertNil(capture.annotationWindow)
     }
 
+    func testRestoredFailureResizesAfterLayoutAndKeepsHistoryAligned() throws {
+        let id = UUID()
+        let card = capture.showQuickAccess(
+            for: try result(.window, at: 1), captureID: id, pasteboard: board, isAutoSavePending: true
+        )
+        let controls = try XCTUnwrap(card.accessoryPanel)
+        let original = card.frame.size
+        card.finishAutoSave(url: nil, failureReason: "disk")
+        capture.restoreScreenshot(id)
+
+        let resized = expectation(forNotification: NSWindow.didResizeNotification, object: card)
+        card.contentView?.needsLayout = true
+        card.layoutIfNeeded()
+        XCTAssertEqual(card.frame.size, original)
+        XCTAssertEqual(card.expandedSize, original)
+
+        wait(for: [resized], timeout: 2)
+        XCTAssertGreaterThan(card.frame.height, original.height)
+        XCTAssertEqual(card.frame.size, card.expandedSize)
+        XCTAssertTrue(controls.isVisible)
+        XCTAssertEqual(controls.frame, card.accessoryFrame)
+    }
+
+    func testImmediateRecoverySkipsTheMeasuredFailureHeight() throws {
+        let card = capture.showQuickAccess(
+            for: try result(.window, at: 1), captureID: UUID(), pasteboard: board, isAutoSavePending: true
+        )
+        let original = card.frame
+        let resize = try XCTUnwrap(card.onResize)
+        card.onResize = {
+            XCTFail("A recovered card must not expand for the previous failure")
+            resize()
+        }
+        card.finishAutoSave(url: nil, failureReason: "disk")
+        card.contentView?.needsLayout = true
+        card.layoutIfNeeded()
+        card.delivery.clearFailure()
+
+        drainHeightChanges()
+        XCTAssertEqual(card.frame, original)
+        XCTAssertEqual(card.expandedSize, original.size)
+    }
+
+    func testRemovedCardIgnoresPendingAndLateHeightMeasurements() throws {
+        for measureBeforeRemoval in [true, false] {
+            let card = capture.showQuickAccess(
+                for: try result(.window, at: 1), captureID: UUID(), pasteboard: board, isAutoSavePending: true
+            )
+            defer { card.close() }
+            let original = card.frame
+            card.finishAutoSave(url: nil, failureReason: "disk")
+            if measureBeforeRemoval {
+                card.contentView?.needsLayout = true
+                card.layoutIfNeeded()
+            }
+            XCTAssertTrue(capture.previewStack.remove(card))
+            card.orderOut(nil)
+            card.contentView?.needsLayout = true
+            card.layoutIfNeeded()
+            drainHeightChanges()
+            XCTAssertFalse(card.isVisible)
+            XCTAssertEqual(card.frame, original)
+            XCTAssertEqual(card.expandedSize, original.size)
+        }
+    }
+
+    private func drainHeightChanges() {
+        let drained = expectation(description: "Pending measurements delivered")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
+
     func testClearInvalidatesPendingCaptureButDoesNotCancelDelivery() async throws {
         settings.screenshotAutoSave = false
         settings.screenshotShowPreview = true
