@@ -180,7 +180,7 @@ final class CaptureAllInOneToolbarWindow {
         selectionOverlayWindow?.ignoresMouseEvents = !enabled
         annotationOverlay?.setInteractionEnabled(enabled)
         if !enabled {
-            selectionOverlayView?.cancelSelectionDrag()
+            selectionOverlayView?.resetInteraction()
             isMonitorSessionActive = false
             monitorSessionToken &+= 1
             removeKeyboardMonitor()
@@ -201,7 +201,7 @@ final class CaptureAllInOneToolbarWindow {
         annotationOverlay?.close()
         annotationOverlay = nil
         removeSelectionMouseMonitor()
-        selectionOverlayView?.cancelSelectionDrag()
+        selectionOverlayView?.resetInteraction()
         selectionOverlayWindow?.close()
         selectionOverlayWindow?.contentView = nil
         selectionOverlayWindow = nil
@@ -254,6 +254,7 @@ final class CaptureAllInOneToolbarWindow {
         overlayView.passesThroughSelectionBody = false
         overlayView.snapSource = snapSource
         overlayView.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
+        overlayView.annotationKeyboardWindow = { [weak self] in self?.annotationOverlay?.canvasWindow }
         overlayView.alignSelectionRect = { [weak self] rect in
             self?.alignedSelectionRect(rect) ?? rect
         }
@@ -449,6 +450,9 @@ final class CaptureAllInOneToolbarWindow {
         overlay.additionalShortcutWindowCheck = { [weak self] window in
             guard let self else { return false }
             return window === self.selectionOverlayWindow
+        }
+        overlay.heldSelectionCenterKey = { [weak self] in
+            self?.selectionOverlayView?.heldCenterKey
         }
         overlay.onActiveToolChanged = { [weak self] activeTool in
             guard let self else { return }
@@ -740,9 +744,31 @@ final class CaptureAllInOneToolbarWindow {
             && annotationOverlay?.isEditingText != true && annotationOverlay?.isTextViewFocused != true
     }
 
-    private func handleSelectionCenterLock(_ event: NSEvent) -> Bool {
-        guard let selectionOverlayView, event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode,
-              canUseCanvasShortcut(event) else { return false }
+    private func handleCenterLock(_ event: NSEvent) -> Bool {
+        guard let selectionOverlayView else { return false }
+        let canvas = annotationOverlay?.canvasWindow?.firstResponder as? AnnotationCanvasNSView
+        let selectionHeld = selectionOverlayView.heldCenterKey == event.keyCode
+        let canvasHeld = canvas?.heldCenterKey == event.keyCode
+        if event.type == .keyUp, selectionHeld || canvasHeld {
+            // Release both gestures even if a text client now needs the key-up.
+            if selectionHeld { _ = selectionOverlayView.handleCenterLockKeyEvent(event) }
+            if canvasHeld { _ = canvas?.handleCenterLockKeyEvent(event) }
+            return !(event.window?.firstResponder is NSText) && canUseCanvasShortcut(event)
+        }
+        guard event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode
+                || event.keyCode == canvas?.squareCenterLockShortcut.keyCode,
+              !(event.window?.firstResponder is NSText), canUseCanvasShortcut(event) else { return false }
+
+        if event.isARepeat, canvasHeld || selectionHeld { return true }
+
+        // The two panels can retain different first responders. A new selection
+        // owns its drag even when the annotation canvas still has keyboard focus.
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if !selectionOverlayView.isCreateDrag, let canvas,
+           event.keyCode == canvas.squareCenterLockShortcut.keyCode,
+           event.type == .keyUp || modifiers == .shift {
+            return event.isARepeat || canvas.handleCenterLockKeyEvent(event)
+        }
         return selectionOverlayView.handleCenterLockKeyEvent(event)
     }
 
@@ -776,7 +802,7 @@ final class CaptureAllInOneToolbarWindow {
         if isUnrelatedCapsoTextInputActive(for: event) { return event }
         guard owns(window: event.window) else { return event }
         if event.type == .keyUp {
-            if handleSelectionCenterLock(event) { return nil }
+            if handleCenterLock(event) { return nil }
             return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
         }
         guard event.type == .keyDown else { return event }
@@ -787,7 +813,7 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         }
 
-        if handleSelectionCenterLock(event) { return nil }
+        if handleCenterLock(event) { return nil }
         if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) { return nil }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 49, let selectionOverlayView {
@@ -1224,8 +1250,10 @@ final class AllInOneSelectionOverlayView: NSView {
     private var trackingArea: NSTrackingArea?
     /// Whether Shift is currently held, locking the drag to a 1:1 square.
     private var squareLock = false
-    /// Whether the configurable extra key (default C) is held.
-    private var centerLockTracker = CenterLockKeyTracker()
+    private var centerLock = AnnotationCenterLock()
+    fileprivate var heldCenterKey: UInt16? { centerLock.heldKey(for: squareCenterLockShortcut) }
+    fileprivate var annotationKeyboardWindow: (() -> NSWindow?)?
+    var centerLockForPress: AnnotationCenterLock.Sampler = AnnotationCenterLock.sample
     /// Extra key that, with Shift, grows a create-drag from the click center.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     /// Last pointer location during a drag, so a live Shift toggle can recompute.
@@ -1561,10 +1589,9 @@ final class AllInOneSelectionOverlayView: NSView {
         let flags = dragModifiers(event)
         squareLock = flags.contains(.shift)
         optionHeld = flags.contains(.option)
-        centerLockTracker.syncOnMouseDown(
-            modifiers: flags,
-            shortcut: squareCenterLockShortcut
-        )
+        let previousKey = heldCenterKey
+        centerLock.gesture = centerLockForPress(flags, squareCenterLockShortcut)
+        if previousKey != heldCenterKey { observeCenterKeyWindow(annotationKeyboardWindow?() ?? window) }
 
         func beginSnap(_ operation: SelectionSnapDrag.Operation) {
             guard let field = snapSource?.field else { return }
@@ -1652,26 +1679,49 @@ final class AllInOneSelectionOverlayView: NSView {
     /// propagate (so ⌘⇧C can still copy).
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let result = centerLockTracker.handle(
+        let previousKey = heldCenterKey
+        let result = centerLock.handle(
             event,
             modifiers: dragModifiers(event),
             shortcut: squareCenterLockShortcut,
-            requireShiftOrDrag: true,
             isActiveDrag: isCreateDrag
         )
+        if previousKey != heldCenterKey { observeCenterKeyWindow(event.window) }
         if result.shouldUpdateGeometry, case .create = dragOperation {
             updateSelectionForDrag(to: lastDragPoint, timestamp: event.timestamp)
         }
         return result.consumed
     }
 
-    private var isCreateDrag: Bool {
+    fileprivate var isCreateDrag: Bool {
         if case .create = dragOperation { return true }
         return false
     }
 
     private var isCenterLocked: Bool {
-        squareLock && centerLockTracker.isHeld
+        squareLock && centerLock.gesture.isHeld
+    }
+
+    // The annotation panel owns keyboard focus while the selection panel tracks the mouse.
+    private func observeCenterKeyWindow(_ owner: NSWindow?) {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        guard heldCenterKey != nil, let owner else { return }
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(centerLockWindowDidResignKey(_:)),
+            name: NSWindow.didResignKeyNotification, object: owner
+        )
+    }
+
+    private func resetCenterLock() {
+        centerLock = AnnotationCenterLock()
+        observeCenterKeyWindow(nil)
+    }
+
+    @objc private func centerLockWindowDidResignKey(_ notification: Notification) {
+        resetCenterLock()
+        if isCreateDrag, hasDragMotion, squareLock {
+            updateSelectionForDrag(to: lastDragPoint, timestamp: ProcessInfo.processInfo.systemUptime)
+        }
     }
 
     /// Applies the active drag operation for a pointer location, honoring the
@@ -1748,8 +1798,17 @@ final class AllInOneSelectionOverlayView: NSView {
         onSelectionPreviewChanged?(selectionRect)
     }
 
-    fileprivate func cancelSelectionDrag() {
+    fileprivate func resetInteraction() {
+        resetCenterLock()
+        cancelSelectionDrag()
+    }
+
+    private func cancelSelectionDrag(keepingSample: Bool = false) {
         dragOperation = .none
+        if !keepingSample, centerLock.gesture.isHeld {
+            centerLock.gesture.reset()
+            if heldCenterKey == nil { observeCenterKeyWindow(nil) }
+        }
         hasDragMotion = false
         snapDrag = nil
         snapGuides.clear()
@@ -1758,7 +1817,7 @@ final class AllInOneSelectionOverlayView: NSView {
     // A display change keeps the last preview, including its deferred highlighter OCR.
     func endSelectionDrag(at releasePoint: CGPoint? = nil) {
         if case .none = dragOperation { return }
-        cancelSelectionDrag()
+        cancelSelectionDrag(keepingSample: releasePoint != nil)
         window?.invalidateCursorRects(for: self)
         updateAccessibilityValue(postNotification: true)
         onSelectionChanged?(selectionRect)

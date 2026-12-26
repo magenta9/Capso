@@ -168,6 +168,7 @@ final class CaptureAllInOneAnnotationOverlay {
     internal var animatedToolbarTargetFrameForTesting: CGRect? { animatedToolbarTargetFrame }
     var orderFront: (NSPanel) -> Void = { $0.orderFrontRegardless() }
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
+    var heldSelectionCenterKey: (() -> UInt16?)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
     var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
 
@@ -220,6 +221,9 @@ final class CaptureAllInOneAnnotationOverlay {
         session.shouldHandleShortcutWindow = { [weak self] window in
             guard let self else { return false }
             return self.owns(window: window) || (self.additionalShortcutWindowCheck?(window) ?? false)
+        }
+        session.heldCenterKey = { [weak self] in
+            self?.canvasView?.heldCenterKey ?? self?.heldSelectionCenterKey?()
         }
         session.onRequestToolbarLayout = { [weak self] in
             self?.handleInteractiveToolbarLayoutRequest()
@@ -348,6 +352,7 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func setInteractionEnabled(_ enabled: Bool) {
+        if !enabled { canvasView?.resetModifierGestures() }
         session?.isInteractionEnabled = enabled
         canvasWindow?.ignoresMouseEvents = !enabled
         toolbarWindow?.ignoresMouseEvents = !enabled
@@ -438,7 +443,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func clearSelection() {
         session?.document.clearSelection()
-        session?.markChanged()
+        if canvasView?.endCopyDrag() != true { session?.markChanged() }
     }
 
     var annotationDocument: AnnotationDocument? {
@@ -1061,6 +1066,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
     var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
+    var heldCenterKey: (() -> UInt16?)?
     var onRequestToolbarLayout: (() -> Void)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
 
@@ -1714,7 +1720,8 @@ private struct AllInOneAnnotationCanvasView: View {
                 set: { session.switchTool($0) }
             ),
             isEnabled: !session.isEditingText && !session.isExporting && !session.isConfirmingDiscard,
-            shouldHandleWindow: session.shouldHandleShortcutWindow
+            shouldHandleWindow: session.shouldHandleShortcutWindow,
+            heldCenterKey: session.heldCenterKey
         )
     }
 }

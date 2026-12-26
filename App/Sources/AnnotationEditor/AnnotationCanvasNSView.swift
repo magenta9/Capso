@@ -33,6 +33,13 @@ private enum SelectionAction {
     case decrementCounter
 }
 
+private struct CopyDrag {
+    let press: CGPoint
+    let zoomScale: CGFloat
+    let ruler: RulerObject?
+    var appliedOffset: CGSize?
+}
+
 /// The parts of a scroll `NSEvent` a canvas owner needs to route the gesture
 /// itself. Used by surfaces with no enclosing `NSScrollView` (the inline
 /// editor), which have to implement pan / ⌘-scroll zoom on their own.
@@ -255,7 +262,11 @@ final class AnnotationCanvasNSView: NSView {
         cursorSetCount = 0
     }
 
-    var document: AnnotationDocument?
+    var document: AnnotationDocument? {
+        willSet {
+            if document !== newValue { resetModifierGestures(keepingConsumedKey: true) }
+        }
+    }
     var annotationClipboard = AnnotationClipboard.shared
     var imagePixelScale: CGFloat?
     var sourceImage: CGImage? {
@@ -345,6 +356,7 @@ final class AnnotationCanvasNSView: NSView {
     var currentTool: AnnotationTool = .select {
         didSet {
             guard oldValue != currentTool else { return }
+            resetModifierGestures(keepingConsumedKey: true)
             sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
             cancelStudioRulerEdit()
         }
@@ -407,7 +419,10 @@ final class AnnotationCanvasNSView: NSView {
     var onDocumentChanged: (() -> Void)?
     var isInteractionDisabled: Bool = false {
         didSet {
-            if isInteractionDisabled { cancelStudioRulerEdit() }
+            if isInteractionDisabled {
+                resetModifierGestures()
+                cancelStudioRulerEdit()
+            }
         }
     }
     /// Reflects both the SwiftUI-bridged flag and the hosting editor window's
@@ -467,11 +482,14 @@ final class AnnotationCanvasNSView: NSView {
     /// 1:1 and line tools snap to 45°. Seeded on mouse down so a Shift press
     /// that precedes the drag is honored.
     private var squareLock = false
-    /// Whether the configurable extra key (default C) is held.
-    private var centerLockTracker = CenterLockKeyTracker()
+    private var centerLock = AnnotationCenterLock()
+    var heldCenterKey: UInt16? { centerLock.heldKey(for: squareCenterLockShortcut) }
+    /// A press can arrive before the key-down event. Sample the keyboard only at this boundary.
+    var centerLockForPress: AnnotationCenterLock.Sampler = AnnotationCenterLock.sample
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
+    private var copyDrag: CopyDrag?
     private var dragObjectID: ObjectID?
     private var hasBegunObjectDrag = false
     private var dragObjectRef: (any AnnotationObject)?
@@ -511,6 +529,27 @@ final class AnnotationCanvasNSView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        resetModifierGestures()
+        return true
+    }
+
+    func resetModifierGestures(keepingConsumedKey: Bool = false) {
+        endCopyDrag()
+        let wasHeld = centerLock.gesture.isHeld
+        if keepingConsumedKey {
+            centerLock.gesture.reset()
+        } else {
+            centerLock = AnnotationCenterLock()
+        }
+        if wasHeld { refreshConstrainedPreview() }
+    }
+
+    @objc private func canvasWindowDidResignKey(_ notification: Notification) {
+        resetModifierGestures()
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -630,6 +669,10 @@ final class AnnotationCanvasNSView: NSView {
     // Without this, the NSView hosted inside SwiftUI's NSHostingView never
     // receives key events and the system just beeps.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+            resetModifierGestures()
+        }
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             cancelPendingZoomRasterization()
@@ -640,13 +683,18 @@ final class AnnotationCanvasNSView: NSView {
         super.viewDidMoveToWindow()
         lastAppliedCursor = nil
         updateScrollClipViewObserver()
-        if window == nil {
+        guard let window else {
             cancelPendingZoomRasterization()
             return
         }
+        // A window can lose key status without changing its first responder.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(canvasWindowDidResignKey(_:)),
+            name: NSWindow.didResignKeyNotification, object: window
+        )
         syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
         if !StudioTextInputFocus.isInspectorTextInputFocused(in: window) {
-            window?.makeFirstResponder(self)
+            window.makeFirstResponder(self)
         }
     }
 
@@ -1085,12 +1133,21 @@ final class AnnotationCanvasNSView: NSView {
         cursor.set()
     }
 
+    private func canCopyDrag(with flags: NSEvent.ModifierFlags) -> Bool {
+        currentTool == .select && !isEditingText && acceptsPointerInput
+            && flags.intersection([.command, .shift, .option, .control, .function]) == .option
+    }
+
     override func mouseMoved(with event: NSEvent) {
-        let pointInView = convert(event.locationInWindow, from: nil)
+        guard !isDragging else { return }
+        updateCursor(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    private func updateCursor(at pointInView: CGPoint, flags: NSEvent.ModifierFlags) {
         // Mouse-moved events can still reach this first-responder canvas while
         // the pointer is over SwiftUI toolbar controls. Do not let the canvas
         // leak its drawing cursor into non-canvas chrome.
-        guard bounds.contains(pointInView) else {
+        guard visibleRect.contains(pointInView) else {
             applyCursorIfNeeded(.arrow)
             return
         }
@@ -1108,6 +1165,11 @@ final class AnnotationCanvasNSView: NSView {
                 applyCursorIfNeeded(cursorForHandle(handle))
                 return
             }
+            if currentTool == .select, let counter = selected as? CounterObject,
+               counterSelectionAction(at: point, counter: counter) != nil {
+                applyCursorIfNeeded(.arrow)
+                return
+            }
         }
 
         if currentTool == .ruler {
@@ -1121,16 +1183,22 @@ final class AnnotationCanvasNSView: NSView {
             applyCursorIfNeeded(hitsRuler ? .openHand : .crosshair)
         } else if currentTool == .select {
             let objects = doc.objects
+            func cursor(for object: any AnnotationObject) -> NSCursor {
+                if let mark = object as? RulerObject, let handle = handleHitTest(point: point, object: mark) {
+                    return cursorForHandle(handle)
+                }
+                return canCopyDrag(with: flags) ? .dragCopy : .openHand
+            }
             if let hovered = lastHoveredObjectRef,
                lastHoveredObjectIndex >= 0,
                lastHoveredObjectIndex < objects.count,
                objects[lastHoveredObjectIndex] === hovered,
                hovered.hitTest(point: point, threshold: 8) {
-                applyCursorIfNeeded(.openHand)
+                applyCursorIfNeeded(cursor(for: hovered))
             } else if let hit = doc.objectAt(point: point) {
                 lastHoveredObjectRef = hit
                 lastHoveredObjectIndex = objects.lastIndex(where: { $0 === hit }) ?? -1
-                applyCursorIfNeeded(.openHand)
+                applyCursorIfNeeded(cursor(for: hit))
             } else {
                 lastHoveredObjectRef = nil
                 lastHoveredObjectIndex = -1
@@ -1144,6 +1212,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard copyDrag == nil else { return }
         applyCursorIfNeeded(.arrow)
         lastAppliedCursor = nil
     }
@@ -2091,7 +2160,7 @@ final class AnnotationCanvasNSView: NSView {
             from: start,
             to: end,
             tool: currentTool,
-            centerLock: centerLockTracker.isHeld
+            centerLock: centerLock.gesture.isHeld
         )
     }
 
@@ -2223,8 +2292,11 @@ final class AnnotationCanvasNSView: NSView {
         invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: original, isSelected: true))
     }
 
-    func cancelRulerEditIfNeeded() -> Bool {
-        guard !isEffectivelyInteractionDisabled, rulerEdit != nil else { return false }
+    func handleEscapeDuringDrag() -> Bool {
+        guard !isEffectivelyInteractionDisabled else { return false }
+        // Copies are already in the document. Let Escape continue to deselect them.
+        endCopyDrag()
+        guard rulerEdit != nil else { return false }
         if let rulerSession {
             rulerSession.cancelGesture()
         } else {
@@ -2239,9 +2311,10 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     private func resetRulerDrag() {
+        endCopyDrag()
         if let rulerEdit {
             finishRulerEdit(rulerEdit, commit: false)
-        } else {
+        } else if rulerSession?.isInteracting == true {
             isDragging = false
             dragStart = nil
             dragCurrent = nil
@@ -2249,7 +2322,9 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        endCopyDrag()
         guard acceptsPointerInput else { return }
+        let wantsCopy = canCopyDrag(with: event.modifierFlags)
         if isDeferringZoomRasterization {
             commitPendingZoomRasterization(forceRedraw: true)
         }
@@ -2301,10 +2376,7 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = point
         dragCurrent = point
         squareLock = event.modifierFlags.contains(.shift)
-        centerLockTracker.syncOnMouseDown(
-            modifiers: event.modifierFlags,
-            shortcut: squareCenterLockShortcut
-        )
+        centerLock.gesture = centerLockForPress(event.modifierFlags, squareCenterLockShortcut)
         isDragging = true
         lastPreviewDirtyImageRect = nil
         hasBegunObjectDrag = false
@@ -2387,11 +2459,11 @@ final class AnnotationCanvasNSView: NSView {
         if currentTool == .ruler || currentTool == .select {
             let hit: (any AnnotationObject)? = currentTool == .ruler ? rulerAt(point, in: doc) : doc.objectAt(point: point)
             if let mark = hit as? RulerObject {
-                beginRulerEdit(
-                    mark, handle: handleHitTest(point: point, object: mark),
-                    atWindowPoint: event.locationInWindow, in: doc
-                )
-                return
+                let handle = handleHitTest(point: point, object: mark)
+                if !wantsCopy || handle != nil {
+                    beginRulerEdit(mark, handle: handle, atWindowPoint: event.locationInWindow, in: doc)
+                    return
+                }
             }
             // Double-click a TextObject → enter inline edit mode.
             if event.clickCount == 2, let text = hit as? TextObject {
@@ -2405,6 +2477,11 @@ final class AnnotationCanvasNSView: NSView {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
                 dragObjectRef = obj
+                if wantsCopy {
+                    let ruler = obj as? RulerObject
+                    copyDrag = CopyDrag(press: event.locationInWindow, zoomScale: effectiveZoomScale, ruler: ruler)
+                    if let ruler { rulerSession?.selectMark(ruler) }
+                }
                 if let pixelate = obj as? PixelateObject, let src = sourceImage {
                     PixelateObject.prewarmInteractiveCache(
                         for: src,
@@ -2412,7 +2489,7 @@ final class AnnotationCanvasNSView: NSView {
                         mode: pixelate.mode
                     )
                 }
-                applyCursorIfNeeded(.closedHand)
+                applyCursorIfNeeded(wantsCopy ? .dragCopy : .closedHand)
                 invalidateDynamicImageMutation(
                     previous: previousSelectedRect,
                     current: interactiveBounds(for: obj, isSelected: true)
@@ -2464,13 +2541,83 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
+    private func updateCopyDrag(_ drag: CopyDrag, at point: CGPoint) {
+        guard acceptsPointerInput, let document, let target = document.selectedObject, target === dragObjectRef else {
+            endCopyDrag()
+            return
+        }
+        let dx = point.x - drag.press.x, dy = drag.press.y - point.y
+        guard drag.appliedOffset != nil || hypot(dx, dy) > 3 else { return }
+        let delta = CGSize(width: dx / drag.zoomScale, height: dy / drag.zoomScale)
+        let offset = drag.ruler?.constrainedTranslation(delta, within: document.imageSize) ?? delta
+        guard drag.appliedOffset != offset else { return }
+        let oldStatic = renderBounds(for: target)
+        let oldSelection = interactiveBounds(for: target, isSelected: true)
+        let copy: any AnnotationObject
+        if let previous = drag.appliedOffset {
+            copy = target
+            copy.move(by: CGSize(width: offset.width - previous.width, height: offset.height - previous.height))
+        } else {
+            // The insertion owns the whole undo step, including all subsequent movement.
+            guard document.duplicateSelected(by: offset), let inserted = document.selectedObject else { return }
+            copy = inserted
+            dragObjectID = copy.id
+            dragObjectRef = copy
+        }
+        copyDrag?.appliedOffset = offset
+        if drag.ruler != nil { rulerSession?.syncSelection() }
+        invalidateStaticImageMutation(previous: oldStatic, current: renderBounds(for: copy))
+        invalidateDynamicImageMutation(previous: oldSelection, current: interactiveBounds(for: copy, isSelected: true))
+    }
+
+    private func redrawSettledObject(_ object: (any AnnotationObject)?) {
+        // Only these objects trade rendering quality for speed during a drag.
+        guard let object, object is PixelateObject || object is LoupeObject else { return }
+        invalidateStaticImageMutation(previous: nil, current: renderBounds(for: object))
+    }
+
+    /// Selection happens on press and insertion beyond the drag threshold. Both survive interruption.
+    @discardableResult
+    func endCopyDrag(release: NSEvent? = nil) -> Bool {
+        guard copyDrag != nil else { return false }
+        let target = dragObjectRef
+        copyDrag = nil
+        dragObjectID = nil
+        dragObjectRef = nil
+        dragStart = nil
+        dragCurrent = nil
+        isDragging = false
+        redrawSettledObject(target)
+        if let target, target !== document?.selectedObject {
+            invalidateDynamicImageMutation(
+                previous: interactiveBounds(for: target, isSelected: true),
+                current: document?.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+            )
+        }
+        if let release {
+            updateCursor(at: convert(release.locationInWindow, from: nil), flags: release.modifierFlags)
+        } else {
+            applyCursorIfNeeded(.arrow)
+        }
+        onDocumentChanged?()
+        return true
+    }
+
     override func mouseDragged(with event: NSEvent) {
-        guard !isEffectivelyInteractionDisabled else { return }
+        guard !isEffectivelyInteractionDisabled else {
+            endCopyDrag()
+            return
+        }
         if rulerSession?.isPanning == true {
             rulerSession?.pan(to: event.locationInWindow)
             return
         }
         guard isDragging else { return }
+        if let copyDrag {
+            applyCursorIfNeeded(.dragCopy)
+            updateCopyDrag(copyDrag, at: event.locationInWindow)
+            return
+        }
         if rulerEdit != nil {
             updateRulerEdit(atWindowPoint: event.locationInWindow)
             return
@@ -2711,6 +2858,11 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let copyDrag {
+            updateCopyDrag(copyDrag, at: event.locationInWindow)
+            endCopyDrag(release: event)
+            return
+        }
         guard !isEffectivelyInteractionDisabled else {
             isDragging = false
             return
@@ -2783,7 +2935,7 @@ final class AnnotationCanvasNSView: NSView {
         let draggedObject = dragObjectRef ?? dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
         if currentTool == .select {
-            doc.endDrag()
+            if hasBegunObjectDrag { doc.endDrag() }
             dragObjectID = nil
             dragObjectRef = nil
             activeResizeHandle = nil
@@ -2892,10 +3044,8 @@ final class AnnotationCanvasNSView: NSView {
                 current: renderBounds(for: added),
                 requiresFullCanvas: needsFullStatic
             )
-        } else if currentTool == .select, let draggedObject, draggedObject is PixelateObject {
-            // Re-render settled blur object with exact cropped blur after interactive drag ends.
-            let settledRect = renderBounds(for: draggedObject)
-            invalidateStaticImageMutation(previous: settledRect, current: settledRect)
+        } else if currentTool == .select {
+            redrawSettledObject(draggedObject)
         }
         invalidateDynamicImageMutation(
             previous: combinedPrevDynamic.isNull ? nil : combinedPrevDynamic,
@@ -2916,12 +3066,13 @@ final class AnnotationCanvasNSView: NSView {
     override func flagsChanged(with event: NSEvent) {
         let nextSquareLock = event.modifierFlags.contains(.shift)
         if nextSquareLock != squareLock {
-            let previousPreviewRect = lastPreviewDirtyImageRect
             squareLock = nextSquareLock
-            if isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
-                let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
-                lastPreviewDirtyImageRect = nextPreviewRect
-                invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
+            refreshConstrainedPreview()
+        }
+        if currentTool == .select, !isDragging, !isEditingText, let window {
+            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if visibleRect.contains(point) {
+                updateCursor(at: point, flags: event.modifierFlags)
             }
         }
         super.flagsChanged(with: event)
@@ -2929,7 +3080,7 @@ final class AnnotationCanvasNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
-        if event.keyCode == 53, cancelRulerEditIfNeeded() { return }
+        if event.keyCode == 53, handleEscapeDuringDrag() { return }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -3017,14 +3168,22 @@ final class AnnotationCanvasNSView: NSView {
     /// when the extra key was handled and should not propagate.
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let previousPreviewRect = lastPreviewDirtyImageRect
-        let result = centerLockTracker.handle(event, shortcut: squareCenterLockShortcut)
-        if result.shouldUpdateGeometry, isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
-            let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
-            lastPreviewDirtyImageRect = nextPreviewRect
-            invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
-        }
+        guard !isEffectivelyInteractionDisabled, !isEditingText else { return false }
+        guard event.type != .keyUp || heldCenterKey == event.keyCode else { return false }
+        let wasHeld = centerLock.gesture.isHeld
+        let result = centerLock.handle(
+            event, shortcut: squareCenterLockShortcut,
+            isActiveDrag: isDragging && AnnotationDragConstraint.kind(for: currentTool) != .none
+        )
+        if result.shouldUpdateGeometry, wasHeld != centerLock.gesture.isHeld { refreshConstrainedPreview() }
         return result.consumed
+    }
+
+    private func refreshConstrainedPreview() {
+        guard isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none else { return }
+        let next = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
+        invalidateDynamicImageMutation(previous: lastPreviewDirtyImageRect, current: next)
+        lastPreviewDirtyImageRect = next
     }
 
     /// Handles annotation-object shortcuts (⌘C / ⌘V / ⌘D / ⌘Z / ⇧⌘Z).
