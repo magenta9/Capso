@@ -118,12 +118,18 @@ public struct SelectionSnapDrag {
                 hits.append(hit)
             }
         }
-        // Each hit already passed independently. The other correction can change its overlap.
         if hits.count == 2 {
             let projected = align(applying(hits, to: rawRect))
-            hits.removeAll { $0.exact ? !isExact($0, in: projected) : !$0.target.overlaps(projected) }
+            let accepted = hits.compactMap { projectedHit($0, in: projected) }
+            guard accepted.count == 1 else { return accepted }
+            // Reuse only the survivor's original sample when projecting it alone.
+            hits.removeAll { $0.side != accepted[0].side }
         }
-        return hits
+        // Alignment alone can shift the sampled interval, including on the next drag event.
+        guard let hit = hits.first, hit.target.source == .content else { return hits }
+        let single = align(setting(hit.side, to: hit.position, in: rawRect))
+        guard !hit.target.wasSampled(in: single) else { return hits }
+        return projectedHit(hit, in: single).map { [$0] } ?? []
     }
 
     private func applying(_ hits: [Hit], to raw: CGRect) -> CGRect {
@@ -152,14 +158,35 @@ public struct SelectionSnapDrag {
         guard abs(offset) < Self.releaseDistance else { return nil }
         var target = edge
         if edge.source == .content {
-            // The raw search can miss neighbors just beyond its radius. Require the same
-            // unambiguous target-centered peak on acquisition and on every held frame.
-            guard let match = contentTarget(near: side, position: edge.position, in: raw),
-                  match.side == side, match.position == edge.position else { return nil }
+            guard let match = matchingContent(on: side, at: edge.position, in: raw) else { return nil }
             target = match
         }
         let hit = Hit(side: side, target: target, offset: offset)
         return canReach(hit, in: raw, align: align) ? hit : nil
+    }
+
+    private func projectedHit(_ hit: Hit, in rect: CGRect) -> Hit? {
+        var checked = hit
+        // A content span records the sampled interval. Only geometry has a fixed visible segment.
+        if hit.target.source == .content, !hit.target.wasSampled(in: rect) {
+            let prior = locks.first {
+                $0.side == hit.side && $0.target.source == .content
+                    && $0.target.position == hit.target.position && $0.target.wasSampled(in: rect)
+            }
+            guard let target = prior?.target ?? matchingContent(on: hit.side, at: hit.target.position, in: rect)
+            else { return nil }
+            checked = Hit(side: hit.side, target: target, offset: hit.offset)
+        }
+        guard checked.exact ? isExact(checked, in: rect) : checked.target.overlaps(rect) else { return nil }
+        return checked
+    }
+
+    // A raw search can miss nearby competitors. Acquisition, holding and projection all require
+    // the same unambiguous peak when searching from the target itself.
+    private func matchingContent(on side: CGRectEdge, at position: CGFloat, in rect: CGRect) -> SelectionSnapEdge? {
+        guard let match = contentTarget(near: side, position: position, in: rect),
+              match.side == side, match.position == position else { return nil }
+        return match
     }
 
     private func candidate(
@@ -284,7 +311,14 @@ public struct SelectionSnapDrag {
 }
 
 private extension SelectionSnapEdge {
+    func wasSampled(in rect: CGRect) -> Bool {
+        span.lowerBound == (side.isX ? rect.minY : rect.minX)
+            && span.upperBound == (side.isX ? rect.maxY : rect.maxX)
+    }
+
     func overlaps(_ rect: CGRect) -> Bool {
+        // A content edge needs a full voting interval. The final projection verifies its pixels.
+        if source == .content { return (side.isX ? rect.height : rect.width) >= 24 }
         let low = side.isX ? rect.minY : rect.minX
         let high = side.isX ? rect.maxY : rect.maxX
         let overlap = min(high, span.upperBound) - max(low, span.lowerBound)

@@ -277,6 +277,117 @@ struct SelectionSnapPixelsTests {
         }
     }
 
+    private func moves(
+        _ initial: CGRect, over pixels: SelectionSnapPixels, by offsets: [CGVector]
+    ) -> [SelectionSnapResult] {
+        let field = SelectionSnapField(
+            displayBounds: display, imageSize: CGSize(width: 192, height: 160),
+            windows: .init(selectable: []), pixels: pixels
+        )
+        let start = CGPoint(x: initial.midX, y: initial.midY)
+        var drag = SelectionSnapDrag(
+            field: field, operation: .move, start: start, timestamp: 0, minimumSize: 24, initialRect: initial
+        )
+        return offsets.enumerated().map { step, delta in
+            let raw = CaptureSelectionGeometry.move(initial, by: delta, in: display)
+            let point = CGPoint(x: start.x + delta.dx, y: start.y + delta.dy)
+            return drag.update(rawRect: raw, pointer: point, timestamp: Double(step + 1) / 120, bypassed: false) {
+                CaptureDisplayGeometry.editorAlignedRect($0, screenSize: display.size, imageSize: field.imageSize)
+            }
+        }
+    }
+
+    @Test("A perpendicular snap keeps a short side on the same content edge", arguments: [false, true], [false, true])
+    func perpendicularSnap(transposed: Bool, reversed: Bool) throws {
+        let source = try image(width: 192, height: 160) { x, y in
+            [x >= 96 ? 255 : 0, y < 80 ? 255 : 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let sign: CGFloat = reversed ? -1 : 1
+        let right = transposed == reversed
+        let xSide: CGRectEdge = right ? .maxXEdge : .minXEdge
+        let ySide: CGRectEdge = right ? .minYEdge : .maxYEdge
+        let cases: [(length: CGFloat, travel: CGFloat)] = [(24, 1), (24, 1.5), (27, 1), (28, 1)]
+        for (length, travel) in cases {
+            let width = transposed ? length : 32
+            let height = transposed ? 32 : length
+            let corner = CGRect(
+                x: display.midX - (right ? width : 0), y: display.midY - (right ? 0 : height),
+                width: width, height: height
+            )
+            let initial = corner.offsetBy(dx: -5 * sign, dy: -5 * sign)
+            let results = moves(initial, over: pixels, by: [
+                .init(dx: transposed ? 0 : 2 * sign, dy: transposed ? 2 * sign : 0),
+                .init(dx: (transposed ? travel : 2) * sign, dy: (transposed ? 2 : travel) * sign),
+            ])
+            #expect(results[0].guides == [transposed ? ySide : xSide])
+            #expect(results[1].guides == [xSide, ySide])
+            #expect(results[1].rect == corner)
+        }
+    }
+
+    @Test("Half-point motion rechecks the aligned span even when only one axis snaps", arguments: [57, 58])
+    func alignedContentSpan(firstRow: Int) throws {
+        let source = try image(width: 192, height: 160) { x, y in
+            [x >= 96 && y >= firstRow ? 255 : 0, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let initial = CGRect(x: 11, y: 35, width: 32, height: 24)
+        let raw = initial.offsetBy(dx: 2, dy: 0.5)
+        let aligned = initial.offsetBy(dx: 2, dy: 1)
+        let keepX = firstRow == 57
+        #expect(pixels.edges(near: .maxXEdge, position: 48, in: raw).map(\.position) == [48])
+        #expect(pixels.edges(near: .maxXEdge, position: 48, in: aligned).map(\.position) == (keepX ? [48] : []))
+        let results = moves(initial, over: pixels, by: [.init(dx: 2, dy: 0), .init(dx: 2, dy: 0.5)])
+        #expect(results[0].guides == [.maxXEdge])
+        #expect(results[1].rect == (keepX ? raw.offsetBy(dx: 3, dy: 0) : raw))
+        #expect(results[1].guides == (keepX ? [.maxXEdge] : []))
+    }
+
+    @Test("A shifted content span releases a missing, replaced or ambiguous peak without switching targets")
+    func shiftedContentSpan() throws {
+        let initial = CGRect(x: 11, y: 35, width: 32, height: 28)
+        let projected = CGRect(x: 16, y: 40, width: 32, height: 28)
+        // At 2×, the shifted vote loses the red edge ending at row 50 and gains blue above row 64.
+        let cases: [(endRow: Int, newColumn: Int, peaks: [CGFloat])] = [
+            (50, 192, []), (50, 100, [50]), (0, 98, [48, 49]),
+        ]
+        for (endRow, newColumn, peaks) in cases {
+            let source = try image(width: 192, height: 160) { x, y in
+                [x >= 96 && y >= endRow ? 255 : 0, y < 80 ? 255 : 0, x >= newColumn && y < 64 ? 255 : 0, 255]
+            }
+            let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+            #expect(pixels.edges(near: .maxXEdge, position: 48, in: projected).map(\.position) == peaks)
+            let results = moves(initial, over: pixels, by: [
+                .init(dx: 2, dy: 0), .init(dx: 2, dy: 1), .init(dx: 2, dy: 2),
+            ])
+            #expect(results[0].guides == [.maxXEdge])
+            for result in results.dropFirst() {
+                #expect(result.rect == initial.offsetBy(dx: 2, dy: 5))
+                #expect(result.guides == [.minYEdge])
+            }
+        }
+    }
+
+    @Test("After one axis releases, the other peak must survive alignment on its own", arguments: [143, 144])
+    func survivingContentEdge(endColumn: Int) throws {
+        // With X released, the editor rounds 51.5 pt to 52. The seventh Y vote then needs pixel 143.
+        let source = try image(width: 192, height: 160) { x, y in
+            [x >= 96 && y >= 50 ? 255 : 0, y < 80 && x < endColumn ? 255 : 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let initial = CGRect(x: 53, y: 35, width: 32, height: 28)
+        let results = moves(initial, over: pixels, by: [
+            .init(dx: -1.5, dy: 0), .init(dx: -1.5, dy: 1), .init(dx: -1.5, dy: 2),
+        ])
+        #expect(results[0].guides == [.minXEdge])
+        for step in 1...2 {
+            let keepY = endColumn == 144
+            #expect(results[step].rect == initial.offsetBy(dx: -1.5, dy: keepY ? 5 : CGFloat(step)))
+            #expect(results[step].guides == (keepY ? [.minYEdge] : []))
+        }
+    }
+
     @Test("Short text strokes, texture, slow gradients and flat fills give no target")
     func nonEdges() throws {
         var seed: UInt32 = 17
