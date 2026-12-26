@@ -18,10 +18,6 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso 示範" width="720">
-</p>
-
-<p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>下載 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">追蹤 @lzhgus</a> &nbsp;&bull;&nbsp;
   <a href="#功能特色">功能</a> &nbsp;&bull;&nbsp;
@@ -78,7 +74,7 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 ## 功能特色
 
 ### All-in-One 全能擷取
-- **統一的單一面板截圖 HUD**：依螢幕寬度調整的浮動工具列（12 種工具 + 固定的情境屬性列），一站切換區域、全螢幕、視窗、捲動、計時器、OCR 或錄影
+- **統一的單一面板截圖 HUD**：依螢幕寬度調整的浮動工具列（12 種工具 + 視需要顯示的屬性列），一站切換區域、全螢幕、視窗、捲動、計時器、OCR 或錄影
 - **選取範圍自動對齊** — 使用智慧截圖框選、移動或調整大小時，選取範圍會貼齊螢幕、視窗或凍結畫面中的清晰邊緣，並顯示青色短線。移動整個範圍時大小不變。按住 **⌥** 可暫停對齊，也可在「設定 → 截圖」中調整或關閉。
 - **像素標尺** — 選取範圍後按 **U**，將指標移到間隙上即可查看 px 或 pt 讀數，也可以拖曳手動測量。保持指標不動，按 **⌥⌘C** 即可拷貝含單位的讀數，例如 `24 pt`。也可以按一下「複製讀數」。按一下間隙或按 **Return** 將尺寸標在圖上。
 - **13×13 像素放大鏡與即時取色**：選取過程中即時顯示最近鄰放大網格與 sRGB HEX / RGB 色值（`Tab` 切換格式，`⌘C` 拷貝色值）
@@ -123,6 +119,8 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 - **提詞器與按鍵顯示** — 提詞器不會錄進畫面。開啟「顯示按鍵」並允許輸入監控後，畫面上會顯示按鍵與快速鍵。
 - **錄製結束後** — 可顯示預覽或直接儲存，也可自動將 MP4 或 GIF 檔案拷貝到剪貼簿。直接儲存失敗時，可從預覽重試。
 
+> 下方的擷取、標註與自動遮蔽範例顯示的是舊版雙排工具列。目前的主工具列採用單排配置。
+
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能擷取 HUD" width="720"><br>
   <em>統一的單一面板 All-in-One 截圖 HUD：框選、原地標註、放大鏡與隱私遮蔽一次完成</em>
@@ -151,11 +149,6 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 <p align="center">
   <img src=".github/assets/ocr.png" alt="OCR 視窗中的原圖、可編輯文字與 QR Code 連結" width="720"><br>
   <em>在本機辨識文字與 QR Code，對照原圖修改後再拷貝</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access 快速存取浮動視窗" width="720"><br>
-  <em>快速存取浮動預覽：一鍵拷貝、儲存、標註、OCR、釘選，或直接拖到任何 App</em>
 </p>
 
 <p align="center">

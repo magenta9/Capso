@@ -18,10 +18,6 @@
 </p>
 
 <p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso 演示" width="720">
-</p>
-
-<p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>下载 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">关注 @lzhgus</a> &nbsp;&bull;&nbsp;
   <a href="#功能特性">功能</a> &nbsp;&bull;&nbsp;
@@ -156,6 +152,8 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 - **偏好设置**：全面的设置面板，Apple Liquid Glass 风格
 - **多语言支持**：英文、简体中文、繁体中文、日语、韩语、德语、法语、西班牙语、意大利语、巴西葡萄牙语、俄语、土耳其语
 
+> 下方的选区、标注和一键脱敏示例展示的是旧版双排工具栏。当前主工具栏为单排。
+
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能截图 HUD" width="720"><br>
   <em>统一单面板 All-in-One 截图 HUD：框选、原位标注、放大镜与隐私遮挡一步到位</em>
@@ -184,11 +182,6 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 <p align="center">
   <img src=".github/assets/ocr.png" alt="OCR 窗口中的原图、可编辑文字和二维码链接" width="720"><br>
   <em>在本机识别文字和二维码，对照原图修改后再复制</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access 快速操作浮窗" width="720"><br>
-  <em>Quick Access 悬浮预览：一键复制、保存、标注、OCR、钉屏或直接拖入任意应用</em>
 </p>
 
 <p align="center">

@@ -18,10 +18,6 @@ Swift 6.0과 SwiftUI로 만든 네이티브 CleanShot X 대안입니다. macOS 1
 </p>
 
 <p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso 데모" width="720">
-</p>
-
-<p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>다운로드 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">@lzhgus 팔로우</a> &nbsp;&bull;&nbsp;
   <a href="#기능">기능</a> &nbsp;&bull;&nbsp;
@@ -114,6 +110,8 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **환경설정** — Apple Liquid Glass 스타일의 종합 설정 화면
 - **현지화** — 영어, 중국어 간체, 중국어 번체, 일본어, 한국어, 독일어, 프랑스어, 스페인어, 이탈리아어, 브라질 포르투갈어, 러시아어, 튀르키예어
 
+> 아래 캡처, 주석, 자동 가리기 예시에는 이전 버전의 두 줄 도구 막대가 보입니다. 현재 기본 도구 막대는 한 줄로 표시됩니다.
+
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
   <em>통합 올인원 캡처 HUD — 저장 전에 선택·주석·돋보기·가리기를 한 패널에서 바로 처리</em>
@@ -142,11 +140,6 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 <p align="center">
   <img src=".github/assets/ocr.png" alt="원본 이미지, 편집 가능한 텍스트, QR 코드 링크가 표시된 OCR 창" width="720"><br>
   <em>기기에서 텍스트와 QR 코드를 인식하고 원본과 대조해 수정한 뒤 복사</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access 플로팅 미리보기" width="720"><br>
-  <em>Quick Access 플로팅 미리보기 — 복사, 저장, 주석, OCR, 핀 고정, 다른 앱으로 바로 드래그</em>
 </p>
 
 <p align="center">

@@ -18,10 +18,6 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0 and Swif
 </p>
 
 <p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso Demo" width="720">
-</p>
-
-<p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">Follow @lzhgus</a> &nbsp;&bull;&nbsp;
   <a href="#features">Features</a> &nbsp;&bull;&nbsp;
@@ -154,6 +150,8 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **Preferences** — comprehensive settings with Apple Liquid Glass design
 - **Localization** — English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, Spanish, Italian, Brazilian Portuguese, Russian, Turkish
 
+> The capture, annotation, and Auto-Redact examples below show an older two-row toolbar. The main toolbar now uses a single row.
+
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
   <em>Unified All-in-One capture HUD — select, annotate, magnify, or redact before saving</em>
@@ -182,11 +180,6 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 <p align="center">
   <img src=".github/assets/ocr.png" alt="OCR window showing the original image, editable text and a QR link" width="720"><br>
   <em>On-device OCR — compare the text with the original, make corrections and copy when ready</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access Floating Preview" width="720"><br>
-  <em>Quick Access floating preview — copy, save, annotate, OCR, pin, or drag directly into any app</em>
 </p>
 
 <p align="center">

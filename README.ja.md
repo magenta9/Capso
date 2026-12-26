@@ -18,10 +18,6 @@ Swift 6.0 と SwiftUI で構築されたネイティブな CleanShot X 代替ア
 </p>
 
 <p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso デモ" width="720">
-</p>
-
-<p align="center">
   <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>ダウンロード &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">@lzhgus をフォロー</a> &nbsp;&bull;&nbsp;
   <a href="#機能">機能</a> &nbsp;&bull;&nbsp;
@@ -114,6 +110,8 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - **環境設定** — Apple Liquid Glass スタイルの包括的な設定画面
 - **ローカライズ** — 英語、簡体字中国語、繁体字中国語、日本語、韓国語、ドイツ語、フランス語、スペイン語、イタリア語、ブラジルポルトガル語、ロシア語、トルコ語
 
+> 以下のキャプチャ・注釈・自動伏せ字の例にある 2 段のツールバーは旧版のものです。現在のメインツールバーは 1 段です。
+
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="オールインワンキャプチャ HUD" width="720"><br>
   <em>統合オールインワン HUD — 選択・注釈・拡大鏡・伏せ字を保存前に 1 パネルで完結</em>
@@ -142,11 +140,6 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 <p align="center">
   <img src=".github/assets/ocr.png" alt="元の画像、編集可能なテキスト、QR コードのリンクを表示する OCR ウインドウ" width="720"><br>
   <em>デバイス上で文字や QR コードを認識し、元の画像と見比べて修正してからコピー</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access プレビュー" width="720"><br>
-  <em>Quick Access フローティングプレビュー — コピー・保存・注釈・OCR・ピン留め・ドラッグ共有</em>
 </p>
 
 <p align="center">
