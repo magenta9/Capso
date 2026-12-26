@@ -646,11 +646,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         let cornerOnlyRecording = CGRect(x: 100, y: 200, width: 410, height: 310)
         let genuineCircleRecording = CGRect(x: 100, y: 200, width: 440, height: 340)
         XCTAssertFalse(
-            CameraPiPWindow.visibleShape(circleRect, shape: .circle, intersects: cornerOnlyRecording),
+            CameraPiPPlacement.visibleShape(circleRect, shape: .circle, intersects: cornerOnlyRecording),
             "10x10 transparent corner overlap must not count as visible circular PiP intersection"
         )
         XCTAssertTrue(
-            CameraPiPWindow.visibleShape(circleRect, shape: .circle, intersects: genuineCircleRecording),
+            CameraPiPPlacement.visibleShape(circleRect, shape: .circle, intersects: genuineCircleRecording),
             "Genuine circular disc overlap must count as visible intersection"
         )
 
@@ -675,7 +675,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         )
         coordinator.handleInteractiveSelectionBorderChanged(cornerArea, on: screen, persistLastArea: true)
         XCTAssertTrue(
-            CameraPiPWindow.visibleShape(pip.frame, shape: .circle, intersects: cornerArea),
+            CameraPiPPlacement.visibleShape(pip.frame, shape: .circle, intersects: cornerArea),
             "Repositioned circular PiP (\(pip.frame)) must have visible camera pixels inside \(cornerArea)"
         )
 
@@ -688,7 +688,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             width: 40,
             height: 40
         )
-        let largeCircleRepositioned = CameraPiPWindow.repositionedFrame(
+        let largeCircleRepositioned = CameraPiPPlacement.repositionedFrame(
             size: CGSize(width: 220, height: 220),
             shape: .circle,
             recordingFrame: edgeSmallArea,
@@ -699,7 +699,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             "Fallback placement (\(largeCircleRepositioned)) must stay within visibleFrame (\(visible))"
         )
         XCTAssertTrue(
-            CameraPiPWindow.visibleShape(largeCircleRepositioned, shape: .circle, intersects: edgeSmallArea),
+            CameraPiPPlacement.visibleShape(largeCircleRepositioned, shape: .circle, intersects: edgeSmallArea),
             "Repositioned 220x220 circular PiP (\(largeCircleRepositioned)) must intersect edge area \(edgeSmallArea)"
         )
 
@@ -708,7 +708,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         pip.applySettings()
         coordinator.handleInteractiveSelectionBorderChanged(edgeSmallArea, on: screen, persistLastArea: true)
         XCTAssertTrue(
-            CameraPiPWindow.visibleShape(pip.frame, shape: .circle, intersects: edgeSmallArea),
+            CameraPiPPlacement.visibleShape(pip.frame, shape: .circle, intersects: edgeSmallArea),
             "Live large circular PiP (\(pip.frame)) must visibly overlap tiny edge recording area \(edgeSmallArea)"
         )
 
@@ -721,7 +721,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             width: 40,
             height: 40
         )
-        let maxCircleCornerFrame = CameraPiPWindow.repositionedFrame(
+        let maxCircleCornerFrame = CameraPiPPlacement.repositionedFrame(
             size: CGSize(width: 400, height: 400),
             shape: .circle,
             recordingFrame: cornerSmallArea,
@@ -732,7 +732,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             "Corner fallback (\(maxCircleCornerFrame)) must remain inside visibleFrame (\(visible))"
         )
         XCTAssertTrue(
-            CameraPiPWindow.visibleShape(maxCircleCornerFrame, shape: .circle, intersects: cornerSmallArea),
+            CameraPiPPlacement.visibleShape(maxCircleCornerFrame, shape: .circle, intersects: cornerSmallArea),
             "Scaled-down 400x400 circular PiP (\(maxCircleCornerFrame)) must visibly overlap corner area \(cornerSmallArea)"
         )
         // Independently verify meaningful radial camera penetration (not sub-pixel 0.028pt grazing).
@@ -750,7 +750,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         // Also verify borderline grazing and IEEE-754 rounding-sensitive circular sizes
         // (273, 322, 347, 392) all scale down to >= 12 pt radial penetration.
         for side in [CGFloat(273), 322, 347, 392] {
-            let scaledFrame = CameraPiPWindow.repositionedFrame(
+            let scaledFrame = CameraPiPPlacement.repositionedFrame(
                 size: CGSize(width: side, height: side),
                 shape: .circle,
                 recordingFrame: cornerSmallArea,
@@ -797,7 +797,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         //     to 0.0545pt grazing) and keep `needsReposition` consistent with `repositionedFrame`.
         let dockVisible = CGRect(x: 0, y: 60, width: 1440, height: 800)
         let dockCornerArea = CGRect(x: 0, y: 35, width: 40, height: 40)
-        let dockScaledFrame = CameraPiPWindow.repositionedFrame(
+        let dockScaledFrame = CameraPiPPlacement.repositionedFrame(
             size: CGSize(width: 400, height: 400),
             shape: .circle,
             recordingFrame: dockCornerArea,
@@ -868,7 +868,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         let constrainedVisible = CGRect(x: 0, y: 0, width: 1280, height: 680)
         let constrainedFullScreen = constrainedVisible
         let portrait400Size = CGSize(width: 400, height: 400 / CameraShape.portrait.aspectRatio)
-        let adjustedConstrained = CameraPiPWindow.adjustedFrameForGeometryChange(
+        let adjustedConstrained = CameraPiPPlacement.adjustedFrameForGeometryChange(
             from: CGRect(x: 440, y: 140, width: 400, height: 400),
             requestedShape: .portrait,
             requestedSize: portrait400Size,
@@ -885,7 +885,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             accuracy: 0.02,
             "Oversized portrait PiP must preserve aspect ratio when proportionally fitted"
         )
-        let repositionedConstrained = CameraPiPWindow.repositionedFrame(
+        let repositionedConstrained = CameraPiPPlacement.repositionedFrame(
             size: portrait400Size,
             shape: .portrait,
             recordingFrame: constrainedFullScreen,
