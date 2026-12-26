@@ -28,13 +28,13 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     var onDidClose: (UUID) -> Void
     private var screenshotView: PinnedScreenshotContentView!
 
-    private let minDisplayWidth: CGFloat
     private let maxDisplayWidth: CGFloat
     let baseDisplayWidth: CGFloat
-    private var currentScale: CGFloat = 1.0
+    private var imageHeightPerWidth: CGFloat { CGFloat(image.height) / CGFloat(image.width) }
     private var pendingAnimatedFrame: NSRect?
     private var animationGeneration: UInt64 = 0
     private var screenChanges: AnyCancellable?
+    private let screenLayout: () -> WindowScreenPlacement
     private(set) var userOpacity: CGFloat = 1.0
     private(set) var isPinned: Bool
     private(set) var isLocked = false
@@ -67,15 +67,14 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         let pixelWidth = max(1, imagePixelSize.width)
         let pixelHeight = max(1, imagePixelSize.height)
         let naturalWidth = max(1, pixelWidth / scaleFactor)
-        let naturalHeight = max(1, pixelHeight / scaleFactor)
-        let aspect = naturalHeight / naturalWidth
+        let aspect = pixelHeight / pixelWidth
 
         let fittingWidth = max(1, min(visibleFrame.width, visibleFrame.height / aspect))
         let minWidth = max(1, min(defaultMinWidth, maxDisplayWidth / max(aspect, 1), fittingWidth))
         let maxWidth = max(minWidth, maxDisplayWidth)
         let maxInitialWidth = min(maxWidth, maxInitialLongSide / max(1, aspect), fittingWidth)
         let initialWidth = min(max(minWidth, min(naturalWidth, maxInitialWidth)), maxWidth)
-        let initialHeight = initialWidth * aspect
+        let initialHeight = min(initialWidth * aspect, visibleFrame.height)
 
         let target = anchorRect ?? visibleFrame
         let proposed = CGRect(
@@ -100,6 +99,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         sourcePixelScale: CGFloat? = nil,
         initiallyPinned: Bool = true,
         activatesApp: Bool = true,
+        screenLayout: @escaping () -> WindowScreenPlacement = { .current },
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onAnnotate: ((CGImage, NSScreen?) -> Void)? = nil,
@@ -108,6 +108,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         onDidClose: @escaping (UUID) -> Void
     ) {
         self.image = image
+        self.screenLayout = screenLayout
         self.isPinned = initiallyPinned
         self.onCopy = onCopy
         self.onSave = onSave
@@ -117,17 +118,22 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
 
-        let screen = WindowScreenPlacement.current.screen(for: anchorScreen?.displayID, near: anchorRect)
+        let sourceID = anchorScreen?.displayID
+        let screen = screenLayout().screen(for: sourceID, near: sourceID == nil ? anchorRect : nil)
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let backingScale = sourcePixelScale ?? screen?.backingScaleFactor ?? 1.0
+        let anchor = anchorRect.flatMap { rect -> NSRect? in
+            guard let screen, sourceID == nil || sourceID == screen.displayID,
+                  screen.frame.intersects(rect) else { return nil }
+            return rect
+        }
         let layout = Self.computeInitialLayout(
             imagePixelSize: CGSize(width: image.width, height: image.height),
             backingScaleFactor: backingScale,
-            anchorRect: anchorRect,
+            anchorRect: anchor,
             visibleFrame: visible
         )
 
-        self.minDisplayWidth = layout.minWidth
         self.maxDisplayWidth = layout.maxWidth
         self.baseDisplayWidth = layout.baseDisplayWidth
 
@@ -149,9 +155,8 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         collectionBehavior = [.canJoinAllSpaces]
         contentAspectRatio = NSSize(width: image.width, height: image.height)
 
-        let aspect = CGFloat(max(1, image.height)) / CGFloat(max(1, image.width))
-        minSize = NSSize(width: minDisplayWidth, height: minDisplayWidth * aspect)
-        maxSize = NSSize(width: maxDisplayWidth, height: maxDisplayWidth * aspect)
+        minSize = NSSize(width: layout.minWidth, height: min(layout.minWidth * imageHeightPerWidth, visible.height))
+        maxSize = NSSize(width: maxDisplayWidth, height: maxDisplayWidth * imageHeightPerWidth)
 
         screenshotView = PinnedScreenshotContentView(
             image: image,
@@ -162,11 +167,12 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         contentView?.menu = makeContextMenu()
         refreshMenuStates()
         setFrame(layout.frame, display: false)
-        screenChanges = WindowScreenPlacement.keepVisible(self, preservingAspectRatio: true) { [weak self] _ in
+        screenChanges = WindowScreenPlacement.keepVisible(
+            self, screens: screenLayout, imageHeightPerWidth: imageHeightPerWidth
+        ) { [weak self] _ in
             guard let self else { return }
             pendingAnimatedFrame = nil
             animationGeneration &+= 1
-            currentScale = frame.width / baseDisplayWidth
             onFrameChanged?(frame)
         }
     }
@@ -348,22 +354,26 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     }
 
     func resetScale(animate: Bool = true) {
-        guard frame.width > 0 else { return }
-        adjustScale(by: baseDisplayWidth / frame.width, animate: animate)
+        let current = pendingAnimatedFrame ?? frame
+        guard current.width > 0 else { return }
+        let display = screenLayout().screen(for: screen?.displayID, near: current)
+        let width = display.map {
+            min(baseDisplayWidth, $0.visibleFrame.width, $0.visibleFrame.height / imageHeightPerWidth)
+        } ?? baseDisplayWidth
+        adjustScale(by: width / current.width, animate: animate)
     }
 
     func adjustScale(by factor: CGFloat, animate: Bool = true) {
         let oldFrame = pendingAnimatedFrame ?? frame
-        let newWidth = min(max(minDisplayWidth, oldFrame.width * factor), maxDisplayWidth)
-        let aspect = CGFloat(max(1, image.height)) / CGFloat(max(1, image.width))
-        let newHeight = newWidth * aspect
+        let newWidth = min(max(minSize.width, oldFrame.width * factor), maxDisplayWidth)
+        let newHeight = newWidth * imageHeightPerWidth
 
         let newOrigin = NSPoint(
             x: oldFrame.midX - newWidth / 2,
             y: oldFrame.midY - newHeight / 2
         )
         let proposed = NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight))
-        let display = WindowScreenPlacement.current.screen(for: screen?.displayID, near: oldFrame)
+        let display = screenLayout().screen(for: screen?.displayID, near: oldFrame)
         let targetFrame = display.map { WindowScreenPlacement.constrained(proposed, to: $0.visibleFrame) } ?? proposed
 
         animationGeneration &+= 1
@@ -393,8 +403,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             onFrameChanged?(frame)
         }
 
-        currentScale = newWidth / baseDisplayWidth
-        onScaleChanged?(Int((currentScale * 100).rounded()))
+        onScaleChanged?(Int((newWidth / baseDisplayWidth * 100).rounded()))
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -437,9 +446,8 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             let dy = startMouse.y - currentMouse.y
             let delta = max(dx, dy)
 
-            let aspect = CGFloat(max(1, image.height)) / CGFloat(max(1, image.width))
-            let newWidth = min(max(minDisplayWidth, startFrame.width + delta), maxDisplayWidth)
-            let newHeight = newWidth * aspect
+            let newWidth = min(max(minSize.width, startFrame.width + delta), maxDisplayWidth)
+            let newHeight = newWidth * imageHeightPerWidth
             let newFrame = NSRect(
                 x: startFrame.minX,
                 y: startFrame.maxY - newHeight,
@@ -447,9 +455,8 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
                 height: newHeight
             )
             setFrame(newFrame, display: true)
-            currentScale = newWidth / baseDisplayWidth
             onFrameChanged?(frame)
-            onScaleChanged?(Int((currentScale * 100).rounded()))
+            onScaleChanged?(Int((newWidth / baseDisplayWidth * 100).rounded()))
             return
         }
 

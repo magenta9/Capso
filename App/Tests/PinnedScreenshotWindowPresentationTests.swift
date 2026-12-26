@@ -7,6 +7,127 @@ import XCTest
 
 @MainActor
 final class PinnedScreenshotWindowPresentationTests: XCTestCase {
+    func testNarrowChromeKeepsIndependentTargetsAfterResizeAndPinChanges() {
+        let chrome = PinnedScreenshotChromeWindow(
+            frame: NSRect(x: 100, y: 100, width: 56, height: 672),
+            activatesApp: false, initiallyPinned: false
+        )
+        defer { chrome.close() }
+        let view = chrome.chromeView
+        func checkTargets() {
+            view.layoutSubtreeIfNeeded()
+            let buttons = [view.pinButton, view.lockButton, view.closeButton].filter { !$0.isHidden }
+            XCTAssertEqual(buttons.count, view.isPinned ? 3 : 2)
+            for (index, button) in buttons.enumerated() {
+                let rect = button.frame
+                XCTAssertEqual(rect.size, NSSize(width: 32, height: 32))
+                XCTAssertTrue(view.bounds.contains(rect), "\(rect) outside \(view.bounds)")
+                XCTAssertTrue(view.hitTest(NSPoint(x: rect.midX, y: rect.midY)) === button, "\(rect) in \(view.bounds)")
+                for other in buttons.dropFirst(index + 1) {
+                    XCTAssertFalse(rect.intersects(other.frame), "\(rect) intersects \(other.frame)")
+                }
+                if view.isActionBarVisible {
+                    XCTAssertFalse(rect.intersects(view.actionBarFrameForTesting))
+                }
+            }
+        }
+        checkTargets()
+        chrome.setPinned(true)
+        view.setHovered(true, animated: false)
+        for (width, height) in [(56, 672), (100, 67), (18, 600), (640, 22), (180, 140), (94, 94), (90, 132), (56, 672)] {
+            chrome.sync(to: NSRect(x: 100, y: 100, width: width, height: height))
+            checkTargets()
+            view.isLocked = true
+            checkTargets()
+            view.isLocked = false
+        }
+        chrome.setPinned(false)
+        checkTargets()
+    }
+
+    func testPinControlsRemainOperableOnAThinPreviewThroughLockAndClose() throws {
+        var closed = false
+        let controller = PinnedScreenshotController(
+            image: try makeImage(width: 80, height: 2560), anchorRect: nil,
+            initiallyPinned: false, activatesApp: false, onCopy: {}, onSave: {}, onDidClose: { _ in closed = true }
+        )
+        defer { controller.close() }
+        controller.show()
+        let content = controller.contentWindowForTesting
+        let chrome = controller.chromeWindowForTesting
+        let controls = chrome.chromeView
+        func press(_ expected: NSButton) throws {
+            controls.layoutSubtreeIfNeeded()
+            let point = NSPoint(x: expected.frame.midX, y: expected.frame.midY)
+            let hit = try XCTUnwrap(controls.hitTest(point) as? NSButton)
+            XCTAssertTrue(hit === expected)
+            let target = chrome.convertToScreen(controls.convert(expected.frame, to: nil))
+            XCTAssertTrue(NSScreen.screens.contains { $0.visibleFrame.contains(target) }, "\(target) on \(chrome.frame)")
+            XCTAssertTrue(hit.isEnabled && hit.canBecomeKeyView)
+            XCTAssertTrue(hit.isAccessibilityElement())
+            XCTAssertEqual(hit.accessibilityRole(), .button)
+            XCTAssertFalse(try XCTUnwrap(hit.accessibilityLabel()).isEmpty)
+            _ = hit.accessibilityPerformPress()
+        }
+        XCTAssertLessThan(content.frame.width, 56)
+        XCTAssertEqual(content.frame.width, content.frame.height / 32, accuracy: 1)
+        XCTAssertTrue(controls.lockButton.isHidden)
+        try press(controls.pinButton)
+        XCTAssertTrue(controller.isPinned)
+        XCTAssertFalse(controls.lockButton.isHidden)
+        try press(controls.lockButton)
+        XCTAssertTrue(content.ignoresMouseEvents)
+        try press(controls.pinButton)
+        XCTAssertFalse(controller.isPinned)
+        XCTAssertFalse(content.ignoresMouseEvents)
+        content.adjustScale(by: 1.5, animate: false)
+        try press(controls.pinButton)
+        XCTAssertTrue(controller.isPinned)
+        try press(controls.lockButton)
+        XCTAssertTrue(content.isLocked)
+        try press(controls.closeButton)
+        XCTAssertTrue(closed)
+        XCTAssertFalse(content.isVisible)
+    }
+
+    func testPinLayoutKeepsImageProportionsAtNegativeDisplayEdges() {
+        for visible in [
+            NSRect(x: -1500, y: -900, width: 1440, height: 800),
+            NSRect(x: -630, y: 150, width: 580, height: 397),
+            NSRect(x: -384, y: -1076, width: 1336, height: 768)
+        ] {
+            for pixels in [
+                NSSize(width: 1200, height: 2600), NSSize(width: 1000, height: 12000),
+                NSSize(width: 12000, height: 1000), NSSize(width: 37, height: 1277),
+                NSSize(width: 979, height: 1033), NSSize(width: 600, height: 400)
+            ] {
+                for scale: CGFloat in [1, 2] {
+                    for point in [visible.origin, NSPoint(x: visible.maxX - 2, y: visible.maxY - 2)] {
+                        let frame = PinnedScreenshotWindow.computeInitialLayout(
+                            imagePixelSize: pixels, backingScaleFactor: scale,
+                            anchorRect: NSRect(origin: point, size: NSSize(width: 2, height: 2)), visibleFrame: visible
+                        ).frame
+                        XCTAssertTrue(visible.contains(frame), "\(pixels) at \(scale)× has \(frame) outside \(visible)")
+                        XCTAssertEqual(frame.width / frame.height, pixels.width / pixels.height, accuracy: 0.000001)
+                    }
+                }
+            }
+        }
+    }
+
+    func testTallPinFitsNoncentralAnchorsWithoutLosingAnAxisToRounding() {
+        let anchor = NSRect(x: 20, y: 36, width: 240, height: 160)
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 800)
+        let layout = PinnedScreenshotWindow.computeInitialLayout(
+            imagePixelSize: NSSize(width: 1200, height: 2600),
+            backingScaleFactor: 2, anchorRect: anchor, visibleFrame: visible
+        )
+        XCTAssertTrue(visible.contains(layout.frame), "\(layout.frame)")
+        XCTAssertEqual(layout.frame.minY, 0, accuracy: 0.001)
+        XCTAssertEqual(layout.frame.height, 800, accuracy: 0.001)
+        XCTAssertEqual(layout.frame.width / layout.frame.height, 12.0 / 26, accuracy: 0.000001)
+    }
+
     func testTallPreviewFitsTheAvailableDisplayHeightWithoutChangingAspectRatio() {
         let visible = CGRect(x: -1280, y: -320, width: 1280, height: 600)
         let layout = PinnedScreenshotWindow.computeInitialLayout(
@@ -578,13 +699,13 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertEqual(closes, 1)
     }
 
-    private func makeImage() throws -> CGImage {
+    private func makeImage(width: Int = 12, height: Int = 8) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,
-            width: 12,
-            height: 8,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
-            bytesPerRow: 48,
+            bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))

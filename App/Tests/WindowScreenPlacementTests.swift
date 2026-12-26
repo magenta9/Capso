@@ -2,6 +2,7 @@ import AppKit
 import OCRKit
 import Observation
 import SharedKit
+import TranslationKit
 import XCTest
 @testable import Capso
 
@@ -17,6 +18,197 @@ final class WindowScreenPlacementTests: XCTestCase {
         try XCTSkipUnless(screens.count > 1, "Requires an extended desktop with two displays.")
         let source = try XCTUnwrap(screens.first { $0.displayID != NSScreen.main?.displayID })
         try checkOpening(from: source, on: source)
+    }
+
+    func testPinsDiscardDetachedAnchorsAndKeepConnectedAnchors() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let visible = screen.visibleFrame
+        let image = try makeImage(width: 200, height: 120)
+        let detached = ScreenSnapshot(
+            id: kCGNullDirectDisplay, frame: NSRect(x: -8000, y: -4000, width: 1440, height: 900), scale: 1
+        )
+        let anchor = NSRect(x: visible.minX + 32, y: visible.minY + 48, width: 200, height: 120)
+        func pin(_ source: NSScreen?, _ rect: NSRect) -> NSRect {
+            let window = PinnedScreenshotWindow(
+                image: image, anchorRect: rect, anchorScreen: source, sourcePixelScale: 1,
+                activatesApp: false, onCopy: {}, onSave: {}, onDidClose: { _ in }
+            )
+            defer { window.close() }
+            return window.frame
+        }
+        for frame in [pin(detached, detached.frame), pin(detached, anchor), pin(nil, detached.frame)] {
+            XCTAssertEqual(frame.midX, visible.midX, accuracy: 1)
+            XCTAssertEqual(frame.midY, visible.midY, accuracy: 1)
+        }
+        XCTAssertEqual(pin(screen, anchor), anchor)
+        XCTAssertEqual(pin(nil, anchor), anchor)
+    }
+
+    func testPinRecoveryUpdatesZoomLimitsWithoutChangingTheFrozenScale() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let large = ScreenSnapshot(
+            id: screen.displayID, frame: NSRect(x: -20, y: -32, width: 1480, height: 1164), scale: 1
+        )
+        let small = ScreenSnapshot(
+            id: kCGNullDirectDisplay, frame: NSRect(x: -20, y: -32, width: 1480, height: 864), scale: 2
+        )
+        var current = large
+        let pin = PinnedScreenshotWindow(
+            image: try makeImage(width: 200, height: 2000), anchorRect: nil, anchorScreen: screen,
+            sourcePixelScale: 2, activatesApp: false,
+            screenLayout: { WindowScreenPlacement(screens: [current], main: current) },
+            onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+        let chrome = PinnedScreenshotChromeWindow(frame: pin.frame, activatesApp: false)
+        defer {
+            chrome.close()
+            pin.close()
+        }
+        pin.onFrameChanged = { chrome.sync(to: $0) }
+        XCTAssertEqual(pin.baseDisplayWidth, 100)
+        XCTAssertEqual(pin.minSize, NSSize(width: 100, height: 1000))
+        pin.setFrameOrigin(NSPoint(x: -1800, y: 0))
+        current = small
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        let fitted = NSRect(x: 680, y: 0, width: 80, height: 800)
+        XCTAssertEqual(pin.frame, fitted)
+        XCTAssertEqual(chrome.frame, fitted)
+        XCTAssertLessThanOrEqual(pin.minSize.width, fitted.width)
+        XCTAssertLessThanOrEqual(pin.minSize.height, fitted.height)
+        pin.adjustScale(by: 0.9, animate: false)
+        XCTAssertLessThanOrEqual(pin.frame.width, fitted.width)
+        XCTAssertTrue(small.visibleFrame.contains(pin.frame))
+        pin.adjustScale(by: 1.5, animate: false)
+        XCTAssertGreaterThan(pin.frame.width, fitted.width)
+        pin.resetScale(animate: false)
+        XCTAssertEqual(pin.frame, fitted)
+        XCTAssertEqual(chrome.frame, fitted)
+        XCTAssertEqual(pin.baseDisplayWidth, 100)
+        current = large
+        pin.resetScale(animate: false)
+        XCTAssertEqual(pin.frame.width, 100)
+        XCTAssertEqual(chrome.frame, pin.frame)
+    }
+
+    func testPinRecoveryUsesTheImageAspectEvenWhenTheOldWindowRoundedToPoints() throws {
+        let display = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let full = ScreenSnapshot(id: display.displayID, frame: NSRect(x: 0, y: 0, width: 1480, height: 1164), scale: 2)
+        let short = ScreenSnapshot(id: kCGNullDirectDisplay, frame: NSRect(x: 0, y: 0, width: 1480, height: 864), scale: 1)
+        var current = full
+        let pin = PinnedScreenshotWindow(
+            image: try makeImage(width: 200, height: 2000), anchorRect: nil, sourcePixelScale: 2, activatesApp: false,
+            screenLayout: { WindowScreenPlacement(screens: [current], main: current) },
+            onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+        defer { pin.close() }
+        pin.setFrame(NSRect(x: -1800, y: 0, width: 100, height: 999), display: false)
+        current = short
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        XCTAssertLessThanOrEqual(pin.minSize.width, 80)
+        pin.adjustScale(by: 0.9, animate: false)
+        XCTAssertTrue(short.visibleFrame.contains(pin.frame), "\(pin.frame)")
+        pin.resetScale(animate: false)
+        XCTAssertEqual(pin.frame.height, 800)
+        XCTAssertTrue(short.visibleFrame.contains(pin.frame), "\(pin.frame)")
+    }
+
+    func testPairingAcrossOffsetDisplaysKeepsTheCompanionWhereTheUserMovedIt() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let originX = screen.frame.minX
+        let originY = min(screen.frame.minY, screen.visibleFrame.maxY - 900)
+        let firstFrame = NSRect(x: originX, y: originY, width: 1440, height: 900)
+        let first = ScreenSnapshot(id: screen.displayID, frame: firstFrame, scale: 2)
+        let next = ScreenSnapshot(id: kCGNullDirectDisplay, frame: firstFrame.offsetBy(dx: 1440, dy: 480), scale: 1)
+        let ocr = OCRWindow(image: try makeImage(), anchorScreen: screen)
+        defer { ocr.close() }
+        ocr.show()
+        let moved = NSRect(x: originX + 1000, y: originY + 320, width: 900, height: 550)
+        XCTAssertGreaterThan(moved.intersection(first.frame).width * moved.intersection(first.frame).height,
+                             moved.intersection(next.frame).width * moved.intersection(next.frame).height)
+        XCTAssertTrue(next.frame.contains(NSPoint(x: moved.midX, y: moved.midY)))
+        ocr.setFrame(moved, display: true)
+        XCTAssertEqual(ocr.frame, moved)
+        let panel = TranslationResultWindow(
+            settings: try makeSettings(), anchor: nil, anchorScreen: screen, companionWindow: ocr,
+            screenLayout: { WindowScreenPlacement(screens: [first, next], main: first) }
+        )
+        defer { panel.close() }
+        panel.showRecognizing()
+        panel.showOCREmpty()
+        XCTAssertEqual(ocr.frame, moved)
+        XCTAssertEqual(panel.frame.maxX, moved.minX - 12)
+        XCTAssertTrue(first.visibleFrame.contains(panel.frame))
+    }
+
+    func testLongTranslationFitsAShortDisplayInEveryPlacementMode() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let short = ScreenSnapshot(id: screen.displayID, frame: NSRect(x: 0, y: 0, width: 1440, height: 504), scale: 2)
+        let settings = try makeSettings()
+        let text = String(repeating: "Test line\n", count: 32)
+        let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
+        let remembered = TranslationResultWindow.lastRememberedOrigin
+        defer { TranslationResultWindow.lastRememberedOrigin = remembered }
+        TranslationResultWindow.lastRememberedOrigin = NSPoint(x: 80, y: 200)
+        for position in [TranslationCardPosition.centerScreen, .rememberLast, .belowSelection] {
+            settings.translationCardPosition = position
+            let panel = TranslationResultWindow(
+                settings: settings, anchor: NSRect(x: 300, y: 130, width: 30, height: 40), anchorScreen: screen,
+                screenLayout: { WindowScreenPlacement(screens: [short], main: short) }
+            )
+            defer { panel.close() }
+            panel.showTranslation(regions: [region], options: TranslationRequestOptions(settings: settings))
+            panel.contentView?.layoutSubtreeIfNeeded()
+            XCTAssertTrue(short.visibleFrame.contains(panel.frame), "\(position): \(panel.frame)")
+            XCTAssertEqual(panel.frame.height, short.visibleFrame.height)
+            XCTAssertEqual(panel.panelState.height, panel.frame.height)
+            XCTAssertEqual(panel.contentView?.bounds.height, panel.frame.height)
+        }
+        let pair = TranslationResultWindow.pairedSideBySidePlacement(
+            companionFrame: NSRect(x: 40, y: 44, width: 900, height: 400),
+            panelSize: NSSize(width: 420, height: 520), visibleFrame: short.visibleFrame
+        )
+        XCTAssertTrue(short.visibleFrame.contains(pair.panelFrame), "\(pair.panelFrame)")
+    }
+
+    func testShortTranslationKeepsScrollableTextBetweenTheHeaderAndFooter() throws {
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let short = ScreenSnapshot(
+            id: screen.displayID, frame: NSRect(x: 0, y: 0, width: 1440, height: 464), scale: 2
+        )
+        let settings = try makeSettings()
+        let panel = TranslationResultWindow(
+            settings: settings, anchor: nil, anchorScreen: screen,
+            screenLayout: { WindowScreenPlacement(screens: [short], main: short) }
+        )
+        defer { panel.close() }
+        var closed = false
+        panel.onClose = { closed = true }
+        let text = String(repeating: "Sample text on a short display.\n", count: 40)
+        let source = TextRegion(text: text, boundingBox: .zero, confidence: 1)
+        panel.showTranslation(regions: [source], options: TranslationRequestOptions(settings: settings))
+        panel.panelState.cancelActiveTranslation(markCancelled: true)
+        panel.panelState.parsedTranslationBlocks = TranslationTextBlockParser.parse(text)
+        panel.panelState.phase = .done([
+            TranslatedRegion(original: source, translation: text, detectedSource: Locale.Language(identifier: "en"))
+        ])
+        let view = try XCTUnwrap(panel.contentView)
+        view.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(view.firstSubview(of: NSScrollView.self))
+        let body = scroll.convert(scroll.bounds, to: nil)
+        XCTAssertEqual(panel.frame.height, 400)
+        XCTAssertEqual(panel.panelState.height, panel.frame.height)
+        XCTAssertGreaterThanOrEqual(body.minY, 24)
+        XCTAssertLessThanOrEqual(body.maxY, panel.frame.height - 37)
+        XCTAssertGreaterThan(body.height, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, body.height)
+        let close = NSPoint(x: panel.frame.width - 25, y: panel.frame.height - 18)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: close, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+        }
+        XCTAssertTrue(closed)
     }
 
     func testSelectedTextKeepsTheRequestLocationDuringAsynchronousReading() async throws {
@@ -248,16 +440,16 @@ final class WindowScreenPlacementTests: XCTestCase {
         return settings
     }
 
-    private func makeImage() throws -> CGImage {
+    private func makeImage(width: Int = 600, height: Int = 400) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
-            data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         return try XCTUnwrap(context.makeImage())
     }
 }
 
-// Represents an old NSScreen retained by a capture. The host's display list stays untouched.
+// Supplies display geometry without changing the host's NSScreen list.
 private final class ScreenSnapshot: NSScreen {
     let id: CGDirectDisplayID
     let bounds: NSRect

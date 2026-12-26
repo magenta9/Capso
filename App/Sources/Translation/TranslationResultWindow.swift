@@ -30,6 +30,7 @@ final class TranslationResultWindow: NSPanel {
     private var anchor: NSRect?
     private var anchorDisplayID: CGDirectDisplayID?
     private var screenChanges: AnyCancellable?
+    private let screenLayout: () -> WindowScreenPlacement
     /// Optional paired source window (e.g. `OCRWindow` when invoked via `⌘T`).
     /// Exempt from `clickOutside` auto-dismiss and paired side-by-side when space allows.
     weak var companionWindow: NSWindow?
@@ -73,9 +74,11 @@ final class TranslationResultWindow: NSPanel {
         anchor: NSRect?,
         anchorScreen: NSScreen?,
         options: TranslationRequestOptions? = nil,
-        companionWindow: NSWindow? = nil
+        companionWindow: NSWindow? = nil,
+        screenLayout: @escaping () -> WindowScreenPlacement = { .current }
     ) {
         self.settings = settings
+        self.screenLayout = screenLayout
         self.companionWindow = companionWindow
 
         let initialOptions = options ?? TranslationRequestOptions(settings: settings)
@@ -91,6 +94,7 @@ final class TranslationResultWindow: NSPanel {
 
         let initialSize = NSSize(width: Self.cardWidth, height: Self.recognizingHeight)
         let (frame, source) = Self.resolvePanelFrame(
+            layout: screenLayout(),
             size: initialSize,
             anchor: anchor,
             anchorDisplayID: anchorScreen?.displayID,
@@ -141,7 +145,8 @@ final class TranslationResultWindow: NSPanel {
         contentView = hostingView
         setFrame(frame, display: false)
         lastProgrammaticFrame = self.frame
-        screenChanges = WindowScreenPlacement.keepVisible(self) { [weak self] screen in
+        panelState.height = self.frame.height
+        screenChanges = WindowScreenPlacement.keepVisible(self, screens: screenLayout) { [weak self] screen in
             guard let self else { return }
             self.anchor = nil
             anchorDisplayID = screen.displayID
@@ -165,7 +170,6 @@ final class TranslationResultWindow: NSPanel {
         panelState.providerConfig = options.config
         panelState.autoCopy = options.autoCopy
         panelState.mode = .compose
-        panelState.height = Self.composeHeight
         resize(height: Self.composeHeight)
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
@@ -180,7 +184,6 @@ final class TranslationResultWindow: NSPanel {
         translationCompleted = false
         disarmAutoDismiss()
         panelState.mode = .recognizing
-        panelState.height = Self.recognizingHeight
         resize(height: Self.recognizingHeight)
         orderFrontRegardless()
     }
@@ -189,7 +192,6 @@ final class TranslationResultWindow: NSPanel {
         translationCompleted = false
         disarmAutoDismiss()
         panelState.mode = .ocrEmpty
-        panelState.height = Self.recoveryHeight
         resize(height: Self.recoveryHeight)
         orderFrontRegardless()
     }
@@ -198,7 +200,6 @@ final class TranslationResultWindow: NSPanel {
         translationCompleted = false
         disarmAutoDismiss()
         panelState.mode = .ocrFailed(message)
-        panelState.height = Self.recoveryHeight
         resize(height: Self.recoveryHeight)
         orderFrontRegardless()
     }
@@ -210,7 +211,6 @@ final class TranslationResultWindow: NSPanel {
         onOpenInOCR = nil
         onRetryOCR = nil
         panelState.mode = .permissionRequired(message)
-        panelState.height = Self.recoveryHeight
         resize(height: Self.recoveryHeight)
         orderFrontRegardless()
     }
@@ -493,6 +493,7 @@ final class TranslationResultWindow: NSPanel {
         let targetSize = NSSize(width: Self.cardWidth, height: height)
         let activeCompanion = (!hasUserDragged && companionWindow?.isVisible == true) ? companionWindow : nil
         let (preferredFrame, resolvedScreen) = Self.resolvePanelFrame(
+            layout: screenLayout(),
             size: targetSize,
             anchor: hasUserDragged ? frame : anchor,
             anchorDisplayID: hasUserDragged ? screen?.displayID : anchorDisplayID,
@@ -507,15 +508,18 @@ final class TranslationResultWindow: NSPanel {
             preferredFrame: preferredFrame,
             hasUserDragged: hasUserDragged
         )
-        var constrainedFrame = constrainFrameRect(resizedFrame, to: resolvedScreen)
+        let nativeScreen = NSScreen.screens.first { $0.displayID == resolvedScreen?.displayID }
+        var constrainedFrame = constrainFrameRect(resizedFrame, to: nativeScreen)
         if frame.size != resizedFrame.size, let visible = resolvedScreen?.visibleFrame {
             constrainedFrame = WindowScreenPlacement.constrained(constrainedFrame, to: visible)
         }
         setFrame(constrainedFrame, display: true)
         lastProgrammaticFrame = frame
+        panelState.height = frame.height
     }
 
     private static func resolvePanelFrame(
+        layout: WindowScreenPlacement,
         size: NSSize,
         anchor: NSRect?,
         anchorDisplayID: CGDirectDisplayID?,
@@ -524,7 +528,7 @@ final class TranslationResultWindow: NSPanel {
         companionWindow: NSWindow?,
         fallbackScreen: NSScreen?
     ) -> (frame: NSRect, screen: NSScreen?) {
-        guard let targetScreen = WindowScreenPlacement.current.screen(
+        guard let targetScreen = layout.screen(
             for: companionWindow?.screen?.displayID ?? anchorDisplayID,
             near: anchorDisplayID == nil ? anchor : nil,
             fallback: fallbackScreen
@@ -534,9 +538,8 @@ final class TranslationResultWindow: NSPanel {
         if let companionWindow {
             // The companion may receive the display change after this panel.
             let previous = companionWindow.frame
-            let center = NSPoint(x: previous.midX, y: previous.midY)
-            let companionFrame = targetScreen.frame.contains(center) ? previous
-                : WindowScreenPlacement.centered(size: previous.size, in: targetScreen.visibleFrame)
+            let companionFrame = layout.screen(containingCenterOf: previous) == nil
+                ? WindowScreenPlacement.centered(size: previous.size, in: targetScreen.visibleFrame) : previous
             let placement = Self.pairedSideBySidePlacement(
                 companionFrame: companionFrame,
                 panelSize: size,
@@ -596,20 +599,22 @@ final class TranslationResultWindow: NSPanel {
         let padding: CGFloat = 12
 
         let centered = WindowScreenPlacement.centered(size: size, in: visible)
+        let size = centered.size
+        let horizontalPadding = min(padding, (visible.width - size.width) / 2)
         switch position {
         case .centerScreen:
             return centered
 
         case .rememberLast:
             guard let origin = rememberedOrigin else { return centered }
-            let clampedX = max(visible.minX + padding, min(visible.maxX - size.width - padding, origin.x))
-            let clampedY = max(visible.minY + padding, min(visible.maxY - size.height - padding, origin.y))
-            return NSRect(x: clampedX, y: clampedY, width: size.width, height: size.height)
+            let verticalPadding = min(padding, (visible.height - size.height) / 2)
+            let inset = visible.insetBy(dx: horizontalPadding, dy: verticalPadding)
+            return WindowScreenPlacement.constrained(NSRect(origin: origin, size: size), to: inset)
 
         case .belowSelection:
             guard let anchor, visible.intersects(anchor) else { return centered }
             let rawX = anchor.midX - size.width / 2
-            let x = max(visible.minX + padding, min(visible.maxX - size.width - padding, rawX))
+            let x = max(visible.minX + horizontalPadding, min(visible.maxX - size.width - horizontalPadding, rawX))
             let belowY = anchor.minY - size.height - padding
             if belowY >= visible.minY + padding {
                 return NSRect(x: x, y: belowY, width: size.width, height: size.height)
@@ -633,8 +638,12 @@ final class TranslationResultWindow: NSPanel {
         gap: CGFloat = 12,
         edgePadding: CGFloat = 12
     ) -> CompanionPlacement {
-        let minY = visibleFrame.minY + edgePadding
-        let maxY = max(minY, visibleFrame.maxY - panelSize.height - edgePadding)
+        let panelSize = NSSize(
+            width: min(panelSize.width, visibleFrame.width), height: min(panelSize.height, visibleFrame.height)
+        )
+        let verticalPadding = min(edgePadding, (visibleFrame.height - panelSize.height) / 2)
+        let minY = visibleFrame.minY + verticalPadding
+        let maxY = visibleFrame.maxY - panelSize.height - verticalPadding
         let alignedY = max(minY, min(companionFrame.maxY - panelSize.height, maxY))
 
         let rightX = companionFrame.maxX + gap
@@ -673,7 +682,8 @@ final class TranslationResultWindow: NSPanel {
         }
 
         // Narrow display fallback: leave companion untouched and align panel near the trailing edge.
-        let fallbackX = max(visibleFrame.minX + edgePadding, visibleFrame.maxX - panelSize.width - edgePadding)
+        let horizontalPadding = min(edgePadding, (visibleFrame.width - panelSize.width) / 2)
+        let fallbackX = visibleFrame.maxX - panelSize.width - horizontalPadding
         return CompanionPlacement(
             companionFrame: companionFrame,
             panelFrame: NSRect(x: fallbackX, y: alignedY, width: panelSize.width, height: panelSize.height)
