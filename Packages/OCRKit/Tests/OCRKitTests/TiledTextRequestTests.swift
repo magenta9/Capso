@@ -130,26 +130,68 @@ struct TiledTextRequestTests {
         #expect(result.sensitiveRegions.isEmpty)
     }
 
-    @Test("A tile showing only a valid email suffix cannot expose its continuous prefix")
-    func truncatedEmail() async throws {
+    @Test("A valid email suffix in either pass cannot expose a continuous prefix from the other",
+          arguments: ["harbor@example.org", "harbor@Example.org", "harbor@examp1e.org", "4harbor@Example.org"], [true, false])
+    func truncatedEmail(fragment: String, truncatedTile: Bool) async throws {
         let email = "24harbor@example.org"
         let image = try screenshot(width: 3000, height: 980, lines: [
             Line(text: email, x: 240, y: 180, size: 40),
         ])
-        let suffix = try screenshot(width: 2000, height: 980, lines: [
-            Line(text: "harbor@example.org", x: 284, y: 180, size: 40),
+        let missingDigits = email.count - fragment.count
+        let suffix = try screenshot(width: truncatedTile ? 2000 : image.width, height: image.height, lines: [
+            Line(text: fragment, x: 240 + missingDigits * 22, y: 180, size: 40),
         ])
+        let readings = OSAllocatedUnfairLock(initialState: [SensitiveRegion]())
         let result = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
             options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
             performRequests: { input, requests in
-                try VNImageRequestHandler(cgImage: input === image ? input : suffix, options: [:]).perform(requests)
+                let request = try #require(requests.first as? VNRecognizeTextRequest)
+                let isTile = input !== image
+                let source = !request.usesLanguageCorrection && isTile == truncatedTile ? suffix : input
+                try VNImageRequestHandler(cgImage: source, options: [:]).perform(requests)
+                if !request.usesLanguageCorrection {
+                    let matches = SensitiveDataDetector.detectRegions(
+                        from: request.results ?? [], imageSize: CGSize(width: source.width, height: source.height)
+                    )
+                    readings.withLock { $0.append(contentsOf: matches) }
+                }
             }
         )
         #expect(result.textError == nil)
+        let observed = readings.withLock { $0 }
+        #expect(observed.map(\.matchedText) == (truncatedTile ? [email, fragment] : [fragment, email]))
         #expect(result.result.textRegions.map(\.text) == [email])
         #expect(result.result.sensitiveRegions.map(\.matchedText) == [email])
-        #expect(result.result.sensitiveRegions.first?.boundingBox.contains(CGPoint(x: 245, y: 169)) == true)
+        let mask = try #require(result.result.sensitiveRegions.first?.boundingBox)
+        #expect(mask.contains(CGPoint(x: 245, y: 169)))
+        #expect(observed.allSatisfy { mask.contains($0.boundingBox) })
+    }
+
+    @Test("One tile match cannot replace both addresses on parallel slanted lines", arguments: [true, false])
+    func parallelAddresses(bothInFirstPass: Bool) async throws {
+        let address = "harbor@example.org"
+        let heading = "All trains leave the central platform and stop at every station along the coast"
+        let lines = [
+            Line(text: "\(address)  \(heading)", x: 70, y: 720, size: 36, degrees: 15),
+            Line(text: address, x: 70, y: 765, size: 36, degrees: 15),
+        ]
+        let image = try screenshot(width: 3456, height: 1750, lines: lines)
+        let firstPass = bothInFirstPass ? image : try screenshot(width: image.width, height: image.height, lines: [lines[0]])
+        let analysis = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
+            performRequests: { input, requests in
+                try VNImageRequestHandler(cgImage: input === image ? firstPass : input, options: [:]).perform(requests)
+            }
+        )
+        #expect(analysis.textError == nil)
+        #expect(analysis.result.textRegions.map(\.text) == ["\(address) \(heading)", address])
+        let masks = analysis.result.sensitiveRegions.sorted { $0.boundingBox.minY < $1.boundingBox.minY }
+        try #require(masks.map(\.matchedText) == [address, address])
+        #expect(masks[0].boundingBox.contains(CGPoint(x: 386, y: 615)))
+        #expect(masks[1].boundingBox.contains(CGPoint(x: 75, y: 756)))
+        #expect(masks[0].boundingBox.maxX < 420)
     }
 
     @Test("A slanted long line leaves an independent email inside its enclosing rectangle readable")
@@ -234,6 +276,46 @@ struct TiledTextRequestTests {
         #expect(masks[1].matchedText.contains("harbor@example.org"))
         #expect(masks[1].boundingBox.contains(CGPoint(x: 2175, y: 1690)))
         #expect(masks[1].boundingBox.contains(CGPoint(x: 2408, y: 1690)))
+    }
+
+    @Test("Email padding stops at neighboring ink only with both empty columns and confirmed spaces")
+    func emailPadding() throws {
+        let context = try makeBitmapContext(width: 800, height: 268)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 800, height: 268))
+        context.setFillColor(.black)
+        // Each adjacent word intrudes two pixels into the four-pixel safety margin.
+        for ink in [180..<202, 245..<555, 598..<620] {
+            context.fill(CGRect(x: ink.lowerBound, y: 124, width: ink.count, height: 20))
+        }
+        let address = "harbor@example.org"
+        let region = SensitiveRegion(
+            kind: .email, matchedText: address, boundingBox: CGRect(x: 200, y: 110, width: 400, height: 48)
+        )
+        let image = try #require(context.makeImage())
+        for spaced in [true, false] {
+            let text = spaced ? "Pay \(address) today" : address
+            let result = try SensitiveDataDetector.verifyEmailBoundaries([region], in: image) { crop in
+                let correction = try screenshot(width: crop.width, height: crop.height, lines: [
+                    Line(text: text, x: spaced ? 95 : 167, y: 84, size: 36),
+                ])
+                let request = VNRecognizeTextRequest()
+                try VNImageRequestHandler(cgImage: correction, options: [:]).perform([request])
+                let observations = try #require(request.results)
+                #expect(observations.first?.topCandidates(1).first?.string == text)
+                return observations
+            }
+            let expected = spaced ? region.boundingBox.insetBy(dx: 2, dy: 0) : region.boundingBox
+            #expect(result.map(\.boundingBox) == [expected])
+        }
+
+        context.fill(CGRect(x: 200, y: 134, width: 400, height: 1))
+        let interrupted = try #require(context.makeImage())
+        let unchanged = SensitiveDataDetector.verifyEmailBoundaries([region], in: interrupted) { _ in
+            Issue.record("A line crossing both gaps must rule out trimming")
+            return []
+        }
+        #expect(unchanged == [region])
     }
 
     @Test("Both edges in one blank gap cannot shrink an email to an invalid rectangle")

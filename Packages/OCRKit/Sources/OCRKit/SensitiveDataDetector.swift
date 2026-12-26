@@ -545,35 +545,48 @@ public enum SensitiveDataDetector {
     static func detectRegions(
         from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, imageSize: CGSize
     ) -> [SensitiveRegion] {
-        let originals = matches(in: whole, imageSize: imageSize)
-        guard let tiles else { return originals }
-        // Neither half of a split card matches alone. Use the more precise
-        // tile box when available, retaining separate matches at other positions.
-        var detailed = matches(in: tiles, imageSize: imageSize)
-        let tileCount = detailed.count
-        for original in originals {
-            let duplicate = detailed.prefix(tileCount).firstIndex { tile in
-                let a = original.boundingBox, b = tile.boundingBox
-                let overlap = a.intersection(b)
-                return tile.kind == original.kind && overlap.width >= min(a.width, b.width) / 2
-                    && overlap.height >= min(a.height, b.height) / 2
-            }
-            guard let duplicate else {
-                detailed.append(original)
-                continue
-            }
-            // A truncated address can itself be valid. Retain its prefix
-            // unless the spacing check establishes a real word boundary.
-            let part = detailed[duplicate].matchedText
-            if original.matchedText != part, original.matchedText.contains(part) {
-                detailed[duplicate] = original
-            }
+        var originals = matches(in: whole, imageSize: imageSize)
+        guard let tiles else { return mergeDuplicates(originals.map(\.region)) }
+        // A tile can refine just one original. Parallel slanted lines can
+        // have nearly coincident boxes even when the glyphs are far apart.
+        var regions = matches(in: tiles, imageSize: imageSize).map { tile in
+            let candidates = originals.indices.filter { tile.overlaps(originals[$0]) }
+            guard let index = candidates.min(by: {
+                tile.distance(to: originals[$0]) < tile.distance(to: originals[$1])
+            }) else { return tile.region }
+            let original = originals.remove(at: index).region
+            let detail = tile.region
+            guard original.matchedText != detail.matchedText else { return detail }
+            // Different readings can omit opposite ends of the same field.
+            // Preserve both extents until the spacing check confirms a boundary.
+            let text = original.matchedText.count > detail.matchedText.count ? original.matchedText : detail.matchedText
+            return SensitiveRegion(
+                kind: detail.kind, matchedText: text, boundingBox: original.boundingBox.union(detail.boundingBox)
+            )
         }
-        return detailed
+        regions.append(contentsOf: originals.map(\.region))
+        return mergeDuplicates(regions)
     }
 
-    private static func matches(in lines: [RecognizedLine], imageSize: CGSize) -> [SensitiveRegion] {
-        var result: [SensitiveRegion] = []
+    private struct ObservedMatch {
+        let region: SensitiveRegion
+        let line: RecognizedLine
+
+        func overlaps(_ other: Self) -> Bool {
+            let a = region.boundingBox, b = other.region.boundingBox
+            let overlap = a.intersection(b)
+            return region.kind == other.region.kind && !overlap.isEmpty && overlap.width >= min(a.width, b.width) / 2
+                && overlap.height >= min(a.height, b.height) / 2 && line.overlaps(other.line)
+        }
+
+        func distance(to other: Self) -> CGFloat {
+            let a = region.boundingBox, b = other.region.boundingBox
+            return hypot(a.midX - b.midX, a.midY - b.midY)
+        }
+    }
+
+    private static func matches(in lines: [RecognizedLine], imageSize: CGSize) -> [ObservedMatch] {
+        var result: [ObservedMatch] = []
         for line in lines {
             guard let candidate = line.observation.topCandidates(1).first else { continue }
             let matches = detectMatches(in: candidate.string)
@@ -590,10 +603,10 @@ public enum SensitiveDataDetector {
                     cachedLayout = layout
                     box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
                 }
-                result.append(region(for: match, box: box, imageSize: imageSize))
+                result.append(ObservedMatch(region: region(for: match, box: box, imageSize: imageSize), line: line))
             }
         }
-        return mergeDuplicates(result)
+        return result
     }
 
     private static let horizontalPadding: CGFloat = 4

@@ -53,10 +53,18 @@ struct RecognizedLine {
         if box.width < original.box.width * 2 / 3 { return true }
         // Full-image boxes can be wider even for the same words. Require
         // evidence of lost text before replacing a nearly full-width read.
-        guard box.width + textHeight / 2 < original.box.width,
+        guard box.width < original.box.width,
               let part = observation.topCandidates(1).first?.string,
-              let whole = original.observation.topCandidates(1).first?.string else { return false }
-        return whole != part && whole.contains(part)
+              let whole = original.observation.topCandidates(1).first?.string, part != whole else { return false }
+        if box.width + textHeight / 2 < original.box.width, whole.contains(part) { return true }
+        // A truncated address can still be valid, with different casing or
+        // a misread glyph. Compare the confirmed fields, not just the strings.
+        let originals = SensitiveDataDetector.detectMatches(in: whole)
+        guard !originals.isEmpty else { return false }
+        let details = SensitiveDataDetector.detectMatches(in: part)
+        return originals.contains { original in
+            !details.contains { $0.kind == original.kind && $0.matchedText.count >= original.matchedText.count }
+        }
     }
 }
 
