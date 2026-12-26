@@ -5,8 +5,72 @@ import XCTest
 
 @testable import Capso
 
+extension PinnedScreenshotChromeView {
+    func hitFromRoot(_ target: NSView, xFraction: CGFloat = 0.5, mirrored: Bool = false) -> NSView? {
+        let sample = NSPoint(x: target.bounds.minX + target.bounds.width * xFraction, y: target.bounds.midY)
+        var point = target.convert(sample, to: self)
+        if mirrored { point.y = 2 * bounds.midY - point.y }
+        guard let root = superview else { return hitTest(point) }
+        let hit = root.hitTest(convert(point, to: root.superview))
+        // AppKit can return the panel's frame view for transparent areas.
+        return hit === root ? nil : hit
+    }
+}
+
 @MainActor
 final class PinnedScreenshotWindowPresentationTests: XCTestCase {
+    func testChromeRoutesWindowHitsOnlyToVisibleControls() {
+        for activatesApp in [true, false] {
+            let panel = PinnedScreenshotChromeWindow(
+                frame: NSRect(x: 100, y: 100, width: 220, height: 120),
+                activatesApp: activatesApp, initiallyPinned: false
+            )
+            defer { panel.close() }
+            let view = panel.chromeView
+            XCTAssertNotNil(view.superview)
+            view.configureActions(onCopy: {}, onSave: {}, onAnnotate: nil, onOCR: nil, onTranslate: nil)
+            view.showZoom(110)
+            let bar = view.actionBarHost
+            func check(barVisible: Bool) {
+                view.layoutSubtreeIfNeeded()
+                XCTAssertEqual(view.isActionBarVisible, barVisible)
+                for button in [view.pinButton, view.lockButton, view.closeButton] {
+                    if button.isHidden {
+                        XCTAssertNil(view.hitFromRoot(button))
+                    } else {
+                        XCTAssertTrue(view.hitFromRoot(button) === button)
+                    }
+                    XCTAssertNil(view.hitFromRoot(button, mirrored: true))
+                }
+                XCTAssertNil(view.hitFromRoot(view))
+                XCTAssertNil(view.hitFromRoot(view.zoomBadge))
+                for fraction: CGFloat in [0.25, 0.75] {
+                    let hit = view.hitFromRoot(bar, xFraction: fraction)
+                    if barVisible {
+                        XCTAssertTrue(hit === bar || hit?.isDescendant(of: bar) == true)
+                    } else {
+                        XCTAssertNil(hit)
+                    }
+                    XCTAssertNil(view.hitFromRoot(bar, xFraction: fraction, mirrored: true))
+                }
+            }
+            check(barVisible: true)
+            panel.setPinned(true)
+            check(barVisible: false)
+            view.setHovered(true, animated: false)
+            check(barVisible: true)
+            view.isLocked = true
+            check(barVisible: false)
+            view.isLocked = false
+            view.setHovered(false, animated: false)
+            panel.setPinned(false)
+            check(barVisible: true)
+            panel.setPinned(true)
+            panel.sync(to: NSRect(x: 100, y: 100, width: 56, height: 949))
+            check(barVisible: false)
+        }
+    }
+
     func testShortPreviewZoomBadgeAvoidsOnlyVisibleButtonsAndRelayoutsWhenPinned() throws {
         let controller = PinnedScreenshotController(
             image: try makeImage(width: 400, height: 120), anchorRect: nil, sourcePixelScale: 2,
@@ -25,8 +89,10 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
                 let bar = view.actionBarFrameForTesting
                 XCTAssertFalse(bar.isEmpty)
                 XCTAssertTrue(view.bounds.contains(bar))
-                XCTAssertNotNil(view.hitTest(NSPoint(x: bar.minX + 19, y: bar.midY)))
-                XCTAssertNotNil(view.hitTest(NSPoint(x: bar.maxX - 19, y: bar.midY)))
+                for fraction: CGFloat in [0.25, 0.75] {
+                    let hit = view.hitFromRoot(view.actionBarHost, xFraction: fraction)
+                    XCTAssertTrue(hit === view.actionBarHost || hit?.isDescendant(of: view.actionBarHost) == true)
+                }
             }
             if visible {
                 XCTAssertGreaterThan(badge.alphaValue, 0)
@@ -38,8 +104,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
                 }
             }
             for button in [view.pinButton, view.lockButton, view.closeButton] where !button.isHidden {
-                let point = NSPoint(x: button.frame.midX, y: button.frame.midY)
-                XCTAssertTrue(view.hitTest(point) === button)
+                XCTAssertTrue(view.hitFromRoot(button) === button)
                 if visible { XCTAssertFalse(badge.frame.intersects(button.frame)) }
             }
         }
@@ -88,7 +153,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
                 let rect = button.frame
                 XCTAssertEqual(rect.size, NSSize(width: 32, height: 32))
                 XCTAssertTrue(view.bounds.contains(rect), "\(rect) outside \(view.bounds)")
-                XCTAssertTrue(view.hitTest(NSPoint(x: rect.midX, y: rect.midY)) === button, "\(rect) in \(view.bounds)")
+                XCTAssertTrue(view.hitFromRoot(button) === button, "\(rect) in \(view.bounds)")
                 for other in buttons.dropFirst(index + 1) {
                     XCTAssertFalse(rect.intersects(other.frame), "\(rect) intersects \(other.frame)")
                 }
@@ -124,8 +189,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let controls = chrome.chromeView
         func press(_ expected: NSButton) throws {
             controls.layoutSubtreeIfNeeded()
-            let point = NSPoint(x: expected.frame.midX, y: expected.frame.midY)
-            let hit = try XCTUnwrap(controls.hitTest(point) as? NSButton)
+            let hit = try XCTUnwrap(controls.hitFromRoot(expected) as? NSButton)
             XCTAssertTrue(hit === expected)
             let target = chrome.convertToScreen(controls.convert(expected.frame, to: nil))
             XCTAssertTrue(NSScreen.screens.contains { $0.visibleFrame.contains(target) }, "\(target) on \(chrome.frame)")
@@ -308,7 +372,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertEqual(button.contentTintColor, CapsoPalette.nsDarkAccent)
         XCTAssertFalse(pinBtn.isHidden, "Pin button must remain visible while locked so user can unpin")
         XCTAssertTrue(
-            chrome.chromeView.hitTest(NSPoint(x: pinBtn.frame.midX, y: pinBtn.frame.midY)) === pinBtn,
+            chrome.chromeView.hitFromRoot(pinBtn) === pinBtn,
             "Pin button must remain clickable while locked"
         )
         XCTAssertEqual(button.accessibilityLabel(), String(localized: "Disable Click-Through"))
@@ -629,6 +693,9 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
 
         XCTAssertEqual(chromeView.actionBarMode, .compact)
         XCTAssertTrue(chromeView.isActionBarVisible)
+        XCTAssertNil(chromeView.superview)
+        XCTAssertTrue(chromeView.hitFromRoot(chromeView.pinButton) === chromeView.pinButton)
+        XCTAssertNil(chromeView.hitFromRoot(chromeView.pinButton, mirrored: true))
         XCTAssertGreaterThanOrEqual(
             chromeView.actionBarFrameForTesting.width,
             chromeView.actionBarFittingSizeForTesting.width - 1,

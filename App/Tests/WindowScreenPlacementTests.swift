@@ -148,10 +148,9 @@ final class WindowScreenPlacementTests: XCTestCase {
                 XCTAssertEqual(chrome.frame.midX, pin.frame.midX, accuracy: 1)
                 XCTAssertGreaterThanOrEqual(chrome.frame.width, 56)
                 for button in [controls.pinButton, controls.lockButton, controls.closeButton] {
-                    let point = NSPoint(x: button.frame.midX, y: button.frame.midY)
                     XCTAssertTrue(controls.bounds.contains(button.frame))
                     XCTAssertFalse(controls.zoomBadge.frame.intersects(button.frame))
-                    XCTAssertTrue(controls.hitTest(point) === button)
+                    XCTAssertTrue(controls.hitFromRoot(button) === button)
                 }
             }
             scroll.vertical = -0.5

@@ -282,17 +282,18 @@ final class PinnedScreenshotChromeView: NSView {
         // Keep transparent areas click-through so dragging, resizing, zoom, and
         // context menus pass straight to the screenshot panel underneath.
         // Pin stays visible and clickable even while locked so the user can always unpin.
-        if !pinButton.isHidden, pinButton.frame.contains(point) {
+        let localPoint = superview.map { convert(point, from: $0) } ?? point
+        if !pinButton.isHidden, pinButton.frame.contains(localPoint) {
             return pinButton
         }
-        if !lockButton.isHidden, lockButton.frame.contains(point) {
+        if !lockButton.isHidden, lockButton.frame.contains(localPoint) {
             return lockButton
         }
-        if !closeButton.isHidden, closeButton.frame.contains(point) {
+        if !closeButton.isHidden, closeButton.frame.contains(localPoint) {
             return closeButton
         }
-        if !actionBarHost.isHidden, actionBarHost.alphaValue > 0.01, actionBarHost.frame.contains(point) {
-            return actionBarHost.hitTest(point)
+        if !actionBarHost.isHidden, actionBarHost.alphaValue > 0.01, actionBarHost.frame.contains(localPoint) {
+            return actionBarHost.hitTest(localPoint)
         }
         return nil
     }
