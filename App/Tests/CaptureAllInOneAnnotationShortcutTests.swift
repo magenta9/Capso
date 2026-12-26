@@ -805,6 +805,54 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
     }
 
+    func testAllInOneTracksTheInsertedOptionCopyEvenWhenTheDragIsInterrupted() throws {
+        enum End: CaseIterable { case release, focusLoss, disable, escape, switchTool, discardPrompt }
+        for end in End.allCases {
+            try withCenterLockToolbar(tool: .select) { toolbar, canvas in
+                let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+                let document = session.document
+                let window = try XCTUnwrap(canvas.window)
+                let center = CGPoint(x: 100, y: 80)
+                let original = CounterObject(center: center, number: 7)
+                document.addObject(original)
+                session.markChanged()
+                let scale = canvas.zoomScale
+                let start = canvas.convert(NSPoint(x: center.x * scale, y: center.y * scale), to: nil)
+                let last = NSPoint(x: start.x + 40 * scale, y: start.y)
+                let late = NSPoint(x: start.x + 80 * scale, y: start.y)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, in: canvas, modifiers: .option))
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: last, in: canvas, modifiers: .option))
+                let copy = try XCTUnwrap(document.selectedObject as? CounterObject)
+                XCTAssertNotEqual(copy.id, original.id)
+                switch end {
+                case .release: canvas.mouseUp(with: try mouse(.leftMouseUp, at: last, in: canvas, modifiers: []))
+                case .focusLoss: XCTAssertTrue(window.makeFirstResponder(nil))
+                case .disable: toolbar.setInteractionEnabled(false)
+                case .escape: try sendEscape(window: window)
+                case .switchTool:
+                    session.switchTool(.rectangle)
+                    window.contentView?.layoutSubtreeIfNeeded()
+                case .discardPrompt: session.requestDiscardConfirmation()
+                }
+                XCTAssertTrue(canvas.canSwitchTool, "\(end)")
+                XCTAssertEqual(session.selectedObjectID, end == .escape || end == .switchTool ? nil : copy.id, "\(end)")
+                XCTAssertEqual(session.selectedObjectID, document.selectedObjectID, "\(end)")
+                if end == .disable { toolbar.setInteractionEnabled(true) }
+                if end == .discardPrompt { session.dismissDiscardConfirmation() }
+                if end != .release {
+                    canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: late, in: canvas, modifiers: []))
+                    canvas.mouseUp(with: try mouse(.leftMouseUp, at: late, in: canvas, modifiers: []))
+                }
+                XCTAssertEqual(document.objects.map(\.id), [original.id, copy.id])
+                XCTAssertEqual(copy.center, CGPoint(x: 140, y: 80))
+                document.undo()
+                XCTAssertEqual(document.objects.map(\.id), [original.id])
+                document.redo()
+                XCTAssertEqual((document.objects.last as? CounterObject)?.center, CGPoint(x: 140, y: 80))
+            }
+        }
+    }
+
     func testCenterLockAlreadyHeldAtMouseDown() throws {
         let shortcut = SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")
         try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { _, canvas in

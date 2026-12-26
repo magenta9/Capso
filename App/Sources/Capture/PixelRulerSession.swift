@@ -244,7 +244,9 @@ final class PixelRulerSession: ObservableObject {
     }
 
     func cancelGesture() {
-        if isInteracting { onCancelGesture?() }
+        // The canvas also owns Option copies. Settle those before a tool change
+        // or suspension reaches SwiftUI's updateNSView.
+        onCancelGesture?()
         endPan()
         cancelPreview()
     }

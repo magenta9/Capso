@@ -439,7 +439,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func clearSelection() {
         session?.document.clearSelection()
-        session?.markChanged()
+        if canvasView?.endCopyDrag() != true { session?.markChanged() }
     }
 
     var annotationDocument: AnnotationDocument? {

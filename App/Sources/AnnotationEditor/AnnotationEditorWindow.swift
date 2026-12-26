@@ -444,8 +444,8 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             makeFirstResponder(nil)
             return true
         }
-        // Cancel the canvas draft before SwiftUI's Escape shortcut can clear its selection.
-        return (firstResponder as? AnnotationCanvasNSView)?.cancelRulerEditIfNeeded() == true
+        // Settle a copy or cancel a ruler draft before SwiftUI can clear its selection.
+        return (firstResponder as? AnnotationCanvasNSView)?.handleEscapeDuringDrag() == true
     }
 
     private func isAppNavigationKeyEquivalent(_ event: NSEvent) -> Bool {

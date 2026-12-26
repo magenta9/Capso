@@ -826,6 +826,98 @@ final class CapturePixelRulerTests: XCTestCase {
         }
     }
 
+    func testOptionSelectingAndCopyingARulerTracksItsDirectionReadingAndEdges() throws {
+        try withCaptureCanvas { toolbar, session, window, canvas in
+            session.selectSubtool(.select)
+            try settle(window) { canvas.currentTool == .select }
+            let doc = session.document
+            let ruler = session.ruler
+            let horizontal = RulerObject(
+                start: CGPoint(x: 20, y: 170), end: CGPoint(x: 80, y: 170),
+                pixelsPerPoint: 2, unit: .pixels, imageSize: doc.imageSize
+            )
+            let vertical = RulerObject(
+                start: CGPoint(x: 190, y: 40), end: CGPoint(x: 190, y: 140),
+                pixelsPerPoint: 2, unit: .points, imageSize: doc.imageSize
+            )
+            doc.addObject(horizontal)
+            doc.addObject(vertical)
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            toolbar.copyRulerReading = { XCTAssertTrue($0.copyReading(to: board)) }
+            @MainActor func checkVertical(atEdge: Bool) throws {
+                XCTAssertEqual(ruler.axis, .vertical)
+                XCTAssertEqual(ruler.unit, .points)
+                XCTAssertEqual(ruler.reading, "50 pt")
+                XCTAssertEqual(ruler.reachesImageEdge, atEdge)
+                board.clearContents()
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("c", code: 8, in: window, modifiers: [.option, .command])))
+                XCTAssertEqual(board.string(forType: .string), "50 pt")
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("c", code: 8, in: window, type: .keyUp)))
+            }
+            let body = CGPoint(x: 190, y: 90)
+            for drag in [false, true] {
+                let origin = CGPoint(x: 50, y: 170)
+                try mouse(.leftMouseDown, at: origin, on: canvas)
+                try mouse(.leftMouseUp, at: origin, on: canvas)
+                XCTAssertTrue(ruler.selected === horizontal)
+                XCTAssertEqual(ruler.reading, "60 px")
+                XCTAssertEqual(ruler.axis, .horizontal)
+                try mouse(.leftMouseDown, at: body, on: canvas, modifiers: .option)
+                XCTAssertTrue(ruler.selected === vertical)
+                try checkVertical(atEdge: false)
+                if !drag {
+                    try mouse(.leftMouseUp, at: body, on: canvas, modifiers: .option)
+                    XCTAssertEqual(session.selectedObjectID, vertical.id)
+                    XCTAssertEqual(doc.objects.count, 2)
+                    try checkVertical(atEdge: false)
+                    continue
+                }
+                let edge = CGPoint(x: 230, y: 30)
+                try mouse(.leftMouseDragged, at: edge, on: canvas, modifiers: .option)
+                let copy = try XCTUnwrap(ruler.selected)
+                XCTAssertNotEqual(copy.id, vertical.id)
+                XCTAssertEqual(copy.start, CGPoint(x: 230, y: 0))
+                try checkVertical(atEdge: true)
+                try mouse(.leftMouseDragged, at: CGPoint(x: 230, y: 100), on: canvas, modifiers: .option)
+                try checkVertical(atEdge: false)
+                try mouse(.leftMouseUp, at: edge, on: canvas, modifiers: .option)
+                XCTAssertEqual(session.selectedObjectID, copy.id)
+                try checkVertical(atEdge: true)
+                doc.undo()
+                XCTAssertEqual(doc.objects.map(\.id), [horizontal.id, vertical.id])
+                doc.redo()
+                XCTAssertEqual((doc.objects.last as? RulerObject)?.start, CGPoint(x: 230, y: 0))
+            }
+        }
+    }
+
+    func testOptionHoverAndDragOnAnUnselectedRulerEndpointPreferEditing() throws {
+        try withCaptureCanvas { _, session, window, canvas in
+            session.selectSubtool(.select)
+            try settle(window) { canvas.currentTool == .select }
+            let doc = session.document
+            let mark = RulerObject(
+                start: CGPoint(x: 40, y: 90), end: CGPoint(x: 200, y: 90),
+                pixelsPerPoint: 1, unit: .pixels, imageSize: doc.imageSize
+            )
+            doc.addObject(mark)
+            doc.clearSelection()
+            try mouse(.mouseMoved, at: mark.start, on: canvas, modifiers: .option)
+            XCTAssertTrue(NSCursor.current === NSCursor.openHand)
+            try mouse(.mouseMoved, at: CGPoint(x: 120, y: 90), on: canvas, modifiers: .option)
+            XCTAssertTrue(NSCursor.current === NSCursor.dragCopy)
+            try mouse(.mouseMoved, at: mark.end, on: canvas, modifiers: .option)
+            XCTAssertTrue(NSCursor.current === NSCursor.openHand)
+            let end = CGPoint(x: 230, y: 90)
+            try mouse(.leftMouseDown, at: mark.end, on: canvas, modifiers: .option)
+            try mouse(.leftMouseDragged, at: end, on: canvas, modifiers: .option)
+            try mouse(.leftMouseUp, at: end, on: canvas, modifiers: .option)
+            XCTAssertEqual(doc.objects.map(\.id), [mark.id])
+            XCTAssertEqual(mark.end, end)
+        }
+    }
+
     func testCopyMeasurementShortcutCopiesAtPointerWithoutCommittingOrStealingTextInput() throws {
         try withCaptureCanvas { toolbar, session, window, canvas in
             let board = NSPasteboard.withUniqueName()
@@ -1191,11 +1283,14 @@ final class CapturePixelRulerTests: XCTestCase {
         try mouse(.leftMouseUp, at: end, on: canvas)
     }
 
-    private func mouse(_ type: NSEvent.EventType, at point: CGPoint, on canvas: AnnotationCanvasNSView) throws {
+    private func mouse(
+        _ type: NSEvent.EventType, at point: CGPoint, on canvas: AnnotationCanvasNSView,
+        modifiers: NSEvent.ModifierFlags = []
+    ) throws {
         let window = try XCTUnwrap(canvas.window)
         let location = CGPoint(x: point.x * canvas.zoomScale, y: point.y * canvas.zoomScale)
         let event = try XCTUnwrap(NSEvent.mouseEvent(
-            with: type, location: canvas.convert(location, to: nil), modifierFlags: [], timestamp: 0,
+            with: type, location: canvas.convert(location, to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         ))
         switch type {
