@@ -471,7 +471,6 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             .switchMode(.beautify),
             .copy,
             .pin,
-            .upload,
             .save,
             .saveAs,
             .ocr,
@@ -552,15 +551,13 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
     }
 
     func testProgressiveTopbarFoldingAndInspectorAutoCollapse() throws {
-        // Wide (>= 960pt): inspector auto-shows, all 8 slots visible, Upload inline keycap shown.
+        // Wide (>= 960pt): inspector auto-shows, all 8 slots visible.
         let wide = StudioTopbarFoldingPlan.resolve(forWidth: 1080, hasOCR: true)
         XCTAssertTrue(wide.shouldAutoShowInspector)
         XCTAssertEqual(wide.visibleSlots, AllInOneToolSlot.allCases)
         XCTAssertTrue(wide.foldedSlots.isEmpty)
         XCTAssertTrue(wide.showsUndoRedoInTopbar)
         XCTAssertTrue(wide.showsPinInTopbar)
-        XCTAssertTrue(wide.showsUploadInTopbar)
-        XCTAssertTrue(wide.showsUploadInlineKeycap)
 
         // < 960pt: inspector auto-collapses, Counter folds first.
         let medium = StudioTopbarFoldingPlan.resolve(forWidth: 900, hasOCR: true)
@@ -579,15 +576,13 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertEqual(tighter.visibleSlots, StudioTopbarFoldingPlan.coreSlots)
         XCTAssertTrue(tighter.showsUndoRedoInTopbar)
         XCTAssertTrue(tighter.showsPinInTopbar)
-        XCTAssertTrue(tighter.showsUploadInTopbar)
 
-        // < 640pt (down to 480pt min width): Undo/Redo, Pin, Upload fold into More while core 5 stay pinned.
+        // < 640pt (down to 480pt min width): Undo/Redo and Pin fold into More while core 5 stay pinned.
         let minWidth = StudioTopbarFoldingPlan.resolve(forWidth: 480, hasOCR: true)
         XCTAssertEqual(minWidth.visibleSlots, StudioTopbarFoldingPlan.coreSlots)
         XCTAssertEqual(minWidth.foldedSlots, [.counter, .loupe, .redact])
         XCTAssertFalse(minWidth.showsUndoRedoInTopbar)
         XCTAssertFalse(minWidth.showsPinInTopbar)
-        XCTAssertFalse(minWidth.showsUploadInTopbar)
         XCTAssertTrue(minWidth.showsMoreMenu)
 
         // Verify ⌘I inspector toggle and auto-collapse threshold transitions on StudioSessionState.

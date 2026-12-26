@@ -108,17 +108,43 @@ struct AppSettingsTests {
         #expect(settings.exportLocation == desktopURL)
     }
 
-    @Test("Video export codec defaults to H.264, persists HEVC and rejects unknown values")
-    func videoExportCodec() throws {
-        try withIsolatedAppSettings(prefix: "test.videoExportCodec") { settings, defaults in
-            #expect(settings.videoExportCodec == .h264)
+    @Test("Recording video codec defaults to H.264, persists HEVC, honors one-way legacy fallback, and gates hardware support")
+    func recordingVideoCodec() throws {
+        try withIsolatedAppSettings(prefix: "test.recordingVideoCodec") { settings, defaults in
+            #expect(settings.recordingVideoCodec == .h264)
 
-            settings.videoExportCodec = .hevc
-            #expect(AppSettings(defaults: defaults).videoExportCodec == .hevc)
+            let expectedHEVC: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            settings.recordingVideoCodec = .hevc
+            #expect(AppSettings(defaults: defaults).recordingVideoCodec == expectedHEVC)
+            #expect(defaults.string(forKey: "recordingVideoCodec") == expectedHEVC.rawValue)
 
-            defaults.set("unknown", forKey: "videoExportCodec")
-            #expect(settings.videoExportCodec == .h264)
+            defaults.set("unknown", forKey: "recordingVideoCodec")
+            #expect(settings.recordingVideoCodec == .h264)
         }
+
+        // One-way legacy fallback from "videoExportCodec" when "recordingVideoCodec" is unset.
+        try withIsolatedUserDefaults(prefix: "test.recordingVideoCodec.legacy") { defaults in
+            defaults.set(VideoCodec.hevc.rawValue, forKey: "videoExportCodec")
+            let settings = AppSettings(defaults: defaults)
+            let expectedHEVC: VideoCodec = VideoCodec.hevc.isHardwareSupported ? .hevc : .h264
+            #expect(settings.recordingVideoCodec == expectedHEVC)
+
+            // Explicit write to recordingVideoCodec supersedes the legacy key.
+            settings.recordingVideoCodec = .h264
+            #expect(settings.recordingVideoCodec == .h264)
+            #expect(defaults.string(forKey: "recordingVideoCodec") == VideoCodec.h264.rawValue)
+        }
+
+        // Pure hardware-gating & fallback resolver coverage.
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: nil, isHEVCSupported: true) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "hevc", legacy: nil, isHEVCSupported: true) == .hevc)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "hevc", legacy: nil, isHEVCSupported: false) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: "hevc", isHEVCSupported: true) == .hevc)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: nil, legacy: "hevc", isHEVCSupported: false) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "h264", legacy: "hevc", isHEVCSupported: true) == .h264)
+        #expect(AppSettings.resolvedRecordingVideoCodec(stored: "unknown", legacy: "hevc", isHEVCSupported: true) == .h264)
+        #expect(VideoCodec.availableCases(isHEVCSupported: true) == [.h264, .hevc])
+        #expect(VideoCodec.availableCases(isHEVCSupported: false) == [.h264])
     }
 
     @Test("Default screenshot format is PNG")
@@ -709,49 +735,6 @@ struct AppSettingsTests {
         }
     }
 
-    @Test("Cloud Share configuration supports provider-specific fields")
-    func cloudShareProviderFieldsPersist() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.providerFields") { first, defaults in
-            first.cloudShareProvider = "s3"
-            first.cloudShareURLPrefix = "https://cdn.example.com"
-            first.cloudShareBucket = "capso"
-            first.cloudShareRegion = "us-east-1"
-            first.cloudShareEndpoint = "https://s3.us-east-1.amazonaws.com"
-            first.cloudSharePathPrefix = "screenshots"
-
-            let second = AppSettings(defaults: defaults)
-            #expect(second.isCloudShareConfigured == true)
-            #expect(second.cloudShareRegion == "us-east-1")
-            #expect(second.cloudShareEndpoint == "https://s3.us-east-1.amazonaws.com")
-            #expect(second.cloudSharePathPrefix == "screenshots")
-        }
-    }
-
-    @Test("Cloud Share R2 configuration remains compatible with account ID")
-    func cloudShareR2Compatibility() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.r2Compatibility") { settings, _ in
-            settings.cloudShareProvider = "r2"
-            settings.cloudShareURLPrefix = "https://pub.example.com"
-            settings.cloudShareBucket = "capso"
-            settings.cloudShareAccountID = "abc123"
-
-            #expect(settings.isCloudShareConfigured == true)
-            #expect(settings.cloudShareAccountID == "abc123")
-        }
-    }
-
-    @Test("Cloud Share automatic upload is opt-in and persists")
-    func cloudShareAutoUploadPreference() throws {
-        try withIsolatedAppSettings(prefix: "test.cloudShare.autoUpload") { first, defaults in
-            #expect(first.cloudShareAutoUploadEnabled == false)
-
-            first.cloudShareAutoUploadEnabled = true
-
-            let second = AppSettings(defaults: defaults)
-            #expect(second.cloudShareAutoUploadEnabled == true)
-        }
-    }
-
     // MARK: Self-Timer
 
     @Test("Default self-timer duration is 5 seconds")
@@ -912,13 +895,17 @@ struct AppSettingsTests {
         }
     }
 
-    @Test("Recording remembers separate MP4 and GIF choices and honors legacy editor settings")
+    @Test("Recording remembers separate MP4 and GIF choices and defaults unsupported completion values to preview")
     func remembersRecordingChoices() throws {
         try withIsolatedUserDefaults(prefix: "test.recordingOptions") { defaults in
             defaults.set(true, forKey: "openEditorAfterRecording")
             let settings = AppSettings(defaults: defaults)
             settings.exportQuality = .web
-            #expect(settings.recordingCompletion == .edit)
+            #expect(settings.recordingCompletion == .preview)
+            for unsupported in ["edit", "unknown"] {
+                defaults.set(unsupported, forKey: "recordingCompletion")
+                #expect(settings.recordingCompletion == .preview)
+            }
             #expect(settings.recordingProfile(for: .mp4).resolution == .hd720)
             let movie = RecordingProfile(format: .mp4, resolution: .uhd4K, fps: 60)
             let gif = RecordingProfile(format: .gif, resolution: .gif1080, fps: 15)

@@ -48,7 +48,7 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(rows, [
             "captureAllInOne", "translateText", "|",
             "recordArea", "toggleCameraOverlay", "|",
-            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "editClipboardImage", "openImageFile", "openSubtitleVideo", "|",
             "toggleDesktopIcons",
         ] + footer)
     }
@@ -62,7 +62,7 @@ final class MenuBarItemsTests: XCTestCase {
             "recordArea", "toggleCameraOverlay", "|",
             "togglePins",
             "saveAllQuickAccess", "closeAllQuickAccess", "reopenQuickAccess",
-            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "editClipboardImage", "openImageFile", "openSubtitleVideo", "|",
             "toggleDesktopIcons",
         ] + footer)
     }
@@ -142,7 +142,6 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(try item(in: actions, "quitApp").keyEquivalent, "q")
         XCTAssertNotNil(try item(in: actions, "editClipboardImage").toolTip)
         XCTAssertNotNil(try item(in: actions, "openImageFile").toolTip)
-        XCTAssertNotNil(try item(in: actions, "openVideoOrProject").toolTip)
     }
 
     func testLegacyScreenshotHistoryClickActionCoercesToShowMenu() {
@@ -150,12 +149,12 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(MenuBarController.normalizedClickAction(.allInOne), .allInOne)
     }
 
-    func testFreshInstallHidesOptionalItemsAndPreservesElevenItemFlatDefault() {
+    func testFreshInstallHidesOptionalItemsAndPreservesTenItemFlatDefault() {
         XCTAssertFalse(defaults.bool(forKey: AppSettings.menuBarOptionalItemsMigratedV1Key))
 
         let actions = rows
         let nonSeparatorCount = actions.filter { $0 != "|" }.count
-        XCTAssertEqual(nonSeparatorCount, 11, "Idle default menu must have exact 11 flat items")
+        XCTAssertEqual(nonSeparatorCount, 10)
         XCTAssertTrue(menu.items.allSatisfy { $0.submenu == nil })
         XCTAssertFalse(actions.contains("captureOCR"))
         XCTAssertFalse(actions.contains("captureScrolling"))
@@ -230,7 +229,7 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(afterReset, [
             "captureAllInOne", "translateText", "|",
             "recordArea", "toggleCameraOverlay", "|",
-            "editClipboardImage", "openImageFile", "openVideoOrProject", "openSubtitleVideo", "|",
+            "editClipboardImage", "openImageFile", "openSubtitleVideo", "|",
             "toggleDesktopIcons",
         ] + footer)
         XCTAssertEqual(

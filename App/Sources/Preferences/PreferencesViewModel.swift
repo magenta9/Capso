@@ -11,6 +11,7 @@ final class PreferencesViewModel {
     private let permissionManager: PermissionManager
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
+    @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
     @ObservationIgnored private var lastObservedRecordingFPS: Int
     let networkPolicy: NetworkPolicy
@@ -20,10 +21,8 @@ final class PreferencesViewModel {
     private(set) var inputMonitoringGranted: Bool = false
     private(set) var cameraGranted: Bool = false
     private(set) var microphoneGranted: Bool = false
-    private(set) var speechRecognitionGranted: Bool = false
     private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
     private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
-    private(set) var speechRecognitionStatus: PermissionAuthorizationStatus = .notDetermined
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -47,6 +46,7 @@ final class PreferencesViewModel {
         self.permissionManager = permissionManager
         self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
+        self.lastObservedRecordingVideoCodec = settings.recordingVideoCodec
         self.lastObservedRecordingCompletion = settings.recordingCompletion
         self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
@@ -59,6 +59,12 @@ final class PreferencesViewModel {
         if currentFormat != lastObservedRecordingFormat {
             withMutation(keyPath: \.recordingFormat) {
                 lastObservedRecordingFormat = currentFormat
+            }
+        }
+        let currentCodec = settings.recordingVideoCodec
+        if currentCodec != lastObservedRecordingVideoCodec {
+            withMutation(keyPath: \.recordingVideoCodec) {
+                lastObservedRecordingVideoCodec = currentCodec
             }
         }
         let currentCompletion = settings.recordingCompletion
@@ -89,18 +95,6 @@ final class PreferencesViewModel {
     ) {
         withMutation(keyPath: keyPath) {
             settings[keyPath: setting] = value
-        }
-    }
-
-    private func writeCloudShare<T>(
-        _ keyPath: KeyPath<PreferencesViewModel, T>,
-        to setting: ReferenceWritableKeyPath<AppSettings, T>,
-        value: T
-    ) {
-        withMutation(keyPath: keyPath) {
-            withMutation(keyPath: \.isCloudShareConfigured) {
-                settings[keyPath: setting] = value
-            }
         }
     }
 
@@ -409,14 +403,15 @@ final class PreferencesViewModel {
         get { read(\.exportQuality, from: \.exportQuality) }
         set { write(\.exportQuality, to: \.exportQuality, value: newValue) }
     }
-    var videoExportCodec: VideoCodec {
+    var recordingVideoCodec: VideoCodec {
         get {
-            access(keyPath: \.videoExportCodec)
-            return settings.videoExportCodec
+            access(keyPath: \.recordingVideoCodec)
+            return settings.recordingVideoCodec
         }
         set {
-            withMutation(keyPath: \.videoExportCodec) {
-                settings.videoExportCodec = newValue
+            withMutation(keyPath: \.recordingVideoCodec) {
+                settings.recordingVideoCodec = newValue
+                lastObservedRecordingVideoCodec = settings.recordingVideoCodec
             }
         }
     }
@@ -560,8 +555,6 @@ final class PreferencesViewModel {
             cameraStatus
         case .microphone:
             microphoneStatus
-        case .speechRecognition:
-            speechRecognitionStatus
         }
     }
 
@@ -585,52 +578,8 @@ final class PreferencesViewModel {
         inputMonitoringGranted = permissionManager.inputMonitoringGranted
         cameraGranted = permissionManager.cameraGranted
         microphoneGranted = permissionManager.microphoneGranted
-        speechRecognitionGranted = permissionManager.speechRecognitionGranted
         cameraStatus = permissionManager.cameraStatus
         microphoneStatus = permissionManager.microphoneStatus
-        speechRecognitionStatus = permissionManager.speechRecognitionStatus
-    }
-
-    // MARK: Cloud Share
-
-    var isCloudShareConfigured: Bool {
-        read(\.isCloudShareConfigured, from: \.isCloudShareConfigured)
-    }
-    var cloudShareProvider: String? {
-        get { read(\.cloudShareProvider, from: \.cloudShareProvider) }
-        set { writeCloudShare(\.cloudShareProvider, to: \.cloudShareProvider, value: newValue) }
-    }
-    var cloudShareURLPrefix: String? {
-        get { read(\.cloudShareURLPrefix, from: \.cloudShareURLPrefix) }
-        set { writeCloudShare(\.cloudShareURLPrefix, to: \.cloudShareURLPrefix, value: newValue) }
-    }
-    var cloudShareAccountID: String? {
-        get { read(\.cloudShareAccountID, from: \.cloudShareAccountID) }
-        set { writeCloudShare(\.cloudShareAccountID, to: \.cloudShareAccountID, value: newValue) }
-    }
-    var cloudShareBucket: String? {
-        get { read(\.cloudShareBucket, from: \.cloudShareBucket) }
-        set { writeCloudShare(\.cloudShareBucket, to: \.cloudShareBucket, value: newValue) }
-    }
-    var cloudShareRegion: String? {
-        get { read(\.cloudShareRegion, from: \.cloudShareRegion) }
-        set { writeCloudShare(\.cloudShareRegion, to: \.cloudShareRegion, value: newValue) }
-    }
-    var cloudShareEndpoint: String? {
-        get { read(\.cloudShareEndpoint, from: \.cloudShareEndpoint) }
-        set { write(\.cloudShareEndpoint, to: \.cloudShareEndpoint, value: newValue) }
-    }
-    var cloudSharePathPrefix: String? {
-        get { read(\.cloudSharePathPrefix, from: \.cloudSharePathPrefix) }
-        set { write(\.cloudSharePathPrefix, to: \.cloudSharePathPrefix, value: newValue) }
-    }
-    var cloudShareCopyLinkWhenUploadStarts: Bool {
-        get { read(\.cloudShareCopyLinkWhenUploadStarts, from: \.cloudShareCopyLinkWhenUploadStarts) }
-        set { write(\.cloudShareCopyLinkWhenUploadStarts, to: \.cloudShareCopyLinkWhenUploadStarts, value: newValue) }
-    }
-    var cloudShareAutoUploadEnabled: Bool {
-        get { read(\.cloudShareAutoUploadEnabled, from: \.cloudShareAutoUploadEnabled) }
-        set { write(\.cloudShareAutoUploadEnabled, to: \.cloudShareAutoUploadEnabled, value: newValue) }
     }
 
     // MARK: Version

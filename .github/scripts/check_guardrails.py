@@ -5,11 +5,14 @@ Checks:
 1. String catalogs (App/Resources/*.xcstrings):
    - All 11 non-English supported locales exist for every translatable key.
    - printf-style format specifiers match between source/en and every localization.
-2. Info.plist NS*UsageDescription keys are localized in App/Resources/InfoPlist.xcstrings
+2. Static String(localized:) literals in App/Sources and Packages/*/Sources exist in
+   their target App/Resources/*.xcstrings catalog.
+3. Info.plist NS*UsageDescription keys are localized in App/Resources/InfoPlist.xcstrings
    and not marked extractionState=stale.
-3. Local sibling package dependencies in Packages/*/Package.swift are actually imported.
-4. CGEvent.tapCreate call sites handle .tapDisabledByTimeout / .tapDisabledByUserInput.
-5. New NSPanel subclasses hosting NSHostingView configure sizingOptions or use installContent(_:).
+4. Test suites listed in .github/scripts/l10n_audit.sh exist under App/Tests.
+5. Local sibling package dependencies in Packages/*/Package.swift are actually imported.
+6. CGEvent.tapCreate call sites handle .tapDisabledByTimeout / .tapDisabledByUserInput.
+7. New NSPanel subclasses hosting NSHostingView configure sizingOptions or use installContent(_:).
 """
 
 from __future__ import annotations
@@ -212,7 +215,7 @@ def check_cgevent_taps() -> list[str]:
                 rel = path.relative_to(ROOT).as_posix()
                 errors.append(
                     f"{rel}: calls CGEvent.tapCreate without handling .tapDisabledByTimeout "
-                    "(see Packages/EffectsKit/Sources/EffectsKit/KeyPressMonitor.swift)"
+                    "(see Packages/RecordingKit/Sources/RecordingKit/KeyPressMonitor.swift)"
                 )
     return errors
 
@@ -308,10 +311,121 @@ def check_unused_package_deps() -> list[str]:
     return errors
 
 
+LOCALIZED_LITERAL_RE = re.compile(
+    r'String\(\s*localized:\s*"((?:[^"\\]|\\.)*)"([^)]*)\)',
+    re.DOTALL,
+)
+TABLE_ARG_RE = re.compile(r'table:\s*"([^"]+)"')
+SWIFT_UNICODE_ESCAPE_RE = re.compile(r"\\u\{([0-9A-Fa-f]+)\}")
+BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+AUDIT_SUITE_RE = re.compile(r'"CapsoTests/([A-Za-z0-9_]+)(?:/[^"]*)?"')
+TEST_TYPE_DECL_RE = re.compile(r"\b(?:class|struct)\s+([A-Za-z0-9_]+)\b")
+
+
+def unescape_swift_string(raw: str) -> str:
+    """Decode basic Swift string literal escapes into the runtime key string."""
+    s = SWIFT_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw)
+    out: list[str] = []
+    i = 0
+    escapes = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] in escapes:
+            out.append(escapes[s[i + 1]])
+            i += 2
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
+def strip_swift_comments_preserving_lines(text: str) -> str:
+    """Blank out // and /* ... */ comments while preserving newline line numbers."""
+    without_blocks = BLOCK_COMMENT_RE.sub(
+        lambda m: "\n" * m.group(0).count("\n"),
+        text,
+    )
+    return "\n".join(
+        "" if line.lstrip().startswith("//") else line
+        for line in without_blocks.splitlines()
+    )
+
+
+def check_localized_string_literals() -> list[str]:
+    errors: list[str] = []
+    catalog_keys: dict[str, set[str]] = {}
+    for catalog in sorted((ROOT / "App/Resources").glob("*.xcstrings")):
+        try:
+            data = json.loads(catalog.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        catalog_keys[catalog.stem] = set(data.get("strings", {}).keys())
+
+    if "Localizable" not in catalog_keys:
+        return ["App/Resources/Localizable.xcstrings: missing default localization catalog"]
+
+    swift_files = sorted(
+        list((ROOT / "App/Sources").rglob("*.swift"))
+        + list((ROOT / "Packages").rglob("*.swift"))
+    )
+    for path in swift_files:
+        posix = path.as_posix()
+        if "/Tests/" in posix or "/.build/" in posix:
+            continue
+        code = strip_swift_comments_preserving_lines(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(ROOT).as_posix()
+        for match in LOCALIZED_LITERAL_RE.finditer(code):
+            raw, tail = match.group(1), match.group(2)
+            # Skip interpolated keys (dynamic placeholders like \(count) become %lld/%@ in xcstrings).
+            if r"\(" in raw:
+                continue
+            table_match = TABLE_ARG_RE.search(tail)
+            table = table_match.group(1) if table_match else "Localizable"
+            if table not in catalog_keys:
+                lineno = code[: match.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno}: String(localized:) references missing catalog App/Resources/{table}.xcstrings"
+                )
+                continue
+            key = unescape_swift_string(raw)
+            if key not in catalog_keys[table]:
+                lineno = code[: match.start()].count("\n") + 1
+                errors.append(
+                    f"{rel}:{lineno}: String(localized: {key!r}) missing from App/Resources/{table}.xcstrings"
+                )
+    return errors
+
+
+def check_l10n_audit_suites() -> list[str]:
+    audit_script = ROOT / ".github/scripts/l10n_audit.sh"
+    tests_dir = ROOT / "App/Tests"
+    if not audit_script.is_file() or not tests_dir.is_dir():
+        return []
+
+    declared_types: set[str] = set()
+    for test_file in tests_dir.rglob("*.swift"):
+        code = strip_swift_comments_preserving_lines(test_file.read_text(encoding="utf-8"))
+        declared_types.update(TEST_TYPE_DECL_RE.findall(code))
+
+    errors: list[str] = []
+    script_code = "\n".join(
+        line
+        for line in audit_script.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for suite in sorted(set(AUDIT_SUITE_RE.findall(script_code))):
+        if suite not in declared_types:
+            errors.append(
+                f".github/scripts/l10n_audit.sh: references missing test suite 'CapsoTests/{suite}' (not found in App/Tests/)"
+            )
+    return errors
+
+
 def main() -> int:
     all_errors: list[str] = []
     all_errors.extend(check_xcstrings())
+    all_errors.extend(check_localized_string_literals())
     all_errors.extend(check_infoplist_usage_descriptions())
+    all_errors.extend(check_l10n_audit_suites())
     all_errors.extend(check_unused_package_deps())
     all_errors.extend(check_cgevent_taps())
     all_errors.extend(check_nspanel_hosting())
@@ -323,7 +437,7 @@ def main() -> int:
         return 1
 
     print(
-        "Guardrail checks PASSED (xcstrings, InfoPlist usage keys, package deps, CGEvent taps, NSPanel hosting)."
+        "Guardrail checks PASSED (xcstrings, localized literals, InfoPlist usage keys, l10n audit suites, package deps, CGEvent taps, NSPanel hosting)."
     )
     return 0
 

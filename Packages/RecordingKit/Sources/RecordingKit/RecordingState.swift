@@ -25,7 +25,6 @@ public enum RecordingFormat: String, Sendable {
 public enum RecordingTarget: Sendable, Equatable {
     case displayArea(displayID: CGDirectDisplayID, rect: CGRect)
     case window(windowID: CGWindowID)
-    case cameraOnly(deviceID: String)
 }
 
 public struct RecordingConfig: Sendable {
@@ -41,12 +40,6 @@ public struct RecordingConfig: Sendable {
     public var showCursor: Bool
     /// Where the recording will be exported, so free space there is watched too.
     public var exportDirectoryURL: URL?
-    /// Where cursor data is saved while recording, kept for recovery after a crash.
-    public var cursorTelemetryURL: URL?
-    /// Where the camera is being recorded separately, kept for recovery after a crash.
-    public var cameraVideoURL: URL?
-    /// Whether the editor should draw a cursor; `nil` means the same as `showCursor`.
-    public var showsCursorInEditor: Bool?
 
     public init(
         target: RecordingTarget,

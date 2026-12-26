@@ -2,8 +2,7 @@
 import AppKit
 import CameraKit
 import CaptureKit
-import RecordingKit
-import ShareKit
+@testable import RecordingKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -50,7 +49,7 @@ final class RecordingConsolidationTests: XCTestCase {
         }
     }
 
-    func testRecordingCockpitHostsMarkersWarningsAndInlineDiscardWithoutStealingFocusOrVerticalShift() throws {
+    func testRecordingCockpitHostsWarningsAndInlineDiscardWithoutStealingFocusOrVerticalShift() throws {
         let suite = "RecordingConsolidationTests.Cockpit.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -113,7 +112,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertEqual(window.frame.minY, baseMinY, accuracy: 0.5)
     }
 
-    func testCameraMenuBuilderRespectsAllowsNoneAndCameraPiPExposesDeviceSelection() throws {
+    func testCameraMenuBuilderAndCameraPiPExposeDeviceSelection() throws {
         let suite = "RecordingConsolidationTests.Camera.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -126,21 +125,20 @@ final class RecordingConsolidationTests: XCTestCase {
 
         var selectedID: String? = "unset"
         let builder = CameraMenuBuilder(settings: settings)
-        builder.allowsNone = false
         builder.camerasOverride = fakeCameras
         builder.selectedCameraID = "cam-1"
         builder.onCameraSelected = { selectedID = $0 }
-        let cameraOnlyMenu = builder.buildMenu()
-        let titles = cameraOnlyMenu.items.map(\.title)
-        XCTAssertFalse(titles.contains(String(localized: "None")))
+        let menu = builder.buildMenu()
+        let titles = menu.items.map(\.title)
+        XCTAssertTrue(titles.contains(String(localized: "None")))
         XCTAssertTrue(titles.contains("Studio Display Camera"))
         XCTAssertTrue(titles.contains("Continuity Camera"))
 
-        let secondItem = try XCTUnwrap(cameraOnlyMenu.items.first { $0.title == "Continuity Camera" })
+        let secondItem = try XCTUnwrap(menu.items.first { $0.title == "Continuity Camera" })
         _ = secondItem.target?.perform(secondItem.action, with: secondItem)
         XCTAssertEqual(selectedID, "cam-2")
 
-        // CameraPiPWindow context menu now restores camera device selection
+        // CameraPiPWindow context menu exposes camera device selection
         let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
         defer { pip.close() }
         var pipSelected: String? = "unset"
@@ -197,7 +195,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertTrue(didCancel)
     }
 
-    func testRecordingPreviewWindowCardSizeParityAndUploadGuard() throws {
+    func testRecordingPreviewWindowCardSizeParityAndSaveGuard() throws {
         let suite = "RecordingConsolidationTests.Preview.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -211,21 +209,18 @@ final class RecordingConsolidationTests: XCTestCase {
             duration: "00:05",
             fileSize: "1.2 MB",
             state: state,
-            settings: settings,
-            supportsUpload: true
+            settings: settings
         )
         defer { window.close() }
 
         XCTAssertEqual(window.cardSize, .small)
         XCTAssertEqual(window.frame.size.width, QuickAccessCardSize.small.panelSize.width, accuracy: 1.0)
 
-        // Closing is suppressed while an upload is in flight
-        state.uploadState = .uploading
+        state.delivery.begin(.save)
         window.requestClose()
         XCTAssertFalse(state.isConfirmingDiscard)
 
-        // Once upload settles, closing asks for discard confirmation
-        state.uploadState = .idle
+        state.delivery.finish()
         window.requestClose()
         XCTAssertTrue(state.isConfirmingDiscard)
     }
@@ -423,81 +418,12 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
     }
 
-    func testCaptureOverlayMapsUnmodifiedCShortcutAndCoordinatorRevertsHighlightWhenNoCamera() async throws {
-        // 1. CaptureOverlayShortcutAction maps unmodified C (keyCode 8) to .selectCameraOnly and ignores Shift/Cmd/Opt/Ctrl+C.
-        XCTAssertEqual(CaptureOverlayShortcutAction(keyCode: 8), .selectCameraOnly)
-        XCTAssertEqual(RecordingSelectionMode(action: .selectCameraOnly), .cameraOnly)
-
-        let suite = "RecordingConsolidationTests.CShortcut.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            for window in NSApp.windows where window is CaptureOverlayWindow
-                || window is RecordingSelectionModeWindow
-                || window is RecordingCockpitPanel {
-                window.close()
-            }
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let settings = AppSettings(defaults: defaults)
-        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        let overlay = CaptureOverlayWindow(
-            screen: screen,
-            settings: settings,
-            handlesGlobalKeyEvents: true,
-            presetsDisabled: true,
-            allowsMultiWindowSelection: false
-        )
-        defer { overlay.deactivate() }
-
-        var actions: [CaptureOverlayShortcutAction] = []
-        overlay.onShortcutAction = { actions.append($0) }
-
-        let shiftC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
-            windowNumber: overlay.windowNumber, context: nil,
-            characters: "C", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        XCTAssertNil(CaptureOverlayShortcutAction(event: shiftC))
-        XCTAssertNil(overlay.handleLocalKeyEvent(shiftC))
-        XCTAssertTrue(actions.isEmpty)
-
-        let plainC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: overlay.windowNumber, context: nil,
-            characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        XCTAssertNil(overlay.handleLocalKeyEvent(plainC))
-        XCTAssertEqual(actions, [.selectCameraOnly])
-
-        // 2. When no camera is available, selecting Camera Only reverts the selection highlight back to .area.
-        let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.availableCameraDeviceIDsProviderForTesting = { [] }
-        var alertCount = 0
-        coordinator.showNoCameraAvailableAlertForTesting = { alertCount += 1 }
-
-        coordinator.startRecordingFlow()
-        try await waitUntil { coordinator.selectionModeWindowForTesting != nil }
-
-        let modeWindow = try XCTUnwrap(coordinator.selectionModeWindowForTesting)
-        XCTAssertEqual(modeWindow.currentSelectedModeForTesting, .area)
-
-        let modeC = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: modeWindow.windowNumber, context: nil,
-            characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-        ))
-        modeWindow.keyDown(with: modeC)
-
-        XCTAssertEqual(alertCount, 1)
-        XCTAssertEqual(
-            modeWindow.currentSelectedModeForTesting,
-            .area,
-            "Failed Camera Only selection must revert highlight instead of leaving it stuck on .cameraOnly"
-        )
+    func testCaptureOverlayIgnoresUnmappedCShortcut() {
+        XCTAssertNil(CaptureOverlayShortcutAction(keyCode: 8))
     }
 
-    func testRecordingPreviewBlocksEditSaveSaveAsAndDiscardWhileUploadInProgress() async throws {
-        let suite = "RecordingConsolidationTests.PreviewUploadGuard.\(UUID().uuidString)"
+    func testRecordingPreviewBlocksSaveSaveAsAndDiscardWhileCopyInProgress() async throws {
+        let suite = "RecordingConsolidationTests.PreviewCopyGuard.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(suite, isDirectory: true)
@@ -512,22 +438,20 @@ final class RecordingConsolidationTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         let coordinator = RecordingCoordinator(settings: settings)
         let result = RecordingResult(fileURL: source, duration: 2.0, format: .video, size: CGSize(width: 320, height: 240))
-        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        _ = await coordinator.finishRecording(result, completion: .preview)
 
         let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
         defer { preview.close() }
 
-        preview.state.uploadState = .uploading
-        preview.onEdit?()
+        preview.state.delivery.begin(.copy)
         preview.onSave?()
         preview.onSaveAs?()
         preview.requestClose()
         preview.onDiscard?()
 
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open while upload is active")
-        XCTAssertNil(coordinator.editorCoordinator, "Edit must be blocked while upload is active")
-        XCTAssertFalse(preview.state.isSaving, "Save must be blocked while upload is active")
-        XCTAssertFalse(preview.state.isConfirmingDiscard, "Close/Discard must be blocked while upload is active")
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1, "Preview must remain open while copy is active")
+        XCTAssertEqual(preview.state.delivery.active, .copy, "Save must be blocked while copy is active")
+        XCTAssertFalse(preview.state.isConfirmingDiscard, "Close/Discard must be blocked while copy is active")
     }
 
     func testWarningBannerOrdersSecondaryActionsLeftAndPrimaryActionRight() {
@@ -542,7 +466,7 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertEqual(banner.orderedActions.map(\.title), ["Don't Warn Again", "Ignore", "Stop"])
     }
 
-    func testRecordingToolbarCameraMenuHidesPiPOnlyOptionsInCameraOnlyMode() throws {
+    func testRecordingToolbarCameraMenuIncludesDevicesAndPiPOptions() throws {
         let suite = "RecordingConsolidationTests.ToolbarCameraMenu.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -553,43 +477,24 @@ final class RecordingConsolidationTests: XCTestCase {
         ]
 
         var picked: String?
-        let cameraOnlyBuilder = CameraMenuBuilder(settings: settings)
-        cameraOnlyBuilder.includesPiPOptions = false
-        cameraOnlyBuilder.allowsNone = false
-        cameraOnlyBuilder.camerasOverride = cameras
-        cameraOnlyBuilder.selectedCameraID = "cam-1"
-        cameraOnlyBuilder.onCameraSelected = { picked = $0 }
-        let cameraOnlyMenu = cameraOnlyBuilder.buildMenu()
-        let cameraOnlyTitles = cameraOnlyMenu.items.map(\.title)
-        XCTAssertEqual(cameraOnlyTitles, [
-            String(localized: "Camera").uppercased(),
-            "Studio Display Camera",
-            "External Webcam",
-        ])
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "None")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Shape").uppercased()))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Size").uppercased()))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Mirror")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Fade on Hover")))
-        XCTAssertFalse(cameraOnlyTitles.contains(String(localized: "Click Through PiP")))
-
-        let externalItem = try XCTUnwrap(cameraOnlyMenu.items.first { $0.title == "External Webcam" })
-        _ = externalItem.target?.perform(externalItem.action, with: externalItem)
-        XCTAssertEqual(picked, "cam-2")
-
         let pipBuilder = CameraMenuBuilder(settings: settings)
-        pipBuilder.includesPiPOptions = true
-        pipBuilder.allowsNone = true
         pipBuilder.camerasOverride = cameras
         pipBuilder.selectedCameraID = "cam-1"
-        pipBuilder.onCameraSelected = { _ in }
+        pipBuilder.onCameraSelected = { picked = $0 }
         let pipMenu = pipBuilder.buildMenu()
         let pipTitles = pipMenu.items.map(\.title)
+        XCTAssertTrue(pipTitles.contains(String(localized: "None")))
+        XCTAssertTrue(pipTitles.contains("Studio Display Camera"))
+        XCTAssertTrue(pipTitles.contains("External Webcam"))
         XCTAssertTrue(pipTitles.contains(String(localized: "Shape").uppercased()))
         XCTAssertTrue(pipTitles.contains(String(localized: "Size").uppercased()))
         XCTAssertTrue(pipTitles.contains(String(localized: "Mirror")))
         XCTAssertTrue(pipTitles.contains(String(localized: "Fade on Hover")))
         XCTAssertTrue(pipTitles.contains(String(localized: "Click Through PiP")))
+
+        let externalItem = try XCTUnwrap(pipMenu.items.first { $0.title == "External Webcam" })
+        _ = externalItem.target?.perform(externalItem.action, with: externalItem)
+        XCTAssertEqual(picked, "cam-2")
     }
 
     func testTeleprompterIgnoresModifiedSpaceAndExitsEditingOnEscapeViaSendEvent() throws {
@@ -648,33 +553,172 @@ final class RecordingConsolidationTests: XCTestCase {
         XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
     }
 
-    func testTogglingExcludedCameraPiPOffAndOnDuringRecordingReusesSameWindowID() throws {
-        let suite = "RecordingConsolidationTests.ExcludedPiPReuse.\(UUID().uuidString)"
+    func testRecordingIncludesCameraPiPAndAllowsLiveToggling() async throws {
+        let suite = "RecordingConsolidationTests.LivePiP.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = false
+        settings.showCursor = true
+        settings.hideDesktopIconsWhileRecording = false
+        let coordinator = RecordingCoordinator(settings: settings)
+        defer {
+            coordinator.recorder.state = .idle
+            coordinator.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let screen = try XCTUnwrap(NSScreen.main)
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 480), screen: screen)
+        let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
+        XCTAssertTrue(request.cameraEnabled)
+        coordinator.startRecorderForTesting = { [weak coordinator] config, excluded in
+            XCTAssertTrue(config.showCursor)
+            XCTAssertTrue(pip.isVisible)
+            XCTAssertGreaterThan(pip.windowNumber, 0)
+            XCTAssertFalse(excluded.contains(CGWindowID(pip.windowNumber)))
+            coordinator?.recorder.state = .recording
+        }
+        coordinator.startRecordingForTesting(request)
+        await coordinator.recordingStartupTaskForTesting?.value
+        XCTAssertTrue(coordinator.isRecording)
+        coordinator.toggleStandaloneCameraOverlay()
+        XCTAssertFalse(pip.isVisible)
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+    }
+
+    func testCameraOverlaySessionTokenPreventsStaleAsyncTasksFromMutatingNewSessionOrReopeningPiP() async throws {
+        let suite = "RecordingConsolidationTests.CameraToken.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
-
         let coordinator = RecordingCoordinator(settings: settings)
+        defer { coordinator.hideRecordingUIForTesting() }
+
+        var stopCount = 0
+        coordinator.onCameraStopForTesting = { stopCount += 1 }
+
+        var pendingStarts: [CheckedContinuation<Void, Error>] = []
+        coordinator.requestCameraAccessAndStartForTesting = {
+            try await withCheckedThrowingContinuation { continuation in
+                pendingStarts.append(continuation)
+            }
+        }
+
+        // 1. Standalone overlay: start #1 -> cancel/dismiss -> start #2 while #1 is suspended.
+        coordinator.toggleStandaloneCameraOverlay()
+        try await waitUntil { pendingStarts.count == 1 }
+        let staleTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+
+        coordinator.toggleStandaloneCameraOverlay() // dismisses & cancels #1
+        coordinator.toggleStandaloneCameraOverlay() // starts #2
+        try await waitUntil { pendingStarts.count == 2 }
+        let freshTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+        let stopsBeforeStaleResume = stopCount
+
+        // Resume stale task #1: must NOT stop new camera, clear freshTask, or open PiP.
+        pendingStarts[0].resume()
+        await staleTask.value
+        XCTAssertEqual(stopCount, stopsBeforeStaleResume, "Stale task must not stop the new camera session")
+        XCTAssertNotNil(coordinator.standaloneCameraOverlayTaskForTesting, "Stale task defer must not clear new task handle")
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting, "Stale task must not open PiP for an older token")
+
+        // Resume fresh task #2: opens PiP cleanly.
+        pendingStarts[1].resume()
+        await freshTask.value
+        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+        XCTAssertNil(coordinator.standaloneCameraOverlayTaskForTesting)
+
+        // 2. Dismissing while a standalone camera task is in flight must never let it re-open PiP.
+        coordinator.toggleStandaloneCameraOverlay() // dismisses live PiP
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+        coordinator.toggleStandaloneCameraOverlay() // starts #3
+        try await waitUntil { pendingStarts.count == 3 }
+        let dismissedTask = try XCTUnwrap(coordinator.standaloneCameraOverlayTaskForTesting)
+        coordinator.hideRecordingUIForTesting() // invalidates token & tears down
+        pendingStarts[2].resume()
+        await dismissedTask.value
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting, "Stale standalone task must not re-open a dismissed PiP")
+
+        // 3. onCameraToggled (handleCameraToggled): disabling & re-enabling while awaiting access
+        // must not let stale task stop the new session or open/close PiP.
+        let toggleTaskA = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-A") }
+        try await waitUntil { pendingStarts.count == 4 }
+
+        let disableResult = await coordinator.handleCameraToggled(enabled: false, deviceID: nil)
+        XCTAssertTrue(disableResult)
+        let toggleTaskB = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-B") }
+        try await waitUntil { pendingStarts.count == 5 }
+
+        let stopsBeforeToggleAResume = stopCount
+        pendingStarts[3].resume()
+        let resultA = await toggleTaskA.value
+        XCTAssertFalse(resultA)
+        XCTAssertEqual(stopCount, stopsBeforeToggleAResume, "Stale toggle task must not stop newer camera session")
+        XCTAssertNil(coordinator.cameraPiPWindowForTesting)
+
+        pendingStarts[4].resume()
+        let resultB = await toggleTaskB.value
+        XCTAssertTrue(resultB)
+        XCTAssertNotNil(coordinator.cameraPiPWindowForTesting)
+
+        // 4. Stale error after token advance must be ignored (no stop, no PiP close, no alert).
+        let toggleTaskC = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-C") }
+        try await waitUntil { pendingStarts.count == 6 }
+        let toggleTaskD = Task { await coordinator.handleCameraToggled(enabled: true, deviceID: "cam-D") }
+        try await waitUntil { pendingStarts.count == 7 }
+
+        pendingStarts[6].resume()
+        let resultD = await toggleTaskD.value
+        XCTAssertTrue(resultD)
+        let livePiP = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
+        let stopsBeforeStaleError = stopCount
+
+        pendingStarts[5].resume(throwing: CameraError.permissionDenied)
+        let resultC = await toggleTaskC.value
+        XCTAssertFalse(resultC)
+        XCTAssertEqual(stopCount, stopsBeforeStaleError, "Stale camera error must not stop active camera")
+        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === livePiP, "Stale camera error must not tear down active PiP")
+    }
+
+    func testExcludedWindowIDsNeverExcludesClickHighlightCameraPiPOrKeyPressOverlay() throws {
+        let suite = "RecordingConsolidationTests.ExcludeGuard.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+
+        let clickHighlight = ClickHighlightWindow(displayID: screen.displayID)
+        clickHighlight.showWindow()
         let pip = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
         pip.show()
-        defer { pip.close() }
-        let originalWindowNumber = pip.windowNumber
-        XCTAssertGreaterThan(originalWindowNumber, 0)
+        let keyPress = KeyPressOverlayWindow(
+            settings: settings,
+            recordingFrame: CGRect(x: 100, y: 100, width: 400, height: 300)
+        )
+        keyPress.show()
+        let teleprompter = TeleprompterWindow(screen: screen, settings: settings)
+        teleprompter.show()
+        defer {
+            clickHighlight.hideWindow()
+            clickHighlight.close()
+            pip.close()
+            keyPress.hideAndClose()
+            teleprompter.close()
+        }
 
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
+        let excluded = RecordingCoordinator.excludedWindowIDs(
+            for: [clickHighlight, pip, keyPress, teleprompter]
+        )
 
-        // Toggle OFF hides the excluded PiP without closing or destroying it.
-        coordinator.toggleStandaloneCameraOverlay()
-        XCTAssertFalse(coordinator.isStandaloneCameraOverlayVisible)
-        XCTAssertFalse(pip.isVisible)
-        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
-
-        // Toggle ON re-shows the exact same excluded PiP instance and CGWindowID.
-        coordinator.toggleStandaloneCameraOverlay()
-        XCTAssertTrue(coordinator.isStandaloneCameraOverlayVisible)
-        XCTAssertTrue(pip.isVisible)
-        XCTAssertTrue(coordinator.cameraPiPWindowForTesting === pip)
-        XCTAssertEqual(pip.windowNumber, originalWindowNumber)
+        XCTAssertGreaterThan(clickHighlight.windowNumber, 0)
+        XCTAssertFalse(excluded.contains(CGWindowID(clickHighlight.windowNumber)), "ClickHighlightWindow must never be excluded")
+        XCTAssertFalse(excluded.contains(CGWindowID(pip.windowNumber)), "CameraPiPWindow must never be excluded")
+        XCTAssertFalse(excluded.contains(CGWindowID(keyPress.windowNumber)), "KeyPressOverlayWindow must never be excluded")
+        XCTAssertTrue(excluded.contains(CGWindowID(teleprompter.windowNumber)), "Control windows must still be excluded")
     }
 }

@@ -175,8 +175,8 @@ struct SharedKitPerformanceBenchmarks {
             URL(fileURLWithPath: "/tmp/file_\(i).\(exts[i % exts.count])")
         }
         measureBench("ImageFileOpenRequest.partition(5000 URLs)", iterations: 20, warmup: 2) {
-            let (imgs, vids, rem) = ImageFileOpenRequest.partition(urls: urls)
-            return imgs.count &+ vids.count &+ rem.count
+            let (imgs, rem) = ImageFileOpenRequest.partition(urls: urls)
+            return imgs.count &+ rem.count
         }
     }
 

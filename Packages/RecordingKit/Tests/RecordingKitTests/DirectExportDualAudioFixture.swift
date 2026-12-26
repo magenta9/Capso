@@ -1,0 +1,258 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+
+/// Builds short `.mov` fixtures that mirror Capso's real recording pipeline:
+/// H.264 video + up to two AAC audio tracks in a QuickTime container.
+enum DirectExportDualAudioFixture {
+    enum FixtureError: Error {
+        case writerSetupFailed
+        case pixelBufferCreateFailed
+        case audioFormatCreateFailed
+        case blockBufferCreateFailed
+        case sampleBufferCreateFailed
+        case writerFinishFailed(Error?)
+    }
+
+    static func make(
+        in directory: URL? = nil,
+        audioTrackCount: Int = 2,
+        durationSeconds: Double = 0.5,
+        width: Int = 160,
+        height: Int = 120,
+        transform: CGAffineTransform = .identity,
+        frameTimes: [Double]? = nil,
+        frameBuffer: CVPixelBuffer? = nil,
+        audioRange: ClosedRange<Double>? = nil,
+        audioRanges: [ClosedRange<Double>]? = nil,
+        color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
+        audio: (Int, Double) -> Float = { _, _ in 0 }
+    ) async throws -> URL {
+        precondition((0...2).contains(audioTrackCount))
+
+        let parent = directory ?? FileManager.default.temporaryDirectory
+        let url = parent.appendingPathComponent("capso-direct-fixture-\(UUID().uuidString).mov")
+        try? FileManager.default.removeItem(at: url)
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let fps: Int32 = 30
+
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = transform
+        guard writer.canAdd(videoInput) else { throw FixtureError.writerSetupFailed }
+        writer.add(videoInput)
+
+        let audioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        var audioInputs: [AVAssetWriterInput] = []
+        for _ in 0..<audioTrackCount {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            input.expectsMediaDataInRealTime = false
+            guard writer.canAdd(input) else { throw FixtureError.writerSetupFailed }
+            writer.add(input)
+            audioInputs.append(input)
+        }
+
+        let pbAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+
+        guard writer.startWriting() else { throw FixtureError.writerSetupFailed }
+        writer.startSession(atSourceTime: .zero)
+
+        let frameCount = max(1, Int(Double(fps) * durationSeconds))
+        let times = frameTimes?.map { CMTime(seconds: $0, preferredTimescale: 600) }
+            ?? (0..<frameCount).map { CMTime(value: CMTimeValue($0), timescale: fps) }
+
+        typealias Append = () throws -> Bool
+        var lanes: [(input: AVAssetWriterInput, pending: ArraySlice<Append>)] = []
+        lanes.append((videoInput, times.map { pts in
+            {
+                let pb = try frameBuffer ?? makePixelBuffer(width: width, height: height, color: color(pts.seconds))
+                return pbAdaptor.append(pb, withPresentationTime: pts)
+            }
+        }[...]))
+        for (track, input) in audioInputs.enumerated() {
+            let samples = try makeAudio(
+                range: audioRanges?[track] ?? audioRange ?? 0...durationSeconds
+            ) { audio(track, $0) }
+            lanes.append((input, samples.map { sample in { input.append(sample) } }[...]))
+        }
+
+        while !lanes.isEmpty {
+            var idle = true
+            for index in lanes.indices.reversed() where lanes[index].input.isReadyForMoreMediaData {
+                idle = false
+                if let append = lanes[index].pending.popFirst() {
+                    guard try append() else { throw FixtureError.writerFinishFailed(writer.error) }
+                } else {
+                    lanes[index].input.markAsFinished()
+                    lanes.remove(at: index)
+                }
+            }
+            if idle {
+                guard writer.status == .writing else { throw FixtureError.writerFinishFailed(writer.error) }
+                try await Task.sleep(for: .milliseconds(1))
+            }
+        }
+        writer.endSession(atSourceTime: CMTime(seconds: durationSeconds, preferredTimescale: 600))
+
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw FixtureError.writerFinishFailed(writer.error)
+        }
+        return url
+    }
+
+    // MARK: - Helpers
+
+    private static func makePixelBuffer(
+        width: Int,
+        height: Int,
+        color: (r: Double, g: Double, b: Double)
+    ) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [
+                kCVPixelBufferCGImageCompatibilityKey: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            ] as CFDictionary,
+            &pb
+        )
+        guard status == kCVReturnSuccess, let pb else {
+            throw FixtureError.pixelBufferCreateFailed
+        }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        let base = CVPixelBufferGetBaseAddress(pb)!
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        let bgra = [color.b, color.g, color.r, 1].map { UInt8($0 * 255) }
+        for row in 0..<height {
+            memset_pattern4(base + row * bpr, bgra, width * 4)
+        }
+        return pb
+    }
+
+    private static func makeAudio(
+        range: ClosedRange<Double>,
+        value: (Double) -> Float
+    ) throws -> [CMSampleBuffer] {
+        let sampleRate: Float64 = 48_000
+        let channels: UInt32 = 2
+        let bytesPerFrame: UInt32 = 4 * channels
+
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: sampleRate,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: bytesPerFrame,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: bytesPerFrame,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        let formatStatus = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &format
+        )
+        guard formatStatus == noErr, let format else {
+            throw FixtureError.audioFormatCreateFailed
+        }
+
+        let firstFrame = Int(sampleRate * range.lowerBound)
+        let totalFrames = Int(sampleRate * range.upperBound) - firstFrame
+        let chunkFrames = 1024
+        var written = 0
+        var samples: [CMSampleBuffer] = []
+        while written < totalFrames {
+            let frames = min(chunkFrames, totalFrames - written)
+            let dataSize = frames * Int(bytesPerFrame)
+
+            var block: CMBlockBuffer?
+            let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: dataSize,
+                blockAllocator: nil,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: dataSize,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &block
+            )
+            guard blockStatus == kCMBlockBufferNoErr, let block else {
+                throw FixtureError.blockBufferCreateFailed
+            }
+            let pcm = (0..<frames).flatMap { frame -> [Float] in
+                let sample = value(Double(firstFrame + written + frame) / sampleRate)
+                return [sample, sample]
+            }
+            guard CMBlockBufferReplaceDataBytes(
+                with: pcm,
+                blockBuffer: block,
+                offsetIntoDestination: 0,
+                dataLength: dataSize
+            ) == kCMBlockBufferNoErr else {
+                throw FixtureError.blockBufferCreateFailed
+            }
+
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+                presentationTimeStamp: CMTime(
+                    value: CMTimeValue(firstFrame + written),
+                    timescale: CMTimeScale(sampleRate)
+                ),
+                decodeTimeStamp: .invalid
+            )
+            var sampleSize = Int(bytesPerFrame)
+            var sample: CMSampleBuffer?
+            let sbStatus = CMSampleBufferCreate(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: block,
+                dataReady: true,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: format,
+                sampleCount: CMItemCount(frames),
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleSizeEntryCount: 1,
+                sampleSizeArray: &sampleSize,
+                sampleBufferOut: &sample
+            )
+            guard sbStatus == noErr, let sample else {
+                throw FixtureError.sampleBufferCreateFailed
+            }
+
+            samples.append(sample)
+            written += frames
+        }
+        return samples
+    }
+}

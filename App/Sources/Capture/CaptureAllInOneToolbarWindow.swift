@@ -107,9 +107,7 @@ final class CaptureAllInOneToolbarWindow {
     var onPresetChanged: ((CapturePreset.Choice) -> Void)?
     var onArea: ((CGRect) -> Void)?
     enum LongCapture { case scrolling, subtitles }
-    enum ImageAction { case translate, share }
-    var onImageAction: ((ImageAction, CGImage?, CGRect) -> Void)?
-    var canShareToCloud = false
+    var onTranslate: ((CGImage?, CGRect) -> Void)?
     var onWindow: (() -> Void)?
     var onScrolling: ((CGRect) -> Void)?
     var onSubtitles: ((CGRect) -> Void)?
@@ -124,9 +122,6 @@ final class CaptureAllInOneToolbarWindow {
     var onSaveRendered: ((CGImage, CGRect) -> Void)?
     var onPin: ((CGRect) -> Void)?
     var onPinRendered: ((CGImage, CGRect) -> Void)?
-    /// Returns whether the image was uploaded. The windows stay open until `onUploadFinished`.
-    var onUploadRendered: ((CGImage, CGRect) async -> Bool)?
-    var onUploadFinished: (() -> Void)?
     var onCancel: (() -> Void)?
 
     init(
@@ -339,16 +334,16 @@ final class CaptureAllInOneToolbarWindow {
         }
     }
 
-    private func performImageAction(_ action: ImageAction) {
+    private func performTranslation() {
         let rect = screenLocalSelectionRect
         guard let annotationOverlay else {
-            onImageAction?(action, nil, rect)
+            onTranslate?(nil, rect)
             return
         }
         annotationOverlay.renderImage { [weak self] image in
-            // Never share the unredacted original if rendering annotations failed.
+            // Never translate the unredacted original if rendering annotations failed.
             guard let image else { NSSound.beep(); return }
-            self?.onImageAction?(action, image, rect)
+            self?.onTranslate?(image, rect)
         }
     }
 
@@ -397,13 +392,12 @@ final class CaptureAllInOneToolbarWindow {
             presets: presets,
             activePreset: activePreset,
             canCaptureSubtitles: onSubtitles != nil,
-            canShareToCloud: canShareToCloud,
             canRecordSelection: onRecording != nil,
             onLongCapture: { [weak self] mode in
                 self?.guardUnsavedChangesThen { self?.startLongCapture(mode) }
             },
             onOCR: { [weak self] in self?.performOutput(.ocr) },
-            onImageAction: { [weak self] action in self?.performImageAction(action) },
+            onTranslate: { [weak self] in self?.performTranslation() },
             onTimer: { [weak self] in
                 self?.guardUnsavedChangesThen {
                     guard let self else { return }
@@ -434,7 +428,6 @@ final class CaptureAllInOneToolbarWindow {
                 self.onOpenStudio?(image, document, self.screenLocalSelectionRect)
             },
             onPin: { [weak self] in self?.performOutput(.pin) },
-            onUpload: { [weak self] in self?.performOutput(.upload) },
             onSave: { [weak self] in self?.performOutput(.save) },
             onCopy: { [weak self] in self?.performOutput(.copy) },
             onCancel: { [weak self] in self?.onCancel?() }
@@ -593,7 +586,6 @@ final class CaptureAllInOneToolbarWindow {
             // The OCR session must start before asynchronous annotation rendering.
             onOCR?(screenLocalSelectionRect)
             return
-        case .upload: return upload()
         }
 
         guard let annotationOverlay else {
@@ -608,35 +600,6 @@ final class CaptureAllInOneToolbarWindow {
                 onLive?(self.screenLocalSelectionRect)
             }
         })
-    }
-
-    /// Keeps the annotations on screen until the upload succeeds.
-    private func upload() {
-        guard let session = annotationOverlay?.session, !session.isUploading else { return }
-        session.isUploading = true
-        let rect = screenLocalSelectionRect
-        Task { [weak self] in
-            defer { session.isUploading = false }
-            guard let rendered = await session.renderImageForUpload(),
-                  let self,
-                  self.annotationOverlay?.session === session,
-                  self.screenLocalSelectionRect == rect,
-                  let onUploadRendered = self.onUploadRendered else {
-                return
-            }
-            @MainActor func canDismissAfterUpload() -> Bool {
-                self.annotationOverlay?.session === session
-                    && self.screenLocalSelectionRect == rect
-                    && !session.isExporting
-                    && !session.isEditingText
-                    // A shape being drawn joins the document only on mouse up.
-                    && NSEvent.pressedMouseButtons == 0
-            }
-            guard await onUploadRendered(rendered, rect), canDismissAfterUpload(),
-                  await session.matchesRenderedOutput(rendered, for: .upload),
-                  canDismissAfterUpload() else { return }
-            self.onUploadFinished?()
-        }
     }
 
     /// The key window when it isn't one of the All-in-One windows.
@@ -803,7 +766,7 @@ final class CaptureAllInOneToolbarWindow {
         guard event.type == .keyDown else { return event }
 
         // While the discard confirmation bar is visible, block Return, arrow nudging,
-        // Space, ⌘C/⌘⇧C/⌘S/⌘P/⌘U, and annotation clipboard shortcuts (Esc was handled above).
+        // Space, ⌘C/⌘⇧C/⌘S/⌘P, and annotation clipboard shortcuts (Esc was handled above).
         if annotationOverlay?.isConfirmingDiscard == true {
             return nil
         }
@@ -884,9 +847,6 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         case "p":
             performOutput(.pin)
-            return nil
-        case "u" where annotationOverlay != nil:
-            performOutput(.upload)
             return nil
         default:
             return event

@@ -11,13 +11,13 @@ import SharedKit
 /// - Each bezel fades after `fadeDelay` (~2s)
 /// - Resize via AppKit frames only (avoids SwiftUI display-cycle crashes)
 ///
-/// Placement is relative to the active **display/area** recording frame so the HUD
-/// stays inside the capture. Window-target recording is not supported for this overlay.
+/// Placement is relative to the active recording frame (display, area, or window)
+/// so the HUD stays inside the capture.
 @MainActor
 final class KeyPressOverlayWindow: NSPanel {
     private let settings: AppSettings
     /// Capture region in AppKit global coordinates (bottom-left origin).
-    private let recordingFrame: CGRect
+    private var recordingFrame: CGRect
     private var bezels: [KeyPressBezelView] = []
     private var currentBezel: KeyPressBezelView?
     private let margin: CGFloat = KeyPressOverlayPlacement.defaultMargin
@@ -64,7 +64,7 @@ final class KeyPressOverlayWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
-        self.sharingType = .readWrite
+        self.sharingType = .readOnly
         self.hidesOnDeactivate = false
         self.ignoresMouseEvents = false
 
@@ -91,6 +91,29 @@ final class KeyPressOverlayWindow: NSPanel {
 
     func show() {
         orderFrontRegardless()
+    }
+
+    func updateRecordingFrame(_ newFrame: CGRect) {
+        guard newFrame.width > 0, newFrame.height > 0, newFrame != recordingFrame else { return }
+        flushPendingOffsetIfNeeded()
+        recordingFrame = newFrame
+        let targetSize = bezels.isEmpty ? KeyPressOverlayPlacement.defaultSize : frame.size
+        let origin = KeyPressOverlayPlacement.origin(
+            savedOffsetX: settings.keyPressOverlayOffsetX,
+            savedOffsetY: settings.keyPressOverlayOffsetY,
+            recordingFrame: recordingFrame,
+            size: targetSize,
+            margin: margin
+        )
+        applyClampedFrame(CGRect(origin: origin, size: targetSize))
+        if !bezels.isEmpty {
+            layoutBezels()
+        } else if let contentView {
+            let contentBounds = NSRect(origin: .zero, size: frame.size)
+            if contentView.frame != contentBounds {
+                contentView.frame = contentBounds
+            }
+        }
     }
 
     func hideAndClose() {

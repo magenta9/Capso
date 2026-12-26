@@ -1,5 +1,4 @@
 import AppKit
-import ShareKit
 import SharedKit
 import SwiftUI
 import XCTest
@@ -101,31 +100,6 @@ final class AppSupportHelpersTests: XCTestCase {
 
         tracker.reset()
         XCTAssertFalse(tracker.isHeld)
-    }
-
-    // MARK: - ShareError.localizedSummary & localizedWizardFeedback
-
-    func testShareErrorLocalizedSummaryAndWizardFeedbackCoverAllCases() {
-        let cases: [ShareError] = [
-            .notConfigured,
-            .invalidCredentials,
-            .invalidURLPrefix(reason: "missing https"),
-            .network(underlying: "timed out"),
-            .quotaExceeded,
-            .publicAccessUnreachable,
-            .unknown("disk full")
-        ]
-
-        for error in cases {
-            XCTAssertFalse(error.localizedSummary.isEmpty, "Empty summary for \(error)")
-            let feedback = error.localizedWizardFeedback
-            XCTAssertFalse(feedback.headline.isEmpty, "Empty wizard headline for \(error)")
-            XCTAssertFalse(feedback.detail.isEmpty, "Empty wizard detail for \(error)")
-        }
-
-        XCTAssertTrue(ShareError.network(underlying: "timed out").localizedSummary.contains("timed out"))
-        XCTAssertTrue(ShareError.invalidURLPrefix(reason: "missing https").localizedSummary.contains("missing https"))
-        XCTAssertTrue(ShareError.unknown("disk full").localizedSummary.contains("disk full"))
     }
 
     // MARK: - WindowDragHandle

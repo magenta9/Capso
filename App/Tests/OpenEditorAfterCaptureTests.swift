@@ -17,7 +17,7 @@ final class OpenEditorAfterCaptureTests: XCTestCase {
     }
 
     func testExplicitActionsAreKept() {
-        let actions: [Action] = [.clipboard, .annotate, .ocr, .pin, .save, .share]
+        let actions: [Action] = [.clipboard, .annotate, .ocr, .pin, .save]
         for action in actions {
             XCTAssertEqual(Action.resolved(action, opensEditorAfterCapture: true, isAutomated: false), action)
         }
@@ -25,7 +25,7 @@ final class OpenEditorAfterCaptureTests: XCTestCase {
 
     func testEditorFlowSkipsRawImageSideEffects() {
         // The editor flow is the Capture Area & Annotate one: no Quick Access,
-        // auto-copy, auto-save, auto-upload, or shutter sound for the raw capture.
+        // auto-copy, auto-save, or shutter sound for the raw capture.
         let action = Action.resolved(.default, opensEditorAfterCapture: true, isAutomated: false)
         XCTAssertEqual(action, .annotate)
         XCTAssertFalse(action.playsShutterSound)

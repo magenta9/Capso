@@ -3,7 +3,6 @@ import AVFoundation
 import CoreGraphics
 import Observation
 @preconcurrency import ScreenCaptureKit
-@preconcurrency import Speech
 
 public enum PermissionAuthorizationStatus: String, Sendable, Equatable {
     case notDetermined
@@ -35,21 +34,6 @@ public enum PermissionAuthorizationStatus: String, Sendable, Equatable {
             self = .denied
         }
     }
-
-    public init(speechStatus: SFSpeechRecognizerAuthorizationStatus) {
-        switch speechStatus {
-        case .authorized:
-            self = .authorized
-        case .notDetermined:
-            self = .notDetermined
-        case .restricted:
-            self = .restricted
-        case .denied:
-            self = .denied
-        @unknown default:
-            self = .denied
-        }
-    }
 }
 
 public enum PermissionAction: Equatable, Sendable {
@@ -63,7 +47,6 @@ public enum PermissionKind: String, CaseIterable, Sendable {
     case inputMonitoring
     case camera
     case microphone
-    case speechRecognition
 
     public var settingsURL: URL {
         switch self {
@@ -78,8 +61,6 @@ public enum PermissionKind: String, CaseIterable, Sendable {
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")!
         case .microphone:
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
-        case .speechRecognition:
-            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!
         }
     }
 
@@ -89,7 +70,7 @@ public enum PermissionKind: String, CaseIterable, Sendable {
         switch self {
         case .screenRecording, .accessibility, .inputMonitoring:
             return .openSettings
-        case .camera, .microphone, .speechRecognition:
+        case .camera, .microphone:
             switch status {
             case .notDetermined:
                 return .request
@@ -105,8 +86,6 @@ public struct PermissionSystemClient: Sendable {
     public var requestCamera: @Sendable () async -> Bool
     public var microphoneStatus: @Sendable () -> PermissionAuthorizationStatus
     public var requestMicrophone: @Sendable () async -> Bool
-    public var speechRecognitionStatus: @Sendable () -> PermissionAuthorizationStatus
-    public var requestSpeechRecognition: @Sendable () async -> PermissionAuthorizationStatus
     public var openSettingsURL: @Sendable (URL) -> Void
 
     public init(
@@ -122,16 +101,6 @@ public struct PermissionSystemClient: Sendable {
         requestMicrophone: @escaping @Sendable () async -> Bool = {
             await AVCaptureDevice.requestAccess(for: .audio)
         },
-        speechRecognitionStatus: @escaping @Sendable () -> PermissionAuthorizationStatus = {
-            PermissionAuthorizationStatus(speechStatus: SFSpeechRecognizer.authorizationStatus())
-        },
-        requestSpeechRecognition: @escaping @Sendable () async -> PermissionAuthorizationStatus = {
-            await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { newStatus in
-                    continuation.resume(returning: PermissionAuthorizationStatus(speechStatus: newStatus))
-                }
-            }
-        },
         openSettingsURL: @escaping @Sendable (URL) -> Void = { url in
             NSWorkspace.shared.open(url)
         }
@@ -140,8 +109,6 @@ public struct PermissionSystemClient: Sendable {
         self.requestCamera = requestCamera
         self.microphoneStatus = microphoneStatus
         self.requestMicrophone = requestMicrophone
-        self.speechRecognitionStatus = speechRecognitionStatus
-        self.requestSpeechRecognition = requestSpeechRecognition
         self.openSettingsURL = openSettingsURL
     }
 
@@ -158,11 +125,9 @@ public final class PermissionManager {
     public private(set) var microphoneGranted: Bool = false
     public private(set) var accessibilityGranted: Bool = false
     public private(set) var inputMonitoringGranted: Bool = false
-    public private(set) var speechRecognitionGranted: Bool = false
 
     public private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
     public private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
-    public private(set) var speechRecognitionStatus: PermissionAuthorizationStatus = .notDetermined
 
     public init(client: PermissionSystemClient = .live) {
         self.client = client
@@ -180,8 +145,6 @@ public final class PermissionManager {
             cameraStatus
         case .microphone:
             microphoneStatus
-        case .speechRecognition:
-            speechRecognitionStatus
         }
     }
 
@@ -195,7 +158,6 @@ public final class PermissionManager {
         checkInputMonitoringPermission()
         checkCameraPermission()
         checkMicrophonePermission()
-        checkSpeechRecognitionPermission()
     }
 
     // MARK: - Screen Recording
@@ -304,40 +266,6 @@ public final class PermissionManager {
         return granted
     }
 
-    // MARK: - Speech Recognition
-
-    public func checkSpeechRecognitionPermission() {
-        let status = client.speechRecognitionStatus()
-        speechRecognitionStatus = status
-        speechRecognitionGranted = status.isGranted
-    }
-
-    @discardableResult
-    public func requestSpeechRecognitionPermission() async -> Bool {
-        let status = client.speechRecognitionStatus()
-        switch status {
-        case .authorized:
-            speechRecognitionStatus = .authorized
-            speechRecognitionGranted = true
-            return true
-        case .notDetermined:
-            let newStatus = await client.requestSpeechRecognition()
-            if newStatus == .authorized {
-                speechRecognitionStatus = .authorized
-                speechRecognitionGranted = true
-                return true
-            } else {
-                speechRecognitionStatus = newStatus == .restricted ? .restricted : .denied
-                speechRecognitionGranted = false
-                return false
-            }
-        case .denied, .restricted:
-            speechRecognitionStatus = status
-            speechRecognitionGranted = false
-            return false
-        }
-    }
-
     // MARK: - Interactive Preferences Action
 
     /// Handles a user-initiated permission action in Preferences:
@@ -367,13 +295,7 @@ public final class PermissionManager {
             } else {
                 openSettings(for: kind)
             }
-        case .speechRecognition:
-            checkSpeechRecognitionPermission()
-            if speechRecognitionStatus == .notDetermined {
-                _ = await requestSpeechRecognitionPermission()
-            } else {
-                openSettings(for: kind)
-            }
+
         }
     }
 

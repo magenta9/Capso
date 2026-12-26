@@ -213,27 +213,18 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         }
     }
 
-    func testRecordingChangeAreaPreservesLiveCameraPiPAcrossModesAndYieldsEscape() throws {
+    func testRecordingChangeAreaPreservesLiveCameraPiPAcrossModesAndYieldsEscape() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let settings = try makeSettings()
         let coordinator = RecordingCoordinator(settings: settings)
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 400, height: 300)
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
-
-        let pip = CameraPiPWindow(
-            cameraManager: coordinator.cameraManager,
-            settings: settings,
-            recordingFrame: CGRect(
-                x: screen.frame.origin.x + initialRect.origin.x,
-                y: screen.frame.origin.y + initialRect.origin.y,
-                width: initialRect.width,
-                height: initialRect.height
-            )
-        )
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        pip.show()
 
         // Change Area must keep Camera PiP alive while entering area selection,
         // and CameraPiP presentation Escape must yield while selection overlays are active.
@@ -478,7 +469,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         XCTAssertEqual(arbiter.activeKind, .recordingPreFlight)
     }
 
-    func testCameraPiPApplySettingsClampsFrameToVisibleScreenAndShowToolbarPreservesInBoundsPosition() throws {
+    func testCameraPiPApplySettingsClampsFrameToVisibleScreenAndShowToolbarPreservesInBoundsPosition() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let visible = screen.visibleFrame
         let settings = try makeSettings(suitePrefix: "PhaseCCameraPiPClamp")
@@ -490,20 +481,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 420, height: 300)
+        coordinator.requestCameraAccessAndStartForTesting = {}
+        coordinator.toggleStandaloneCameraOverlay()
+        await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
-
-        let pip = CameraPiPWindow(
-            cameraManager: coordinator.cameraManager,
-            settings: settings,
-            recordingFrame: CGRect(
-                x: screen.frame.origin.x + initialRect.origin.x,
-                y: screen.frame.origin.y + initialRect.origin.y,
-                width: initialRect.width,
-                height: initialRect.height
-            )
-        )
-        coordinator.installExcludedCameraPiPForTesting(pip)
-        pip.show()
 
         // 1. Place small circle flush against the bottom-right visible edge, then expand to large
         // landscape and portrait via applySettings(): frame must stay clamped inside visibleFrame.
@@ -532,13 +514,15 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             "applySettings() must clamp expanded portrait PiP inside visibleFrame (got \(pip.frame), visible \(visible))"
         )
 
-        // 2. Custom in-bounds position must be preserved across Change Area / showToolbar rebuild.
+        // 2. Custom in-bounds position intersecting the recording area must be preserved across
+        //    Change Area / showToolbar rebuild (not snapped back to bottom-center).
         settings.cameraShape = .circle
         settings.cameraSize = .small
         pip.applySettings()
+        let nextArea = CGRect(x: 240, y: 200, width: 460, height: 320)
         let customOrigin = NSPoint(
-            x: visible.minX + 120,
-            y: visible.maxY - pip.frame.height - 90
+            x: screen.frame.origin.x + nextArea.minX + 16,
+            y: screen.frame.origin.y + nextArea.maxY - pip.frame.height - 16
         )
         pip.setFrameOrigin(customOrigin)
         let savedFrame = pip.frame
@@ -546,20 +530,465 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
 
         coordinator.triggerChangeAreaForTesting()
         let overlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
-        overlay.onAreaSelected?(CGRect(x: 240, y: 200, width: 460, height: 320), screen)
+        overlay.onAreaSelected?(nextArea, screen)
 
         XCTAssertEqual(pip.frame.origin.x, savedFrame.origin.x, accuracy: 1.0)
         XCTAssertEqual(pip.frame.origin.y, savedFrame.origin.y, accuracy: 1.0)
 
-        // 3. Out-of-bounds PiP frame must still be repositioned back inside visibleFrame by showToolbar.
+        // 3. Disjoint or off-screen PiP frames must be repositioned back inside the recording area
+        //    and visibleFrame by showToolbar so native ScreenCaptureKit capture includes the PiP.
         let offscreenOrigin = NSPoint(x: visible.maxX + 400, y: visible.maxY + 400)
         pip.setFrameOrigin(offscreenOrigin)
         if !visible.contains(pip.frame) {
             coordinator.triggerChangeAreaForTesting()
             let secondOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
-            secondOverlay.onAreaSelected?(CGRect(x: 180, y: 160, width: 440, height: 300), screen)
+            let secondArea = CGRect(x: 180, y: 160, width: 440, height: 300)
+            secondOverlay.onAreaSelected?(secondArea, screen)
+            let secondGlobalArea = CGRect(
+                x: screen.frame.origin.x + secondArea.origin.x,
+                y: screen.frame.origin.y + secondArea.origin.y,
+                width: secondArea.width,
+                height: secondArea.height
+            )
             XCTAssertTrue(visible.contains(pip.frame))
+            XCTAssertTrue(secondGlobalArea.intersects(pip.frame))
         }
+
+        // 4. Interactive border drag completion to a disjoint area must reposition PiP inside
+        //    the new area so native capture includes it, while preserving intersecting custom positions.
+        let disjointArea = CGRect(
+            x: visible.maxX - 360,
+            y: visible.maxY - 260,
+            width: 320,
+            height: 220
+        )
+        let leftOrigin = NSPoint(x: visible.minX + 20, y: visible.minY + 20)
+        pip.setFrameOrigin(leftOrigin)
+        XCTAssertFalse(disjointArea.intersects(pip.frame))
+        coordinator.handleInteractiveSelectionBorderChanged(disjointArea, on: screen, persistLastArea: true)
+        XCTAssertTrue(
+            disjointArea.intersects(pip.frame),
+            "Interactive border drag completion to disjoint area must pull PiP (\(pip.frame)) inside \(disjointArea)"
+        )
+
+        // 5. Same-area reselection with a partially off-screen PiP must still reposition it back inside visibleFrame.
+        let fullscreenArea = CGRect(origin: .zero, size: screen.frame.size)
+        coordinator.triggerChangeAreaForTesting()
+        let firstFullOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+        firstFullOverlay.onAreaSelected?(fullscreenArea, screen)
+        let partiallyClippedOrigin = NSPoint(
+            x: visible.maxX - pip.frame.width / 2,
+            y: visible.minY + 40
+        )
+        pip.setFrameOrigin(partiallyClippedOrigin)
+        if !visible.contains(pip.frame) {
+            coordinator.triggerChangeAreaForTesting()
+            let secondFullOverlay = try XCTUnwrap(coordinator.overlayWindowsForTesting.first)
+            secondFullOverlay.onAreaSelected?(fullscreenArea, screen)
+            XCTAssertTrue(
+                visible.contains(pip.frame),
+                "Same-area reselection must reposition partially off-screen PiP (\(pip.frame)) inside visibleFrame (\(visible))"
+            )
+        }
+
+        // 6. Presentation mode: two-phase interactive border drag (live drag -> release with same rect)
+        //    must update storedPiPFrame so exiting presentation lands inside the new disjoint area & visibleFrame.
+        let presentationAreaA = CGRect(
+            x: visible.minX + 20,
+            y: visible.minY + 40,
+            width: 320,
+            height: 220
+        )
+        let presentationAreaB = CGRect(
+            x: visible.maxX - 340,
+            y: visible.maxY - 260,
+            width: 320,
+            height: 220
+        )
+        XCTAssertFalse(presentationAreaA.intersects(presentationAreaB))
+        coordinator.handleInteractiveSelectionBorderChanged(presentationAreaA, on: screen, persistLastArea: true)
+        XCTAssertTrue(presentationAreaA.intersects(pip.frame))
+
+        pip.triggerExpandButtonForTesting()
+        let enterDeadline = Date(timeIntervalSinceNow: 2.0)
+        while pip.isPresentationTransitioningForTesting && Date() < enterDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(pip.presentationModeActive)
+        XCTAssertFalse(presentationAreaB.intersects(pip.restartRestorationState.restoredFrame))
+
+        // Live drag updates presentation frame and recordingFrame without repositioning storedPiPFrame yet.
+        coordinator.handleInteractiveSelectionBorderChanged(presentationAreaB, on: screen, persistLastArea: false)
+        // Drag release passes the exact same rect with persistLastArea: true -> must reposition storedPiPFrame.
+        coordinator.handleInteractiveSelectionBorderChanged(presentationAreaB, on: screen, persistLastArea: true)
+        XCTAssertTrue(
+            presentationAreaB.intersects(pip.restartRestorationState.restoredFrame),
+            "Presentation drag completion must reposition storedPiPFrame (\(pip.restartRestorationState.restoredFrame)) into \(presentationAreaB)"
+        )
+        XCTAssertTrue(visible.contains(pip.restartRestorationState.restoredFrame))
+
+        pip.exitPresentationMode()
+        let exitDeadline = Date(timeIntervalSinceNow: 2.0)
+        while pip.isPresentationTransitioningForTesting && Date() < exitDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(pip.presentationModeActive)
+        XCTAssertTrue(
+            presentationAreaB.intersects(pip.frame),
+            "Exiting presentation mode must restore PiP (\(pip.frame)) inside the moved area \(presentationAreaB)"
+        )
+        XCTAssertTrue(visible.contains(pip.frame))
+
+        // 7. Circular PiP whose bounding box overlaps the recording area ONLY in a transparent corner
+        //    (e.g. 160x160 circle at (500,500) vs (100,200,410,310) -> 10x10 corner) must require repositioning,
+        //    while genuine overlap with the circular disc must be preserved.
+        let circleRect = CGRect(x: 500, y: 500, width: 160, height: 160)
+        let cornerOnlyRecording = CGRect(x: 100, y: 200, width: 410, height: 310)
+        let genuineCircleRecording = CGRect(x: 100, y: 200, width: 440, height: 340)
+        XCTAssertFalse(
+            CameraPiPPlacement.visibleShape(circleRect, shape: .circle, intersects: cornerOnlyRecording),
+            "10x10 transparent corner overlap must not count as visible circular PiP intersection"
+        )
+        XCTAssertTrue(
+            CameraPiPPlacement.visibleShape(circleRect, shape: .circle, intersects: genuineCircleRecording),
+            "Genuine circular disc overlap must count as visible intersection"
+        )
+
+        settings.cameraShape = .circle
+        settings.cameraSize = .small
+        pip.applySettings()
+        let cornerArea = CGRect(
+            x: visible.minX + 40,
+            y: visible.minY + 40,
+            width: 300,
+            height: 240
+        )
+        let cornerOnlyOrigin = NSPoint(
+            x: cornerArea.maxX - 8,
+            y: cornerArea.maxY - 8
+        )
+        pip.setFrameOrigin(cornerOnlyOrigin)
+        XCTAssertTrue(visible.contains(pip.frame))
+        XCTAssertTrue(
+            pip.needsReposition(for: cornerArea, visibleFrame: visible),
+            "Circular PiP overlapping only in a transparent corner must request repositioning"
+        )
+        coordinator.handleInteractiveSelectionBorderChanged(cornerArea, on: screen, persistLastArea: true)
+        XCTAssertTrue(
+            CameraPiPPlacement.visibleShape(pip.frame, shape: .circle, intersects: cornerArea),
+            "Repositioned circular PiP (\(pip.frame)) must have visible camera pixels inside \(cornerArea)"
+        )
+
+        // 8. Large circular PiP (220x220) repositioned onto a tiny edge-aligned recording area
+        //    (40x40 at (0, 200) relative to visibleFrame) must fall back to centered intersecting
+        //    placement rather than leaving the circle outside the recording area.
+        let edgeSmallArea = CGRect(
+            x: visible.minX,
+            y: visible.minY + 200,
+            width: 40,
+            height: 40
+        )
+        let largeCircleRepositioned = CameraPiPPlacement.repositionedFrame(
+            size: CGSize(width: 220, height: 220),
+            shape: .circle,
+            recordingFrame: edgeSmallArea,
+            visibleFrame: visible
+        )
+        XCTAssertTrue(
+            visible.contains(largeCircleRepositioned),
+            "Fallback placement (\(largeCircleRepositioned)) must stay within visibleFrame (\(visible))"
+        )
+        XCTAssertTrue(
+            CameraPiPPlacement.visibleShape(largeCircleRepositioned, shape: .circle, intersects: edgeSmallArea),
+            "Repositioned 220x220 circular PiP (\(largeCircleRepositioned)) must intersect edge area \(edgeSmallArea)"
+        )
+
+        settings.cameraShape = .circle
+        settings.cameraSize = .large
+        pip.applySettings()
+        coordinator.handleInteractiveSelectionBorderChanged(edgeSmallArea, on: screen, persistLastArea: true)
+        XCTAssertTrue(
+            CameraPiPPlacement.visibleShape(pip.frame, shape: .circle, intersects: edgeSmallArea),
+            "Live large circular PiP (\(pip.frame)) must visibly overlap tiny edge recording area \(edgeSmallArea)"
+        )
+
+        // 9. Maximum-size 400x400 circular PiP on a 40x40 corner recording area flush with
+        //    the bottom-left visible corner is geometrically impossible at 400x400 and must
+        //    scale down proportionally so visible camera pixels still overlap the corner area.
+        let cornerSmallArea = CGRect(
+            x: visible.minX,
+            y: visible.minY,
+            width: 40,
+            height: 40
+        )
+        let maxCircleCornerFrame = CameraPiPPlacement.repositionedFrame(
+            size: CGSize(width: 400, height: 400),
+            shape: .circle,
+            recordingFrame: cornerSmallArea,
+            visibleFrame: visible
+        )
+        XCTAssertTrue(
+            visible.contains(maxCircleCornerFrame),
+            "Corner fallback (\(maxCircleCornerFrame)) must remain inside visibleFrame (\(visible))"
+        )
+        XCTAssertTrue(
+            CameraPiPPlacement.visibleShape(maxCircleCornerFrame, shape: .circle, intersects: cornerSmallArea),
+            "Scaled-down 400x400 circular PiP (\(maxCircleCornerFrame)) must visibly overlap corner area \(cornerSmallArea)"
+        )
+        // Independently verify meaningful radial camera penetration (not sub-pixel 0.028pt grazing).
+        let cornerOverlap = maxCircleCornerFrame.intersection(cornerSmallArea)
+        let circleRadius = min(maxCircleCornerFrame.width, maxCircleCornerFrame.height) / 2
+        let circleCenter = CGPoint(x: maxCircleCornerFrame.midX, y: maxCircleCornerFrame.midY)
+        let closestX = min(max(circleCenter.x, cornerOverlap.minX), cornerOverlap.maxX)
+        let closestY = min(max(circleCenter.y, cornerOverlap.minY), cornerOverlap.maxY)
+        let radialPenetration = circleRadius - hypot(circleCenter.x - closestX, circleCenter.y - closestY)
+        XCTAssertGreaterThanOrEqual(
+            radialPenetration,
+            12.0,
+            "Corner fallback circular PiP must penetrate corner area by at least 12 pt (got \(radialPenetration) pt for \(maxCircleCornerFrame))"
+        )
+        // Also verify borderline grazing and IEEE-754 rounding-sensitive circular sizes
+        // (273, 322, 347, 392) all scale down to >= 12 pt radial penetration.
+        for side in [CGFloat(273), 322, 347, 392] {
+            let scaledFrame = CameraPiPPlacement.repositionedFrame(
+                size: CGSize(width: side, height: side),
+                shape: .circle,
+                recordingFrame: cornerSmallArea,
+                visibleFrame: visible
+            )
+            XCTAssertTrue(visible.contains(scaledFrame))
+            let overlap = scaledFrame.intersection(cornerSmallArea)
+            let radius = min(scaledFrame.width, scaledFrame.height) / 2
+            let closestX = min(max(scaledFrame.midX, overlap.minX), overlap.maxX)
+            let closestY = min(max(scaledFrame.midY, overlap.minY), overlap.maxY)
+            let penetration = radius - hypot(scaledFrame.midX - closestX, scaledFrame.midY - closestY)
+            XCTAssertGreaterThanOrEqual(
+                penetration,
+                12.0,
+                "Circular PiP of size \(side)x\(side) must scale down to >= 12 pt penetration (got \(penetration) pt for \(scaledFrame))"
+            )
+        }
+
+        // 10. Live-path `needsReposition` rejects a grazing circular PiP (0.0284 pt penetration)
+        //     and triggers repositioning into the selected recording area.
+        settings.cameraShape = .circle
+        let grazingPiP = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
+        defer { grazingPiP.close() }
+        let grazingRect = CGRect(
+            x: visible.minX + 100,
+            y: visible.minY + 200,
+            width: 440,
+            height: 340
+        )
+        let grazingOrigin = CGPoint(x: grazingRect.maxX - 40, y: grazingRect.maxY - 40)
+        grazingPiP.setFrame(CGRect(origin: grazingOrigin, size: CGSize(width: 273, height: 273)), display: false)
+        XCTAssertTrue(
+            grazingPiP.needsReposition(for: grazingRect, visibleFrame: visible),
+            "Live needsReposition must reject a 0.0284 pt grazing circular PiP overlap"
+        )
+        grazingPiP.updateRecordingFrame(grazingRect, reposition: true)
+        XCTAssertFalse(
+            grazingPiP.needsReposition(for: grazingRect, visibleFrame: visible),
+            "After live repositioning, circular PiP must satisfy substantive overlap without grazing"
+        )
+
+        // 11. Partially Dock-obscured corner selection (visible intersection 40x15 < 16pt):
+        //     must derive a feasible positive threshold from the visible intersection (not fall back
+        //     to 0.0545pt grazing) and keep `needsReposition` consistent with `repositionedFrame`.
+        let dockVisible = CGRect(x: 0, y: 60, width: 1440, height: 800)
+        let dockCornerArea = CGRect(x: 0, y: 35, width: 40, height: 40)
+        let dockScaledFrame = CameraPiPPlacement.repositionedFrame(
+            size: CGSize(width: 400, height: 400),
+            shape: .circle,
+            recordingFrame: dockCornerArea,
+            visibleFrame: dockVisible
+        )
+        XCTAssertTrue(
+            dockVisible.contains(dockScaledFrame),
+            "Dock-obscured fallback (\(dockScaledFrame)) must stay inside visibleFrame (\(dockVisible))"
+        )
+        let dockOverlap = dockScaledFrame.intersection(dockCornerArea)
+        let dockRadius = min(dockScaledFrame.width, dockScaledFrame.height) / 2
+        let dockClosestX = min(max(dockScaledFrame.midX, dockOverlap.minX), dockOverlap.maxX)
+        let dockClosestY = min(max(dockScaledFrame.midY, dockOverlap.minY), dockOverlap.maxY)
+        let dockPenetration = dockRadius - hypot(dockScaledFrame.midX - dockClosestX, dockScaledFrame.midY - dockClosestY)
+        XCTAssertGreaterThanOrEqual(
+            dockPenetration,
+            6.0,
+            "Dock-obscured corner circular PiP must maintain >= 6 pt radial penetration (got \(dockPenetration) pt for \(dockScaledFrame))"
+        )
+        grazingPiP.setFrame(dockScaledFrame, display: false)
+        XCTAssertFalse(
+            grazingPiP.needsReposition(for: dockCornerArea, visibleFrame: dockVisible),
+            "needsReposition must agree with repositionedFrame for partially Dock-obscured corner selections"
+        )
+
+        // 12. Live settings changes during recording:
+        //     (a) Toggling Mirror must preserve the scaled corner PiP frame (never snap back to 400x400).
+        //     (b) Changing shape/size must re-validate substantive overlap with recordingFrame.
+        settings.cameraShape = .circle
+        settings.cameraCustomSizePt = 400
+        let liveCornerArea = CGRect(x: visible.minX, y: visible.minY, width: 40, height: 40)
+        let cornerPiP = CameraPiPWindow(
+            cameraManager: CameraManager(),
+            settings: settings,
+            recordingFrame: liveCornerArea
+        )
+        defer { cornerPiP.close() }
+        let scaledBeforeMirror = cornerPiP.frame
+        XCTAssertLessThan(scaledBeforeMirror.width, 250, "Initial 400x400 circle on 40x40 corner must scale down")
+        XCTAssertFalse(cornerPiP.needsReposition(for: liveCornerArea, visibleFrame: visible))
+
+        settings.cameraMirror.toggle()
+        cornerPiP.applySettings()
+        XCTAssertEqual(
+            cornerPiP.frame,
+            scaledBeforeMirror,
+            "Toggling Mirror during recording must preserve corner-scaled PiP size and position"
+        )
+
+        settings.cameraShape = .landscape
+        cornerPiP.applySettings()
+        XCTAssertTrue(visible.contains(cornerPiP.frame))
+        XCTAssertFalse(
+            cornerPiP.needsReposition(for: liveCornerArea, visibleFrame: visible),
+            "Switching PiP shape during recording must maintain substantive overlap with recordingFrame"
+        )
+
+        settings.cameraShape = .circle
+        cornerPiP.applySettings()
+        XCTAssertTrue(visible.contains(cornerPiP.frame))
+        XCTAssertFalse(
+            cornerPiP.needsReposition(for: liveCornerArea, visibleFrame: visible),
+            "Switching back to 400x400 circle during recording must rescale to maintain substantive overlap"
+        )
+
+        // 13. Astra R32-1: Oversized 400pt portrait PiP (400x711.11) on a constrained 1280x680 visible screen
+        //     must scale down proportionally before clamping so it never escapes visibleFrame (normal & presentation).
+        let constrainedVisible = CGRect(x: 0, y: 0, width: 1280, height: 680)
+        let constrainedFullScreen = constrainedVisible
+        let portrait400Size = CGSize(width: 400, height: 400 / CameraShape.portrait.aspectRatio)
+        let adjustedConstrained = CameraPiPPlacement.adjustedFrameForGeometryChange(
+            from: CGRect(x: 440, y: 140, width: 400, height: 400),
+            requestedShape: .portrait,
+            requestedSize: portrait400Size,
+            recordingFrame: constrainedFullScreen,
+            visibleFrame: constrainedVisible
+        )
+        XCTAssertTrue(
+            constrainedVisible.contains(adjustedConstrained),
+            "Oversized portrait PiP (\(adjustedConstrained)) must stay strictly inside constrained visibleFrame \(constrainedVisible)"
+        )
+        XCTAssertEqual(
+            adjustedConstrained.width / adjustedConstrained.height,
+            CameraShape.portrait.aspectRatio,
+            accuracy: 0.02,
+            "Oversized portrait PiP must preserve aspect ratio when proportionally fitted"
+        )
+        let repositionedConstrained = CameraPiPPlacement.repositionedFrame(
+            size: portrait400Size,
+            shape: .portrait,
+            recordingFrame: constrainedFullScreen,
+            visibleFrame: constrainedVisible
+        )
+        XCTAssertTrue(
+            constrainedVisible.contains(repositionedConstrained),
+            "repositionedFrame must fit oversized portrait PiP inside constrained visibleFrame"
+        )
+
+        // 14. Astra R32-2: Temporary corner scaling must NOT permanently shrink PiP when the
+        //     recording area moves back to a large central region (in both normal and presentation modes).
+        settings.cameraShape = .circle
+        settings.cameraCustomSizePt = 0
+        settings.cameraSize = .large // 220x220
+        let largeCenterArea = CGRect(
+            x: visible.minX + 160,
+            y: visible.minY + 120,
+            width: min(640, max(320, visible.width - 320)),
+            height: min(440, max(280, visible.height - 240))
+        )
+        let tinyCorner8x8 = CGRect(x: visible.minX, y: visible.minY, width: 8, height: 8)
+        let normalRecoverPiP = CameraPiPWindow(
+            cameraManager: CameraManager(),
+            settings: settings,
+            recordingFrame: largeCenterArea
+        )
+        defer { normalRecoverPiP.close() }
+        XCTAssertEqual(normalRecoverPiP.frame.width, 220, accuracy: 1.0)
+
+        normalRecoverPiP.updateRecordingFrame(tinyCorner8x8, reposition: true)
+        XCTAssertLessThan(normalRecoverPiP.frame.width, 60, "Tiny 8x8 corner must temporarily scale down 220pt circle")
+
+        normalRecoverPiP.updateRecordingFrame(largeCenterArea, reposition: true)
+        XCTAssertEqual(
+            normalRecoverPiP.frame.width,
+            220,
+            accuracy: 1.0,
+            "Moving back from tiny 8x8 corner to large center area must restore requested 220pt PiP size"
+        )
+        XCTAssertTrue(visible.contains(normalRecoverPiP.frame))
+
+        // Presentation mode: shrinking storedPiPFrame in 8x8 corner and moving back to large center
+        // must also restore storedPiPFrame to 220x220.
+        let presRecoverPiP = CameraPiPWindow(
+            cameraManager: CameraManager(),
+            settings: settings,
+            recordingFrame: largeCenterArea,
+            restorationState: CameraPiPRestorationState(
+                restoredFrame: CGRect(x: largeCenterArea.minX + 20, y: largeCenterArea.minY + 20, width: 220, height: 220),
+                presentationModeActive: true
+            )
+        )
+        defer { presRecoverPiP.close() }
+        XCTAssertTrue(presRecoverPiP.presentationModeActive)
+
+        presRecoverPiP.updateRecordingFrame(tinyCorner8x8, reposition: true)
+        XCTAssertLessThan(
+            presRecoverPiP.restartRestorationState.restoredFrame.width,
+            60,
+            "Presentation mode storedPiPFrame must scale down for tiny 8x8 corner"
+        )
+
+        presRecoverPiP.updateRecordingFrame(largeCenterArea, reposition: true)
+        XCTAssertEqual(
+            presRecoverPiP.restartRestorationState.restoredFrame.width,
+            220,
+            accuracy: 1.0,
+            "Presentation mode storedPiPFrame must restore requested 220pt size when moving back to large center"
+        )
+
+        // 15. Consensus R33-1: Restarting directly into presentation mode with an auto-scaled
+        //     `restoredFrame` (e.g. 39x39) while `recordingFrame` is larger than `initialSize`
+        //     must derive `isAutomaticallyScaled` from `storedPiPFrame` (not `recordingFrame`)
+        //     so the very first move to a large area restores the full requested 220x220 size.
+        let restartedPresPiP = CameraPiPWindow(
+            cameraManager: CameraManager(),
+            settings: settings,
+            recordingFrame: largeCenterArea,
+            restorationState: CameraPiPRestorationState(
+                restoredFrame: CGRect(x: visible.minX + 20, y: visible.minY + 20, width: 39, height: 39),
+                presentationModeActive: true
+            )
+        )
+        defer { restartedPresPiP.close() }
+        XCTAssertTrue(restartedPresPiP.presentationModeActive)
+        let movedLargeArea = CGRect(
+            x: largeCenterArea.minX + 20,
+            y: largeCenterArea.minY + 20,
+            width: largeCenterArea.width,
+            height: largeCenterArea.height
+        )
+        XCTAssertTrue(
+            restartedPresPiP.needsReposition(for: movedLargeArea, visibleFrame: visible),
+            "Presentation-mode restart with auto-scaled storedPiPFrame must flag growth opportunity on larger area"
+        )
+        restartedPresPiP.updateRecordingFrame(movedLargeArea, reposition: true)
+        XCTAssertEqual(
+            restartedPresPiP.restartRestorationState.restoredFrame.width,
+            220,
+            accuracy: 1.0,
+            "First move after presentation-mode restart must restore auto-scaled storedPiPFrame to requested 220pt size"
+        )
     }
 
     func testCountdownWindowClampsToVisibleFrameNotFullScreenFrame() throws {

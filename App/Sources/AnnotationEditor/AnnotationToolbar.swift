@@ -9,7 +9,7 @@ import SharedKit
 /// Center (in `Annotate`): 8-slot grouped `AllInOneToolSlot` strip with `5pt` lower-right
 /// group indicator + `Undo / Redo`.
 /// Right: progressive `⋯` More menu, `⌘I` Inspector toggle, and pinned `28pt` (`6pt` radius)
-/// `Copy · Pin · Upload ⌘U · Save` outputs (`#0A84FF` primary `Save`).
+/// `Copy · Pin · Save` outputs (`#0A84FF` primary `Save`).
 struct AnnotationToolbar: View {
     let mode: StudioSessionState.Mode
     let onSelectMode: (StudioSessionState.Mode) -> Void
@@ -29,8 +29,6 @@ struct AnnotationToolbar: View {
     let onCopy: () -> Void
     let onPin: () -> Void
     var onOCR: (() -> Void)?
-    let isUploading: Bool
-    let onUpload: () -> Void
     let dragThumbnail: NSImage
     var dragController: AnnotationDragController? = nil
     var onPrepareDrag: () -> Void = {}
@@ -280,10 +278,6 @@ struct AnnotationToolbar: View {
                     .keyboardShortcut("p", modifiers: .command)
             }
 
-            if plan.showsUploadInTopbar {
-                uploadActionButton
-            }
-
             saveActionButton
         }
     }
@@ -317,17 +311,13 @@ struct AnnotationToolbar: View {
                     .disabled(!canRedo)
             }
 
-            if !plan.showsPinInTopbar || !plan.showsUploadInTopbar || (!plan.showsOCRInTopbar && onOCR != nil) {
+            if !plan.showsPinInTopbar || (!plan.showsOCRInTopbar && onOCR != nil) {
                 Divider()
                 if !plan.showsOCRInTopbar, let onOCR {
                     Button("Extract Text", action: onOCR)
                 }
                 if !plan.showsPinInTopbar {
                     Button("Pin", action: onPin)
-                }
-                if !plan.showsUploadInTopbar {
-                    Button("Upload to Cloud (⌘U)", action: onUpload)
-                        .disabled(isUploading)
                 }
             }
 
@@ -372,55 +362,6 @@ struct AnnotationToolbar: View {
         .accessibilityLabel("Toggle Inspector")
         .accessibilityIdentifier("studio-inspector-toggle")
         .floatingHelp("Toggle Inspector")
-    }
-
-    @ViewBuilder
-    private var uploadActionButton: some View {
-        if isUploading {
-            HStack(spacing: 5) {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.8)
-            }
-            .frame(minWidth: plan.showsUploadInlineKeycap ? 76 : 30, maxHeight: 28)
-            .frame(height: 28)
-            .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .accessibilityLabel("Upload to Cloud")
-        } else if plan.showsUploadInlineKeycap {
-            Button(action: onUpload) {
-                HStack(spacing: 5) {
-                    Image(systemName: "icloud.and.arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("Upload")
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    Text(verbatim: "⌘U")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1.5)
-                        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .frame(height: 28)
-                .background(AnnotationToolbarChrome.buttonBackground())
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("u", modifiers: .command)
-            .accessibilityLabel("Upload to Cloud")
-            .floatingHelp("Upload to Cloud (⌘U)")
-        } else {
-            AnnotationToolbarIconButton(
-                systemName: "icloud.and.arrow.up",
-                help: "Upload to Cloud (⌘U)",
-                action: onUpload
-            )
-            .keyboardShortcut("u", modifiers: .command)
-            .accessibilityLabel("Upload to Cloud")
-        }
     }
 
     private var saveActionButton: some View {
@@ -480,9 +421,6 @@ struct AnnotationToolbar: View {
                 }
                 if !plan.showsPinInTopbar {
                     hiddenActionShortcut("p", modifiers: .command, enabled: true, action: onPin)
-                }
-                if !plan.showsUploadInTopbar && !isUploading {
-                    hiddenActionShortcut("u", modifiers: .command, enabled: true, action: onUpload)
                 }
             }
         }

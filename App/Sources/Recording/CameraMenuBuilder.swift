@@ -17,10 +17,6 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
 
     /// The currently selected camera unique ID (nil = None).
     var selectedCameraID: String?
-    /// Whether to include the "None" option when camera selection is enabled.
-    var allowsNone: Bool = true
-    /// Whether to include PiP-specific sections (Shape, Size, Mirror, Fade on Hover, Click Through PiP).
-    var includesPiPOptions: Bool = true
     /// Optional explicit camera list (e.g., already fetched by the recording toolbar).
     var camerasOverride: [CaptureDeviceDescriptor]? = nil
 
@@ -36,14 +32,12 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         // CAMERA section (skip device enumeration when the caller doesn't handle selection).
         if onCameraSelected != nil {
             addSectionHeader(menu, title: String(localized: "Camera"))
-            if allowsNone {
-                let noneItem = makeItem(
-                    title: String(localized: "None"),
-                    isSelected: selectedCameraID == nil,
-                    action: #selector(selectNone)
-                )
-                menu.addItem(noneItem)
-            }
+            let noneItem = makeItem(
+                title: String(localized: "None"),
+                isSelected: selectedCameraID == nil,
+                action: #selector(selectNone)
+            )
+            menu.addItem(noneItem)
 
             let cameras: [CaptureDeviceDescriptor]
             if let camerasOverride {
@@ -65,67 +59,63 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
                 menu.addItem(item)
             }
 
-            if includesPiPOptions {
-                menu.addItem(.separator())
-            }
+            menu.addItem(.separator())
         }
 
-        if includesPiPOptions {
-            // SHAPE section
-            addSectionHeader(menu, title: String(localized: "Shape"))
-            for shape in CameraShape.allCases {
-                let item = makeItem(
-                    title: shape.displayName,
-                    isSelected: settings.cameraShape == shape,
-                    action: #selector(selectShape(_:))
-                )
-                item.image = NSImage(systemSymbolName: shape.iconName, accessibilityDescription: shape.displayName)
-                item.representedObject = shape.rawValue
-                menu.addItem(item)
-            }
-
-            menu.addItem(.separator())
-
-            // SIZE section
-            addSectionHeader(menu, title: String(localized: "Size"))
-            for size in SharedKit.CameraSize.allCases {
-                let isCustom = settings.cameraCustomSizePt > 0
-                let item = makeItem(
-                    title: size.displayName,
-                    isSelected: !isCustom && settings.cameraSize == size,
-                    action: #selector(selectSize(_:))
-                )
-                item.representedObject = size.rawValue
-                menu.addItem(item)
-            }
-
-            menu.addItem(.separator())
-
-            // OPTIONS section
-            let mirrorItem = makeItem(
-                title: String(localized: "Mirror"),
-                isSelected: settings.cameraMirror,
-                action: #selector(toggleMirror)
+        // SHAPE section
+        addSectionHeader(menu, title: String(localized: "Shape"))
+        for shape in CameraShape.allCases {
+            let item = makeItem(
+                title: shape.displayName,
+                isSelected: settings.cameraShape == shape,
+                action: #selector(selectShape(_:))
             )
-            menu.addItem(mirrorItem)
-
-            menu.addItem(.separator())
-
-            let fadeItem = makeItem(
-                title: String(localized: "Fade on Hover"),
-                isSelected: settings.cameraPiPFadeOnHover,
-                action: #selector(toggleFadeOnHover)
-            )
-            menu.addItem(fadeItem)
-
-            let clickThroughItem = makeItem(
-                title: String(localized: "Click Through PiP"),
-                isSelected: settings.cameraPiPClickThrough,
-                action: #selector(toggleClickThrough)
-            )
-            // Independent of fade-on-hover. Fullscreen presentation never click-throughs.
-            menu.addItem(clickThroughItem)
+            item.image = NSImage(systemSymbolName: shape.iconName, accessibilityDescription: shape.displayName)
+            item.representedObject = shape.rawValue
+            menu.addItem(item)
         }
+
+        menu.addItem(.separator())
+
+        // SIZE section
+        addSectionHeader(menu, title: String(localized: "Size"))
+        for size in SharedKit.CameraSize.allCases {
+            let isCustom = settings.cameraCustomSizePt > 0
+            let item = makeItem(
+                title: size.displayName,
+                isSelected: !isCustom && settings.cameraSize == size,
+                action: #selector(selectSize(_:))
+            )
+            item.representedObject = size.rawValue
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        // OPTIONS section
+        let mirrorItem = makeItem(
+            title: String(localized: "Mirror"),
+            isSelected: settings.cameraMirror,
+            action: #selector(toggleMirror)
+        )
+        menu.addItem(mirrorItem)
+
+        menu.addItem(.separator())
+
+        let fadeItem = makeItem(
+            title: String(localized: "Fade on Hover"),
+            isSelected: settings.cameraPiPFadeOnHover,
+            action: #selector(toggleFadeOnHover)
+        )
+        menu.addItem(fadeItem)
+
+        let clickThroughItem = makeItem(
+            title: String(localized: "Click Through PiP"),
+            isSelected: settings.cameraPiPClickThrough,
+            action: #selector(toggleClickThrough)
+        )
+        // Independent of fade-on-hover. Fullscreen presentation never click-throughs.
+        menu.addItem(clickThroughItem)
 
         // Wire all items to this builder so selectors fire on it
         for item in menu.items where item.action != nil {

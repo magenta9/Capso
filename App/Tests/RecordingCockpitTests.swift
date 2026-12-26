@@ -18,7 +18,6 @@ final class RecordingCockpitTests: XCTestCase {
         settings.hideDesktopIconsWhileRecording = false
         settings.highlightClicks = false
         settings.recordingAutoCopy = false
-        settings.cloudShareAutoUploadEnabled = false
         return settings
     }
 
@@ -57,7 +56,10 @@ final class RecordingCockpitTests: XCTestCase {
         auxiliaryPill.sharingType = .none
         auxiliaryPill.orderFrontRegardless()
         defer { auxiliaryPill.close() }
-        coordinator.additionalExcludedRecordingWindowsProvider = { [auxiliaryPill] }
+        let hud = KeyPressOverlayWindow(settings: settings, recordingFrame: screen.frame)
+        hud.show()
+        defer { hud.hideAndClose() }
+        coordinator.additionalExcludedRecordingWindowsProvider = { [auxiliaryPill, hud] }
 
         coordinator.startRecordingFlow(
             withSelectedArea: CGRect(x: 120, y: 120, width: 480, height: 320),
@@ -107,6 +109,8 @@ final class RecordingCockpitTests: XCTestCase {
         XCTAssertTrue(capturedExcludeIDs.contains(CGWindowID(teleprompter.windowNumber)))
         XCTAssertTrue(capturedExcludeIDs.contains(borderWindowIDDuringStart))
         XCTAssertTrue(capturedExcludeIDs.contains(CGWindowID(auxiliaryPill.windowNumber)))
+        XCTAssertGreaterThan(hud.windowNumber, 0)
+        XCTAssertFalse(capturedExcludeIDs.contains(CGWindowID(hud.windowNumber)))
 
         // Active controls unlock ONLY after `startRecording` succeeds.
         XCTAssertEqual(cockpit.state.phase, .active)
@@ -349,22 +353,14 @@ final class RecordingCockpitTests: XCTestCase {
             coordinator.recordingPreviewWindow?.close()
         }
 
-        // 1. No Camera Found uses darkHUD warning Toast instead of NSAlert.runModal()
-        coordinator.availableCameraDeviceIDsProviderForTesting = { [] }
-        coordinator.selectCameraOnlyForRecording()
-        XCTAssertNil(NSApp.modalWindow)
-        let noCamToast = try XCTUnwrap(ToastPresenter.shared.activeToast)
-        XCTAssertEqual(noCamToast.appearance?.name, .darkAqua)
-        XCTAssertTrue(noCamToast.toastMessage.contains(String(localized: "No Camera Found")))
-
-        // 2. Post-stop Disk Space Low uses darkHUD warning Toast
+        // 1. Post-stop Disk Space Low uses darkHUD warning Toast
         coordinator.showDiskSpaceLowToast()
         XCTAssertNil(NSApp.modalWindow)
         let diskToast = try XCTUnwrap(ToastPresenter.shared.activeToast)
         XCTAssertEqual(diskToast.appearance?.name, .darkAqua)
         XCTAssertEqual(diskToast.toastMessage, String(localized: "Recording stopped because your disk is almost full"))
 
-        // 3. Auto-copy failure routes to RecordingPreviewWindow DeliveryFailureBar when preview exists
+        // 2. Auto-copy failure routes to RecordingPreviewWindow DeliveryFailureBar when preview exists
         let tempSource = FileManager.default.temporaryDirectory
             .appendingPathComponent("copy-fail-\(UUID().uuidString).mov")
         try Data("clip".utf8).write(to: tempSource)
@@ -382,7 +378,7 @@ final class RecordingCockpitTests: XCTestCase {
             format: .video,
             size: CGSize(width: 320, height: 240)
         )
-        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        _ = await coordinator.finishRecording(result, completion: .preview)
         defer { coordinator.recordingPreviewWindow?.close() }
         await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: tempSource)
         // Allow the copy-failure observation task to run on MainActor.

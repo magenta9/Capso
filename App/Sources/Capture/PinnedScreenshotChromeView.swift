@@ -57,38 +57,27 @@ final class PinnedScreenshotChromeView: NSView {
 
     static func estimatedActionBarWidth(
         secondaryCount: Int,
-        hasUpload: Bool = true,
         compact: Bool
     ) -> CGFloat {
         if compact && secondaryCount > 0 {
-            let buttonCount = 3 + (hasUpload ? 1 : 0)
-            let dividerCount = hasUpload ? 1 : 0
-            let itemCount = buttonCount + dividerCount
-            return CGFloat(buttonCount) * 26 + CGFloat(dividerCount) * 5 + CGFloat(max(0, itemCount - 1)) * 2 + 10
+            return 3 * 26 + 2 * 2 + 10
         }
-        let buttonCount = 2 + (hasUpload ? 1 : 0) + secondaryCount
-        let dividerCount: Int = if hasUpload && secondaryCount > 0 {
-            2
-        } else if hasUpload || secondaryCount > 0 {
-            1
-        } else {
-            0
-        }
+        let buttonCount = 2 + secondaryCount
+        let dividerCount = secondaryCount > 0 ? 1 : 0
         let itemCount = buttonCount + dividerCount
         return CGFloat(buttonCount) * 28 + CGFloat(dividerCount) * 5 + CGFloat(max(0, itemCount - 1)) * 2 + 10
     }
 
     static func preferredActionBarMode(
         boundsSize: CGSize,
-        secondaryCount: Int,
-        hasUpload: Bool = true
+        secondaryCount: Int
     ) -> ActionBarMode {
         guard boundsSize.height >= minActionBarHeight else { return .hidden }
         let availableWidth = boundsSize.width - horizontalActionBarInset * 2
-        if availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, hasUpload: hasUpload, compact: false) {
+        if availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, compact: false) {
             return .full
         }
-        if secondaryCount > 0 && availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, hasUpload: hasUpload, compact: true) {
+        if secondaryCount > 0 && availableWidth >= estimatedActionBarWidth(secondaryCount: secondaryCount, compact: true) {
             return .compact
         }
         return .hidden
@@ -105,14 +94,12 @@ final class PinnedScreenshotChromeView: NSView {
     func configureActions(
         onCopy: @escaping () -> Void,
         onSave: @escaping () -> Void,
-        onUpload: (() -> Void)? = nil,
         onAnnotate: (() -> Void)?,
         onOCR: (() -> Void)?,
         onTranslate: (() -> Void)?
     ) {
         actionBarModel.onCopy = onCopy
         actionBarModel.onSave = onSave
-        actionBarModel.onUpload = onUpload
         actionBarModel.onAnnotate = onAnnotate
         actionBarModel.onOCR = onOCR
         actionBarModel.onTranslate = onTranslate
@@ -286,12 +273,10 @@ final class PinnedScreenshotChromeView: NSView {
     @discardableResult
     private func layoutActionBar() -> ActionBarMode {
         let secondaryCount = secondaryActionCount
-        let hasUpload = actionBarModel.onUpload != nil
         let availableWidth = max(0, bounds.width - Self.horizontalActionBarInset * 2)
         var mode = Self.preferredActionBarMode(
             boundsSize: bounds.size,
-            secondaryCount: secondaryCount,
-            hasUpload: hasUpload
+            secondaryCount: secondaryCount
         )
 
         if mode != .hidden {
@@ -390,7 +375,6 @@ final class FloatingScreenshotActionBarModel {
     var isCompact = false
     @ObservationIgnored var onCopy: (() -> Void)?
     @ObservationIgnored var onSave: (() -> Void)?
-    @ObservationIgnored var onUpload: (() -> Void)?
     @ObservationIgnored var onAnnotate: (() -> Void)?
     @ObservationIgnored var onOCR: (() -> Void)?
     @ObservationIgnored var onTranslate: (() -> Void)?
@@ -409,20 +393,7 @@ struct FloatingScreenshotActionBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            if let onUpload = model.onUpload {
-                actionButton(
-                    symbol: "icloud.and.arrow.up",
-                    label: String(localized: "Upload to Cloud"),
-                    helpText: String(localized: "Upload to Cloud") + " (⌘U)",
-                    action: onUpload
-                )
-            }
-
             if !model.isCompact && model.hasSecondaryActions {
-                if model.onUpload != nil {
-                    divider
-                }
-
                 if let onAnnotate = model.onAnnotate {
                     actionButton(
                         symbol: "pencil.tip.crop.circle",
@@ -444,9 +415,6 @@ struct FloatingScreenshotActionBar: View {
                         action: onTranslate
                     )
                 }
-            }
-
-            if model.onUpload != nil || (!model.isCompact && model.hasSecondaryActions) {
                 divider
             }
 
@@ -503,7 +471,6 @@ struct FloatingScreenshotActionBar: View {
     private func actionButton(
         symbol: String,
         label: String,
-        helpText: String? = nil,
         primary: Bool = false,
         tint: Color? = nil,
         action: @escaping () -> Void
@@ -511,7 +478,6 @@ struct FloatingScreenshotActionBar: View {
         FloatingBarIconButton(
             symbol: symbol,
             label: label,
-            helpText: helpText ?? label,
             width: buttonWidth,
             primary: primary,
             tint: tint,
@@ -523,7 +489,6 @@ struct FloatingScreenshotActionBar: View {
 private struct FloatingBarIconButton: View {
     let symbol: String
     let label: String
-    let helpText: String
     var width: CGFloat = 28
     var primary = false
     var tint: Color?
@@ -548,7 +513,7 @@ private struct FloatingBarIconButton: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .accessibilityLabel(Text(label))
-        .help(Text(helpText))
+        .help(Text(label))
     }
 }
 

@@ -9,14 +9,12 @@ import AnnotationKit
 import CaptureKit
 import OCRKit
 import SharedKit
-import ShareKit
 
 @MainActor
 @Observable
 final class CaptureCoordinator {
     private let settings: AppSettings
     private let capturePasteboard: NSPasteboard
-    private let networkPolicy: NetworkPolicy
     private let shouldReduceMotion: () -> Bool
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var pendingWindowToggle: Task<Void, Never>?
@@ -108,7 +106,6 @@ final class CaptureCoordinator {
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
-    var shareCoordinator: ShareCoordinator?
 
     private func recordLastCaptureMetadata(for result: CaptureResult) {
         lastCaptureMetadata = LastCaptureMetadata(
@@ -136,20 +133,19 @@ final class CaptureCoordinator {
     }
 
     enum PostCaptureAction {
-        case `default`    // Copy to clipboard + optional Show Preview / Auto Save / Cloud Share
+        case `default`    // Copy to clipboard + optional Show Preview / Auto Save
         case clipboard    // Copy to clipboard only, no preview
         case annotate     // Open the full annotation editor directly
         case ocr          // Open the OCR window directly
         case translate
         case pin          // Pin selected capture to screen
         case save         // Save to file only, no preview
-        case share        // Upload to cloud, skip Quick Access
 
         var playsShutterSound: Bool {
             switch self {
             case .annotate:
                 false
-            case .default, .clipboard, .ocr, .translate, .pin, .save, .share:
+            case .default, .clipboard, .ocr, .translate, .pin, .save:
                 true
             }
         }
@@ -157,7 +153,7 @@ final class CaptureCoordinator {
         /// The action a finished capture runs. With "Open Editor After
         /// Capture" on, a regular capture opens the editor instead of the
         /// usual flow, exactly like Capture Area & Annotate: no Quick Access,
-        /// auto-copy, auto-save or auto-upload of the raw image, so nothing
+        /// auto-copy or auto-save of the raw image, so nothing
         /// the user redacts leaks out first and the editor's Save never
         /// overwrites an auto-saved original. Captures started by another app
         /// through a `capso://` URL keep the usual flow, so they never take
@@ -175,13 +171,11 @@ final class CaptureCoordinator {
     init(
         settings: AppSettings,
         capturePasteboard: NSPasteboard = .general,
-        networkPolicy: NetworkPolicy = .process,
         pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
         shouldReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     ) {
         self.settings = settings
         self.capturePasteboard = capturePasteboard
-        self.networkPolicy = networkPolicy
         self.shouldReduceMotion = shouldReduceMotion
         previewStack = CaptureResultStack(settings: settings, pointerLocation: pointerLocation)
         previewStack.isSelecting = { [weak self] in self?.isCaptureSelectionActive ?? false }
@@ -763,34 +757,6 @@ final class CaptureCoordinator {
         }
     }
 
-    func captureAreaAndShare() {
-        logDiagnostic("Capture and Share shortcut invoked")
-        guard !networkPolicy.isOffline else {
-            logDiagnostic("Cloud Share shortcut blocked: Offline Mode enabled")
-            showToast(
-                String(localized: "Cloud Share is disabled in Offline Mode"),
-                icon: "wifi.slash",
-                iconColor: .systemOrange
-            )
-            return
-        }
-        // Gate: Cloud Share not configured → ask AppDelegate (via notification) to
-        // open Preferences → Cloud Share tab. We avoid `NSApp.delegate as? AppDelegate`
-        // because the cast fails under SwiftUI's @NSApplicationDelegateAdaptor proxying.
-        guard shareCoordinator != nil else {
-            logDiagnostic("Cloud Share shortcut blocked: coordinator not configured")
-            NotificationCenter.default.post(
-                name: .openScreenshotSettings,
-                object: PreferencesTab.cloudShare
-            )
-            return
-        }
-
-        // Upload requests are serialized by ShareCoordinator, so a capture made
-        // during another upload waits in FIFO order instead of being dropped.
-        startAreaCapture(action: .share)
-    }
-
     func captureAllInOne() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
@@ -848,7 +814,6 @@ final class CaptureCoordinator {
         if let annotationOverlay = allInOneToolbarWindow?.annotationOverlay {
             if annotationOverlay.hasUnsavedChanges
                 || annotationOverlay.session?.isExporting == true
-                || annotationOverlay.session?.isUploading == true
                 || annotationOverlay.session?.isEditingText == true
                 || annotationOverlay.session?.isConfirmingDiscard == true {
                 return false
@@ -1168,47 +1133,6 @@ final class CaptureCoordinator {
                         }
                         self.recordLastCaptureMetadata(for: result)
                     }
-                }
-                let uploadPixelScale: CGFloat = switch input {
-                case .video:
-                    1
-                case .screen:
-                    ImagePixelScale.ofDisplay(displayID)
-                }
-                controller.uploadConfigurationProvider = { [weak self, weak controller] in
-                    guard let self else {
-                        return SubtitleCaptureController.UploadConfiguration(
-                            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
-                            shareCoordinator: nil,
-                            networkPolicy: NetworkPolicy(isOffline: false),
-                            pixelScale: uploadPixelScale,
-                            editorWindow: nil
-                        )
-                    }
-                    let editorWindow: NSWindow? = if let window = self.subtitleWindow,
-                                                     window.controller === controller {
-                        window.panel
-                    } else {
-                        nil
-                    }
-                    return SubtitleCaptureController.UploadConfiguration(
-                        output: self.settings.screenshotOutputOptions,
-                        shareCoordinator: self.shareCoordinator,
-                        networkPolicy: self.networkPolicy,
-                        pixelScale: uploadPixelScale,
-                        editorWindow: editorWindow
-                    )
-                }
-                controller.onUpload = { image, configuration in
-                    guard let configuration else { return nil }
-                    return await EditedImageUpload.uploadFromEditor(
-                        image,
-                        pixelScale: configuration.pixelScale,
-                        output: configuration.output,
-                        using: configuration.shareCoordinator,
-                        networkPolicy: configuration.networkPolicy,
-                        editor: configuration.editorWindow
-                    )
                 }
                 self.subtitleController = controller
                 switch input {
@@ -1983,13 +1907,10 @@ final class CaptureCoordinator {
                 self.captureAllInOne()
             }
         }
-        toolbar.canShareToCloud = shareCoordinator != nil
-        toolbar.onImageAction = { [weak self] action, image, rect in
-            guard let self,
-                  !self.isAllInOneActionInFlight,
-                  action != .share || self.shareCoordinator != nil else { return }
+        toolbar.onTranslate = { [weak self] image, rect in
+            guard let self, !self.isAllInOneActionInFlight else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            let delivery = metadata.withAction(action == .share ? .share : .translate)
+            let delivery = metadata.withAction(.translate)
             if let image {
                 self.isAllInOneActionInFlight = true
                 self.allInOneToolbarWindow?.setInteractionEnabled(false)
@@ -2157,27 +2078,10 @@ final class CaptureCoordinator {
                 self.dismissAllInOneSession(flush: false)
             }
         }
-        toolbar.onUploadRendered = { [weak self, weak toolbar] image, rect in
-            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
-                  !self.isAllInOneActionInFlight else { return false }
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            let result = self.renderedAllInOneResult(
-                image: image,
-                rect: rect,
-                screen: screen,
-                sourceApp: metadata.sourceApplication
-            )
-            return await self.uploadEditedImage(
-                image,
-                from: result,
-                editor: toolbar.annotationOverlay?.toolbarWindow ?? toolbar.selectionOverlayWindow
-            )
-        }
         let dismiss = { [weak self, weak toolbar] in
             guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
             self.dismissAllInOneSession()
         }
-        toolbar.onUploadFinished = dismiss
         toolbar.onCancel = dismiss
 
         allInOneToolbarWindow = toolbar
@@ -3404,8 +3308,7 @@ final class CaptureCoordinator {
                                 guard let self else { return }
                                 let window = self.showQuickAccess(
                                     for: result,
-                                    captureID: UUID(),
-                                    autoUpload: false
+                                    captureID: UUID()
                                 )
                                 _ = window.delivery.begin(.save)
                                 window.delivery.fail(error.localizedDescription, destination: destination)
@@ -3424,8 +3327,7 @@ final class CaptureCoordinator {
                                     // user cancels the save panel so it is never lost.
                                     _ = self.showQuickAccess(
                                         for: result,
-                                        captureID: UUID(),
-                                        autoUpload: false
+                                        captureID: UUID()
                                     )
                                 }
                             }
@@ -3694,7 +3596,7 @@ final class CaptureCoordinator {
         switch action {
         case .annotate, .pin, .ocr, .translate:
             return true
-        case .default, .clipboard, .save, .share:
+        case .default, .clipboard, .save:
             return false
         }
     }
@@ -3814,7 +3716,7 @@ final class CaptureCoordinator {
                 CATransaction.flush()
                 onDestinationPresented?()
                 return Task {}
-            case .default, .clipboard, .save, .share:
+            case .default, .clipboard, .save:
                 break
             }
         }
@@ -3822,8 +3724,6 @@ final class CaptureCoordinator {
         let receiveOCR = action == .ocr ? ocrCoordinator?.beginImageOCR(anchorScreen: screenFor(result: result)) : nil
         let deliveryConfig = currentDeliveryConfiguration()
         let showPreview = settings.screenshotShowPreview
-        let activeShareCoordinator = shareCoordinator
-        let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
         let targetDisplayScale = previewStack.targetScreen(for: result.displayID)?.backingScaleFactor ?? 2
         let pasteboard = capturePasteboard
         let willWriteClipboard = action == .clipboard || action == .default
@@ -3912,17 +3812,6 @@ final class CaptureCoordinator {
                         screen: self.screenFor(result: result)
                     )
                 }
-            case .share:
-                self.logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-                if let coord = activeShareCoordinator {
-                    await self.performShareAfterCapture(result: outputResult, coord: coord)
-                } else {
-                    self.logDiagnostic("Cloud Share capture completed but coordinator is nil")
-                    Self.postNotification(
-                        title: String(localized: "Cloud share failed"),
-                        body: String(localized: "Cloud Share is not configured.")
-                    )
-                }
             case .default:
                 if showPreview {
                     // Present Quick Access immediately with the background-generated
@@ -3931,8 +3820,6 @@ final class CaptureCoordinator {
                     let window = self.showQuickAccess(
                         for: outputResult,
                         captureID: captureID,
-                        autoUpload: shouldAutoUpload,
-                        shareCoordinator: activeShareCoordinator,
                         preferredFileURL: nil,
                         pasteboard: pasteboard,
                         animationSourceFrame: self.quickAccessAnimationSourceFrame(for: outputResult),
@@ -3970,12 +3857,7 @@ final class CaptureCoordinator {
                         to: pasteboard,
                         request: clipboardRequest
                     )
-                    if shouldAutoUpload, let coord = activeShareCoordinator {
-                        await self.performShareAfterCapture(
-                            result: outputResult,
-                            coord: coord
-                        )
-                    } else if deliveryConfig.autoSave, payload.savedFileURL == nil {
+                    if deliveryConfig.autoSave, payload.savedFileURL == nil {
                         self.showToast(
                             String(localized: "Failed to save screenshot"),
                             icon: "exclamationmark.triangle",
@@ -4010,7 +3892,6 @@ final class CaptureCoordinator {
             ? timestampedResultIfNeeded(result)
             : result
         let outputResult = beautifiedResultIfNeeded(timestamped, action: action)
-        let activeShareCoordinator = shareCoordinator
         recordLastCaptureMetadata(for: result)
 
         if settings.playShutterSound, action.playsShutterSound {
@@ -4032,20 +3913,7 @@ final class CaptureCoordinator {
             pinToScreen(outputResult, anchor: anchorRect(for: result))
         case .save:
             saveImageToFile(outputResult)
-        case .share:
-            // Skip Quick Access and upload in the background.
-            logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-            if let coord = activeShareCoordinator {
-                Task { await self.performShareAfterCapture(result: outputResult, coord: coord) }
-            } else {
-                logDiagnostic("Cloud Share capture completed but coordinator is nil")
-                Self.postNotification(
-                    title: String(localized: "Cloud share failed"),
-                    body: String(localized: "Cloud Share is not configured.")
-                )
-            }
         case .default:
-            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
             let delivery = applyDefaultPostCaptureActions(
                 outputResult,
                 captureID: captureID,
@@ -4055,21 +3923,12 @@ final class CaptureCoordinator {
                 let window = showQuickAccess(
                     for: outputResult,
                     captureID: captureID,
-                    autoUpload: shouldAutoUpload,
-                    shareCoordinator: activeShareCoordinator,
                     preferredFileURL: delivery.savedFileURL,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult),
                     isAutoSavePending: delivery.saveFailure != nil
                 )
                 if let failure = delivery.saveFailure {
                     window.finishAutoSave(url: nil, failureReason: failure)
-                }
-            } else if shouldAutoUpload, let coord = activeShareCoordinator {
-                Task {
-                    await self.performShareAfterCapture(
-                        result: outputResult,
-                        coord: coord
-                    )
                 }
             } else if (settings.screenshotAutoSave && delivery.savedFileURL == nil)
                 || (!delivery.copied && delivery.savedFileURL == nil) {
@@ -4098,8 +3957,6 @@ final class CaptureCoordinator {
     func showQuickAccess(
         for result: CaptureResult,
         captureID: UUID,
-        autoUpload: Bool,
-        shareCoordinator frozenShareCoordinator: ShareCoordinator?? = nil,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
         animationSourceFrame: NSRect? = nil,
@@ -4115,14 +3972,11 @@ final class CaptureCoordinator {
         }
 
         let previewScreen = previewStack.targetScreen(for: result.displayID)
-        let resolvedShareCoordinator = frozenShareCoordinator ?? shareCoordinator
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
             stackCardSize: quickAccessWindows.first?.cardSize,
             screen: previewScreen,
-            shareCoordinator: resolvedShareCoordinator,
-            autoUpload: autoUpload,
             precomputedThumbnail: precomputedThumbnail,
             preferredFileURL: preferredFileURL,
             isAutoSavePending: isAutoSavePending,
@@ -4133,7 +3987,7 @@ final class CaptureCoordinator {
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.copy) != nil else { return }
+            guard let self, let window, !window.isClosing, window.delivery.begin(.copy) != nil else { return }
             window.suspendAutoDismiss()
             let preferred = window.preferredFileURL ?? preferredFileURL
             let clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard)
@@ -4165,7 +4019,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSave = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, !window.isUploading, window.delivery.begin(.save) != nil else { return }
+            guard let self, let window, !window.isClosing, window.delivery.begin(.save) != nil else { return }
             window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
             let clipboardRequest = (config.clipboardContent == .filePath)
@@ -4200,7 +4054,7 @@ final class CaptureCoordinator {
             }
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window, !window.isClosing, !window.isUploading, !SavePanelPresentation.isPresenting else { return }
+            guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
             let previousFailure = window.delivery.failure
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
@@ -4241,7 +4095,7 @@ final class CaptureCoordinator {
             }
         }
         window.onAnnotate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.openAnnotationEditor(result, anchorScreen: anchor)
@@ -4251,19 +4105,19 @@ final class CaptureCoordinator {
             self.openQuickAccessPreview(result, anchorScreen: window.targetScreen)
         }
         window.onPin = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.frame
             self.dismissQuickAccessWindow(window)
             self.pinToScreen(result, anchor: anchor)
         }
         window.onOCR = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = self.screenFor(result: result) ?? window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
@@ -4274,7 +4128,7 @@ final class CaptureCoordinator {
         }
         window.onShowInFinder = { [weak self, weak window] in
             guard let self, let window,
-                  !window.delivery.isBusy, !window.isUploading, !window.isClosing,
+                  !window.delivery.isBusy, !window.isClosing,
                   let savedFileURL = window.preferredFileURL ?? preferredFileURL,
                   FileManager.default.isReadableFile(atPath: savedFileURL.path) else { return }
             self.revealInFinder(savedFileURL)
@@ -4286,7 +4140,6 @@ final class CaptureCoordinator {
                 self?.showQuickAccess(
                     for: result,
                     captureID: captureID,
-                    autoUpload: false,
                     preferredFileURL: latestPreferredURL,
                     pasteboard: pasteboard,
                     precomputedThumbnail: precomputedThumbnail,
@@ -4295,7 +4148,7 @@ final class CaptureCoordinator {
             }
         }
         window.onClose = { [weak self, weak window] in
-            guard let self, let window, !window.delivery.isBusy, !window.isUploading, !window.isClosing else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
@@ -4313,7 +4166,7 @@ final class CaptureCoordinator {
     }
 
     func closeAllQuickAccess() {
-        for window in quickAccessWindows where !window.delivery.isBusy && !window.isUploading {
+        for window in quickAccessWindows where !window.delivery.isBusy {
             dismissQuickAccessWindow(window)
         }
     }
@@ -4349,14 +4202,7 @@ final class CaptureCoordinator {
                 self?.openAnnotationEditor(result, anchorScreen: screen ?? anchorScreen)
             },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
-            onTranslate: translationCoordinator?.translate(image:anchorScreen:),
-            onUpload: { [weak self] pinnedImage, hostWindow in
-                self?.uploadFloatingImage(
-                    pinnedImage,
-                    pixelScale: result.pixelScale,
-                    hostWindow: hostWindow
-                )
-            }
+            onTranslate: translationCoordinator?.translate(image:anchorScreen:)
         )
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
@@ -4456,14 +4302,6 @@ final class CaptureCoordinator {
                 clearIfOwningEditor()
             },
             beginOCR: ocrCoordinator?.beginImageOCR(anchorScreen:),
-            onUpload: { [weak self] rendered in
-                guard let self else { return false }
-                return await self.uploadEditedImage(
-                    rendered,
-                    from: result,
-                    editor: overwriteState.editorWindow ?? self.annotationWindow
-                )
-            },
             onClose: {
                 clearIfOwningEditor()
             }
@@ -4603,39 +4441,12 @@ final class CaptureCoordinator {
             },
             onOCR: ocrCoordinator?.startOCR(image:anchorScreen:),
             onTranslate: translationCoordinator?.translate(image:anchorScreen:),
-            onUpload: { [weak self] pinnedImage, hostWindow in
-                self?.uploadFloatingImage(
-                    pinnedImage,
-                    pixelScale: pixelScale,
-                    hostWindow: hostWindow
-                )
-            },
             onDidClose: { [weak self] controllerID in
                 self?.pinnedControllers.removeAll { $0.id == controllerID }
             }
         )
         pinnedControllers.append(controller)
         controller.show()
-    }
-
-    private func uploadFloatingImage(
-        _ image: CGImage,
-        pixelScale: CGFloat,
-        hostWindow: NSWindow?
-    ) {
-        let output = settings.screenshotOutputOptions
-        let coordinator = shareCoordinator
-        let policy = networkPolicy
-        Task { @MainActor in
-            _ = await EditedImageUpload.uploadFromEditor(
-                image,
-                pixelScale: pixelScale,
-                output: output,
-                using: coordinator,
-                networkPolicy: policy,
-                editor: hostWindow
-            )
-        }
     }
 
     var hasPins: Bool { !pinnedControllers.isEmpty }
@@ -5017,78 +4828,6 @@ final class CaptureCoordinator {
             iconColor: iconColor,
             screen: screen
         )
-    }
-
-    // MARK: - Cloud Share Upload
-
-    private func performShareAfterCapture(
-        result: CaptureResult,
-        coord: ShareCoordinator
-    ) async {
-        do {
-            logDiagnostic("Cloud Share upload starting size=\(result.image.width)x\(result.image.height)")
-            let url = try await EditedImageUpload.upload(
-                result.image,
-                pixelScale: result.pixelScale,
-                output: settings.screenshotOutputOptions,
-                using: coord
-            )
-            // ShareCoordinator already copied the URL to clipboard on success.
-            logDiagnostic("Cloud Share upload succeeded host=\(url.host ?? "unknown")")
-            Self.postNotification(
-                title: String(localized: "Cloud share ready"),
-                body: String(localized: "Link copied to clipboard.")
-            )
-        } catch let err as ShareError {
-            logDiagnostic("Cloud Share upload failed shareError=\(err.localizedSummary)")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: err.localizedSummary
-            )
-        } catch {
-            logDiagnostic("Cloud Share upload failed error=\(error.localizedDescription)")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: error.localizedDescription
-            )
-        }
-    }
-
-    func uploadEditedImage(_ image: CGImage, from result: CaptureResult, editor: NSWindow?) async -> Bool {
-        await EditedImageUpload.uploadFromEditor(
-            image,
-            pixelScale: result.pixelScale,
-            output: settings.screenshotOutputOptions,
-            using: shareCoordinator,
-            networkPolicy: networkPolicy,
-            editor: editor
-        ) != nil
-    }
-
-    private func logDiagnostic(_ message: String) {
-        guard settings.diagnosticLoggingEnabled else { return }
-        DiagnosticLogger.append(message, category: "Capture")
-    }
-
-    static func humanizeShareError(_ err: ShareError) -> String {
-        switch err {
-        case .invalidCredentials:
-            return String(localized: "Cloud credentials are invalid.")
-        case .network(let underlying):
-            return String(localized: "Network error: \(underlying)")
-        case .quotaExceeded:
-            return String(localized: "Cloud quota exceeded.")
-        case .publicAccessUnreachable:
-            return String(localized: "Upload OK but public URL unreachable.")
-        case .invalidURLPrefix(let reason):
-            return String(localized: "Invalid URL prefix: \(reason)")
-        case .notConfigured:
-            return String(localized: "Cloud Share is not configured.")
-        case .offline:
-            return String(localized: "Cloud Share is disabled in Offline Mode.")
-        case .unknown(let detail):
-            return detail
-        }
     }
 
     /// Post a macOS user notification. Requests authorization on the first call.

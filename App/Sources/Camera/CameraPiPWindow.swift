@@ -23,6 +23,9 @@ final class CameraPiPWindow: NSPanel {
     private var containerView: CameraPiPContainerView?
     private var pipView: CameraPiPView?
     private var recordingFrame: CGRect?
+    private var lastAppliedShape: CameraShape
+    private var lastAppliedRequestedSize: CGSize
+    private var isAutomaticallyScaled = false
     private var isPresentationMode = false
     private var isPresentationTransitioning = false
     private var allowsPresentationFrameOutsideVisibleArea = false
@@ -62,6 +65,10 @@ final class CameraPiPWindow: NSPanel {
 
     var presentationModeActive: Bool {
         isPresentationMode
+    }
+
+    var isPresentationTransitioningForTesting: Bool {
+        isPresentationTransitioning
     }
 
     /// Pre-created non-activating quick pill window (`sharingType = .none`) exposed for
@@ -200,17 +207,42 @@ final class CameraPiPWindow: NSPanel {
         self.recordingFrame = recordingFrame
 
         let initialSize = Self.windowSize(shape: settings.cameraShape, settings: settings)
+        self.lastAppliedShape = settings.cameraShape
+        self.lastAppliedRequestedSize = initialSize
 
         let screen = Self.placementScreen(for: restorationState?.restoredFrame ?? recordingFrame)
             ?? NSScreen.main
             ?? NSScreen.screens.first!
-        let initialFrame = CameraPiPPlacement.initialFrame(
-            restorationState: restorationState,
-            defaultSize: initialSize,
-            recordingFrame: recordingFrame,
-            visibleFrame: screen.visibleFrame
-        )
+        let fittedInitialSize = CameraPiPPlacement.fittedSize(initialSize, in: screen.visibleFrame)
+        let initialFrame: CGRect
+        if restorationState == nil, let recordingFrame {
+            initialFrame = CameraPiPPlacement.repositionedFrame(
+                size: initialSize,
+                shape: settings.cameraShape,
+                recordingFrame: recordingFrame,
+                visibleFrame: screen.visibleFrame
+            )
+        } else {
+            initialFrame = CameraPiPPlacement.initialFrame(
+                restorationState: restorationState,
+                defaultSize: fittedInitialSize,
+                recordingFrame: recordingFrame,
+                visibleFrame: screen.visibleFrame
+            )
+        }
         let shouldRestorePresentation = restorationState?.presentationModeActive == true && recordingFrame != nil
+        let restoredStoredPiPFrame: CGRect? = shouldRestorePresentation
+            ? CameraPiPPlacement.frame(
+                restoredFrame: restorationState?.restoredFrame,
+                defaultSize: fittedInitialSize,
+                recordingFrame: recordingFrame,
+                visibleFrame: screen.visibleFrame
+            )
+            : nil
+        self.isAutomaticallyScaled = CameraPiPPlacement.isSmaller(
+            (restoredStoredPiPFrame ?? initialFrame).size,
+            than: initialSize
+        )
 
         super.init(
             contentRect: initialFrame,
@@ -228,12 +260,7 @@ final class CameraPiPWindow: NSPanel {
         self.hidesOnDeactivate = false
         if shouldRestorePresentation {
             self.isPresentationMode = true
-            self.storedPiPFrame = CameraPiPPlacement.frame(
-                restoredFrame: restorationState?.restoredFrame,
-                defaultSize: initialSize,
-                recordingFrame: recordingFrame,
-                visibleFrame: screen.visibleFrame
-            )
+            self.storedPiPFrame = restoredStoredPiPFrame
             applyPresentationWindowMode()
         }
 
@@ -393,8 +420,8 @@ final class CameraPiPWindow: NSPanel {
     func makeContextMenu() -> NSMenu {
         let builder = CameraMenuBuilder(settings: settings)
         builder.selectedCameraID = cameraManager.selectedDeviceID
-        builder.onShapeSelected = { [weak self] _ in self?.applySettings() }
-        builder.onSizeSelected = { [weak self] _ in self?.applySettings() }
+        builder.onShapeSelected = { [weak self] _ in self?.applySettings(forceGeometryRecalculation: true) }
+        builder.onSizeSelected = { [weak self] _ in self?.applySettings(forceGeometryRecalculation: true) }
         builder.onMirrorToggled = { [weak self] _ in self?.applySettings() }
         builder.onHoverOptionsChanged = { [weak self] in self?.updateHoverInteraction(animated: true) }
         builder.onCameraSelected = { [weak self] deviceID in
@@ -528,6 +555,9 @@ final class CameraPiPWindow: NSPanel {
             if let finalShorter = pendingResizeShorterDimension {
                 pendingResizeShorterDimension = nil
                 settings.cameraCustomSizePt = Double(finalShorter)
+                lastAppliedShape = settings.cameraShape
+                lastAppliedRequestedSize = Self.windowSize(shape: settings.cameraShape, settings: settings)
+                isAutomaticallyScaled = false
             }
             updateHoverInteraction(animated: true)
             return
@@ -657,61 +687,132 @@ final class CameraPiPWindow: NSPanel {
     }
 
     /// Re-read settings and update the window's size + content appearance.
-    func applySettings() {
+    func applySettings(forceGeometryRecalculation: Bool = false) {
+        let requestedShape = settings.cameraShape
+        let requestedSize = Self.windowSize(shape: requestedShape, settings: settings)
+        let geometryChanged = forceGeometryRecalculation
+            || requestedShape != lastAppliedShape
+            || requestedSize != lastAppliedRequestedSize
+        lastAppliedShape = requestedShape
+        lastAppliedRequestedSize = requestedSize
+
         // Presentation mode fills the recording area — don't shrink to the PiP preset size.
-        if !isPresentationMode {
-            let newSize = Self.windowSize(shape: settings.cameraShape, settings: settings)
-            var newFrame = self.frame
-            // Keep top-left fixed when resizing
-            newFrame.origin.y += newFrame.size.height - newSize.height
-            newFrame.size = newSize
-            let targetScreen = self.screen
+        // Non-geometry changes (e.g. toggling Mirror) must preserve the current size and
+        // position, including corner-scaled PiP frames.
+        if !isPresentationMode && geometryChanged {
+            let targetScreen = Self.placementScreen(for: recordingFrame)
+                ?? self.screen
                 ?? Self.placementScreen(for: self.frame)
-                ?? Self.placementScreen(for: newFrame)
                 ?? NSScreen.main
                 ?? NSScreen.screens.first
-            if let visibleFrame = targetScreen?.visibleFrame {
-                newFrame = CameraPiPPlacement.clampedFrame(newFrame, in: visibleFrame)
-            }
+            let newFrame = CameraPiPPlacement.adjustedFrameForGeometryChange(
+                from: self.frame,
+                requestedShape: requestedShape,
+                requestedSize: requestedSize,
+                recordingFrame: recordingFrame,
+                visibleFrame: targetScreen?.visibleFrame
+            )
+            isAutomaticallyScaled = CameraPiPPlacement.isSmaller(newFrame.size, than: requestedSize)
             isSuppressingCornerSnap = true
             defer { isSuppressingCornerSnap = false }
             let shouldAnimate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             self.setFrame(newFrame, display: false, animate: shouldAnimate)
+        } else if isPresentationMode && geometryChanged, let saved = storedPiPFrame {
+            let targetScreen = Self.placementScreen(for: recordingFrame)
+                ?? self.screen
+                ?? Self.placementScreen(for: saved)
+                ?? NSScreen.main
+                ?? NSScreen.screens.first
+            let adjusted = CameraPiPPlacement.adjustedFrameForGeometryChange(
+                from: saved,
+                requestedShape: requestedShape,
+                requestedSize: requestedSize,
+                recordingFrame: recordingFrame,
+                visibleFrame: targetScreen?.visibleFrame
+            )
+            storedPiPFrame = adjusted
+            isAutomaticallyScaled = CameraPiPPlacement.isSmaller(adjusted.size, than: requestedSize)
         }
         updateContentAppearance()
         updateHoverInteraction(animated: true)
     }
 
+    /// Returns whether the PiP's non-presentation frame falls outside `recordingRect` or `visibleFrame`
+    /// and must be repositioned so native ScreenCaptureKit capture includes the camera cleanly.
+    func needsReposition(for recordingRect: CGRect, visibleFrame: CGRect?) -> Bool {
+        CameraPiPPlacement.needsReposition(
+            effectiveFrame: restartRestorationState.restoredFrame,
+            shape: settings.cameraShape,
+            recordingFrame: recordingRect,
+            visibleFrame: visibleFrame,
+            isAutomaticallyScaled: isAutomaticallyScaled,
+            requestedSize: lastAppliedRequestedSize
+        )
+    }
+
     /// Updates the associated recording area when the user reselects or resizes the recording region
     /// while keeping the Camera PiP live across `Change Area`.
     func updateRecordingFrame(_ newFrame: CGRect?, reposition: Bool = true) {
-        guard recordingFrame != newFrame else { return }
+        let targetScreen = Self.placementScreen(for: newFrame)
+            ?? self.screen
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        let needsRepositionIntoFrame = reposition && newFrame.map {
+            needsReposition(for: $0, visibleFrame: targetScreen?.visibleFrame)
+        } == true
+        guard recordingFrame != newFrame || needsRepositionIntoFrame else { return }
         recordingFrame = newFrame
 
         guard let newFrame else {
             if isPresentationMode {
+                if isAutomaticallyScaled,
+                   let saved = storedPiPFrame,
+                   let visibleFrame = targetScreen?.visibleFrame {
+                    let restored = CameraPiPPlacement.adjustedFrameForGeometryChange(
+                        from: saved,
+                        requestedShape: settings.cameraShape,
+                        requestedSize: lastAppliedRequestedSize,
+                        recordingFrame: nil,
+                        visibleFrame: visibleFrame
+                    )
+                    storedPiPFrame = restored
+                    isAutomaticallyScaled = CameraPiPPlacement.isSmaller(restored.size, than: lastAppliedRequestedSize)
+                }
                 exitPresentationMode()
             } else {
+                if isAutomaticallyScaled, let visibleFrame = targetScreen?.visibleFrame {
+                    let restoredFrame = CameraPiPPlacement.adjustedFrameForGeometryChange(
+                        from: self.frame,
+                        requestedShape: settings.cameraShape,
+                        requestedSize: lastAppliedRequestedSize,
+                        recordingFrame: nil,
+                        visibleFrame: visibleFrame
+                    )
+                    isAutomaticallyScaled = CameraPiPPlacement.isSmaller(restoredFrame.size, than: lastAppliedRequestedSize)
+                    if restoredFrame != self.frame {
+                        isSuppressingCornerSnap = true
+                        defer { isSuppressingCornerSnap = false }
+                        setFrame(restoredFrame, display: false, animate: false)
+                    }
+                }
                 updateContentAppearance()
             }
             return
         }
 
-        let targetScreen = Self.placementScreen(for: newFrame)
-            ?? self.screen
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
-
         if isPresentationMode {
             if reposition, let visibleFrame = targetScreen?.visibleFrame {
-                let pipSize = storedPiPFrame?.size
-                    ?? Self.windowSize(shape: settings.cameraShape, settings: settings)
-                storedPiPFrame = CameraPiPPlacement.frame(
-                    restoredFrame: nil,
-                    defaultSize: pipSize,
+                let baseSize = isAutomaticallyScaled
+                    ? lastAppliedRequestedSize
+                    : (storedPiPFrame?.size ?? lastAppliedRequestedSize)
+                let nextStored = CameraPiPPlacement.repositionedFrame(
+                    size: baseSize,
+                    shape: settings.cameraShape,
                     recordingFrame: newFrame,
                     visibleFrame: visibleFrame
                 )
+                storedPiPFrame = nextStored
+                isAutomaticallyScaled = CameraPiPPlacement.isSmaller(nextStored.size, than: lastAppliedRequestedSize)
             }
             if !isPresentationTransitioning {
                 setFrame(newFrame, display: false, animate: false)
@@ -721,12 +822,14 @@ final class CameraPiPWindow: NSPanel {
         }
 
         if reposition, let visibleFrame = targetScreen?.visibleFrame {
-            let targetFrame = CameraPiPPlacement.frame(
-                restoredFrame: nil,
-                defaultSize: frame.size,
+            let baseSize = isAutomaticallyScaled ? lastAppliedRequestedSize : frame.size
+            let targetFrame = CameraPiPPlacement.repositionedFrame(
+                size: baseSize,
+                shape: settings.cameraShape,
                 recordingFrame: newFrame,
                 visibleFrame: visibleFrame
             )
+            isAutomaticallyScaled = CameraPiPPlacement.isSmaller(targetFrame.size, than: lastAppliedRequestedSize)
             if targetFrame != frame {
                 isSuppressingCornerSnap = true
                 defer { isSuppressingCornerSnap = false }
@@ -739,17 +842,10 @@ final class CameraPiPWindow: NSPanel {
 
     /// Compute the window content size for the given shape, honoring custom size override.
     static func windowSize(shape: CameraShape, settings: AppSettings) -> CGSize {
-        let shorter: CGFloat
-        if settings.cameraCustomSizePt > 0 {
-            shorter = CGFloat(settings.cameraCustomSizePt)
-        } else {
-            shorter = settings.cameraSize.shorterDimension
-        }
-        if shape.aspectRatio >= 1 {
-            return CGSize(width: shorter * shape.aspectRatio, height: shorter)
-        } else {
-            return CGSize(width: shorter, height: shorter / shape.aspectRatio)
-        }
+        let shorter: CGFloat = settings.cameraCustomSizePt > 0
+            ? CGFloat(settings.cameraCustomSizePt)
+            : settings.cameraSize.shorterDimension
+        return CameraPiPPlacement.size(for: shape, shorterDimension: shorter)
     }
 
     private static func placementScreen(for restoredFrame: CGRect?) -> NSScreen? {

@@ -3,21 +3,16 @@ import Foundation
 /// Remembers the recording in progress so it can be recovered if the app quits
 /// before the recording is finalized.
 public struct InterruptedRecording: Sendable, Equatable {
-    /// What the editor needs besides the video. Missing for recordings made by older versions.
+    /// Optional capture metadata. Missing for recordings made by older versions.
     struct Details: Codable, Sendable, Equatable {
         var videoPath: String
-        var cursorTelemetryPath: String?
-        var cameraVideoPath: String?
-        var showsCursor: Bool
+        var format: String?
         var recordingAreaWidth: Double
         var recordingAreaHeight: Double
     }
 
     public let videoURL: URL
-    public let cursorTelemetryURL: URL?
-    /// The separately recorded camera video, if there is one.
-    public let cameraVideoURL: URL?
-    public let showsCursor: Bool?
+    public let format: RecordingFormat
     public let recordingAreaSize: CGSize?
 
     static let key = "inProgressRecordingPath"
@@ -25,17 +20,13 @@ public struct InterruptedRecording: Sendable, Equatable {
 
     static func mark(
         _ url: URL,
-        cursorTelemetryURL: URL? = nil,
-        cameraVideoURL: URL? = nil,
-        showsCursor: Bool = true,
+        format: RecordingFormat = .video,
         recordingAreaSize: CGSize = .zero,
         defaults: UserDefaults = .standard
     ) {
         let details = Details(
             videoPath: url.path,
-            cursorTelemetryPath: cursorTelemetryURL?.path,
-            cameraVideoPath: cameraVideoURL?.path,
-            showsCursor: showsCursor,
+            format: format.rawValue,
             recordingAreaWidth: recordingAreaSize.width,
             recordingAreaHeight: recordingAreaSize.height
         )
@@ -60,14 +51,8 @@ public struct InterruptedRecording: Sendable, Equatable {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         return InterruptedRecording(
             videoURL: URL(fileURLWithPath: path),
-            cursorTelemetryURL: details?.cursorTelemetryPath.flatMap(existingFile),
-            cameraVideoURL: details?.cameraVideoPath.flatMap(existingFile),
-            showsCursor: details?.showsCursor,
+            format: details?.format.flatMap(RecordingFormat.init(rawValue:)) ?? .video,
             recordingAreaSize: details.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) }
         )
-    }
-
-    private static func existingFile(atPath path: String) -> URL? {
-        FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
     }
 }

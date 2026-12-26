@@ -1,7 +1,6 @@
 import AnnotationKit
 import AppKit
 import CaptureKit
-import MotionKit
 import XCTest
 @testable import Capso
 
@@ -12,7 +11,11 @@ final class CaptureLocalizationTests: XCTestCase {
             "Show links from text and QR codes below the editor",
             "OCR — Text Recognition", "TRANSLATION", "Red", "Hollow", "Capture failed: %@",
             "OCR retry process exited with status %@.", "The translation service reported an error.",
-            "Connection failed: %@", "API key saved"
+            "Connection failed: %@", "API key saved",
+            "The source recording could not be found.",
+            "Could not read the recording’s media tracks or frames.",
+            "Could not create the animated GIF.",
+            "Recording export was cancelled."
         ])
     }
 
@@ -23,28 +26,6 @@ final class CaptureLocalizationTests: XCTestCase {
         let reason = "Error 100% %@"
         XCTAssertEqual(CaptureError.captureFailed(reason).localizedDescription,
                        String(localized: "Capture failed: \(reason)"))
-    }
-
-    func testRecordingEditorStringsShipInEverySupportedLanguage() throws {
-        try checkTranslations(in: "RecordingEditor", including: [
-            "Frame", "Audio", "Motion", "%lld markers", "%.2fs", "%.1fs", "%lldms", "This recording has no audio track.",
-            "The SRT file contains no valid subtitles.", "Duplicate template parameter: %@"
-        ])
-    }
-
-    func testBuiltInMotionControlsHaveLocalizedLabelsAndChoices() throws {
-        let parameters = BuiltInMotionTemplates.all.flatMap(\.schema)
-        XCTAssertFalse(parameters.isEmpty)
-        let labels = parameters.map(\.label) + parameters.flatMap { ($0.options ?? []).map(\.capitalized) }
-        for language in Bundle.main.localizations where language != "Base" && language != "en" {
-            let folder = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("\(language).lproj")
-            let bundle = try XCTUnwrap(Bundle(url: folder))
-            for label in Set(labels) {
-                let shared = bundle.localizedString(forKey: label, value: "MISSING", table: nil)
-                let result = bundle.localizedString(forKey: label, value: shared, table: "RecordingEditor")
-                XCTAssertNotEqual(result, "MISSING", "\(language) lacks \(label)")
-            }
-        }
     }
 
     func testAnnotationColorsPreserveCustomHexAndDistinguishThePresets() throws {

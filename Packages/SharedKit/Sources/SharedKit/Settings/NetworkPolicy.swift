@@ -2,7 +2,7 @@ import Foundation
 
 /// Process-wide network policy governing Offline Mode.
 ///
-/// Evaluated once at launch (`NetworkPolicy.process`) so Sparkle, Cloud Share,
+/// Evaluated once at launch (`NetworkPolicy.process`) so Sparkle
 /// and online translation never initialize network subsystems or open outbound
 /// connections while Offline Mode is active. Uses the `"OfflineMode"`
 /// `UserDefaults` key so MDM Configuration Profiles can enforce it.

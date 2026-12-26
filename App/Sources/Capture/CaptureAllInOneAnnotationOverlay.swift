@@ -11,11 +11,10 @@ struct CaptureAllInOneToolbarActions {
     let presets: [CapturePreset.Choice]
     let activePreset: CapturePreset.Choice
     let canCaptureSubtitles: Bool
-    let canShareToCloud: Bool
     let canRecordSelection: Bool
     let onLongCapture: (CaptureAllInOneToolbarWindow.LongCapture) -> Void
     let onOCR: () -> Void
-    let onImageAction: (CaptureAllInOneToolbarWindow.ImageAction) -> Void
+    let onTranslate: () -> Void
     let onTimer: () -> Void
     let onRecording: () -> Void
     let onFullscreen: () -> Void
@@ -24,7 +23,6 @@ struct CaptureAllInOneToolbarActions {
     let onPresetSelected: (CapturePreset.Choice) -> Void
     let onOpenStudio: ((CGImage, AnnotationDocument) -> Void)?
     let onPin: () -> Void
-    let onUpload: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void
     let onCancel: () -> Void
@@ -33,11 +31,10 @@ struct CaptureAllInOneToolbarActions {
         presets: [CapturePreset.Choice],
         activePreset: CapturePreset.Choice,
         canCaptureSubtitles: Bool,
-        canShareToCloud: Bool,
         canRecordSelection: Bool,
         onLongCapture: @escaping (CaptureAllInOneToolbarWindow.LongCapture) -> Void,
         onOCR: @escaping () -> Void,
-        onImageAction: @escaping (CaptureAllInOneToolbarWindow.ImageAction) -> Void,
+        onTranslate: @escaping () -> Void,
         onTimer: @escaping () -> Void,
         onRecording: @escaping () -> Void,
         onFullscreen: @escaping () -> Void,
@@ -46,7 +43,6 @@ struct CaptureAllInOneToolbarActions {
         onPresetSelected: @escaping (CapturePreset.Choice) -> Void,
         onOpenStudio: ((CGImage, AnnotationDocument) -> Void)? = nil,
         onPin: @escaping () -> Void,
-        onUpload: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onCancel: @escaping () -> Void
@@ -54,11 +50,10 @@ struct CaptureAllInOneToolbarActions {
         self.presets = presets
         self.activePreset = activePreset
         self.canCaptureSubtitles = canCaptureSubtitles
-        self.canShareToCloud = canShareToCloud
         self.canRecordSelection = canRecordSelection
         self.onLongCapture = onLongCapture
         self.onOCR = onOCR
-        self.onImageAction = onImageAction
+        self.onTranslate = onTranslate
         self.onTimer = onTimer
         self.onRecording = onRecording
         self.onFullscreen = onFullscreen
@@ -67,7 +62,6 @@ struct CaptureAllInOneToolbarActions {
         self.onPresetSelected = onPresetSelected
         self.onOpenStudio = onOpenStudio
         self.onPin = onPin
-        self.onUpload = onUpload
         self.onSave = onSave
         self.onCopy = onCopy
         self.onCancel = onCancel
@@ -903,9 +897,9 @@ final class AllInOneCanvasGeometryState: ObservableObject {
 final class AllInOneAnnotationSession: ObservableObject {
     /// What a rendered image is for. Only images that leave Capso are beautified.
     enum RenderPurpose: CaseIterable {
-        case copy, save, upload, pin, ocr
+        case copy, save, pin, ocr
 
-        var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
+        var allowsBeautify: Bool { self == .copy || self == .save }
     }
 
     typealias HighlighterTextRecognizer = HighlighterTextRegionLoader.Recognizer
@@ -947,7 +941,6 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var slotSelections: [AllInOneToolSlot: AnnotationTool]
     @Published var style: AnnotationStyleState
     @Published var isEditingText = false
-    @Published var isUploading = false
     @Published private var pendingDiscardAction: DiscardAction?
     var isConfirmingDiscard: Bool { pendingDiscardAction != nil }
     @Published var refreshTrigger = 0
@@ -1530,35 +1523,6 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
         guard let beautify = snapshot.beautifySettings else { return annotated }
         return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
-    }
-
-    /// Commits any active text edit and renders off the main actor for upload.
-    /// Always completes so the caller can reliably clear `isUploading` even if
-    /// edits or selection changes occur during rendering.
-    func renderImageForUpload() async -> CGImage? {
-        commitEditingTrigger += 1
-        await withCheckedContinuation { continuation in
-            DispatchQueue.main.async {
-                continuation.resume()
-            }
-        }
-        let snapshot = makeRenderSnapshot(for: .upload)
-        return await Task.detached(priority: .userInitiated) {
-            Self.renderOutputImage(from: snapshot)
-        }.value
-    }
-
-    /// Verifies off the main actor that the session's current rendered output
-    /// still matches `expected` pixel-for-pixel, and that no edit occurred
-    /// while the verification render was running.
-    func matchesRenderedOutput(_ expected: CGImage, for purpose: RenderPurpose) async -> Bool {
-        let snapshot = makeRenderSnapshot(for: purpose)
-        let revision = currentExportEditRevision()
-        let latest = await Task.detached(priority: .userInitiated) {
-            Self.renderOutputImage(from: snapshot)
-        }.value
-        return currentExportEditRevision() == revision
-            && latest?.hasSamePixels(as: expected) == true
     }
 
     func renderImage(
@@ -2216,9 +2180,7 @@ struct AllInOneUnifiedToolbarView: View {
                                 actions.onCancel()
                             }
                         },
-                        onCopy: actions.onCopy,
-                        isUploading: session.isUploading,
-                        onUpload: actions.onUpload
+                        onCopy: actions.onCopy
                     )
                 }
                 .fixedSize()
@@ -2387,7 +2349,7 @@ struct AllInOneUnifiedToolbarView: View {
             }
 
             Button("Translate", systemImage: "character.bubble") {
-                actions.onImageAction(.translate)
+                actions.onTranslate()
             }
             Button("Self-Timer", systemImage: "timer", action: actions.onTimer)
             Button("Record Selection", systemImage: "video", action: actions.onRecording)

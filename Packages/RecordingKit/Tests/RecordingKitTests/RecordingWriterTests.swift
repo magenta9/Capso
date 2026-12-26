@@ -6,10 +6,6 @@ import Testing
 
 @Suite("Recording writer", .serialized)
 struct RecordingWriterTests {
-    private final class FirstFrame: @unchecked Sendable {
-        var times: [TimeInterval] = []
-    }
-
     @Test("Consecutive microphone buffers produce a microphone track with Microphone title metadata")
     func microphoneOnly() async throws {
         let titles = try await checkRecording(
@@ -24,11 +20,11 @@ struct RecordingWriterTests {
         #expect(titles == [RecordingWriter.microphoneTrackTitle])
     }
 
-    @Test("Camera-only microphone recording tags its single audio track as Microphone")
-    func cameraOnlyMicrophoneMetadata() async throws {
+    @Test("Display area microphone recording tags its single audio track as Microphone")
+    func displayAreaMicrophoneMetadata() async throws {
         let titles = try await checkRecording(
             config: RecordingConfig(
-                target: .cameraOnly(deviceID: "cam-meta-test"),
+                target: .displayArea(displayID: 0, rect: CGRect(x: 0, y: 0, width: 160, height: 120)),
                 profile: .init(format: .mp4, resolution: .original, fps: 30),
                 captureSystemAudio: false,
                 captureMicrophone: true,
@@ -150,7 +146,6 @@ struct RecordingWriterTests {
             timeline.pause(at: at(48_100))
             timeline.resume(at: at(96_100))
 
-            let firstFrame = FirstFrame()
             let writer = RecordingWriter()
             let config = RecordingConfig(
                 target: .window(windowID: 1),
@@ -161,12 +156,13 @@ struct RecordingWriterTests {
             )
             try writer.setup(
                 outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
-                pauseTimeline: timeline, onFirstVideoFrame: { firstFrame.times.append($0) }
+                pauseTimeline: timeline
             )
             writer.activate()
 
             // Audio from before the first frame must not start the file.
             writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
+            #expect(!writer.hasWrittenFrames)
             for frame in 0..<90 {
                 let pts = at(frame * 1600)
                 writer.appendVideo(try makeNV12VideoSampleBuffer(pts: pts))
@@ -177,10 +173,13 @@ struct RecordingWriterTests {
             writer.deactivate()
             await writer.finalize()
             #expect(writer.error == nil)
-            #expect(firstFrame.times == [1000])
 
             let asset = AVURLAsset(url: url)
             let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            let timestamps = try readTrackPresentationTimestamps(asset: asset, track: video)
+            #expect(timestamps.first == .zero)
+            let last = try #require(timestamps.last)
+            #expect(abs(last.seconds - 59.0 / 30) < 0.1)
             let videoDuration = try await video.load(.timeRange).duration.seconds
             #expect(abs(videoDuration - 2) < 0.1)
             let audio = try await asset.loadTracks(withMediaType: .audio)

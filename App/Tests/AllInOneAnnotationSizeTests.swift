@@ -208,11 +208,11 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         }
     }
 
-    func testBeautifyAppliesToCopySaveAndUploadOnly() throws {
+    func testBeautifyAppliesToCopyAndSaveOnly() throws {
         let session = makeSession(settings: try makeSettings(autoBeautify: true))
         for purpose in AllInOneAnnotationSession.RenderPurpose.allCases {
             let width = try XCTUnwrap(session.renderedOutputImage(for: purpose)).width
-            if [.copy, .save, .upload].contains(purpose) {
+            if [.copy, .save].contains(purpose) {
                 XCTAssertGreaterThan(width, 4, "\(purpose)")
             } else {
                 XCTAssertEqual(width, 4, "\(purpose)")

@@ -9,7 +9,6 @@ struct PermissionSettingsView: View {
         .microphone,
         .camera,
         .inputMonitoring,
-        .speechRecognition,
     ]
 
     @Bindable var viewModel: PreferencesViewModel
@@ -101,7 +100,6 @@ struct PermissionSettingsView: View {
         case .microphone: "Microphone"
         case .camera: "Camera"
         case .inputMonitoring: "Input Monitoring"
-        case .speechRecognition: "Speech Recognition"
         }
     }
 
@@ -112,7 +110,6 @@ struct PermissionSettingsView: View {
         case .microphone: "Required for microphone recording"
         case .camera: "Required for camera overlay"
         case .inputMonitoring: "Required to show key presses while recording"
-        case .speechRecognition: "Required for on-device subtitle transcription"
         }
     }
 
