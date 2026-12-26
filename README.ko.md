@@ -4,9 +4,9 @@
 
 # Capso
 
-**macOS를 위한 무료 오픈소스 스크린샷 및 주석 도구 — OCR, 꾸미기, 비파괴 화면 녹화까지 내장**
+**macOS를 위한 무료 오픈소스 스크린샷 및 주석 도구 — OCR, 꾸미기, 화면 녹화까지 내장**
 
-Swift 6.0, SwiftUI, Metal로 만든 네이티브 CleanShot X 대안입니다. macOS 15.0 이상을 지원합니다.
+Swift 6.0과 SwiftUI로 만든 네이티브 CleanShot X 대안입니다. macOS 15.0 이상을 지원합니다.
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -15,10 +15,6 @@ Swift 6.0, SwiftUI, Metal로 만든 네이티브 CleanShot X 대안입니다. ma
 
 <p align="center">
   <a href="https://www.producthunt.com/products/capso?embed=true&utm_source=badge-top-post-badge&utm_medium=badge&utm_campaign=badge-capso" target="_blank" rel="noopener noreferrer"><img alt="Capso - Free open-source screenshot &amp; screen recorder for Mac | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/top-post-badge.svg?post_id=1120330&theme=light&period=daily&t=1776201173308"></a>
-</p>
-
-<p align="center">
-  <img src=".github/assets/hero.gif" alt="Capso 데모" width="720">
 </p>
 
 <p align="center">
@@ -74,7 +70,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **전체 화면 & 윈도우 캡처** — 원클릭 전체 화면 또는 스마트 스냅 윈도우 캡처
 - **스크롤 캡처** — 긴 웹페이지, 채팅 스레드, 문서를 한 장의 이미지로 이어 붙이기
 - **자막 이어 붙이기** — 화면 영역이나 동영상 파일을 선택하고 첫 프레임 아래에 자막 이미지를 추가합니다. 수동 추가와 기기 내 OCR 자동 인식을 전환하고, 순서를 바꾸거나 삭제한 뒤 PNG로 저장할 수 있습니다.
-- **Quick Access** — 복사, 저장, 주석, OCR, 번역, 클라우드 공유, 핀 고정, 다른 앱으로 바로 드래그 전송 지원
+- **Quick Access** — 복사, 저장, 주석, OCR, 번역, 핀 고정, 다른 앱으로 바로 드래그 전송 지원
 - **스크린샷 기록** — 미리보기의 **최근 스크린샷** 또는 메뉴 막대의 **스크린샷 기록**에서 엽니다. 유형별로 필터링하고 좌우 방향키로 선택한 뒤 Return 키를 누르면 다시 복사하거나 자동 저장하지 않고 Quick Access에서 열 수 있습니다. 축소판을 이중 클릭해 주석을 추가하고 ✓를 눌러 돌아오면 다음에 열 때도 편집을 실행 취소할 수 있습니다. 최근 스크린샷은 최대 20장까지 메모리에 보관되며 앱을 종료하면 지워집니다. 축소판을 오른쪽 클릭해 기록을 지울 수도 있습니다.
 
 ### 주석 편집기 & 자동 가리기
@@ -88,16 +84,16 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
   <img src=".github/assets/smart-capture/recording.png" alt="MP4, 원본 크기, 30 fps, 바로 저장을 선택한 녹화 설정 화면" width="468">
 </p>
 
-- 녹화 전에 **MP4**(원본 크기, 4K, 1080p, 720p) 또는 **GIF**(긴 변 최대 1920, 1080, 720 px, 무음)와 프레임 속도를 선택합니다. 녹화 후에는 미리보기, 바로 저장, 편집기 열기 중 하나를 선택할 수 있습니다.
+- 녹화 전에 **MP4**(원본 크기, 4K, 1080p, 720p) 또는 **GIF**(긴 변 최대 1920, 1080, 720 px, 무음)와 프레임 속도를 선택합니다. 지원되는 Mac에서는 MP4 녹화에 HEVC 코덱을 사용할 수 있습니다.
+- **녹화 후** — 미리보기를 표시하거나 바로 저장할 수 있습니다. 바로 저장에 실패하면 미리보기에서 다시 시도할 수 있습니다.
 - **웹캠 PiP** — 4가지 형태(원형, 사각형, 세로형, 가로형), 드래그 리사이즈, 모서리 스냅
-- **카메라 프레젠테이션 모드** — PiP를 클릭해 전체 화면으로 확장하고 다시 클릭해 복원
-- **시스템 오디오 + 마이크** 동시 녹음
+- **카메라 프레젠테이션 모드** — 녹화 중 PiP 창에서 ‘전체 화면으로 전환’ 버튼을 클릭하면 카메라 영상이 녹화 영역을 채웁니다. ‘전체 화면 종료’를 클릭하면 PiP로 돌아갑니다.
+- **시스템 오디오 + 마이크** — 두 소리를 별도의 트랙에 동시에 녹음하고 MP4로 내보낼 때 하나의 오디오 트랙으로 합칩니다.
 - **녹화 컨트롤** — 일시정지, 정지, 다시 시작, 삭제, 타이머
 - **클립보드에 자동 복사** — 완료된 녹화를 MP4 또는 GIF 파일로 내보내 바로 붙여넣기
 - **카운트다운 오버레이** — 녹화 시작 전 3-2-1 카운트다운
 - **내보내기 품질 프리셋** — Maximum, Social, Web
-- **녹화 편집기** — 트림, 줌 제안, 커서 스무딩, 배경 스타일, MP4/GIF 내보내기를 하나의 흐름에서 처리
-- **실시간 합성 미리보기** — 내보내기 전에 줌, 커서, 배경 변경 결과를 바로 확인
+- **프롬프터와 키 입력 표시** — 프롬프터는 녹화 화면에 나오지 않습니다. ‘키 입력 표시’를 켜고 입력 모니터링을 허용하면 녹화 화면에 키 입력과 단축키가 표시됩니다.
 
 ### OCR & QR 코드 인식
 - **편집 가능한 OCR** — 화면 영역을 선택하거나 스크린샷을 열고 원본과 대조하며 인식된 텍스트를 수정할 수 있습니다.
@@ -114,20 +110,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **환경설정** — Apple Liquid Glass 스타일의 종합 설정 화면
 - **현지화** — 영어, 중국어 간체, 중국어 번체, 일본어, 한국어, 독일어, 프랑스어, 스페인어, 이탈리아어, 브라질 포르투갈어, 러시아어, 튀르키예어
 
-### 내장 화면 녹화 & 비파괴 비디오 편집기
-- **비디오(MP4 / HEVC) 및 GIF 녹화** — 시스템 오디오 + 마이크 녹음, 카운트다운, 일시정지/재시작, 재편집 가능한 `.capso` 프로젝트 번들
-- **Metal GPU 모션 블러 & 벡터 커서** — 4단계 Metal 모션 블러, 9종의 선명한 벡터 커서, 커서 크기 조절(`0.5×–2.5×`), 커서 스무딩
-- **독립 웹캠 트랙** — 별도의 `camera.mov` 트랙으로 녹화해 녹화 후에도 형태·위치·크기 및 **줌 시 자동 축소(Shrink on Zoom)**를 자유롭게 조정
-- **4-레인 비파괴 타임라인** — 컷(Cut), 줌(Zoom), 프라이버시 블러(줌 중에도 정확히 추적), 음높이를 유지하는 **배속 구간(`0.25×–8×`)**
-- **오디오 스튜디오** — 오디오 파형 표시, 원클릭 **무음 구간 자동 제거(Cut Silences)**, 클리핑 방지 리미터가 포함된 **음량 정규화(Normalize Audio)**
-- **비파괴 키 입력 & 자막** — 녹화 후 단축키 표시 편집 가능. 온디바이스 Apple Speech 자동 자막 생성, SRT/VTT 가져오기·내보내기, 키 배지를 자동으로 피하는 내장 자막 스타일(`Pill` / `Outline` / `Light`)
-- **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
-
-### 클라우드 공유 (선택)
-- **자체 저장소 사용** — 자신의 Cloudflare R2, AWS S3, Tencent Cloud COS 또는 Alibaba Cloud OSS 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
-- **원클릭 업로드** — 설정을 마친 후 **더 보기 → 클라우드에 업로드**를 선택하거나 Quick Access의 클라우드 아이콘을 클릭하거나, 주석 편집기나 인라인 주석 바에서 **⌘U**로 주석이 달린 이미지를 업로드합니다
-- **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 구성, "연결 테스트"와 "재설정" 포함
-- **프로젝트 비용 제로** — 파일도 저장소도 청구서도 모두 사용자 소유 (R2는 10 GB 무료 + 송신 수수료 0원)
+> 아래 캡처, 주석, 자동 가리기 예시에는 이전 버전의 두 줄 도구 막대가 보입니다. 현재 기본 도구 막대는 한 줄로 표시됩니다.
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
@@ -160,18 +143,8 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 </p>
 
 <p align="center">
-  <img src=".github/assets/quick-access.jpg" alt="Quick Access 플로팅 미리보기" width="720"><br>
-  <em>Quick Access 플로팅 미리보기 — 복사, 저장, 주석, OCR, 핀 고정, 다른 앱으로 바로 드래그</em>
-</p>
-
-<p align="center">
   <img src=".github/assets/pin.jpg" alt="Pin to Screen" width="720"><br>
   <em>Pin to Screen — 항상 위에 떠 있는 참고 창 (클릭 통과 잠금 지원)</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/recording-editor.jpg" alt="내장 비파괴 녹화 편집기" width="720"><br>
-  <em>보너스 기능: 화면 녹화 및 비파괴 4-레인 비디오 편집기 (컷·줌·블러·배속·오디오·자막)</em>
 </p>
 
 ## 비교
@@ -184,9 +157,9 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | PII 자동 가리기 & QR OCR | 수동 | OCR + QR | No | **Yes (온디바이스 Vision)** |
 | Pin to Screen & 꾸미기 | Yes | Pin만 | 꾸미기만 | **Yes** |
 | 내장 화면 녹화 | Video + GIF | No | Video + GIF | **Video + GIF** |
-| 비파괴 비디오 편집기 | 기본 트림 | No | Yes | **Full (모션 블러·줌·배속·자막)** |
-| 독립 웹캠 트랙 | 오버레이만 | No | Yes | **Yes (Shrink on Zoom)** |
-| 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
+| 비파괴 비디오 편집기 | 기본 트림 | No | Yes | **No** |
+| 독립 웹캠 트랙 | 오버레이만 | No | Yes | **오버레이만** |
+| 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6)** |
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
 
@@ -221,7 +194,7 @@ xcodebuild -project Capso.xcodeproj -scheme Capso -configuration Release build
 
 ## 아키텍처
 
-Capso는 모듈형 SPM(Swift Package Manager) 아키텍처를 사용합니다. 앱 자체는 얇은 SwiftUI + AppKit 셸이고, 핵심 기능은 11개의 독립 패키지에 들어 있습니다.
+Capso는 모듈형 SPM(Swift Package Manager) 아키텍처를 사용합니다. 앱 자체는 얇은 SwiftUI + AppKit 셸입니다. 로컬 패키지 8개 중 7개는 앱에서 사용하고 나머지 1개는 테스트를 지원합니다.
 
 ```
 Capso/
@@ -231,7 +204,6 @@ Capso/
 │   ├── Capture/             # 캡처 오버레이, 올인원 HUD, 핀 고정 스크린샷
 │   ├── SubtitleCapture/     # 수동 및 자동 자막 캡처 패널과 뷰
 │   ├── Recording/           # 녹화 코디네이터, 컨트롤, 툴바
-│   ├── Editor/              # 녹화 편집기, 타임라인, 미리보기, 내보내기 UI
 │   ├── Camera/              # 웹캠 PiP 창
 │   ├── AnnotationEditor/    # 주석 편집기, 인라인 주석 + 꾸미기
 │   ├── OCR/                 # OCR 코디네이터, 편집 창, 토스트
@@ -242,14 +214,11 @@ Capso/
 ├── Packages/
 │   ├── SharedKit/           # 설정, 권한, 유틸리티
 │   ├── CaptureKit/          # ScreenCaptureKit 래퍼
-│   ├── RecordingKit/        # 화면 녹화 엔진
+│   ├── RecordingKit/        # 화면 녹화 엔진, 클릭 강조 및 MP4/GIF 직접 내보내기
 │   ├── CameraKit/           # AVFoundation 웹캠 캡처
 │   ├── AnnotationKit/       # 그리기/주석 시스템
 │   ├── OCRKit/              # Vision 기반 OCR
-│   ├── ExportKit/           # 비디오/GIF 내보내기 + 녹화 편집기 합성 내보내기
-│   ├── EffectsKit/          # 커서 텔레메트리, 클릭 하이라이트, 효과
-│   ├── EditorKit/           # 녹화 편집기 모델, 컴포지터, 줌/커서 로직
-│   ├── ShareKit/            # 클라우드 공유 대상과 업로드
+│   ├── CapsoTestSupport/    # 공용 테스트 도우미
 │   └── TranslationKit/      # OCR 기반 번역 서비스 모델
 └── project.yml              # XcodeGen 프로젝트 정의
 ```
@@ -271,7 +240,6 @@ swift test --package-path Packages/AnnotationKit
 - 이미지 오버레이 등 추가 주석 도구
 - 텍스트 주석에서 이모지와 사용자 지정 폰트 지원
 - Raycast / Shortcuts 연동
-- 추가 S3 호환 클라우드 공유 제공자 (예: Backblaze B2)
 
 [오픈 이슈](https://github.com/lzhgus/Capso/issues) 에서 현재 우선순위를, [GitHub Releases](https://github.com/lzhgus/Capso/releases) 에서 버전 히스토리를 확인할 수 있습니다. 기여를 환영합니다.
 
