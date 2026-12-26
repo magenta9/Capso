@@ -189,6 +189,130 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         try await checkScrollingSavePNGRetry(preference: .jpeg, newerCopy: true)
     }
 
+    func testFailedScrollingSaveOffersMenuJPEGWithPNGPreference() async throws {
+        try await saveJPEGFromFailedScrollingCard(preference: .png)
+    }
+
+    func testFailedScrollingSaveOffersMenuJPEGWithJPEGPreference() async throws {
+        try await saveJPEGFromFailedScrollingCard(preference: .jpeg)
+    }
+
+    private func saveJPEGFromFailedScrollingCard(preference: ScreenshotOutputFormat) async throws {
+        settings.screenshotOutputFormat = preference
+        settings.screenshotOutputQualityPercent = 67
+        let first = directory.appendingPathComponent("Missing/Locked.png")
+        let card = try await retainedScrollingCapture(choosing: first)
+        let id = try XCTUnwrap(card.historyID)
+        XCTAssertEqual(card.delivery.failure?.destination, first)
+        let target = directory.appendingPathComponent("Menu.jpg")
+        try chooseSaveAsFromMenu(card, destination: target)
+        await waitForDelivery(card)
+
+        XCTAssertEqual(card.delivery.succeeded, .save)
+        XCTAssertNil(card.delivery.failure)
+        XCTAssertEqual(capture.screenshotHistory[id]?.preferredFileURL, target)
+        XCTAssertEqual(try imageType(at: target), "public.jpeg")
+        XCTAssertEqual(ImageFileReader.image(at: target)?.width, 420)
+        XCTAssertEqual(settings.screenshotOutputOptions, .init(format: preference, quality: 0.67))
+    }
+
+    func testFailedMenuSaveAsRetriesItsOwnDestinationAfterScrollingSaveFails() async throws {
+        let first = directory.appendingPathComponent("Missing/Locked.png")
+        let card = try await retainedScrollingCapture(choosing: first)
+        XCTAssertEqual(card.delivery.failure?.destination, first)
+        let replacement = directory.appendingPathComponent("Other/Alternate.jpeg")
+        try chooseSaveAsFromMenu(card, destination: replacement)
+        await waitForDelivery(card)
+        XCTAssertEqual(card.delivery.failure?.destination, replacement)
+        try FileManager.default.createDirectory(
+            at: replacement.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try chooseSaveAsFromMenu(card, destination: nil)
+        XCTAssertEqual(card.delivery.failure?.destination, replacement)
+        capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            XCTAssertTrue(panel.showsContentTypes)
+            XCTAssertTrue(panel.allowedContentTypes.contains(.jpeg))
+            XCTAssertEqual(panel.nameFieldStringValue, "Alternate.jpeg")
+            XCTAssertEqual(
+                panel.directoryURL?.resolvingSymlinksInPath().path,
+                replacement.deletingLastPathComponent().resolvingSymlinksInPath().path
+            )
+            return replacement
+        })
+        try retrySaveAs(card)
+        await waitForDelivery(card)
+        XCTAssertEqual(card.delivery.succeeded, .save)
+        XCTAssertEqual(try imageType(at: replacement), "public.jpeg")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+    }
+
+    func testCancellingMenuSaveAsAfterDefaultSaveFailsPreservesDefaultRetry() async throws {
+        let blocked = directory.appendingPathComponent("Blocked")
+        try Data([1]).write(to: blocked)
+        settings.setExportLocation(blocked)
+        let card = capture.presentQuickAccess(capture.rememberScreenshot(try shot(), dragFileStore: store))
+        card.onSave?()
+        await waitForDelivery(card)
+        XCTAssertEqual(card.delivery.failed, .save)
+        XCTAssertNil(card.delivery.failure?.destination)
+        let reason = try XCTUnwrap(card.delivery.failureReason)
+        try chooseSaveAsFromMenu(card, destination: nil)
+        XCTAssertEqual(card.delivery.failureReason, reason)
+
+        settings.setExportLocation(directory)
+        let view = try XCTUnwrap(card.contentView as? NSHostingView<QuickAccessView>).rootView
+        view.delivery.retry(copy: { XCTFail() }, save: view.onSave, saveAs: { XCTFail() })
+        await waitForDelivery(card)
+        XCTAssertEqual(card.delivery.succeeded, .save)
+        XCTAssertEqual(try imageType(at: directory.appendingPathComponent("Shot.png")), "public.png")
+    }
+
+    func testBackFromScrollingFailureLeavesNoRetryToRestoreOnMenuCancellation() async throws {
+        settings.screenshotOutputFormat = .jpeg
+        let first = directory.appendingPathComponent("Missing/Locked.png")
+        let card = try await retainedScrollingCapture(choosing: first)
+        XCTAssertEqual(card.delivery.failure?.destination, first)
+        let view = try XCTUnwrap(card.contentView as? NSHostingView<QuickAccessView>).rootView
+        view.delivery.clearFailure()
+        view.onFailureDismissed()
+        try chooseSaveAsFromMenu(card, destination: nil)
+        XCTAssertNil(card.delivery.failure)
+        XCTAssertFalse(card.isProtectedFromEviction)
+        XCTAssertFalse(card.isClosing)
+    }
+
+    private func retrySaveAs(_ card: QuickAccessWindow) throws {
+        let view = try XCTUnwrap(card.contentView as? NSHostingView<QuickAccessView>).rootView
+        view.delivery.retry(copy: { XCTFail() }, save: { XCTFail() }, saveAs: view.onRetrySaveAs)
+    }
+
+    private func chooseSaveAsFromMenu(_ card: QuickAccessWindow, destination: URL?) throws {
+        let menu = try XCTUnwrap(card.contentView?.menu)
+        card.menuNeedsUpdate(menu)
+        let item = try XCTUnwrap(menu.item(withTitle: String(localized: "Save As…")))
+        XCTAssertTrue(item.isEnabled)
+        XCTAssertEqual(item.keyEquivalent, "s")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        let target = try XCTUnwrap(item.target)
+        XCTAssertTrue(target === card)
+        let action = try XCTUnwrap(item.action)
+        let preference = settings.screenshotOutputFormat
+        var panels = 0
+        capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            panels += 1
+            XCTAssertTrue(panel.showsContentTypes)
+            XCTAssertTrue(panel.allowedContentTypes.contains(.png))
+            XCTAssertTrue(panel.allowedContentTypes.contains(.jpeg))
+            XCTAssertEqual(panel.allowedContentTypes.contains(.heic), ScreenshotOutputFormat.heic.isAvailable)
+            XCTAssertEqual(panel.currentContentType, preference.fileFormat.contentType)
+            XCTAssertEqual(panel.nameFieldStringValue, "Shot.\(preference.rawValue)")
+            if destination != nil, panel.allowedContentTypes.contains(.jpeg) { panel.currentContentType = .jpeg }
+            return destination
+        })
+        XCTAssertTrue(NSApp.sendAction(action, to: target, from: item))
+        XCTAssertEqual(panels, 1)
+    }
+
     private func checkScrollingSavePNGRetry(preference: ScreenshotOutputFormat, newerCopy: Bool) async throws {
         settings.screenshotOutputFormat = preference
         settings.screenshotOutputQualityPercent = 63
@@ -202,7 +326,7 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         XCTAssertEqual(card.delivery.failure?.destination, first)
         try FileManager.default.createDirectory(at: missing, withIntermediateDirectories: false)
 
-        func retry(from previous: URL, choosing next: URL?) {
+        func retry(from previous: URL, choosing next: URL?) throws {
             var opened = false
             capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
                 opened = true
@@ -216,12 +340,16 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
                 )
                 return next
             })
-            card.delivery.retry(copy: { XCTFail() }, save: { XCTFail() }, saveAs: card.onSaveAs)
+            try retrySaveAs(card)
             XCTAssertTrue(opened)
         }
 
         let initialCount = board.changeCount
-        retry(from: first, choosing: nil)
+        try chooseSaveAsFromMenu(card, destination: nil)
+        XCTAssertEqual(card.delivery.failure?.destination, first)
+        XCTAssertEqual(card.delivery.failureReason, reason)
+        XCTAssertEqual(board.changeCount, initialCount)
+        try retry(from: first, choosing: nil)
         XCTAssertEqual(card.delivery.failure?.destination, first)
         XCTAssertEqual(card.delivery.failureReason, reason)
         XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
@@ -229,7 +357,7 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         let protected = directory.appendingPathComponent("Existing.JpEg")
         let original = Data([42, 7])
         try original.write(to: protected)
-        retry(from: first, choosing: protected)
+        try retry(from: first, choosing: protected)
         await waitForDelivery(card)
         XCTAssertEqual(card.delivery.failure?.destination, protected)
         XCTAssertEqual(try Data(contentsOf: protected), original)
@@ -238,11 +366,11 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
 
         guard entry.pasteboard.name == board.name else { return XCTFail("Retry must use the capture pasteboard") }
         settings.screenshotClipboardContent = .filePath
-        retry(from: protected, choosing: nil)
+        try retry(from: protected, choosing: nil)
         XCTAssertEqual(card.delivery.failure?.destination, protected)
         XCTAssertEqual(board.changeCount, initialCount)
         let target = directory.appendingPathComponent("Recovered.png")
-        retry(from: protected, choosing: target)
+        try retry(from: protected, choosing: target)
         if newerCopy {
             board.clearContents()
             XCTAssertTrue(board.setString("Newer copy", forType: .string))
@@ -645,7 +773,7 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
             XCTAssertEqual(board.changeCount, changeCount)
             XCTAssertEqual(try Data(contentsOf: selected), Data([42]))
 
-            card.delivery.retry(copy: { XCTFail() }, save: { XCTFail() }, saveAs: card.onSaveAs)
+            try retrySaveAs(card)
             await waitForDelivery(card)
             XCTAssertEqual(choices, 2)
             XCTAssertEqual(card.delivery.succeeded, .save)

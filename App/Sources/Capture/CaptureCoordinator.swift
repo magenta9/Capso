@@ -4127,10 +4127,10 @@ final class CaptureCoordinator {
                 await finishSave(savedFile, config, clipboardRequest)
             }
         }
-        window.onSaveAs = { [weak self, weak window] in
+        let saveAs = { @MainActor [weak self, weak window] (retry: CaptureDelivery.Failure?) in
             guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
             let previousFailure = window.delivery.failure
-            let fixedOutput = previousFailure?.fixedOutput
+            let fixedOutput = retry?.fixedOutput
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
             // session, then becomes overdue and closes the card the moment
@@ -4152,7 +4152,7 @@ final class CaptureCoordinator {
                 sourceWindowTitle: result.windowName,
                 template: config.filenameTemplate,
                 presentation: self.previewSavePresentation,
-                retrying: previousFailure?.destination,
+                retrying: retry?.destination,
                 onConfirm: { [weak self] in
                     guard let self, let changeCount else { return }
                     let currentCount = pasteboard.changeCount
@@ -4174,6 +4174,11 @@ final class CaptureCoordinator {
                 }
                 Task { await finishSave(savedFile, config, clipboardRequest) }
             }
+        }
+        window.onSaveAs = { saveAs(nil) }
+        window.onRetrySaveAs = { [weak window] in
+            guard let failure = window?.delivery.failure else { return }
+            saveAs(failure)
         }
         window.onAnnotate = { [weak self, weak window] in
             guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }

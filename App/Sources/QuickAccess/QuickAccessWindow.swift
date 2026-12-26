@@ -22,6 +22,7 @@ final class QuickAccessPreferredFileState {
 @MainActor
 final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onSaveAs: (() -> Void)?
+    var onRetrySaveAs: (() -> Void)?
     var onAnnotate: (() -> Void)?
     var onOCR: (() -> Void)?
     var onTranslate: (() -> Void)?
@@ -67,6 +68,8 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
     override func beginClosing() -> UUID? {
         historyPlacement = nil
+        onSaveAs = nil
+        onRetrySaveAs = nil
         onShowHistory = nil
         onBackToLatest = nil
         onDismissedUnused = nil
@@ -219,6 +222,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             onCopy:      { [weak self] in self?.onCopy?() },
             onSave:      { [weak self] in self?.onSave?() },
             onSaveAs:    { [weak self] in self?.onSaveAs?() },
+            onRetrySaveAs: { [weak self] in self?.onRetrySaveAs?() },
             onAnnotate:  { [weak self] in self?.requestAnnotate() },
             onOCR:       { [weak self] in self?.onOCR?() },
             onTranslate: { [weak self] in self?.onTranslate?() },
