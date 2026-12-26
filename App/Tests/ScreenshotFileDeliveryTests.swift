@@ -215,6 +215,101 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         }
     }
 
+    func testSaveAsRequiresEitherAnUnchangedBoardOrThePendingWritersOwnChange() {
+        typealias Request = CaptureCoordinator.ClipboardWriteRequest
+        let name = board.name
+        let other = NSPasteboard.Name("Other")
+        let pending = Request(generation: 3, pasteboard: name, initialChangeCount: 10)
+        let written = Request(generation: 3, pasteboard: name, initialChangeCount: 10, writtenChangeCount: 11)
+        let unrelated = Request(generation: 3, pasteboard: other, initialChangeCount: 10, writtenChangeCount: 11)
+        let newer = Request(generation: 4, pasteboard: name, initialChangeCount: 10)
+        let cases: [(String, UInt64?, Int, Request?, Int, Bool)] = [
+            ("no previous copy", nil, 10, nil, 10, true),
+            ("first copy started during choice", nil, 10, pending, 10, false),
+            ("copy unfinished", 3, 10, pending, 10, true),
+            ("copy completed before opening", 3, 11, written, 11, true),
+            ("copy completed while choosing", 3, 10, written, 11, true),
+            ("no successful write", 3, 10, pending, 11, false),
+            ("same count on another board", 3, 10, unrelated, 11, false),
+            ("external write after copy", 3, 10, written, 12, false),
+            ("newer copy still preparing", 3, 10, newer, 10, false),
+            ("earlier write began on a different version", 3, 9, written, 11, false),
+        ]
+        for (scenario, generation, initial, current, count, expected) in cases {
+            XCTAssertEqual(Request.canConfirmSaveAs(
+                generationAtOpen: generation, changeCountAtOpen: initial,
+                current: current, pasteboard: name, changeCount: count
+            ), expected, scenario)
+        }
+    }
+
+    func testSaveAsCanReplaceAnEarlierCopyThatFinishesBeforeConfirmation() async throws {
+        enum Choice: CaseIterable { case cancel, confirm, externalBeforeConfirm, externalAfterConfirm }
+        settings.screenshotClipboardContent = .filePath
+        for choice in Choice.allCases {
+            let first = capture.rememberScreenshot(try shot(width: 120), dragFileStore: store)
+            let second = capture.rememberScreenshot(try shot(width: 180), dragFileStore: store)
+            let copy = capture.presentQuickAccess(first)
+            let save = capture.presentQuickAccess(second)
+            let destination = directory.appendingPathComponent("\(UUID()).png")
+            var present: (@MainActor () -> Void)?
+            capture.previewSavePresentation = .init(schedule: { present = $0 }, chooseURL: { _ in
+                choice == .cancel ? nil : destination
+            })
+
+            let initialCount = board.changeCount
+            copy.onCopy?()
+            save.onSaveAs?()
+            XCTAssertEqual(copy.delivery.active, .copy)
+            XCTAssertEqual(save.delivery.active, .save)
+            XCTAssertEqual(board.changeCount, initialCount)
+            await waitForDelivery(copy)
+            XCTAssertEqual(copy.delivery.succeeded, .copy)
+            XCTAssertNil(copy.delivery.failure)
+            guard let path = board.string(forType: .string) else {
+                present?()
+                return XCTFail("Expected the earlier card's file path")
+            }
+            let earlier = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            XCTAssertEqual(ImageFileReader.image(at: earlier)?.width, 120)
+            XCTAssertNotEqual(board.changeCount, initialCount)
+            if choice == .externalBeforeConfirm {
+                // Identical content from a different owner must still be protected.
+                board.clearContents()
+                XCTAssertTrue(board.setString(path, forType: .string))
+            }
+            try XCTUnwrap(present)()
+            if choice == .externalAfterConfirm {
+                board.clearContents()
+                XCTAssertTrue(board.setString("External", forType: .string))
+            }
+            let beforeDelivery = board.changeCount
+            await waitForDelivery(save)
+            XCTAssertFalse(save.delivery.isBusy)
+            XCTAssertNil(save.delivery.failure)
+            let finalValue = try XCTUnwrap(board.string(forType: .string))
+            let saved = capture.screenshotHistory[second.id]?.preferredFileURL
+            if choice == .cancel {
+                XCTAssertFalse(save.isClosing)
+                XCTAssertNil(saved)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+            } else {
+                XCTAssertEqual(save.delivery.succeeded, .save)
+                XCTAssertEqual(saved, destination)
+                XCTAssertEqual(ImageFileReader.image(at: destination)?.width, 180)
+            }
+            if choice == .confirm {
+                let url = URL(fileURLWithPath: finalValue).resolvingSymlinksInPath()
+                XCTAssertEqual(url, destination.resolvingSymlinksInPath())
+                XCTAssertEqual(ImageFileReader.image(at: url)?.width, 180)
+            } else {
+                XCTAssertEqual(board.changeCount, beforeDelivery)
+                XCTAssertEqual(finalValue, choice == .externalAfterConfirm ? "External" : path)
+            }
+            capture.closeAllQuickAccess()
+        }
+    }
+
     func testSaveAsRespectsClipboardChangesWhileChoosingAndWhileWriting() async throws {
         settings.screenshotClipboardContent = .filePath
         let board = self.board
@@ -356,14 +451,14 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         XCTAssertNoThrow(try Data([42]).write(to: target, options: .atomic))
     }
 
-    private func shot() throws -> CaptureResult {
+    private func shot(width: Int = 160) throws -> CaptureResult {
         let context = try XCTUnwrap(CGContext(
-            data: nil, width: 160, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: width, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         return CaptureResult(
             image: try XCTUnwrap(context.makeImage()), mode: .area,
-            captureRect: CGRect(x: 0, y: 0, width: 160, height: 80), pixelScale: 1
+            captureRect: CGRect(x: 0, y: 0, width: width, height: 80), pixelScale: 1
         )
     }
 }

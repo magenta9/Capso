@@ -118,18 +118,29 @@ public enum ScreenshotClipboard {
         writePreparedPayloadUnisolated(payload, to: pasteboard)
     }
 
+    /// Returns the ownership count acquired by this write, even if another owner
+    /// takes the pasteboard immediately afterwards.
+    @MainActor
+    public static func publishPreparedPayload(
+        _ payload: PreparedClipboardPayload, to pasteboard: NSPasteboard
+    ) -> Int? {
+        publishPayloadUnisolated(payload, to: pasteboard)
+    }
+
     @MainActor
     @discardableResult
     public static func writeFilePath(
         _ fileURL: URL,
         to pasteboard: NSPasteboard = .general
     ) -> Bool {
-        guard fileURL.isFileURL,
-              FileManager.default.isReadableFile(atPath: fileURL.path) else {
-            return false
-        }
-        pasteboard.clearContents()
-        return pasteboard.setString(fileURL.path, forType: .string)
+        publishFilePath(fileURL, to: pasteboard) != nil
+    }
+
+    @MainActor
+    public static func publishFilePath(_ fileURL: URL, to pasteboard: NSPasteboard) -> Int? {
+        guard fileURL.isFileURL, FileManager.default.isReadableFile(atPath: fileURL.path) else { return nil }
+        let ownership = pasteboard.clearContents()
+        return pasteboard.setString(fileURL.path, forType: .string) ? ownership : nil
     }
 
     @discardableResult
@@ -137,10 +148,16 @@ public enum ScreenshotClipboard {
         _ payload: PreparedClipboardPayload,
         to pasteboard: NSPasteboard
     ) -> Bool {
+        publishPayloadUnisolated(payload, to: pasteboard) != nil
+    }
+
+    private static func publishPayloadUnisolated(
+        _ payload: PreparedClipboardPayload, to pasteboard: NSPasteboard
+    ) -> Int? {
         let item = NSPasteboardItem()
-        guard item.setData(payload.data, forType: payload.pasteboardType) else { return false }
-        pasteboard.clearContents()
-        return pasteboard.writeObjects([item])
+        guard item.setData(payload.data, forType: payload.pasteboardType) else { return nil }
+        let ownership = pasteboard.clearContents()
+        return pasteboard.writeObjects([item]) ? ownership : nil
     }
 
     @discardableResult

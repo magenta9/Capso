@@ -24,7 +24,7 @@ final class CaptureCoordinator {
     private var pendingSelectionTask: Task<Void, Never>?
     private var windowEnumerationTask: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
-    private var clipboardWriteGeneration: UInt64 = 0
+    private var clipboardWrite: ClipboardWriteRequest?
     @ObservationIgnored private var clipboardPinTask: Task<Void, Never>?
     @ObservationIgnored private var clipboardPinGeneration: UInt64 = 0
     @ObservationIgnored private var clipboardEditTask: Task<Void, Never>?
@@ -4132,9 +4132,8 @@ final class CaptureCoordinator {
             // card up.
             window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
-            // Cancel must leave pending copies intact. A later copy or external write
-            // still takes precedence while the user chooses a destination.
-            let generation = self.clipboardWriteGeneration
+            // Opening the panel does not supersede a copy that is still preparing.
+            let generation = self.clipboardWrite?.generation
             let changeCount = config.clipboardContent == .filePath ? pasteboard.changeCount : nil
             var clipboardRequest: ClipboardWriteRequest?
             ScreenshotSavePanel.save(
@@ -4148,8 +4147,13 @@ final class CaptureCoordinator {
                 presentation: self.previewSavePresentation,
                 retrying: previousFailure?.destination,
                 onConfirm: { [weak self] in
-                    guard let self, let changeCount, self.clipboardWriteGeneration == generation else { return }
-                    clipboardRequest = self.beginClipboardWriteRequest(initialChangeCount: changeCount)
+                    guard let self, let changeCount else { return }
+                    let currentCount = pasteboard.changeCount
+                    guard ClipboardWriteRequest.canConfirmSaveAs(
+                        generationAtOpen: generation, changeCountAtOpen: changeCount,
+                        current: self.clipboardWrite, pasteboard: pasteboard.name, changeCount: currentCount
+                    ) else { return }
+                    clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard, changeCount: currentCount)
                 },
                 onFailure: { [weak window] error, url in
                     window?.delivery.fail(error.localizedDescription, destination: url)
@@ -4544,25 +4548,42 @@ final class CaptureCoordinator {
         var saveFailure: String?
     }
 
-    private struct ClipboardWriteRequest {
+    struct ClipboardWriteRequest {
         let generation: UInt64
+        let pasteboard: NSPasteboard.Name
         let initialChangeCount: Int
+        var writtenChangeCount: Int?
+
+        static func canConfirmSaveAs(
+            generationAtOpen: UInt64?, changeCountAtOpen: Int,
+            current: Self?, pasteboard: NSPasteboard.Name, changeCount: Int
+        ) -> Bool {
+            guard generationAtOpen == current?.generation else { return false }
+            if changeCountAtOpen == changeCount { return true }
+            // Only a successful write by the pending request can explain a changed count.
+            return current?.pasteboard == pasteboard
+                && current?.initialChangeCount == changeCountAtOpen
+                && current?.writtenChangeCount == changeCount
+        }
     }
 
-    private func beginClipboardWriteRequest(for pasteboard: NSPasteboard) -> ClipboardWriteRequest {
-        beginClipboardWriteRequest(initialChangeCount: pasteboard.changeCount)
-    }
-
-    private func beginClipboardWriteRequest(initialChangeCount: Int) -> ClipboardWriteRequest {
-        clipboardWriteGeneration &+= 1
-        return ClipboardWriteRequest(generation: clipboardWriteGeneration, initialChangeCount: initialChangeCount)
+    private func beginClipboardWriteRequest(
+        for pasteboard: NSPasteboard, changeCount: Int? = nil
+    ) -> ClipboardWriteRequest {
+        let request = ClipboardWriteRequest(
+            generation: (clipboardWrite?.generation ?? 0) &+ 1,
+            pasteboard: pasteboard.name, initialChangeCount: changeCount ?? pasteboard.changeCount
+        )
+        clipboardWrite = request
+        return request
     }
 
     private func isClipboardWriteRequestCurrent(
         _ request: ClipboardWriteRequest,
         for pasteboard: NSPasteboard
     ) -> Bool {
-        request.generation == clipboardWriteGeneration
+        request.generation == clipboardWrite?.generation
+            && request.pasteboard == pasteboard.name
             && pasteboard.changeCount == request.initialChangeCount
     }
 
@@ -4747,13 +4768,19 @@ final class CaptureCoordinator {
             return false
         }
         guard let payload else { return false }
+        let ownership: Int?
         switch payload {
         case .image(let imagePayload):
-            return ScreenshotClipboard.writePreparedPayload(imagePayload, to: pasteboard)
+            ownership = ScreenshotClipboard.publishPreparedPayload(imagePayload, to: pasteboard)
         case .file(let file):
             guard let url = file.currentURL else { return false }
-            return ScreenshotClipboard.writeFilePath(url, to: pasteboard)
+            ownership = ScreenshotClipboard.publishFilePath(url, to: pasteboard)
         }
+        guard let ownership else { return false }
+        if let request, clipboardWrite?.generation == request.generation {
+            clipboardWrite?.writtenChangeCount = ownership
+        }
+        return true
     }
 
     @discardableResult
