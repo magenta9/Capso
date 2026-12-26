@@ -26,6 +26,31 @@ struct OCRKitTests {
         #expect(await TextRecognizer.prewarm())
     }
 
+    @Test("A single accurate read must recognize both languages before marking preparation complete")
+    func prewarmRequiresBothLanguages() async {
+        enum Input: CaseIterable { case both, firstOnly, secondOnly, failure }
+        for input in Input.allCases {
+            let levels = Locked<[VNRequestTextRecognitionLevel]>([])
+            let succeeded = await TextRecognizer.prewarm { image, batch in
+                let request = try #require(batch.first as? VNRecognizeTextRequest)
+                #expect(batch.count == 1)
+                levels.withLock { $0.append(request.recognitionLevel) }
+                guard input != .failure, levels.value.count == 1 else { throw Self.accurateEngineError }
+                let source: CGImage
+                if input == .both {
+                    source = image
+                } else {
+                    let half = image.height / 2
+                    let row = CGRect(x: 0, y: input == .firstOnly ? 0 : half, width: image.width, height: half)
+                    source = try #require(image.cropping(to: row))
+                }
+                try VNImageRequestHandler(cgImage: source, options: [:]).perform(batch)
+            }
+            #expect(succeeded == (input == .both))
+            #expect(levels.value == [.accurate])
+        }
+    }
+
     // MARK: - Neural engine fallback
 
     private static let accurateEngineError = NSError(

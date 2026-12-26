@@ -247,43 +247,61 @@ public enum TextRecognizer {
         return ordered
     }
 
-    /// Run in the preparation helper. Blank images and fast fallback do not exercise
-    /// the accurate recognizers that a first capture needs.
+    /// Some Vision builds can perform only the first accurate read in a process.
+    /// Each preparation helper submits all its scripts together in that read.
     public static func prewarm() async -> Bool {
-        guard await readSample("这是一行用于测试截图文字识别的中文", expecting: "中文") else { return false }
-        return await readSample("The quick brown fox jumps over the lazy dog", expecting: "quick")
+        await prewarm(performRequests: nil)
+    }
+
+    static func prewarm(performRequests: (@Sendable (CGImage, [VNRequest]) throws -> Void)?) async -> Bool {
+        let lines = await readSamples([
+            "这是一行用于测试截图文字识别的中文",
+            "The quick brown fox jumps over the lazy dog",
+        ], performRequests: performRequests)
+        return ["中文", "quick"].allSatisfy { word in
+            lines.contains { $0.text.filter { !$0.isWhitespace }.contains(word) }
+        }
     }
 
     /// Arabic/Thai and Devanagari use separate models. Neither blocks a capture.
     public static func prewarmOtherScripts() async {
-        _ = await readSample("هذا سطر لاختبار التعرف على النص", expecting: "النص")
-        _ = await readSample("यह पाठ पहचान की जाँच के लिए एक पंक्ति है", expecting: "पाठ")
+        _ = await readSamples([
+            "هذا سطر لاختبار التعرف على النص",
+            "यह पाठ पहचान की जाँच के लिए एक पंक्ति है",
+        ])
     }
 
-    private static func readSample(_ text: String, expecting word: String) async -> Bool {
-        guard !Task.isCancelled, let image = makePrewarmImage(text),
+    private static func readSamples(
+        _ lines: [String],
+        performRequests: (@Sendable (CGImage, [VNRequest]) throws -> Void)? = nil
+    ) async -> [TextRegion] {
+        guard !Task.isCancelled, let image = makePrewarmImage(lines),
               let analysis = try? await VisionImageAnalyzer.analyzeBestEffort(
                   image: image,
                   options: .init(includeBarcodes: false, detectURLs: false, qos: .utility),
-                  allowsFastFallback: { false }
-              ), analysis.textError == nil else { return false }
-        return analysis.result.textRegions.contains { $0.text.filter { !$0.isWhitespace }.contains(word) }
+                  allowsFastFallback: { false },
+                  performRequests: performRequests
+              ), analysis.textError == nil else { return [] }
+        return analysis.result.textRegions
     }
 
-    private static func makePrewarmImage(_ text: String) -> CGImage? {
+    private static func makePrewarmImage(_ lines: [String]) -> CGImage? {
+        let lineHeight = 60
         guard let context = CGContext(
-            data: nil, width: 700, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: 700, height: lineHeight * lines.count, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         context.setFillColor(.white)
         context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
         let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 26, nil)
-        let line = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): font
-        ])
-        context.textPosition = CGPoint(x: 20, y: 20)
-        CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        for (index, text) in lines.reversed().enumerated() {
+            let line = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font
+            ])
+            context.textPosition = CGPoint(x: 20, y: 20 + index * lineHeight)
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
         return context.makeImage()
     }
 }
