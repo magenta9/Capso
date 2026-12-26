@@ -19,6 +19,7 @@ enum ScreenshotSavePanel {
         template: String,
         presentation: SavePanelPresentation = .live,
         retrying destination: URL? = nil,
+        onConfirm: (@MainActor () -> Void)? = nil,
         onFailure: (@MainActor (Error, URL) -> Void)? = nil,
         completion: @escaping @MainActor (SavedScreenshotFile?) -> Void
     ) {
@@ -41,6 +42,7 @@ enum ScreenshotSavePanel {
                 return
             }
 
+            onConfirm?()
             let destination = ScreenshotFileDestination(chosen: url)
             Task { @MainActor in
                 do {

@@ -4113,9 +4113,11 @@ final class CaptureCoordinator {
             // card up.
             window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
-            let clipboardRequest = config.clipboardContent == .filePath
-                ? self.beginClipboardWriteRequest(for: pasteboard)
-                : nil
+            // Cancel must leave pending copies intact. A later copy or external write
+            // still takes precedence while the user chooses a destination.
+            let generation = self.clipboardWriteGeneration
+            let changeCount = config.clipboardContent == .filePath ? pasteboard.changeCount : nil
+            var clipboardRequest: ClipboardWriteRequest?
             ScreenshotSavePanel.save(
                 result.image,
                 output: config.outputOptions,
@@ -4126,6 +4128,10 @@ final class CaptureCoordinator {
                 template: config.filenameTemplate,
                 presentation: self.previewSavePresentation,
                 retrying: previousFailure?.destination,
+                onConfirm: { [weak self] in
+                    guard let self, let changeCount, self.clipboardWriteGeneration == generation else { return }
+                    clipboardRequest = self.beginClipboardWriteRequest(initialChangeCount: changeCount)
+                },
                 onFailure: { [weak window] error, url in
                     window?.delivery.fail(error.localizedDescription, destination: url)
                 }
@@ -4525,11 +4531,12 @@ final class CaptureCoordinator {
     }
 
     private func beginClipboardWriteRequest(for pasteboard: NSPasteboard) -> ClipboardWriteRequest {
+        beginClipboardWriteRequest(initialChangeCount: pasteboard.changeCount)
+    }
+
+    private func beginClipboardWriteRequest(initialChangeCount: Int) -> ClipboardWriteRequest {
         clipboardWriteGeneration &+= 1
-        return ClipboardWriteRequest(
-            generation: clipboardWriteGeneration,
-            initialChangeCount: pasteboard.changeCount
-        )
+        return ClipboardWriteRequest(generation: clipboardWriteGeneration, initialChangeCount: initialChangeCount)
     }
 
     private func isClipboardWriteRequestCurrent(

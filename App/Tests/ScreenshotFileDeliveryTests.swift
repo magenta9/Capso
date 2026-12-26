@@ -169,6 +169,104 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         }
     }
 
+    func testSaveAsOnlySupersedesAnotherCardsPendingCopyWhenConfirmed() async throws {
+        settings.screenshotClipboardContent = .filePath
+        for confirm in [false, true] {
+            let encoding = expectation(description: "Preparing the first card's path")
+            let resume = DispatchSemaphore(value: 0)
+            defer { resume.signal() }
+            let slowStore = QuickAccessDragFileStore(directory: store.directory) { image in
+                encoding.fulfill()
+                resume.wait()
+                return ImageUtilities.pngData(from: image)
+            }
+            let first = capture.rememberScreenshot(try shot(), dragFileStore: slowStore)
+            let copy = capture.presentQuickAccess(first)
+            let save = capture.presentQuickAccess(capture.rememberScreenshot(try shot(), dragFileStore: store))
+            let destination = directory.appendingPathComponent("Selected.png")
+            capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in
+                XCTAssertEqual(copy.delivery.active, .copy)
+                return confirm ? destination : nil
+            })
+
+            copy.onCopy?()
+            await fulfillment(of: [encoding], timeout: 3)
+            save.onSaveAs?()
+            resume.signal()
+            await waitForDelivery(copy)
+            await waitForDelivery(save)
+
+            let prepared = try XCTUnwrap(slowStore.cachedFileURL(for: first.exportID, output: settings.screenshotOutputOptions))
+            XCTAssertEqual(ImageFileReader.image(at: prepared)?.width, first.result.image.width)
+            let path = try XCTUnwrap(board.string(forType: .string))
+            let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+            XCTAssertEqual(ImageFileReader.image(at: url)?.width, first.result.image.width)
+            if confirm {
+                XCTAssertEqual(url, destination.resolvingSymlinksInPath())
+                XCTAssertEqual(save.delivery.succeeded, .save)
+                XCTAssertEqual(copy.delivery.failed, .copy)
+            } else {
+                XCTAssertEqual(copy.delivery.succeeded, .copy)
+                XCTAssertFalse(save.isClosing)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+                XCTAssertEqual(url, prepared.resolvingSymlinksInPath())
+            }
+            capture.closeAllQuickAccess()
+        }
+    }
+
+    func testSaveAsRespectsClipboardChangesWhileChoosingAndWhileWriting() async throws {
+        settings.screenshotClipboardContent = .filePath
+        let board = self.board
+        for duringChoice in [true, false] {
+            for external in [true, false] {
+                let first = capture.rememberScreenshot(try shot(), dragFileStore: store)
+                let copy = capture.presentQuickAccess(first)
+                let save = capture.presentQuickAccess(capture.rememberScreenshot(try shot(), dragFileStore: store))
+                let destination = directory.appendingPathComponent("\(UUID()).png")
+                func updateClipboard() {
+                    if external {
+                        board.clearContents()
+                        XCTAssertTrue(board.setString("External", forType: .string))
+                    } else {
+                        // The copy has claimed its turn but has not yet changed the pasteboard.
+                        let count = board.changeCount
+                        copy.onCopy?()
+                        XCTAssertEqual(copy.delivery.active, .copy)
+                        XCTAssertEqual(board.changeCount, count)
+                    }
+                }
+                capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in
+                    if duringChoice { updateClipboard() }
+                    return destination
+                })
+                save.onSaveAs?()
+                if !duringChoice { updateClipboard() }
+                await waitForDelivery(copy)
+                await waitForDelivery(save)
+
+                XCTAssertEqual(save.delivery.succeeded, .save)
+                XCTAssertNotNil(ImageFileReader.image(at: destination))
+                let value = try XCTUnwrap(board.string(forType: .string))
+                if external {
+                    XCTAssertEqual(value, "External")
+                } else {
+                    let file = store.cachedFileURL(for: first.exportID, output: settings.screenshotOutputOptions)
+                    XCTAssertEqual(URL(fileURLWithPath: value).resolvingSymlinksInPath(), file?.resolvingSymlinksInPath())
+                    XCTAssertEqual(copy.delivery.succeeded, .copy)
+                }
+                capture.closeAllQuickAccess()
+            }
+        }
+    }
+
+    private func waitForDelivery(_ card: QuickAccessWindow) async {
+        guard card.delivery.isBusy else { return }
+        let finished = expectation(description: "Card delivery completed")
+        withObservationTracking { _ = card.delivery.active } onChange: { finished.fulfill() }
+        await fulfillment(of: [finished], timeout: 3)
+    }
+
     func testSaveAsRejectsAChangedDestinationAndRetriesWithANewChoice() async throws {
         settings.screenshotClipboardContent = .filePath
         for exists in [true, false] {
@@ -185,25 +283,19 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
                 XCTAssertEqual(panel.nameFieldStringValue, selected.lastPathComponent)
                 return retry
             })
-            func waitForSave() async {
-                guard card.delivery.isBusy else { return }
-                let finished = expectation(description: "Save As completed")
-                withObservationTracking { _ = card.delivery.active } onChange: { finished.fulfill() }
-                await fulfillment(of: [finished], timeout: 3)
-            }
 
             let changeCount = board.changeCount
             card.onSaveAs?()
             // The panel has returned, but the encoding task has yet to start.
             try Data([42]).write(to: selected, options: .atomic)
-            await waitForSave()
+            await waitForDelivery(card)
             XCTAssertEqual(card.delivery.failure?.destination, selected)
             XCTAssertNil(capture.screenshotHistory[entry.id]?.savedFile)
             XCTAssertEqual(board.changeCount, changeCount)
             XCTAssertEqual(try Data(contentsOf: selected), Data([42]))
 
             card.delivery.retry(copy: { XCTFail() }, save: { XCTFail() }, saveAs: card.onSaveAs)
-            await waitForSave()
+            await waitForDelivery(card)
             XCTAssertEqual(choices, 2)
             XCTAssertEqual(card.delivery.succeeded, .save)
             XCTAssertEqual(capture.screenshotHistory[entry.id]?.preferredFileURL, retry)
