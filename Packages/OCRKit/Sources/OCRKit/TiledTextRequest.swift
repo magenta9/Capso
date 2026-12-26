@@ -6,8 +6,14 @@ import Vision
 struct RecognizedLine {
     let observation: VNRecognizedTextObservation
     let tile: CGRect
+    let box: CGRect
 
-    var box: CGRect { pixelRect(observation.boundingBox) }
+    init(observation: VNRecognizedTextObservation, tile: CGRect) {
+        self.observation = observation
+        self.tile = tile
+        box = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: tile.size)
+            .offsetBy(dx: tile.minX, dy: tile.minY)
+    }
 
     var textHeight: CGFloat {
         let top = observation.topLeft, bottom = observation.bottomLeft
@@ -17,6 +23,40 @@ struct RecognizedLine {
     func pixelRect(_ box: CGRect) -> CGRect {
         TextRecognizer.pixelRect(fromVision: box, imageSize: tile.size)
             .offsetBy(dx: tile.minX, dy: tile.minY)
+    }
+
+    /// A slanted line's axis-aligned box can enclose unrelated text.
+    func outline(padding: CGFloat = 0) -> CGPath {
+        func point(_ p: CGPoint, _ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
+            CGPoint(x: tile.minX + p.x * tile.width + dx, y: tile.maxY - p.y * tile.height + dy)
+        }
+        let path = CGMutablePath()
+        path.move(to: point(observation.topLeft, -padding, -padding))
+        path.addLine(to: point(observation.topRight, padding, -padding))
+        path.addLine(to: point(observation.bottomRight, padding, padding))
+        path.addLine(to: point(observation.bottomLeft, -padding, padding))
+        path.closeSubpath()
+        return path
+    }
+
+    func overlaps(_ other: RecognizedLine) -> Bool {
+        let a = box, b = other.box
+        let overlap = a.intersection(b)
+        guard overlap.width >= min(a.width, b.width) / 2, overlap.height >= min(a.height, b.height) / 2 else {
+            return false
+        }
+        return outline().contains(CGPoint(x: b.midX, y: b.midY))
+            || other.outline().contains(CGPoint(x: a.midX, y: a.midY))
+    }
+
+    func isFragment(of original: RecognizedLine) -> Bool {
+        if box.width < original.box.width * 2 / 3 { return true }
+        // Full-image boxes can be wider even for the same words. Require
+        // evidence of lost text before replacing a nearly full-width read.
+        guard box.width + textHeight / 2 < original.box.width,
+              let part = observation.topCandidates(1).first?.string,
+              let whole = original.observation.topCandidates(1).first?.string else { return false }
+        return whole != part && whole.contains(part)
     }
 }
 
@@ -30,23 +70,20 @@ enum TiledTextRequest {
     /// Taller than a line of text, so a line cut by one tile is whole in the next.
     private static let overlap = 100
 
-    static func refine(
-        _ observations: [VNRecognizedTextObservation],
+    static func readTiles(
+        for whole: [RecognizedLine],
         in image: CGImage,
         cancellation: VisionRequestCancellationState,
-        accurate: Bool,
         read: (CGImage) throws -> [VNRecognizedTextObservation]
-    ) throws -> [RecognizedLine] {
+    ) throws -> [RecognizedLine]? {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        let whole = observations.map { RecognizedLine(observation: $0, tile: bounds) }
-
-        guard accurate else { return whole }
         let smallestLine = whole.lazy.map(\.textHeight).min() ?? 0
         let tileSize = min(max(minimumTileSize, Int(smallestLine * readableLineHeights)), maximumTileSize)
-        guard max(image.width, image.height) > tileSize else { return whole }
+        guard max(image.width, image.height) > tileSize else { return nil }
 
         // A line longer than the next tile's usable width must survive from the first pass.
         var lines = whole.filter { $0.box.width > CGFloat(tileSize) * 2 / 3 }
+        let preserved = lines.count
         var y = 0
         while true {
             var nextY = y + tileSize - overlap
@@ -79,18 +116,22 @@ enum TiledTextRequest {
             if y + tileSize >= image.height { break }
             y = nextY
         }
-        // A tile may miss something the first pass could see. Compare positions,
-        // since two identical strings at different locations are separate lines.
-        let covered = lines.map(\.box)
+        return Array(lines.dropFirst(preserved))
+    }
+
+    /// Restore missed or truncated lines by position. A fragment may even have
+    /// a misread character, so its text need not be a substring of the original.
+    static func reconcile(_ tiles: [RecognizedLine], with whole: [RecognizedLine]) -> [RecognizedLine] {
+        var lines = tiles
+        var restored: [RecognizedLine] = []
         for line in whole {
-            let box = line.box
-            let seen = covered.contains { other in
-                let overlap = box.intersection(other)
-                return overlap.width >= min(box.width, other.width) / 2
-                    && overlap.height >= min(box.height, other.height) / 2
+            let matches = lines.indices.filter { line.overlaps(lines[$0]) }
+            if matches.allSatisfy({ lines[$0].isFragment(of: line) }) {
+                for index in matches.reversed() { lines.remove(at: index) }
+                restored.append(line)
             }
-            if !seen { lines.append(line) }
         }
+        lines.append(contentsOf: restored)
         return lines
     }
 
@@ -105,17 +146,23 @@ enum TiledTextRequest {
               let data = context.data else { return nil }
         context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        let pixels = data.bindMemory(to: UInt32.self, capacity: width * height)
+        context.translateBy(x: -tile.minX, y: tile.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.setBlendMode(.copy)
+        context.setShouldAntialias(false)
+        context.interpolationQuality = .none
         for line in lines {
             let area = line.box.insetBy(dx: -2, dy: -2).integral.intersection(tile)
             guard !area.isEmpty else { continue }
-            let left = Int(area.minX - tile.minX), top = Int(area.minY - tile.minY)
-            let background = pixels[top * width + left]
-            for row in top..<(top + Int(area.height)) {
-                (pixels + row * width + left).update(repeating: background, count: Int(area.width))
-            }
+            let corner = CGRect(x: area.minX - tile.minX, y: area.minY - tile.minY, width: 1, height: 1)
+            guard let background = crop.cropping(to: corner) else { continue }
+            context.saveGState()
+            context.addPath(line.outline(padding: 2))
+            context.clip()
+            context.draw(background, in: area)
+            context.restoreGState()
         }
-        let isBlank = memcmp(pixels, pixels + 1, (width * height - 1) * 4) == 0
+        let isBlank = memcmp(data, data + 4, (width * height - 1) * 4) == 0
         return isBlank ? nil : context.makeImage()
     }
 }

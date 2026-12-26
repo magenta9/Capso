@@ -141,8 +141,9 @@ public enum TextRecognizer {
     static let visionConcurrencyLimiter = VisionConcurrencyLimiter(maxConcurrent: 2)
 
     static func regions(
-        from lines: [RecognizedLine], detectURLs: Bool, originalBoxes: [CGRect]
+        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, detectURLs: Bool
     ) -> [TextRegion] {
+        let lines = tiles.map { TiledTextRequest.reconcile($0, with: whole) } ?? whole
         var regions: [TextRegion] = []
         regions.reserveCapacity(lines.count)
         for line in lines {
@@ -156,12 +157,13 @@ public enum TextRecognizer {
             ))
         }
         let ordered = sortTopToBottomLeftToRight(regions, rowTolerance: 10)
-        return originalBoxes.isEmpty ? ordered : rejoinFragments(ordered, within: originalBoxes)
+        guard tiles != nil, !whole.isEmpty else { return ordered }
+        return rejoinFragments(ordered, within: whole.map { $0.outline() })
     }
 
     /// A more detailed read sometimes splits a short phrase at a space. Only
     /// rejoin close neighbors on the same baseline within one original line.
-    static func rejoinFragments(_ rows: [TextRegion], within originals: [CGRect]) -> [TextRegion] {
+    static func rejoinFragments(_ rows: [TextRegion], within originals: [CGPath]) -> [TextRegion] {
         var result: [TextRegion] = []
         for row in rows {
             let next = row.boundingBox

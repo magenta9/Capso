@@ -542,7 +542,37 @@ public enum SensitiveDataDetector {
         return detectRegions(from: observations.map { RecognizedLine(observation: $0, tile: bounds) }, imageSize: imageSize)
     }
 
-    static func detectRegions(from lines: [RecognizedLine], imageSize: CGSize) -> [SensitiveRegion] {
+    static func detectRegions(
+        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, imageSize: CGSize
+    ) -> [SensitiveRegion] {
+        let originals = matches(in: whole, imageSize: imageSize)
+        guard let tiles else { return originals }
+        // Neither half of a split card matches alone. Use the more precise
+        // tile box when available, retaining separate matches at other positions.
+        var detailed = matches(in: tiles, imageSize: imageSize)
+        let tileCount = detailed.count
+        for original in originals {
+            let duplicate = detailed.prefix(tileCount).firstIndex { tile in
+                let a = original.boundingBox, b = tile.boundingBox
+                let overlap = a.intersection(b)
+                return tile.kind == original.kind && overlap.width >= min(a.width, b.width) / 2
+                    && overlap.height >= min(a.height, b.height) / 2
+            }
+            guard let duplicate else {
+                detailed.append(original)
+                continue
+            }
+            // A truncated address can itself be valid. Retain its prefix
+            // unless the spacing check establishes a real word boundary.
+            let part = detailed[duplicate].matchedText
+            if original.matchedText != part, original.matchedText.contains(part) {
+                detailed[duplicate] = original
+            }
+        }
+        return detailed
+    }
+
+    private static func matches(in lines: [RecognizedLine], imageSize: CGSize) -> [SensitiveRegion] {
         var result: [SensitiveRegion] = []
         for line in lines {
             guard let candidate = line.observation.topCandidates(1).first else { continue }
@@ -599,6 +629,7 @@ public enum SensitiveDataDetector {
                         guard let gap = gaps.first(where: { $0.contains(corrected.maxX) }) else { continue }
                         right = gap.lowerBound + 4
                     }
+                    guard right > left else { continue }
                     let mask = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
                     return SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
                 }
@@ -615,8 +646,9 @@ public enum SensitiveDataDetector {
               let context = CGContext(
                   data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ), let pixels = context.data?.assumingMemoryBound(to: UInt32.self) else { return [] }
+              ), let data = context.data else { return [] }
         context.draw(crop, in: CGRect(origin: .zero, size: box.size))
+        let pixels = data.bindMemory(to: UInt32.self, capacity: width * height)
         let background = pixels[0]
         let minimum = max(6, Int(ceil(box.height / 3)))
         var start = 0

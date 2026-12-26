@@ -197,14 +197,14 @@ public enum VisionImageAnalyzer {
         func analyze(_ image: CGImage) throws -> VisionImagePartialAnalysisResult {
             let size = CGSize(width: image.width, height: image.height)
             var batch = try autoreleasepool { try read(image, includeBarcodes: options.includeBarcodes) }
-            var lines: [RecognizedLine] = []
+            let bounds = CGRect(origin: .zero, size: size)
+            let whole = batch.text.map { RecognizedLine(observation: $0, tile: bounds) }
+            var tiles: [RecognizedLine]?
             var textBeforeTileFailure: [TextRegion] = []
-            if batch.textError == nil, options.includeText || options.includeSensitiveData {
+            if batch.textError == nil, options.includeText || options.includeSensitiveData,
+               options.level == .accurate, !batch.usedFastFallback {
                 do {
-                    lines = try TiledTextRequest.refine(
-                        batch.text, in: image, cancellation: cancellation,
-                        accurate: options.level == .accurate && !batch.usedFastFallback
-                    ) { tile in
+                    tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile in
                         let result = try read(tile, includeBarcodes: false)
                         if let error = result.textError { throw error }
                         return result.text
@@ -213,31 +213,26 @@ public enum VisionImageAnalyzer {
                     if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
                     batch.textError = error
                     if options.includeText {
-                        let bounds = CGRect(origin: .zero, size: size)
-                        textBeforeTileFailure = TextRecognizer.regions(
-                            from: batch.text.map { RecognizedLine(observation: $0, tile: bounds) },
-                            detectURLs: options.detectURLs, originalBoxes: []
-                        )
+                        textBeforeTileFailure = TextRecognizer.regions(from: whole, detectURLs: options.detectURLs)
                     }
                 }
             }
 
-            let tiled = lines.contains { $0.tile.size != size }
-            let originalBoxes = tiled && options.includeText
-                ? batch.text.map { TextRecognizer.pixelRect(fromVision: $0.boundingBox, imageSize: size) } : []
+            var text: [TextRegion] = []
+            if batch.textError == nil, options.includeText {
+                text = TextRecognizer.regions(from: whole, tiles: tiles, detectURLs: options.detectURLs)
+            }
             var sensitive: [SensitiveRegion] = []
-            if options.includeSensitiveData {
-                sensitive = SensitiveDataDetector.detectRegions(from: lines, imageSize: size)
-                if !options.usesLanguageCorrection, tiled {
+            if batch.textError == nil, options.includeSensitiveData {
+                sensitive = SensitiveDataDetector.detectRegions(from: whole, tiles: tiles, imageSize: size)
+                if !options.usesLanguageCorrection, tiles != nil {
                     sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in
                         try autoreleasepool { try read(crop, includeBarcodes: false, correctingSpacing: true).text }
                     }
                 }
             }
             let result = VisionImageAnalysisResult(
-                textRegions: options.includeText ? TextRecognizer.regions(
-                    from: lines, detectURLs: options.detectURLs, originalBoxes: originalBoxes
-                ) : [],
+                textRegions: text,
                 barcodeRegions: BarcodeRecognizer.regions(from: batch.codes, imageSize: size),
                 sensitiveRegions: sensitive
             )

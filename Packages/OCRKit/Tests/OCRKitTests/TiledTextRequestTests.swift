@@ -64,6 +64,48 @@ struct TiledTextRequestTests {
         }
     }
 
+    @Test("A split or truncated tile cannot discard the complete card or cover its neighboring words")
+    func partialCardRows() async throws {
+        let card = "4111 1111 1111 1111"
+        let rows = [180, 445, 710]
+        let image = try screenshot(width: 3000, height: 980, lines: rows.map {
+            Line(text: "Pay  \(card)  now", x: 240, y: $0, size: 40)
+        })
+        // Keep the positions but make Vision report two fragments on the first row
+        // and only one on the others, including a misread digit in the last.
+        let partial = try screenshot(width: 2000, height: 980, lines: [
+            Line(text: "Pay  4111 1111", x: 240, y: rows[0], size: 40),
+            Line(text: "1111 1111  now", x: 543, y: rows[0], size: 40),
+            Line(text: "Pay  4111 1111", x: 240, y: rows[1], size: 40),
+            Line(text: "Pay  4111 1121", x: 240, y: rows[2], size: 40),
+        ])
+        let fragments = OSAllocatedUnfairLock(initialState: [String]())
+        let analysis = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
+            performRequests: { input, requests in
+                let isTile = input.width < image.width
+                try VNImageRequestHandler(cgImage: isTile ? partial : input, options: [:]).perform(requests)
+                if isTile {
+                    let request = try #require(requests.first as? VNRecognizeTextRequest)
+                    let strings = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+                    fragments.withLock { $0.append(contentsOf: strings) }
+                }
+            }
+        )
+        #expect(analysis.textError == nil)
+        #expect(fragments.withLock { $0 }.sorted() == ["1111 1111 now", "Pay 4111 1111", "Pay 4111 1111", "Pay 4111 1121"])
+        #expect(analysis.result.textRegions.map(\.text) == rows.map { _ in "Pay \(card) now" })
+        let masks = analysis.result.sensitiveRegions.sorted { $0.boundingBox.minY < $1.boundingBox.minY }
+        try #require(masks.count == rows.count)
+        for (mask, y) in zip(masks, rows) {
+            #expect(mask.matchedText == card)
+            #expect(mask.boundingBox.contains(CGPoint(x: 337, y: y - 12)))
+            #expect(mask.boundingBox.contains(CGPoint(x: 679, y: y - 12)))
+            #expect(mask.boundingBox.minX > 310 && mask.boundingBox.maxX < 710)
+        }
+    }
+
     @Test("Slanted lines at a tile edge keep their separate baselines", arguments: [700, 1500])
     func slantedLines(column: Int) async throws {
         let lines = (0..<8).map { row in
@@ -72,6 +114,70 @@ struct TiledTextRequestTests {
         let image = try screenshot(width: 3456, height: 2234, lines: lines)
         let regions = try await TextRecognizer.recognize(image: image, languages: ["en-US"])
         #expect(regions.map(\.text) == lines.map(\.text))
+    }
+
+    @Test("Two independent number fields cannot become a card across columns")
+    func separateColumns() async throws {
+        let fields = [
+            Line(text: "4111 1111", x: 160, y: 300, size: 40),
+            Line(text: "1111 1111", x: 925, y: 300, size: 40),
+        ]
+        let image = try screenshot(width: 3000, height: 980, lines: fields)
+        let result = try await VisionImageAnalyzer.analyze(
+            image: image, options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false)
+        )
+        #expect(result.textRegions.map(\.text) == fields.map(\.text))
+        #expect(result.sensitiveRegions.isEmpty)
+    }
+
+    @Test("A tile showing only a valid email suffix cannot expose its continuous prefix")
+    func truncatedEmail() async throws {
+        let email = "24harbor@example.org"
+        let image = try screenshot(width: 3000, height: 980, lines: [
+            Line(text: email, x: 240, y: 180, size: 40),
+        ])
+        let suffix = try screenshot(width: 2000, height: 980, lines: [
+            Line(text: "harbor@example.org", x: 284, y: 180, size: 40),
+        ])
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
+            performRequests: { input, requests in
+                try VNImageRequestHandler(cgImage: input === image ? input : suffix, options: [:]).perform(requests)
+            }
+        )
+        #expect(result.textError == nil)
+        #expect(result.result.textRegions.map(\.text) == [email])
+        #expect(result.result.sensitiveRegions.map(\.matchedText) == [email])
+        #expect(result.result.sensitiveRegions.first?.boundingBox.contains(CGPoint(x: 245, y: 169)) == true)
+    }
+
+    @Test("A slanted long line leaves an independent email inside its enclosing rectangle readable")
+    func emailBesideSlantedLine() async throws {
+        let heading = Line(
+            text: "All trains leave the central platform and stop at every station along the coast",
+            x: 80, y: 740, size: 48, degrees: 15
+        )
+        let email = Line(text: "harbor@example.org", x: 130, y: 460, size: 32)
+        let image = try screenshot(width: 3456, height: 1750, lines: [heading, email])
+        let text = try await TextRecognizer.recognize(image: image)
+        #expect(text.map(\.text) == [heading.text, email.text])
+        let masks = try await SensitiveDataDetector.detectRegions(in: image)
+        #expect(masks.map(\.matchedText) == [email.text])
+        #expect(masks.first?.boundingBox.contains(CGPoint(x: 136, y: 450)) == true)
+
+        // The first pass may not see the small address at all.
+        let onlyHeading = try screenshot(width: image.width, height: image.height, lines: [heading])
+        let second = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
+            performRequests: { input, requests in
+                try VNImageRequestHandler(cgImage: input === image ? onlyHeading : input, options: [:]).perform(requests)
+            }
+        )
+        #expect(second.textError == nil)
+        #expect(second.result.textRegions.map(\.text) == [heading.text, email.text])
+        #expect(second.result.sensitiveRegions.map(\.matchedText) == [email.text])
     }
 
     @Test("A tile's sensitive substring box is in source pixels, excluding adjacent words")
@@ -128,6 +234,31 @@ struct TiledTextRequestTests {
         #expect(masks[1].matchedText.contains("harbor@example.org"))
         #expect(masks[1].boundingBox.contains(CGPoint(x: 2175, y: 1690)))
         #expect(masks[1].boundingBox.contains(CGPoint(x: 2408, y: 1690)))
+    }
+
+    @Test("Both edges in one blank gap cannot shrink an email to an invalid rectangle")
+    func collapsedEmailCorrection() throws {
+        let image = try screenshot(width: 920, height: 250, lines: [
+            Line(text: "Pay", x: 60, y: 145), Line(text: "today", x: 765, y: 145),
+        ])
+        let region = SensitiveRegion(
+            kind: .email, matchedText: "Payharbor@example.orgtoday",
+            boundingBox: CGRect(x: 45, y: 115, width: 810, height: 40)
+        )
+        var checked = false
+        let result = try SensitiveDataDetector.verifyEmailBoundaries([region], in: image) { crop in
+            let correction = try screenshot(width: crop.width, height: crop.height, lines: [
+                Line(text: "Pay harbor@example.org today", x: 275, y: 70),
+            ])
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: correction, options: [:]).perform([request])
+            let observations = try #require(request.results)
+            #expect(observations.first?.topCandidates(1).first?.string == "Pay harbor@example.org today")
+            checked = true
+            return observations
+        }
+        #expect(checked)
+        #expect(result == [region])
     }
 
     @Test("A large fast request, QR-only read, and small accurate read each use a single batch")
@@ -216,7 +347,7 @@ struct TiledTextRequestTests {
             TextRegion(text: "Tomorrow", boundingBox: CGRect(x: 30, y: 89, width: 80, height: 17), confidence: 1),
         ]
         let originals = [CGRect(x: 28, y: 59, width: 222, height: 20), regions[2].boundingBox, regions[3].boundingBox]
-        let result = TextRecognizer.rejoinFragments(regions, within: originals)
+        let result = TextRecognizer.rejoinFragments(regions, within: originals.map { CGPath(rect: $0, transform: nil) })
         #expect(result.map(\.text) == ["Visit https://example.org", "Today", "Tomorrow"])
         #expect(result.first?.isURL == true)
         #expect(result.first?.boundingBox == CGRect(x: 30, y: 60, width: 220, height: 17))
