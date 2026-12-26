@@ -2693,7 +2693,7 @@ final class CaptureOverlayView: NSView {
             if smartSelection == .screenshot, let field = snapSource?.field {
                 snapDrag = SelectionSnapDrag(
                     field: field, operation: .create, start: loc,
-                    timestamp: event.timestamp, minimumSize: CGFloat(5).nextUp, previewScale: currentBackingScale
+                    timestamp: event.timestamp, minimumSize: CGFloat(5).nextUp
                 )
             }
             syncLayers()
@@ -3000,6 +3000,8 @@ final class CaptureOverlayView: NSView {
 
     private func recomputeConstrainedSelection(timestamp: TimeInterval, allowsAcquisition: Bool = true) {
         guard case .area = mode, isDragging else { return }
+        let end = constrainedDragEnd(rawEnd: lastRawEnd)
+        let free = constrainedSelectionRect(to: end)
         if snapDrag != nil, let snapSource {
             let raw = CGRect(
                 x: dragStart.x, y: dragStart.y,
@@ -3010,20 +3012,18 @@ final class CaptureOverlayView: NSView {
                 || !snapSource.ownsDragPoint(lastRawEnd, in: bounds)
             let result = snapDrag?.update(
                 rawRect: raw.isNull ? .zero : raw, pointer: lastRawEnd, timestamp: timestamp,
-                bypassed: bypass, allowsAcquisition: allowsAcquisition, align: snapSource.alignedForEditor
+                bypassed: bypass, allowsAcquisition: allowsAcquisition,
+                initialPreview: free, align: snapSource.alignedForEditor
             )
-            if !bypass, let result, result.rect != raw || !result.guides.isEmpty {
-                // Easing still corrects the edge after its guide disappears. Round once on the
-                // editor's grid so the preview and the direct frozen-image crop use the same pixels.
-                selectionRect = snapSource.alignedForEditor(result.rect)
+            if !bypass, let result, result.rect != free || !result.guides.isEmpty {
+                selectionRect = result.rect
                 snapGuides.show(result.guides, on: selectionRect, scale: currentBackingScale)
                 currentMouseLocation = activeCorner
                 return
             }
         }
         snapGuides.clear()
-        let end = constrainedDragEnd(rawEnd: lastRawEnd)
-        selectionRect = constrainedSelectionRect(to: end)
+        selectionRect = free
         currentMouseLocation = isCenterLocked ? activeCorner : end
     }
 

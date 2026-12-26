@@ -1,7 +1,7 @@
 import Foundation
 
 public struct SelectionSnapResult: Sendable, Equatable {
-    /// The corrected point-space rectangle, before the caller's usual alignment.
+    /// The corrected point-space rectangle, ready to display when an initial preview was supplied.
     public let rect: CGRect
     /// Only sides that will survive alignment and cropping exactly.
     public let guides: [CGRectEdge]
@@ -22,7 +22,6 @@ public struct SelectionSnapDrag {
     private let operation: Operation
     private let start: CGPoint
     private let minimumSize: CGFloat
-    private let previewScale: CGFloat?
     private var last: Sample
     private var hasDragged = false
     private var locks: [Hit] = []
@@ -40,14 +39,12 @@ public struct SelectionSnapDrag {
         start: CGPoint,
         timestamp: TimeInterval,
         minimumSize: CGFloat,
-        initialRect: CGRect? = nil,
-        previewScale: CGFloat? = nil
+        initialRect: CGRect? = nil
     ) {
         self.field = field
         self.operation = operation
         self.start = start
         self.minimumSize = minimumSize
-        self.previewScale = previewScale
         // Clamping a drag to the minimum size or display can consume pointer travel.
         // Start edits at the actual edges and redraws at the new anchor.
         let anchor = CGRect(origin: start, size: .zero)
@@ -59,14 +56,15 @@ public struct SelectionSnapDrag {
         last = Sample(pointer: start, timestamp: timestamp, rawRect: rawRect)
     }
 
-    /// Always correct the original pointer-derived rectangle. `align` projects a proposal
-    /// through all destination stages for validation only, including any editor handoff.
+    /// Measure motion on the raw rectangle. Initial capture supplies its free-drag preview
+    /// so only the corrected sides adopt the editor grid, including while easing out.
     public mutating func update(
         rawRect: CGRect,
         pointer: CGPoint,
         timestamp: TimeInterval,
         bypassed: Bool,
         allowsAcquisition: Bool = true,
+        initialPreview: CGRect? = nil,
         align: (CGRect) -> CGRect
     ) -> SelectionSnapResult {
         if pointer != last.pointer || rawRect != last.rawRect || bypassed != last.bypassed {
@@ -81,10 +79,23 @@ public struct SelectionSnapDrag {
             }
             last = Sample(pointer: pointer, timestamp: timestamp, rawRect: rawRect, bypassed: bypassed)
         }
-        return SelectionSnapResult(
-            rect: applying(locks, to: rawRect),
-            guides: locks.compactMap { $0.exact ? $0.side : nil }
-        )
+        var rect = applying(locks, to: rawRect)
+        if let initialPreview {
+            guard !locks.isEmpty else { return SelectionSnapResult(rect: initialPreview, guides: []) }
+            let aligned = align(rect)
+            rect = locks.reduce(initialPreview) { preview, hit in
+                setting(hit.side, to: hit.side.position(in: aligned), in: preview)
+            }
+            // Quick capture uses this mixed-grid preview directly. Editing aligns it once more.
+            let editor = align(rect)
+            guard isAllowed(rect), isAllowed(editor), locks.allSatisfy({
+                projectedHit($0, in: rect) != nil && projectedHit($0, in: editor) != nil
+            }) else {
+                locks.removeAll()
+                return SelectionSnapResult(rect: initialPreview, guides: [])
+            }
+        }
+        return SelectionSnapResult(rect: rect, guides: locks.compactMap { $0.exact ? $0.side : nil })
     }
 
     private func solve(
@@ -239,16 +250,7 @@ public struct SelectionSnapDrag {
     private func canReach(_ hit: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Bool {
         guard hit.target.overlaps(raw) else { return false }
         let proposed = setting(hit.side, to: hit.target.position, in: raw)
-        guard isAllowed(proposed) else { return false }
-        // Quick Screenshot crops the preview directly. A later editor alignment
-        // can mask a one-pixel error introduced by the display's backing grid.
-        if let previewScale {
-            let preview = CaptureDisplayGeometry.pixelAlignedRect(
-                proposed, backingScale: previewScale, in: CGRect(origin: .zero, size: field.screenSize)
-            )
-            guard isExact(hit, in: preview) else { return false }
-        }
-        return isExact(hit, in: align(proposed))
+        return isAllowed(proposed) && isExact(hit, in: align(proposed))
     }
 
     private func isExact(_ hit: Hit, in projected: CGRect) -> Bool {
