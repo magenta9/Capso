@@ -11,8 +11,8 @@ struct RecordingWindowCaptureTests {
     }
 
     private func move(to frame: CGRect) -> RecordingWindowCaptureGeometry.TrackingUpdate {
-        RecordingWindowCaptureGeometry.trackingUpdate(
-            from: initial, to: frame, displays: displays, displayID: 11, sourceRect: initial
+        RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: frame, displays: displays, activeDisplayID: 11, activeSourceRect: initial
         )
     }
 
@@ -30,7 +30,7 @@ struct RecordingWindowCaptureTests {
     @Test("Crossing displays rebuilds the filter even when the new local rectangle is identical")
     func crossDisplayMovement() throws {
         let moved = initial.offsetBy(dx: -1920, dy: -200)
-        #expect(move(to: moved) == .rebuildFilter)
+        #expect(move(to: moved) == .rebuildFilter(displayID: 42))
         let crop = try #require(RecordingWindowCaptureGeometry.overlayCrop(
             windowFrame: moved, displays: displays, hasOverlays: true
         ))
@@ -38,29 +38,37 @@ struct RecordingWindowCaptureTests {
         #expect(crop.sourceRect == initial)
     }
 
-    @Test("Tracking tolerates half-point jitter and measures accumulated motion from the last applied frame")
-    func jitter() {
+    @Test("Tracking tolerates half-point jitter and measures accumulated motion from the last applied crop")
+    func jitterAndCumulativeSubPixelDrift() {
         let jittered = CGRect(x: 99.5, y: 150.5, width: 800.25, height: 499.5)
         #expect(move(to: initial) == .unchanged)
         #expect(move(to: jittered) == .unchanged)
-        let moved = initial.offsetBy(dx: 0, dy: 0.75)
-        #expect(move(to: moved) == .updateSourceRect(moved))
+
+        // Two sub-threshold steps (0.3 + 0.3 = 0.6pt) accumulate against the un-advanced activeSourceRect.
+        let activeSourceRect = initial
+        let firstDrift = initial.offsetBy(dx: 0.3, dy: 0)
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: firstDrift, displays: displays, activeDisplayID: 11, activeSourceRect: activeSourceRect
+        ) == .unchanged)
+        let secondDrift = initial.offsetBy(dx: 0.6, dy: 0)
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: secondDrift, displays: displays, activeDisplayID: 11, activeSourceRect: activeSourceRect
+        ) == .updateSourceRect(secondDrift))
     }
 
     @Test("Moving a clipped window without changing the visible rectangle skips the stream update")
     func unchangedVisibleCrop() {
-        let update = RecordingWindowCaptureGeometry.trackingUpdate(
-            from: CGRect(x: 0, y: -100, width: 1440, height: 1200),
-            to: CGRect(x: 0, y: -120, width: 1440, height: 1200),
-            displays: displays, displayID: 11, sourceRect: main
+        let update = RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: CGRect(x: 0, y: -120, width: 1440, height: 1200),
+            displays: displays, activeDisplayID: 11, activeSourceRect: main
         )
         #expect(update == .unchanged)
     }
 
     @Test("A newly installed display filter retries an unapplied crop even when the window stays still")
     func pendingCrop() {
-        let update = RecordingWindowCaptureGeometry.trackingUpdate(
-            from: initial, to: initial, displays: displays, displayID: 11, sourceRect: nil
+        let update = RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: initial, displays: displays, activeDisplayID: 11, activeSourceRect: nil
         )
         #expect(update == .updateSourceRect(initial))
     }
@@ -80,7 +88,7 @@ struct RecordingWindowCaptureTests {
         #expect(crop(hasOverlays: false) == nil)
 
         let offscreen = initial.offsetBy(dx: 2000, dy: 0)
-        #expect(move(to: offscreen) == .rebuildFilter)
+        #expect(move(to: offscreen) == .rebuildFilter(displayID: nil))
         #expect(RecordingWindowCaptureGeometry.overlayCrop(
             windowFrame: offscreen, displays: displays, hasOverlays: true
         ) == nil)
@@ -169,129 +177,91 @@ struct RecordingWindowCaptureTests {
         ))
     }
 
-    @Test("Incomplete overlay enumeration keeps pending retry armed until all requested IDs are found")
-    func missingIncludedOverlaysPredicate() {
-        #expect(!RecordingWindowCaptureGeometry.hasMissingIncludedOverlays(requested: [], found: []))
-        #expect(!RecordingWindowCaptureGeometry.hasMissingIncludedOverlays(requested: [10, 20], found: [10, 20]))
-        #expect(RecordingWindowCaptureGeometry.hasMissingIncludedOverlays(requested: [10, 20], found: [10]))
-        #expect(RecordingWindowCaptureGeometry.hasMissingIncludedOverlays(requested: [10], found: []))
-    }
-
-    @Test("Hot-plugged display rebuilds filter even for a stationary window, and minimized windows never thrash")
-    func hotPluggingAndMinimizedTracking() {
+    @Test("Stationary window after hot-plug, including while minimized, rebuilds on restore without minimized thrash")
+    func hotPluggingAndMinimizedRestore() {
         let spanningWindow = CGRect(x: 1100, y: 90, width: 800, height: 500)
         let rightDisplay = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
-        let beforeDisplays: [RecordingWindowCaptureGeometry.Display] = [(1, main)]
         let afterDisplays: [RecordingWindowCaptureGeometry.Display] = [(1, main), (2, rightDisplay)]
+        let initialSourceRect = CGRect(x: 1100, y: 90, width: 340, height: 500)
 
-        #expect(RecordingWindowCaptureGeometry.displaysChanged(from: beforeDisplays, to: afterDisplays))
-        #expect(!RecordingWindowCaptureGeometry.displaysChanged(from: afterDisplays, to: afterDisplays))
-
-        // Stationary window now has more area on newly attached display 2 (460px vs 340px) -> rebuildFilter.
-        let hotPlugUpdate = RecordingWindowCaptureGeometry.trackingUpdate(
-            from: spanningWindow,
-            to: spanningWindow,
-            displays: afterDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 340, height: 500),
-            windowIsOnScreen: true,
-            displaysChanged: true
-        )
-        #expect(hotPlugUpdate == .rebuildFilter)
-
-        // Minimized window (off-screen) must return .unchanged rather than repeatedly requesting .rebuildFilter.
-        let minimizedUpdate = RecordingWindowCaptureGeometry.trackingUpdate(
-            from: CGRect(x: 100, y: 100, width: 640, height: 420),
-            to: CGRect(x: 1600, y: 100, width: 640, height: 420),
-            displays: afterDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 100, y: 100, width: 640, height: 420),
-            windowIsOnScreen: false,
-            displaysChanged: false
-        )
-        #expect(minimizedUpdate == .unchanged)
-    }
-
-    @Test("Display topology change observed while minimized or during failed crop update is retained until settled on-screen")
-    func minimizedHotPlugAndFailedCropRetainTopologyChange() {
-        let spanningWindow = CGRect(x: 1100, y: 90, width: 800, height: 500)
-        let rightDisplay = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
-        let beforeDisplays: [RecordingWindowCaptureGeometry.Display] = [(1, main)]
-        let afterDisplays: [RecordingWindowCaptureGeometry.Display] = [(1, main), (2, rightDisplay)]
-
-        // 1. Cropped path: hot-plug while minimized must NOT consume topology change before restore.
-        let croppedState = RecordingWindowCaptureGeometry.TrackingState(
-            lastFrame: spanningWindow,
-            lastDisplayID: 1,
-            lastDisplays: beforeDisplays
-        )
-        let whileMinimized = croppedState.evaluateCropped(
-            frame: spanningWindow,
+        // Cropped path: minimized window during hot-plug must return .unchanged rather than thrashing.
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: spanningWindow,
             isOnScreen: false,
             displays: afterDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 340, height: 500)
-        )
-        #expect(whileMinimized == .unchanged)
-        // Because the minimized sample did not settle, restoring at the identical coordinates must trigger rebuildFilter.
-        let afterRestore = croppedState.evaluateCropped(
-            frame: spanningWindow,
+            activeDisplayID: 1,
+            activeSourceRect: initialSourceRect
+        ) == .unchanged)
+
+        // Restoring at identical coordinates now intersects newly connected display 2 more (460px vs 340px).
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: spanningWindow,
             isOnScreen: true,
             displays: afterDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 340, height: 500)
-        )
-        #expect(afterRestore == .rebuildFilter)
+            activeDisplayID: 1,
+            activeSourceRect: initialSourceRect
+        ) == .rebuildFilter(displayID: 2))
 
-        // 2. Transient updateSourceRect failure on topology change: skipping commit preserves retry on next poll.
-        let shrunkMain = CGRect(x: 0, y: 0, width: 1300, height: 900)
-        let shrunkDisplays: [RecordingWindowCaptureGeometry.Display] = [(1, shrunkMain)]
-        var retryState = RecordingWindowCaptureGeometry.TrackingState(
-            lastFrame: spanningWindow,
-            lastDisplayID: 1,
-            lastDisplays: beforeDisplays
-        )
-        let firstAttempt = retryState.evaluateCropped(
-            frame: spanningWindow,
+        // Uncropped path: minimized during hot-plug emits nothing; restore emits newly connected display 2.
+        #expect(RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: spanningWindow,
+            isOnScreen: false,
+            displays: afterDisplays,
+            activeDisplayID: 1,
+            lastNotifiedFrame: spanningWindow,
+            lastNotifiedDisplayID: 1
+        ) == nil)
+        let restoredMove = RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: spanningWindow,
             isOnScreen: true,
-            displays: shrunkDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 340, height: 500)
+            displays: afterDisplays,
+            activeDisplayID: 1,
+            lastNotifiedFrame: spanningWindow,
+            lastNotifiedDisplayID: 1
         )
-        #expect(firstAttempt == .updateSourceRect(CGRect(x: 1100, y: 90, width: 200, height: 500)))
-        // Simulate failure (no commit); next poll with stationary frame must still request the updated crop.
-        let secondAttempt = retryState.evaluateCropped(
-            frame: spanningWindow,
-            isOnScreen: true,
-            displays: shrunkDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 340, height: 500)
-        )
-        #expect(secondAttempt == .updateSourceRect(CGRect(x: 1100, y: 90, width: 200, height: 500)))
-        retryState.commit(frame: spanningWindow, displays: shrunkDisplays)
-        let afterCommit = retryState.evaluateCropped(
-            frame: spanningWindow,
-            isOnScreen: true,
-            displays: shrunkDisplays,
-            displayID: 1,
-            sourceRect: CGRect(x: 1100, y: 90, width: 200, height: 500)
-        )
-        #expect(afterCommit == .unchanged)
-
-        // 3. Uncropped path: hot-plug while minimized preserves topology change until window restores on-screen.
-        var uncroppedState = RecordingWindowCaptureGeometry.TrackingState(
-            lastFrame: spanningWindow,
-            lastDisplayID: 1,
-            lastDisplays: beforeDisplays
-        )
-        #expect(uncroppedState.evaluateUncropped(frame: spanningWindow, isOnScreen: false, displays: afterDisplays) == nil)
-        let restoredMove = uncroppedState.evaluateUncropped(frame: spanningWindow, isOnScreen: true, displays: afterDisplays)
         #expect(restoredMove?.displayID == 2)
         #expect(restoredMove?.frame == spanningWindow)
     }
 
-    @Test("Topology shift with unchanged local crop commits lastFrame while preserving sub-pixel drift accumulation")
-    func topologyShiftWithIdenticalLocalCropCommitsLastFrame() {
+    @Test("Failed source-rect update retries on the next tick until activeSourceRect advances")
+    func failedSourceRectUpdateRetriesUntilApplied() {
+        let spanningWindow = CGRect(x: 1100, y: 90, width: 800, height: 500)
+        let shrunkDisplays: [RecordingWindowCaptureGeometry.Display] = [
+            (1, CGRect(x: 0, y: 0, width: 1300, height: 900)),
+        ]
+        var activeSourceRect = CGRect(x: 1100, y: 90, width: 340, height: 500)
+        let expectedRect = CGRect(x: 1100, y: 90, width: 200, height: 500)
+
+        let firstAttempt = RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: spanningWindow,
+            displays: shrunkDisplays,
+            activeDisplayID: 1,
+            activeSourceRect: activeSourceRect
+        )
+        #expect(firstAttempt == .updateSourceRect(expectedRect))
+
+        // Simulate failed updateWindowSourceRect: activeSourceRect stays unchanged -> next tick retries.
+        let retryAttempt = RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: spanningWindow,
+            displays: shrunkDisplays,
+            activeDisplayID: 1,
+            activeSourceRect: activeSourceRect
+        )
+        #expect(retryAttempt == .updateSourceRect(expectedRect))
+
+        // Once updateWindowSourceRect succeeds and advances activeSourceRect, the next tick settles.
+        activeSourceRect = expectedRect
+        let afterSuccess = RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: spanningWindow,
+            displays: shrunkDisplays,
+            activeDisplayID: 1,
+            activeSourceRect: activeSourceRect
+        )
+        #expect(afterSuccess == .unchanged)
+    }
+
+    @Test("Simultaneous display-origin shift and window move skips redundant crop update and tracks subsequent return")
+    func simultaneousDisplayShiftAndWindowMove() {
         let secondaryBefore = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
         let secondaryAfter = CGRect(x: 1280, y: 0, width: 1920, height: 1080)
         let displaysBefore: [RecordingWindowCaptureGeometry.Display] = [(1, main), (2, secondaryBefore)]
@@ -300,34 +270,37 @@ struct RecordingWindowCaptureTests {
         let shiftedFrame = CGRect(x: 1580, y: 100, width: 640, height: 420) // local x = 300 on shifted display
         let localRect = CGRect(x: 300, y: 100, width: 640, height: 420)
 
-        var state = RecordingWindowCaptureGeometry.TrackingState(
-            lastFrame: initialFrame,
-            lastDisplayID: 2,
-            lastDisplays: displaysBefore
-        )
-
-        // Sub-pixel jitter on unchanged topology must NOT advance lastFrame (cumulative drift preserved).
+        // Sub-pixel jitter on unchanged topology neither updates crop nor emits notification.
         let jitterFrame = CGRect(x: 1740.3, y: 100, width: 640, height: 420)
-        #expect(state.evaluateCropped(
-            frame: jitterFrame, isOnScreen: true, displays: displaysBefore, displayID: 2, sourceRect: localRect
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: jitterFrame, displays: displaysBefore, activeDisplayID: 2, activeSourceRect: localRect
         ) == .unchanged)
-        let jitterCommitted = state.commitUnchanged(frame: jitterFrame, displays: displaysBefore)
-        #expect(!jitterCommitted)
-        #expect(state.lastFrame == initialFrame)
+        #expect(RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: jitterFrame,
+            displays: displaysBefore,
+            activeDisplayID: 2,
+            lastNotifiedFrame: initialFrame,
+            lastNotifiedDisplayID: 2
+        ) == nil)
 
         // Display origin shifts 1440 -> 1280 and window shifts 1740 -> 1580: local crop stays 300 (.unchanged),
-        // but commitUnchanged must advance lastFrame to 1580 so returning to 1740 updates sourceRect to 460.
-        #expect(state.evaluateCropped(
-            frame: shiftedFrame, isOnScreen: true, displays: displaysAfter, displayID: 2, sourceRect: localRect
+        // global frame notification still fires, and returning to 1740 updates sourceRect to local x = 460.
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: shiftedFrame, displays: displaysAfter, activeDisplayID: 2, activeSourceRect: localRect
         ) == .unchanged)
-        let shiftedCommitted = state.commitUnchanged(frame: shiftedFrame, displays: displaysAfter)
-        #expect(shiftedCommitted)
-        #expect(state.lastFrame == shiftedFrame)
-
-        let returnedTo1740 = state.evaluateCropped(
-            frame: initialFrame, isOnScreen: true, displays: displaysAfter, displayID: 2, sourceRect: localRect
+        let shiftNotification = RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: shiftedFrame,
+            displays: displaysAfter,
+            activeDisplayID: 2,
+            lastNotifiedFrame: initialFrame,
+            lastNotifiedDisplayID: 2
         )
-        #expect(returnedTo1740 == .updateSourceRect(CGRect(x: 460, y: 100, width: 640, height: 420)))
+        #expect(shiftNotification?.frame == shiftedFrame)
+        #expect(shiftNotification?.displayID == 2)
+
+        #expect(RecordingWindowCaptureGeometry.croppedTrackingUpdate(
+            windowFrame: initialFrame, displays: displaysAfter, activeDisplayID: 2, activeSourceRect: localRect
+        ) == .updateSourceRect(CGRect(x: 460, y: 100, width: 640, height: 420)))
     }
 
     @Test("ClickHighlightWindow updates its frame and contentView bounds when display resolution changes")
