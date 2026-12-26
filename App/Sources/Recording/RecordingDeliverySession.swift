@@ -1,5 +1,4 @@
 // App/Sources/Recording/RecordingDeliverySession.swift
-import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -37,8 +36,6 @@ struct RecordingFileIdentity: Equatable, Sendable {
     let fileSize: Int64
     let modifiedSeconds: Int
     let modifiedNanoseconds: Int
-    let changedSeconds: Int
-    let changedNanoseconds: Int
 
     nonisolated static func of(_ url: URL) -> RecordingFileIdentity? {
         var info = stat()
@@ -51,9 +48,7 @@ struct RecordingFileIdentity: Equatable, Sendable {
             inode: info.st_ino,
             fileSize: Int64(info.st_size),
             modifiedSeconds: info.st_mtimespec.tv_sec,
-            modifiedNanoseconds: info.st_mtimespec.tv_nsec,
-            changedSeconds: info.st_ctimespec.tv_sec,
-            changedNanoseconds: info.st_ctimespec.tv_nsec
+            modifiedNanoseconds: info.st_mtimespec.tv_nsec
         )
     }
 
@@ -64,21 +59,6 @@ struct RecordingFileIdentity: Equatable, Sendable {
             return false
         }
         return info.st_size > 0
-    }
-}
-
-struct RecordingFileVersion: Equatable, Sendable {
-    let identity: RecordingFileIdentity
-    let contentSHA256: Data
-
-    nonisolated static func captureAsync(of url: URL) async -> RecordingFileVersion? {
-        guard let before = RecordingFileIdentity.of(url),
-              let digest = try? await RecordingDeliverySession.computeContentSHA256Async(of: url),
-              let after = RecordingFileIdentity.of(url),
-              before == after else {
-            return nil
-        }
-        return RecordingFileVersion(identity: before, contentSHA256: digest)
     }
 }
 
@@ -120,18 +100,17 @@ final class RecordingDeliverySession {
     private struct InFlightEntry {
         let task: Task<CompletedArtifact, Error>
         let progress: ProgressMulticaster
-        let sourceVersion: RecordingFileVersion
+        let sourceIdentity: RecordingFileIdentity
     }
 
     private struct CompletedArtifact: Sendable {
         let url: URL
-        let sourceVersion: RecordingFileVersion
+        let sourceIdentity: RecordingFileIdentity
         let artifactIdentity: RecordingFileIdentity
-        let contentSHA256: Data
     }
 
     private let sourceURL: URL
-    private var sourceVersion: RecordingFileVersion?
+    private var sourceIdentity: RecordingFileIdentity?
     private let exporter: ArtifactExporter
     private let fileCopier: ArtifactCopier
     private let stagingDirectory: URL
@@ -148,14 +127,14 @@ final class RecordingDeliverySession {
 
     init(
         sourceURL: URL,
-        sourceVersion: RecordingFileVersion? = nil,
+        sourceIdentity: RecordingFileIdentity? = nil,
         exporter: @escaping ArtifactExporter,
         fileCopier: @escaping ArtifactCopier = { source, destination in
             try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
         }
     ) {
         self.sourceURL = sourceURL
-        self.sourceVersion = sourceVersion
+        self.sourceIdentity = sourceIdentity
         self.exporter = exporter
         self.fileCopier = fileCopier
         self.stagingDirectory = FileManager.default.temporaryDirectory
@@ -170,8 +149,8 @@ final class RecordingDeliverySession {
 
     /// Exports/reuses the shared artifact for `(format, quality, codec)` and clones/copies it
     /// to `destination` on the background file I/O executor while keeping the staging directory
-    /// lease alive across the entire copy. Returns the verified SHA-256 content digest and the
-    /// exact source file version that produced the exported artifact.
+    /// lease alive across the entire copy. Returns the source file identity that produced the
+    /// exported artifact.
     @discardableResult
     func materializeSharedArtifact(
         format: RecordingKit.RecordingFormat,
@@ -179,7 +158,7 @@ final class RecordingDeliverySession {
         codec: VideoCodec,
         to destination: URL,
         progress: (@Sendable (Double) -> Void)?
-    ) async throws -> (contentSHA256: Data, sourceVersion: RecordingFileVersion) {
+    ) async throws -> RecordingFileIdentity {
         guard !isInvalidated else { throw CancellationError() }
         activeLeaseCount += 1
         defer {
@@ -213,27 +192,13 @@ final class RecordingDeliverySession {
             try? FileManager.default.removeItem(at: destination)
             throw CocoaError(.fileWriteUnknown)
         }
-        let copiedDigest: Data
-        do {
-            copiedDigest = try await Self.computeContentSHA256Async(of: destination)
-        } catch {
-            evictIfMatching()
-            try? FileManager.default.removeItem(at: destination)
-            throw error
-        }
-        guard copiedDigest == completed.contentSHA256,
-              RecordingFileIdentity.of(destination) == copiedIdentity else {
-            evictIfMatching()
-            try? FileManager.default.removeItem(at: destination)
-            throw CocoaError(.fileWriteUnknown)
-        }
-        return (contentSHA256: copiedDigest, sourceVersion: completed.sourceVersion)
+        return completed.sourceIdentity
     }
 
     /// Single-flight export for `(format, quality, codec)`. Concurrent callers await the
     /// same task and receive multicast progress updates; subsequent callers reuse the
-    /// immutable staged artifact only when the source file's identity still matches;
-    /// failures clear the slot so retries can run cleanly.
+    /// staged artifact only when the source file's identity still matches; failures clear
+    /// the slot so retries can run cleanly.
     func sharedArtifactURL(
         format: RecordingKit.RecordingFormat,
         quality: ExportQuality = .maximum,
@@ -258,43 +223,21 @@ final class RecordingDeliverySession {
         let exportFormat: DirectRecordingExportFormat = format == .gif ? .gif : .mp4
         let key = ExportKey(format: exportFormat, quality: quality, codec: codec)
 
-        // Register progress observers synchronously when joining an in-flight export whose
-        // metadata matches so coalesced callers never miss early progress ticks while verifying
-        // the source digest asynchronously.
-        if let running = inFlightTasks[key],
-           RecordingFileIdentity.of(sourceURL) == running.sourceVersion.identity {
-            let observerID = progress.map { running.progress.add($0) }
-            defer {
-                if let observerID {
-                    running.progress.remove(observerID)
-                }
-            }
-            let verifiedRunningVersion = await RecordingFileVersion.captureAsync(of: sourceURL)
-            guard !isInvalidated else { throw CancellationError() }
-            if verifiedRunningVersion == running.sourceVersion {
-                let completed = try await running.task.value
-                guard !isInvalidated else { throw CancellationError() }
-                return completed
-            }
-        }
-
-        let capturedVersion = await RecordingFileVersion.captureAsync(of: sourceURL)
-        guard !isInvalidated else { throw CancellationError() }
-        guard let currentVersion = capturedVersion else {
+        guard let currentIdentity = RecordingFileIdentity.of(sourceURL) else {
             completedArtifacts.removeAll()
             cancelAndTrackInFlightTasks()
-            sourceVersion = nil
+            sourceIdentity = nil
             throw CocoaError(.fileReadNoSuchFile)
         }
 
-        if sourceVersion != currentVersion {
+        if sourceIdentity != currentIdentity {
             completedArtifacts.removeAll()
             cancelAndTrackInFlightTasks()
-            sourceVersion = currentVersion
+            sourceIdentity = currentIdentity
         }
 
         if let existing = completedArtifacts[key],
-           existing.sourceVersion == currentVersion,
+           existing.sourceIdentity == currentIdentity,
            RecordingFileIdentity.of(existing.url) == existing.artifactIdentity,
            existing.artifactIdentity.fileSize > 0 {
             progress?(1.0)
@@ -304,7 +247,7 @@ final class RecordingDeliverySession {
         }
 
         if let running = inFlightTasks[key] {
-            if running.sourceVersion == currentVersion {
+            if running.sourceIdentity == currentIdentity {
                 let observerID = progress.map { running.progress.add($0) }
                 defer {
                     if let observerID {
@@ -330,7 +273,6 @@ final class RecordingDeliverySession {
             codec: codec,
             destination: destination
         )
-        let stagingDir = stagingDirectory
         let source = sourceURL
         let exportFn = exporter
         let multicaster = ProgressMulticaster()
@@ -343,47 +285,25 @@ final class RecordingDeliverySession {
 
         let task = Task<CompletedArtifact, Error> {
             try Task.checkCancellation()
-            let inputDir = stagingDir
-                .appendingPathComponent("input-\(UUID().uuidString)", isDirectory: true)
-            let stagedInput = inputDir.appendingPathComponent(source.lastPathComponent)
-            try FileManager.default.createDirectory(at: inputDir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: inputDir) }
-
-            try await Self.cloneOrCopyItemAsync(from: source, to: stagedInput)
-            guard let stagedVersion = await RecordingFileVersion.captureAsync(of: stagedInput),
-                  stagedVersion.contentSHA256 == currentVersion.contentSHA256,
-                  stagedVersion.identity.fileSize == currentVersion.identity.fileSize else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-
-            try Task.checkCancellation()
-            let artifact = try await exportFn(stagedInput, options, { value in
+            let artifact = try await exportFn(source, options, { value in
                 multicaster.broadcast(value)
             })
-            guard RecordingFileIdentity.of(stagedInput) == stagedVersion.identity,
-                  let artifactIdentity = RecordingFileIdentity.of(artifact),
+            guard let artifactIdentity = RecordingFileIdentity.of(artifact),
                   artifactIdentity.fileSize > 0 else {
-                try? FileManager.default.removeItem(at: artifact)
-                try? FileManager.default.removeItem(at: destination)
-                throw CocoaError(.fileWriteUnknown)
-            }
-            let contentSHA256 = try await Self.computeContentSHA256Async(of: artifact)
-            guard RecordingFileIdentity.of(artifact) == artifactIdentity else {
                 try? FileManager.default.removeItem(at: artifact)
                 try? FileManager.default.removeItem(at: destination)
                 throw CocoaError(.fileWriteUnknown)
             }
             return CompletedArtifact(
                 url: artifact,
-                sourceVersion: currentVersion,
-                artifactIdentity: artifactIdentity,
-                contentSHA256: contentSHA256
+                sourceIdentity: currentIdentity,
+                artifactIdentity: artifactIdentity
             )
         }
         inFlightTasks[key] = InFlightEntry(
             task: task,
             progress: multicaster,
-            sourceVersion: currentVersion
+            sourceIdentity: currentIdentity
         )
 
         do {
@@ -396,13 +316,7 @@ final class RecordingDeliverySession {
                 try? FileManager.default.removeItem(at: destination)
                 throw CancellationError()
             }
-            let postExportVersion = await RecordingFileVersion.captureAsync(of: sourceURL)
-            guard !isInvalidated else {
-                try? FileManager.default.removeItem(at: completed.url)
-                try? FileManager.default.removeItem(at: destination)
-                throw CancellationError()
-            }
-            if postExportVersion == currentVersion {
+            if RecordingFileIdentity.of(sourceURL) == currentIdentity {
                 completedArtifacts[key] = completed
             }
             return completed
@@ -413,37 +327,6 @@ final class RecordingDeliverySession {
             try? FileManager.default.removeItem(at: destination)
             throw error
         }
-    }
-
-    nonisolated static func computeContentSHA256Async(of url: URL) async throws -> Data {
-        let cancelled = OSAllocatedUnfairLock(initialState: false)
-        return try await withTaskCancellationHandler {
-            try await RecordingFileIOExecutor.run {
-                try computeContentSHA256(of: url, isCancelled: { cancelled.withLock { $0 } })
-            }
-        } onCancel: {
-            cancelled.withLock { $0 = true }
-        }
-    }
-
-    nonisolated static func computeContentSHA256(
-        of url: URL,
-        isCancelled: () -> Bool
-    ) throws -> Data {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            if isCancelled() {
-                throw CancellationError()
-            }
-            let chunk: Data? = try autoreleasepool {
-                try handle.read(upToCount: 256 * 1024)
-            }
-            guard let chunk, !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-        }
-        return Data(hasher.finalize())
     }
 
     private func cancelAndTrackInFlightTasks() {

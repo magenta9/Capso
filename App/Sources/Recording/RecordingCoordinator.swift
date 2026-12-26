@@ -77,7 +77,7 @@ final class RecordingCoordinator {
         self?.cancelActiveDiscardConfirmation()
     }
     private var deliverySessions: [URL: RecordingDeliverySession] = [:]
-    private var expectedSourceVersions: [URL: RecordingFileVersion] = [:]
+    private var expectedSourceIdentities: [URL: RecordingFileIdentity] = [:]
     private var activeExportCounts: [URL: Int] = [:]
     private var pendingPresentationURLs: Set<URL> = []
     @ObservationIgnored var copyRecordingFile: (URL) -> Bool = { url in
@@ -94,8 +94,8 @@ final class RecordingCoordinator {
     }
     private struct CachedClipboardCopy {
         let copiedURL: URL
-        let sourceVersion: RecordingFileVersion
-        let copiedVersion: RecordingFileVersion
+        let sourceIdentity: RecordingFileIdentity
+        let copiedIdentity: RecordingFileIdentity
     }
     private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
     private var cachedClipboardCopies: [URL: CachedClipboardCopy] = [:]
@@ -119,29 +119,7 @@ final class RecordingCoordinator {
         let result: RecordingResult
         let codec: VideoCodec
         let displayID: CGDirectDisplayID
-        let sourceVersion: RecordingFileVersion?
-        let sourceVersionTask: Task<RecordingFileVersion?, Never>?
-
-        init(
-            result: RecordingResult,
-            codec: VideoCodec,
-            displayID: CGDirectDisplayID,
-            sourceVersion: RecordingFileVersion?,
-            sourceVersionTask: Task<RecordingFileVersion?, Never>? = nil
-        ) {
-            self.result = result
-            self.codec = codec
-            self.displayID = displayID
-            self.sourceVersion = sourceVersion
-            self.sourceVersionTask = sourceVersionTask
-        }
-
-        func resolvedSourceVersion() async -> RecordingFileVersion? {
-            if let sourceVersion {
-                return sourceVersion
-            }
-            return await sourceVersionTask?.value
-        }
+        let sourceIdentity: RecordingFileIdentity?
     }
 
     private struct RecordingDeliveryConfiguration {
@@ -158,6 +136,7 @@ final class RecordingCoordinator {
     private(set) var isStartingRecording = false
     private var recordingStartupTask: Task<Void, Never>?
     private var recordingSessionToken: UInt64 = 0
+    private var preflightCameraSessionToken: UInt64 = 0
     private var launchedFromSetupCockpit = false
     private var lowDiskPreflightTask: Task<Void, Never>?
     @ObservationIgnored
@@ -169,9 +148,6 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var windowFrameLookupForTesting: (@MainActor (CGWindowID) -> CGRect?)?
     var lastDiscardCleanupTaskForTesting: Task<Void, Never>?
-    var lastRestartCleanupTaskForTesting: Task<Void, Never>?
-    @ObservationIgnored
-    var captureInitialSourceVersionForTesting: (@MainActor (URL) async -> RecordingFileVersion?)?
     var clickHighlightWindowForTesting: ClickHighlightWindow? { clickHighlightWindow }
     var selectedDisplayIDForTesting: CGDirectDisplayID { selectedDisplayID }
     var currentRecordingDisplayIDForTesting: CGDirectDisplayID? { currentRecording?.displayID }
@@ -341,34 +317,14 @@ final class RecordingCoordinator {
             do {
                 if deviceID == nil {
                     await self.cameraManager.refreshDevicesAsync(force: true)
-                    if self.cameraOverlaySessionToken != token || Task.isCancelled {
-                        if self.cameraOverlaySessionToken == token {
-                            self.dismissStandaloneCameraOverlay()
-                            self.reconcileSetupToolbarCameraAfterFailure()
-                        }
-                        return
-                    }
+                    if self.abortStaleCameraActivation(token: token) { return }
                 }
                 if let startOverride = self.requestCameraAccessAndStartForTesting {
                     try await startOverride()
-                    if self.cameraOverlaySessionToken != token || Task.isCancelled {
-                        if self.cameraOverlaySessionToken == token {
-                            self.dismissStandaloneCameraOverlay()
-                            self.reconcileSetupToolbarCameraAfterFailure()
-                        } else if !self.isCameraOverlayDesired {
-                            self.stopCameraSession()
-                        }
-                        return
-                    }
+                    if self.abortStaleCameraActivation(token: token, mayHaveStartedSession: true) { return }
                 } else {
                     try await self.cameraManager.requestAccess()
-                    if self.cameraOverlaySessionToken != token || Task.isCancelled {
-                        if self.cameraOverlaySessionToken == token {
-                            self.dismissStandaloneCameraOverlay()
-                            self.reconcileSetupToolbarCameraAfterFailure()
-                        }
-                        return
-                    }
+                    if self.abortStaleCameraActivation(token: token) { return }
                     try self.cameraManager.start()
                     guard self.cameraManager.isRunning else {
                         self.dismissStandaloneCameraOverlay()
@@ -381,13 +337,7 @@ final class RecordingCoordinator {
                 self.showCameraPiP(standalone: !hasActiveRecordingFlow)
                 self.reconcileSetupToolbarCameraAfterLiveShow()
             } catch {
-                if self.cameraOverlaySessionToken != token || Task.isCancelled {
-                    if self.cameraOverlaySessionToken == token {
-                        self.dismissStandaloneCameraOverlay()
-                        self.reconcileSetupToolbarCameraAfterFailure()
-                    }
-                    return
-                }
+                if self.abortStaleCameraActivation(token: token) { return }
                 self.dismissStandaloneCameraOverlay()
                 self.reconcileSetupToolbarCameraAfterFailure()
                 if error is CameraError {
@@ -397,6 +347,24 @@ final class RecordingCoordinator {
         }
         standaloneCameraOverlayTask = task
         return (token, task)
+    }
+
+    /// Returns `true` when the camera activation for `token` was cancelled or superseded,
+    /// performing teardown before the caller exits.
+    private func abortStaleCameraActivation(
+        token: UInt64,
+        mayHaveStartedSession: Bool = false
+    ) -> Bool {
+        guard cameraOverlaySessionToken != token || Task.isCancelled else {
+            return false
+        }
+        if cameraOverlaySessionToken == token {
+            dismissStandaloneCameraOverlay()
+            reconcileSetupToolbarCameraAfterFailure()
+        } else if mayHaveStartedSession && !isCameraOverlayDesired {
+            stopCameraSession()
+        }
+        return true
     }
 
     private func reconcileSetupToolbarCameraAfterLiveShow() {
@@ -1319,7 +1287,7 @@ final class RecordingCoordinator {
 
         recordingSessionToken &+= 1
         let sessionToken = recordingSessionToken
-        let initialCameraSessionToken = cameraOverlaySessionToken
+        preflightCameraSessionToken = cameraOverlaySessionToken
         launchedFromSetupCockpit = fromSetupCockpit && cockpitPanel != nil
         isStartingRecording = true
 
@@ -1335,8 +1303,7 @@ final class RecordingCoordinator {
             continueRecordingAfterLowDiskPreflight(
                 request: request,
                 restoredCameraPiPState: restoredCameraPiPState,
-                sessionToken: sessionToken,
-                initialCameraSessionToken: initialCameraSessionToken
+                sessionToken: sessionToken
             )
             return
         }
@@ -1351,8 +1318,7 @@ final class RecordingCoordinator {
                     self.continueRecordingAfterLowDiskPreflight(
                         request: request,
                         restoredCameraPiPState: restoredCameraPiPState,
-                        sessionToken: sessionToken,
-                        initialCameraSessionToken: initialCameraSessionToken
+                        sessionToken: sessionToken
                     )
                 } else {
                     self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
@@ -1370,8 +1336,7 @@ final class RecordingCoordinator {
                 availableBytes: available,
                 request: request,
                 restoredCameraPiPState: restoredCameraPiPState,
-                sessionToken: sessionToken,
-                initialCameraSessionToken: initialCameraSessionToken
+                sessionToken: sessionToken
             )
             return
         }
@@ -1379,8 +1344,7 @@ final class RecordingCoordinator {
         continueRecordingAfterLowDiskPreflight(
             request: request,
             restoredCameraPiPState: restoredCameraPiPState,
-            sessionToken: sessionToken,
-            initialCameraSessionToken: initialCameraSessionToken
+            sessionToken: sessionToken
         )
     }
 
@@ -1389,8 +1353,7 @@ final class RecordingCoordinator {
         availableBytes: Int64,
         request: RecordingRequest,
         restoredCameraPiPState: CameraPiPRestorationState?,
-        sessionToken: UInt64,
-        initialCameraSessionToken: UInt64
+        sessionToken: UInt64
     ) {
         // Ensure the pre-recording selection frame never occludes the attached disk-space sheet.
         selectionBorderWindow?.apply(.hidden)
@@ -1415,8 +1378,7 @@ final class RecordingCoordinator {
                     self.continueRecordingAfterLowDiskPreflight(
                         request: request,
                         restoredCameraPiPState: restoredCameraPiPState,
-                        sessionToken: sessionToken,
-                        initialCameraSessionToken: initialCameraSessionToken
+                        sessionToken: sessionToken
                     )
                 } else {
                     self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
@@ -1491,11 +1453,8 @@ final class RecordingCoordinator {
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    private func reconciledRequest(
-        _ request: RecordingRequest,
-        initialCameraSessionToken: UInt64
-    ) -> RecordingRequest {
-        guard cameraOverlaySessionToken != initialCameraSessionToken else {
+    private func reconciledRequest(_ request: RecordingRequest) -> RecordingRequest {
+        guard cameraOverlaySessionToken != preflightCameraSessionToken else {
             return request
         }
         let cameraEnabled = isCameraOverlayDesired || cameraPiPWindow != nil
@@ -1514,8 +1473,7 @@ final class RecordingCoordinator {
     private func continueRecordingAfterLowDiskPreflight(
         request: RecordingRequest,
         restoredCameraPiPState: CameraPiPRestorationState?,
-        sessionToken: UInt64,
-        initialCameraSessionToken: UInt64
+        sessionToken: UInt64
     ) {
         guard recordingSessionToken == sessionToken, recorder.state == .idle else {
             isStartingRecording = false
@@ -1529,10 +1487,7 @@ final class RecordingCoordinator {
         }
         let keyPressOverlayReady = keyPressOverlayDecision == .showOverlay
 
-        let effectiveRequest = reconciledRequest(
-            request,
-            initialCameraSessionToken: initialCameraSessionToken
-        )
+        let effectiveRequest = reconciledRequest(request)
         currentRecording = (effectiveRequest, selectedDisplayID)
         let cameraEnabled = effectiveRequest.cameraEnabled
         var config = RecordingConfig(
@@ -1565,7 +1520,7 @@ final class RecordingCoordinator {
                 }
             }
         }
-        let postPreflightCameraToken = cameraOverlaySessionToken
+        preflightCameraSessionToken = cameraOverlaySessionToken
 
         if settings.hideDesktopIconsWhileRecording {
             desktopIconsCover?.setHiddenForRecording(true)
@@ -1589,10 +1544,7 @@ final class RecordingCoordinator {
                 guard let self, self.recordingSessionToken == sessionToken else { return }
                 self.countdownWindow = nil
                 self.removeEscapeMonitors()
-                let countdownRequest = self.reconciledRequest(
-                    effectiveRequest,
-                    initialCameraSessionToken: postPreflightCameraToken
-                )
+                let countdownRequest = self.reconciledRequest(effectiveRequest)
                 self.currentRecording = (countdownRequest, self.selectedDisplayID)
                 if !self.beginRecordingStartup(
                     request: countdownRequest,
@@ -1731,15 +1683,11 @@ final class RecordingCoordinator {
                 }
                 if let previous = self.pendingRestart {
                     self.pendingRestart = nil
-                    self.lastRestartCleanupTaskForTesting = Task { @MainActor [weak self] in
-                        let previousVersion = await previous.resolvedSourceVersion()
-                        guard let self else { return }
-                        await self.removeSourceFileIfVersionMatchesAsync(
-                            previous.result.fileURL,
-                            expectedVersion: previousVersion
-                        )
-                        self.cleanupDeliverySessionIfIdle(for: previous.result.fileURL)
-                    }
+                    self.removeSourceFileIfIdentityMatches(
+                        previous.result.fileURL,
+                        expectedIdentity: previous.sourceIdentity
+                    )
+                    self.cleanupDeliverySessionIfIdle(for: previous.result.fileURL)
                 }
                 if self.recorder.state.isActive {
                     self.startClickHighlight()
@@ -1943,10 +1891,8 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let url = result.fileURL
         let format = result.format
-        let sourceVersion = await captureInitialSourceVersion(of: url)
-        expectedSourceVersions[url] = sourceVersion
-        let sourceAuthority: SourceDeletionAuthority = sourceVersion.map(SourceDeletionAuthority.verified)
-            ?? .unverifiedDoNotDelete
+        let sourceIdentity = RecordingFileIdentity.of(url)
+        expectedSourceIdentities[url] = sourceIdentity
         pendingPresentationURLs.insert(url)
         var didLeavePendingPresentation = false
         let leavePendingPresentation = {
@@ -1969,7 +1915,7 @@ final class RecordingCoordinator {
                     codec: configuration.codec,
                     quality: configuration.quality,
                     exportLocationOverride: configuration.exportLocation,
-                    sourceDeletionAuthority: sourceAuthority
+                    expectedSourceIdentity: sourceIdentity
                 )
                 leavePendingPresentation()
                 cleanupDeliverySessionIfIdle(for: url)
@@ -1982,7 +1928,7 @@ final class RecordingCoordinator {
             result: result,
             codec: configuration.codec,
             displayID: configuration.displayID,
-            sourceVersion: sourceVersion
+            sourceIdentity: sourceIdentity
         )
         await showRecordingPreview(take, saveFailure: saveFailure)
         return nil
@@ -2098,14 +2044,9 @@ final class RecordingCoordinator {
             switch action {
             case .delete:
                 let url = result.fileURL
-                let trackedVersion = expectedSourceVersions[url]
-                let initialIdentity = RecordingFileIdentity.of(url)
+                let expectedIdentity = expectedSourceIdentities[url] ?? RecordingFileIdentity.of(url)
                 hideRecordingUI()
-                if let trackedVersion {
-                    await removeSourceFileIfVersionMatchesAsync(url, expectedVersion: trackedVersion)
-                } else if let initialIdentity, RecordingFileIdentity.of(url) == initialIdentity {
-                    try? FileManager.default.removeItem(at: url)
-                }
+                removeSourceFileIfIdentityMatches(url, expectedIdentity: expectedIdentity)
                 cleanupDeliverySessionIfIdle(for: url)
             case .restart:
                 restartAfterStop(result, request: request)
@@ -2130,30 +2071,15 @@ final class RecordingCoordinator {
         )
         let camera = liveCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
         let url = result.fileURL
-        let existingVersion = expectedSourceVersions[url]
-        let initialIdentity = existingVersion == nil ? RecordingFileIdentity.of(url) : nil
-        let versionTask: Task<RecordingFileVersion?, Never>?
-        if existingVersion == nil {
-            versionTask = Task { @MainActor [weak self] in
-                guard let initialIdentity,
-                      let captured = await RecordingFileVersion.captureAsync(of: url),
-                      captured.identity == initialIdentity else {
-                    return nil
-                }
-                if let self, self.expectedSourceVersions[url] == nil {
-                    self.expectedSourceVersions[url] = captured
-                }
-                return captured
-            }
-        } else {
-            versionTask = nil
+        let sourceIdentity = expectedSourceIdentities[url] ?? RecordingFileIdentity.of(url)
+        if let sourceIdentity {
+            expectedSourceIdentities[url] = sourceIdentity
         }
         pendingRestart = RecordedTake(
             result: result,
             codec: restartRequest.codec,
             displayID: currentRecording?.displayID ?? selectedDisplayID,
-            sourceVersion: existingVersion,
-            sourceVersionTask: versionTask
+            sourceIdentity: sourceIdentity
         )
         teleprompterWindow?.state.resetScroll()
         hideRecordingUI(keepTeleprompter: true)
@@ -2172,25 +2098,16 @@ final class RecordingCoordinator {
         codec ?? currentRequest?.codec ?? settings.recordingVideoCodec
     }
 
-    private func captureInitialSourceVersion(of url: URL) async -> RecordingFileVersion? {
-        if let captureInitialSourceVersionForTesting {
-            return await captureInitialSourceVersionForTesting(url)
-        }
-        return await RecordingFileVersion.captureAsync(of: url)
-    }
-
     @discardableResult
-    private func removeSourceFileIfVersionMatchesAsync(
+    private func removeSourceFileIfIdentityMatches(
         _ url: URL,
-        expectedVersion: RecordingFileVersion?
-    ) async -> Bool {
-        guard let expectedVersion,
-              let currentVersion = await RecordingFileVersion.captureAsync(of: url),
-              currentVersion == expectedVersion,
-              RecordingFileIdentity.of(url) == expectedVersion.identity else {
+        expectedIdentity: RecordingFileIdentity?
+    ) -> Bool {
+        guard let expectedIdentity,
+              RecordingFileIdentity.of(url) == expectedIdentity else {
             if FileManager.default.fileExists(atPath: url.path) {
                 NSLog(
-                    "[Capso] Skipping temp recording deletion at %@ due to file version mismatch",
+                    "[Capso] Skipping temp recording deletion at %@ due to file identity mismatch",
                     url.path
                 )
             }
@@ -2210,7 +2127,7 @@ final class RecordingCoordinator {
         }
         let session = RecordingDeliverySession(
             sourceURL: sourceURL,
-            sourceVersion: expectedSourceVersions[sourceURL],
+            sourceIdentity: expectedSourceIdentities[sourceURL],
             exporter: exportRecordingArtifact,
             fileCopier: cloneOrCopyArtifact
         )
@@ -2229,15 +2146,10 @@ final class RecordingCoordinator {
         guard !hasPreview else { return }
 
         deliverySessions.removeValue(forKey: sourceURL)?.invalidate()
-        expectedSourceVersions[sourceURL] = nil
+        expectedSourceIdentities[sourceURL] = nil
         if !FileManager.default.fileExists(atPath: sourceURL.path) {
             cachedClipboardCopies[sourceURL] = nil
         }
-    }
-
-    private enum SourceDeletionAuthority {
-        case verified(RecordingFileVersion)
-        case unverifiedDoNotDelete
     }
 
     private func exportRecording(
@@ -2247,7 +2159,7 @@ final class RecordingCoordinator {
         quality: ExportQuality = .maximum,
         exportLocationOverride: URL? = nil,
         destinationOverride: URL? = nil,
-        sourceDeletionAuthority: SourceDeletionAuthority = .unverifiedDoNotDelete,
+        expectedSourceIdentity: RecordingFileIdentity? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         let destURL = destinationOverride ?? FileNaming.generateFileURL(
@@ -2276,7 +2188,7 @@ final class RecordingCoordinator {
         do {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             let session = deliverySession(for: tempURL)
-            let materialized = try await session.materializeSharedArtifact(
+            let exportedSourceIdentity = try await session.materializeSharedArtifact(
                 format: format,
                 quality: quality,
                 codec: resolvedCodec,
@@ -2308,15 +2220,9 @@ final class RecordingCoordinator {
             decrementActiveExport()
             try await waitForBackgroundSourceCopiesThenDeleteSource(
                 tempURL,
-                sourceDeletionAuthority: sourceDeletionAuthority,
-                exportedSourceVersion: materialized.sourceVersion,
-                publishedDestination: (
-                    url: result,
-                    expectedVersion: RecordingFileVersion(
-                        identity: publishedIdentity,
-                        contentSHA256: materialized.contentSHA256
-                    )
-                )
+                expectedSourceIdentity: expectedSourceIdentity,
+                exportedSourceIdentity: exportedSourceIdentity,
+                publishedDestination: (url: result, expectedIdentity: publishedIdentity)
             )
             return result
         } catch {
@@ -2350,17 +2256,16 @@ final class RecordingCoordinator {
                 fileURL: url, duration: duration, format: interrupted.format,
                 size: interrupted.recordingAreaSize ?? .zero
             )
-            let capturedVersion = await captureInitialSourceVersion(of: url)
-            let verifiedVersion: RecordingFileVersion? = (initialIdentity != nil && capturedVersion?.identity == initialIdentity)
-                ? capturedVersion
+            let verifiedIdentity: RecordingFileIdentity? = (initialIdentity != nil && RecordingFileIdentity.of(url) == initialIdentity)
+                ? initialIdentity
                 : nil
-            expectedSourceVersions[url] = verifiedVersion
+            expectedSourceIdentities[url] = verifiedIdentity
             await showRecordingPreview(
                 RecordedTake(
                     result: result,
                     codec: codec,
                     displayID: displayID,
-                    sourceVersion: verifiedVersion
+                    sourceIdentity: verifiedIdentity
                 )
             )
         }
@@ -2396,16 +2301,9 @@ final class RecordingCoordinator {
         let codec = take.codec
         let tempURL = result.fileURL
         let format = result.format
-        let resolvedTakeVersion = await take.resolvedSourceVersion()
-        let takeSourceAuthority: SourceDeletionAuthority
-        if let resolvedTakeVersion {
-            let recorded = expectedSourceVersions[tempURL] ?? resolvedTakeVersion
-            expectedSourceVersions[tempURL] = recorded
-            takeSourceAuthority = .verified(recorded)
-        } else {
-            // Ownership verification failed during stop, restart, or recovery (the file
-            // changed before initial hashing completed): never re-adopt the live path.
-            takeSourceAuthority = .unverifiedDoNotDelete
+        let takeSourceIdentity = take.sourceIdentity
+        if let takeSourceIdentity, expectedSourceIdentities[tempURL] == nil {
+            expectedSourceIdentities[tempURL] = takeSourceIdentity
         }
         let thumbnail = await RecordingThumbnail.extractThumbnail(from: tempURL)
         let state = RecordingPreviewState()
@@ -2451,17 +2349,14 @@ final class RecordingCoordinator {
                     return
                 case .save:
                     do {
-                        let savedURL = try await self.exportRecording(
+                        _ = try await self.exportRecording(
                             tempURL,
                             format: format,
                             codec: codec,
                             destinationOverride: destination,
-                            sourceDeletionAuthority: takeSourceAuthority,
+                            expectedSourceIdentity: takeSourceIdentity,
                             progress: progress
                         )
-                        guard RecordingFileIdentity.hasNonEmptyRegularFile(at: savedURL) else {
-                            throw CocoaError(.fileWriteUnknown)
-                        }
                     } catch {
                         state.delivery.fail(error.localizedDescription, destination: destination)
                         return
@@ -2496,7 +2391,7 @@ final class RecordingCoordinator {
             let task = Task<Void, Never> { [weak self] in
                 _ = try? await self?.waitForBackgroundSourceCopiesThenDeleteSource(
                     tempURL,
-                    sourceDeletionAuthority: takeSourceAuthority
+                    expectedSourceIdentity: takeSourceIdentity
                 )
             }
             self?.lastDiscardCleanupTaskForTesting = task
@@ -2556,7 +2451,7 @@ final class RecordingCoordinator {
         codec: VideoCodec? = nil,
         quality: ExportQuality = .maximum,
         progress: (@Sendable (Double) -> Void)? = nil
-    ) async -> (url: URL, contentSHA256: Data)? {
+    ) async -> URL? {
         let clipboardDir = clipboardExportDirectory
         let fileName = "capso_clipboard_\(UUID().uuidString).\(FileNaming.fileExtension(for: format.fileFormat))"
         let destinationURL = clipboardDir.appendingPathComponent(fileName)
@@ -2569,10 +2464,10 @@ final class RecordingCoordinator {
         do {
             try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
             let session = deliverySession(for: tempURL)
-            // Materialize and verify SHA-256 outside `clipboardDir` so a concurrent
+            // Materialize outside `clipboardDir` so a concurrent
             // `RecordingClipboard.copy(..., cleaningDirectory: clipboardDir)` cannot delete
-            // this in-flight file before verification completes, then move atomically into place.
-            let materialized = try await session.materializeSharedArtifact(
+            // this in-flight file before moving it atomically into place.
+            _ = try await session.materializeSharedArtifact(
                 format: format,
                 quality: quality,
                 codec: resolvedExportCodec(override: codec),
@@ -2581,7 +2476,7 @@ final class RecordingCoordinator {
             )
             try FileManager.default.createDirectory(at: clipboardDir, withIntermediateDirectories: true)
             try FileManager.default.moveItem(at: stagedURL, to: destinationURL)
-            return (url: destinationURL, contentSHA256: materialized.contentSHA256)
+            return destinationURL
         } catch {
             try? FileManager.default.removeItem(at: stagedURL)
             try? FileManager.default.removeItem(at: destinationURL)
@@ -2599,32 +2494,29 @@ final class RecordingCoordinator {
     ) async -> Bool {
         if reuseExisting {
             _ = await automaticClipboardCopyTasks[tempURL]?.value
-            if let currentSourceVersion = await RecordingFileVersion.captureAsync(of: tempURL),
+            if let currentSourceIdentity = RecordingFileIdentity.of(tempURL),
                let cached = cachedClipboardCopies[tempURL],
-               cached.sourceVersion == currentSourceVersion,
-               cached.copiedVersion.identity.fileSize > 0,
-               await RecordingFileVersion.captureAsync(of: cached.copiedURL) == cached.copiedVersion,
+               cached.sourceIdentity == currentSourceIdentity,
+               cached.copiedIdentity.fileSize > 0,
+               RecordingFileIdentity.of(cached.copiedURL) == cached.copiedIdentity,
                copyRecordingFile(cached.copiedURL) {
                 return true
             }
             cachedClipboardCopies[tempURL] = nil
         }
 
-        let sourceVersion = await RecordingFileVersion.captureAsync(of: tempURL)
-        guard let exported = await exportRecordingToClipboard(
+        let sourceIdentity = RecordingFileIdentity.of(tempURL)
+        guard let exportedURL = await exportRecordingToClipboard(
             tempURL, format: format, codec: codec, quality: quality, progress: progress
         ),
-        let copiedIdentity = RecordingFileIdentity.of(exported.url),
+        let copiedIdentity = RecordingFileIdentity.of(exportedURL),
         copiedIdentity.fileSize > 0,
-        copyRecordingFile(exported.url) else { return false }
-        if let sourceVersion, await RecordingFileVersion.captureAsync(of: tempURL) == sourceVersion {
+        copyRecordingFile(exportedURL) else { return false }
+        if let sourceIdentity, RecordingFileIdentity.of(tempURL) == sourceIdentity {
             cachedClipboardCopies[tempURL] = CachedClipboardCopy(
-                copiedURL: exported.url,
-                sourceVersion: sourceVersion,
-                copiedVersion: RecordingFileVersion(
-                    identity: copiedIdentity,
-                    contentSHA256: exported.contentSHA256
-                )
+                copiedURL: exportedURL,
+                sourceIdentity: sourceIdentity,
+                copiedIdentity: copiedIdentity
             )
         }
         return true
@@ -2632,43 +2524,28 @@ final class RecordingCoordinator {
 
     private func waitForBackgroundSourceCopiesThenDeleteSource(
         _ tempURL: URL,
-        sourceDeletionAuthority: SourceDeletionAuthority,
-        exportedSourceVersion: RecordingFileVersion? = nil,
-        publishedDestination: (url: URL, expectedVersion: RecordingFileVersion)? = nil
+        expectedSourceIdentity targetIdentity: RecordingFileIdentity?,
+        exportedSourceIdentity: RecordingFileIdentity? = nil,
+        publishedDestination: (url: URL, expectedIdentity: RecordingFileIdentity)? = nil
     ) async throws {
-        let targetVersion: RecordingFileVersion?
-        switch sourceDeletionAuthority {
-        case .verified(let version):
-            targetVersion = version
-        case .unverifiedDoNotDelete:
-            targetVersion = nil
-        }
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
             if automaticClipboardCopyTasks[tempURL] == copyTask {
                 automaticClipboardCopyTasks[tempURL] = nil
             }
         }
-        // Hash the source FIRST, then hash the published destination LAST so there is no
-        // async hashing window between verifying the published artifact and deleting `tempURL`.
-        let currentSourceVersion = await RecordingFileVersion.captureAsync(of: tempURL)
         if let published = publishedDestination {
-            guard published.expectedVersion.identity.fileSize > 0,
-                  await RecordingFileVersion.captureAsync(of: published.url) == published.expectedVersion,
-                  RecordingFileIdentity.of(published.url) == published.expectedVersion.identity else {
+            guard published.expectedIdentity.fileSize > 0,
+                  RecordingFileIdentity.of(published.url) == published.expectedIdentity else {
                 cleanupDeliverySessionIfIdle(for: tempURL)
                 throw CocoaError(.fileWriteUnknown)
             }
         }
-        let sourceMatchesAll = targetVersion != nil
-            && currentSourceVersion == targetVersion
-            && (exportedSourceVersion == nil || exportedSourceVersion == targetVersion)
-            && RecordingFileIdentity.of(tempURL) == targetVersion?.identity
-        if sourceMatchesAll {
-            try? FileManager.default.removeItem(at: tempURL)
+        if exportedSourceIdentity == nil || exportedSourceIdentity == targetIdentity {
+            removeSourceFileIfIdentityMatches(tempURL, expectedIdentity: targetIdentity)
         } else if FileManager.default.fileExists(atPath: tempURL.path) {
             NSLog(
-                "[Capso] Skipping temp recording deletion at %@ due to source version mismatch",
+                "[Capso] Skipping temp recording deletion at %@ due to exported source identity mismatch",
                 tempURL.path
             )
         }

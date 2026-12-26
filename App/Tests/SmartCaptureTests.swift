@@ -830,7 +830,6 @@ final class SmartCaptureTests: XCTestCase {
             if outcome == "cancel" { recording.cancelPendingRecordingFlowForTesting() }
             await recording.recordingStartupTaskForTesting?.value
             if outcome == "success" {
-                await recording.lastRestartCleanupTaskForTesting?.value
                 XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
                 XCTAssertNil(recording.recordingPreviewWindow)
             } else {

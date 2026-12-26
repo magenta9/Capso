@@ -4,7 +4,7 @@ Read during diff and PR review. Mechanical checks (12-locale `.xcstrings` comple
 
 ## 1. Destructive Lifecycle & Immutable Async Snapshots
 
-- **Verify file identity before deleting a temporary source.** Lock file identity (including `st_ctimespec`, since user-space `utimensat` can forge `mtime`) synchronously before spawning async cleanup or recovery tasks, bind async encoders to an immutable staged input snapshot instead of reading the mutable live path, and treat any failed initial verification as permanent no-delete authority without re-adopting the live path on Save, Retry, or Discard.
+- **Verify file identity before deleting a temporary source.** Capture synchronous `lstat` identity (`device + inode + fileSize + mtime`) before spawning async delivery, discard, restart, or recovery work, and confirm both the temp source identity and a non-empty published export destination before unlinking the temporary source.
 - **Freeze an immutable snapshot before crossing an `await`.** Async exports, OCR-to-translation handoffs, and recording stop deliveries capture active endpoint/provider configuration, recording stop/export delivery options, and source display ID up front so concurrent edits, settings changes, or new selections leave in-flight jobs and their saved state intact.
 - **Preserve the failed action kind on retry.** Retrying a failed Save As re-uses the Save As path/panel rather than silently falling back to the default save directory.
 - **Audit every sibling action against in-flight async flags.** When guarding `isExporting`, `isBusy`, or `isTransformingImage`, gate cancel, discard, close, auto-close, and background reanalysis entry points alongside the primary trigger button.
