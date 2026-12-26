@@ -105,7 +105,7 @@ Capso keeps the whole first frame and stacks the original pixels from each new s
 - **Automatic** — On-device OCR follows playback, skipping blanks and consecutive repeats. Pause, resume, switch to manual, or click **Done** at any time.
 - **Review and save** — Toggle the side preview from the toolbar. In manual mode or while paused, select a strip to move or delete it. Open **…** to copy, save a PNG, or retake the first frame before adding any strips. Click **Done** to apply your usual screenshot actions.
 
-**Local movies** open in a separate editor from **More Capture Tools → Subtitle Capture → Open Video…** in the menu bar. Press Space to play or pause, use the arrow keys to step through frames, and press Return to append a strip manually. In automatic mode, click **Start Scan** to sample about three frames per second from the current position.
+**Local movies** open in a separate editor from **Stitch Video Subtitles…** in the menu bar. Press Space to play or pause, use the arrow keys to step through frames, and press Return to append a strip manually. In automatic mode, click **Start Scan** to sample about three frames per second from the current position.
 
 OCR reads visible text. For external subtitle tracks, enable them in your player and capture its screen area. Brief, blurred or stylized captions can be missed. Images are limited to 30,000 pixels in height and 64 megapixels overall. Save longer sequences in sections.
 
@@ -127,7 +127,7 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **GIF** — Limit the longer edge to 1920, 1080 or 720 pixels at 10, 15, 20 or 25 fps. GIF recording skips audio and reduces the frame rate for long clips to stay within 600 frames.
 - **After Recording** — Show a preview or save directly to the export folder. A failed direct save leaves the preview open for retry.
 - **Webcam PiP** — 4 shapes (circle, square, portrait, landscape), drag-resize, snap-to-corners, and restart recording without losing your PiP placement or size
-- **Camera presentation mode** — click PiP to expand fullscreen, click again to restore
+- **Camera presentation mode** — While recording, click the **Enter Full Screen** button on the PiP window to fill the recording area. Click **Exit Full Screen** to return to PiP.
 - **System audio + microphone** — When both are enabled, Capso records them separately and mixes them into a single audio track in the MP4.
 - **Recording controls** — pause, stop, restart, delete, timer
 - **Automatic clipboard copy** — optionally export the finished recording as an MP4 or GIF file ready to paste
