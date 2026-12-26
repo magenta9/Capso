@@ -1,5 +1,6 @@
 // Packages/SharedKit/Sources/SharedKit/Utilities/QuickAccessDragFileStore.swift
 import CoreGraphics
+import Darwin
 import Foundation
 
 public enum QuickAccessDragFileStoreError: Error, Equatable {
@@ -30,6 +31,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     private struct CachedEntry {
         let url: URL
+        let identity: DeliveryFileIdentity
         let canonicalPath: String
         let format: ScreenshotOutputFormat
         let quality: Double
@@ -212,7 +214,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         for id: UUID,
         output: ScreenshotOutputOptions = ScreenshotOutputOptions(format: .png, quality: 0.85)
     ) -> URL? {
-        let candidate: URL? = lock.withLock {
+        let candidate: CachedEntry? = lock.withLock {
             guard var cached = cachedEntries[id],
                   cached.format == output.format,
                   cached.quality == output.quality else {
@@ -220,14 +222,16 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             }
             cached.lastAccessedAt = Date()
             cachedEntries[id] = cached
-            return cached.url
+            return cached
         }
         guard let candidate else { return nil }
-        if fileManager.isReadableFile(atPath: candidate.path) {
-            return candidate
+        if fileManager.isReadableFile(atPath: candidate.url.path),
+           DeliveryFileIdentity.of(candidate.url) == candidate.identity {
+            return candidate.url
         }
         lock.withLock {
-            if cachedEntries[id]?.url == candidate {
+            if cachedEntries[id]?.url == candidate.url,
+               cachedEntries[id]?.identity == candidate.identity {
                 cachedEntries.removeValue(forKey: id)
             }
         }
@@ -351,16 +355,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     }
 
     private func removeCachedFileOnIOQueue(for id: UUID) throws {
-        let removedURL: URL? = lock.withLock {
-            cachedEntries.removeValue(forKey: id)?.url
-        }
-        guard let removedURL else { return }
-        if fileManager.fileExists(atPath: removedURL.path) {
-            do {
-                try fileManager.removeItem(at: removedURL)
-            } catch CocoaError.fileNoSuchFile {
-                // Already deleted externally; nothing left to remove.
-            }
+        let removed = lock.withLock { cachedEntries.removeValue(forKey: id) }
+        guard let removed, DeliveryFileIdentity.of(removed.url) == removed.identity else { return }
+        do {
+            try fileManager.removeItem(at: removed.url)
+        } catch CocoaError.fileNoSuchFile {
+            // Already deleted externally; nothing left to remove.
         }
     }
 
@@ -390,32 +390,15 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         output: ScreenshotOutputOptions
     ) -> LookupOutcome {
         while true {
-            let candidate: URL? = lock.withLock {
-                guard var cached = cachedEntries[id],
-                      cached.format == output.format,
-                      cached.quality == output.quality else {
-                    return nil
-                }
-                cached.lastAccessedAt = Date()
-                cachedEntries[id] = cached
-                return cached.url
-            }
-            if let candidate {
-                if fileManager.isReadableFile(atPath: candidate.path) {
-                    return .cached(candidate)
-                }
-                lock.withLock {
-                    if cachedEntries[id]?.url == candidate {
-                        cachedEntries.removeValue(forKey: id)
-                    }
-                }
+            if let cachedURL = cachedFileURL(for: id, output: output) {
+                return .cached(cachedURL)
             }
 
             let decision: LookupOutcome? = lock.withLock {
                 if let cached = cachedEntries[id],
                    cached.format == output.format,
                    cached.quality == output.quality {
-                    return nil // Re-verify readability outside the lock.
+                    return nil // Recheck the new entry's identity and readability outside the lock.
                 }
                 if let existing = inFlightOperations[key] {
                     return .join(existing)
@@ -641,7 +624,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
 
         let reservedSnapshot = lock.withLock { reservedPaths }
-        let fileURL = availableFileURLOnIOQueue(for: preferredURL, reservedPaths: reservedSnapshot)
+        let fileURL = try availableFileURLOnIOQueue(for: preferredURL, reservedPaths: reservedSnapshot)
         let canonicalPath = Self.canonicalFilePath(for: fileURL)
 
         lock.withLock {
@@ -663,10 +646,14 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             throw QuickAccessDragFileStoreError.storageUnavailable
         }
 
+        guard let identity = DeliveryFileIdentity.of(fileURL) else {
+            throw QuickAccessDragFileStoreError.storageUnavailable
+        }
         let now = Date()
         lock.withLock {
             cachedEntries[id] = CachedEntry(
                 url: fileURL,
+                identity: identity,
                 canonicalPath: canonicalPath,
                 format: output.format,
                 quality: output.quality,
@@ -688,17 +675,21 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     private func availableFileURLOnIOQueue(
         for preferredURL: URL,
         reservedPaths: Set<String>
-    ) -> URL {
+    ) throws -> URL {
         let directory = preferredURL.deletingLastPathComponent()
         let canonicalParent = directory.resolvingSymlinksInPath().standardizedFileURL.path
 
-        func isAvailable(_ url: URL) -> Bool {
+        func isAvailable(_ url: URL) throws -> Bool {
             let canonical = "\(canonicalParent)/\(url.lastPathComponent)"
-            return !reservedPaths.contains(canonical)
-                && !fileManager.fileExists(atPath: url.path)
+            guard !reservedPaths.contains(canonical) else { return false }
+            // A dangling symlink still owns its name even though fileExists follows its missing target.
+            var info = stat()
+            if lstat(url.path, &info) == 0 { return false }
+            guard errno == ENOENT else { throw QuickAccessDragFileStoreError.storageUnavailable }
+            return true
         }
 
-        if isAvailable(preferredURL) {
+        if try isAvailable(preferredURL) {
             return preferredURL
         }
 
@@ -710,7 +701,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             let candidate = directory
                 .appendingPathComponent("\(baseName) \(index)", isDirectory: false)
                 .appendingPathExtension(pathExtension)
-            if isAvailable(candidate) {
+            if try isAvailable(candidate) {
                 return candidate
             }
             index += 1

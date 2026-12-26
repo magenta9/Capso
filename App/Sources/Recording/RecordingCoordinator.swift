@@ -77,7 +77,7 @@ final class RecordingCoordinator {
         self?.cancelActiveDiscardConfirmation()
     }
     private var deliverySessions: [URL: RecordingDeliverySession] = [:]
-    private var expectedSourceIdentities: [URL: RecordingFileIdentity] = [:]
+    private var expectedSourceIdentities: [URL: DeliveryFileIdentity] = [:]
     private var activeExportCounts: [URL: Int] = [:]
     private var pendingPresentationURLs: Set<URL> = []
     @ObservationIgnored var copyRecordingFile: (URL) -> Bool = { url in
@@ -94,8 +94,8 @@ final class RecordingCoordinator {
     }
     private struct CachedClipboardCopy {
         let copiedURL: URL
-        let sourceIdentity: RecordingFileIdentity
-        let copiedIdentity: RecordingFileIdentity
+        let sourceIdentity: DeliveryFileIdentity
+        let copiedIdentity: DeliveryFileIdentity
     }
     private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
     private var cachedClipboardCopies: [URL: CachedClipboardCopy] = [:]
@@ -119,7 +119,7 @@ final class RecordingCoordinator {
         let result: RecordingResult
         let codec: VideoCodec
         let displayID: CGDirectDisplayID
-        let sourceIdentity: RecordingFileIdentity?
+        let sourceIdentity: DeliveryFileIdentity?
     }
 
     private struct RecordingDeliveryConfiguration {
@@ -1891,7 +1891,7 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let url = result.fileURL
         let format = result.format
-        let sourceIdentity = RecordingFileIdentity.of(url)
+        let sourceIdentity = DeliveryFileIdentity.of(url)
         expectedSourceIdentities[url] = sourceIdentity
         pendingPresentationURLs.insert(url)
         var didLeavePendingPresentation = false
@@ -2044,7 +2044,7 @@ final class RecordingCoordinator {
             switch action {
             case .delete:
                 let url = result.fileURL
-                let expectedIdentity = expectedSourceIdentities[url] ?? RecordingFileIdentity.of(url)
+                let expectedIdentity = expectedSourceIdentities[url] ?? DeliveryFileIdentity.of(url)
                 hideRecordingUI()
                 removeSourceFileIfIdentityMatches(url, expectedIdentity: expectedIdentity)
                 cleanupDeliverySessionIfIdle(for: url)
@@ -2071,7 +2071,7 @@ final class RecordingCoordinator {
         )
         let camera = liveCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
         let url = result.fileURL
-        let sourceIdentity = expectedSourceIdentities[url] ?? RecordingFileIdentity.of(url)
+        let sourceIdentity = expectedSourceIdentities[url] ?? DeliveryFileIdentity.of(url)
         if let sourceIdentity {
             expectedSourceIdentities[url] = sourceIdentity
         }
@@ -2101,10 +2101,10 @@ final class RecordingCoordinator {
     @discardableResult
     private func removeSourceFileIfIdentityMatches(
         _ url: URL,
-        expectedIdentity: RecordingFileIdentity?
+        expectedIdentity: DeliveryFileIdentity?
     ) -> Bool {
         guard let expectedIdentity,
-              RecordingFileIdentity.of(url) == expectedIdentity else {
+              DeliveryFileIdentity.of(url) == expectedIdentity else {
             if FileManager.default.fileExists(atPath: url.path) {
                 NSLog(
                     "[Capso] Skipping temp recording deletion at %@ due to file identity mismatch",
@@ -2159,7 +2159,7 @@ final class RecordingCoordinator {
         quality: ExportQuality = .maximum,
         exportLocationOverride: URL? = nil,
         destinationOverride: URL? = nil,
-        expectedSourceIdentity: RecordingFileIdentity? = nil,
+        expectedSourceIdentity: DeliveryFileIdentity? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         let destURL = destinationOverride ?? FileNaming.generateFileURL(
@@ -2213,7 +2213,7 @@ final class RecordingCoordinator {
                     suffix += 1
                 }
             }
-            guard let publishedIdentity = RecordingFileIdentity.of(result),
+            guard let publishedIdentity = DeliveryFileIdentity.of(result),
                   publishedIdentity.fileSize > 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
@@ -2246,7 +2246,7 @@ final class RecordingCoordinator {
             return nil
         }
         let url = interrupted.videoURL
-        let initialIdentity = RecordingFileIdentity.of(url)
+        let initialIdentity = DeliveryFileIdentity.of(url)
         let displayID = selectedDisplayID
         let codec = settings.recordingVideoCodec
         return Task {
@@ -2256,7 +2256,7 @@ final class RecordingCoordinator {
                 fileURL: url, duration: duration, format: interrupted.format,
                 size: interrupted.recordingAreaSize ?? .zero
             )
-            let verifiedIdentity: RecordingFileIdentity? = (initialIdentity != nil && RecordingFileIdentity.of(url) == initialIdentity)
+            let verifiedIdentity: DeliveryFileIdentity? = (initialIdentity != nil && DeliveryFileIdentity.of(url) == initialIdentity)
                 ? initialIdentity
                 : nil
             expectedSourceIdentities[url] = verifiedIdentity
@@ -2494,25 +2494,25 @@ final class RecordingCoordinator {
     ) async -> Bool {
         if reuseExisting {
             _ = await automaticClipboardCopyTasks[tempURL]?.value
-            if let currentSourceIdentity = RecordingFileIdentity.of(tempURL),
+            if let currentSourceIdentity = DeliveryFileIdentity.of(tempURL),
                let cached = cachedClipboardCopies[tempURL],
                cached.sourceIdentity == currentSourceIdentity,
                cached.copiedIdentity.fileSize > 0,
-               RecordingFileIdentity.of(cached.copiedURL) == cached.copiedIdentity,
+               DeliveryFileIdentity.of(cached.copiedURL) == cached.copiedIdentity,
                copyRecordingFile(cached.copiedURL) {
                 return true
             }
             cachedClipboardCopies[tempURL] = nil
         }
 
-        let sourceIdentity = RecordingFileIdentity.of(tempURL)
+        let sourceIdentity = DeliveryFileIdentity.of(tempURL)
         guard let exportedURL = await exportRecordingToClipboard(
             tempURL, format: format, codec: codec, quality: quality, progress: progress
         ),
-        let copiedIdentity = RecordingFileIdentity.of(exportedURL),
+        let copiedIdentity = DeliveryFileIdentity.of(exportedURL),
         copiedIdentity.fileSize > 0,
         copyRecordingFile(exportedURL) else { return false }
-        if let sourceIdentity, RecordingFileIdentity.of(tempURL) == sourceIdentity {
+        if let sourceIdentity, DeliveryFileIdentity.of(tempURL) == sourceIdentity {
             cachedClipboardCopies[tempURL] = CachedClipboardCopy(
                 copiedURL: exportedURL,
                 sourceIdentity: sourceIdentity,
@@ -2524,9 +2524,9 @@ final class RecordingCoordinator {
 
     private func waitForBackgroundSourceCopiesThenDeleteSource(
         _ tempURL: URL,
-        expectedSourceIdentity targetIdentity: RecordingFileIdentity?,
-        exportedSourceIdentity: RecordingFileIdentity? = nil,
-        publishedDestination: (url: URL, expectedIdentity: RecordingFileIdentity)? = nil
+        expectedSourceIdentity targetIdentity: DeliveryFileIdentity?,
+        exportedSourceIdentity: DeliveryFileIdentity? = nil,
+        publishedDestination: (url: URL, expectedIdentity: DeliveryFileIdentity)? = nil
     ) async throws {
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
@@ -2536,7 +2536,7 @@ final class RecordingCoordinator {
         }
         if let published = publishedDestination {
             guard published.expectedIdentity.fileSize > 0,
-                  RecordingFileIdentity.of(published.url) == published.expectedIdentity else {
+                  DeliveryFileIdentity.of(published.url) == published.expectedIdentity else {
                 cleanupDeliverySessionIfIdle(for: tempURL)
                 throw CocoaError(.fileWriteUnknown)
             }
