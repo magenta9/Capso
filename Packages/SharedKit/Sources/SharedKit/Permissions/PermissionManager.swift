@@ -82,6 +82,10 @@ public enum PermissionKind: String, CaseIterable, Sendable {
 }
 
 public struct PermissionSystemClient: Sendable {
+    public var preflightScreenRecording: @Sendable () -> Bool
+    public var screenRecordingStatus: @Sendable () async -> Bool
+    public var accessibilityStatus: @Sendable () -> Bool
+    public var inputMonitoringStatus: @Sendable () -> Bool
     public var cameraStatus: @Sendable () -> PermissionAuthorizationStatus
     public var requestCamera: @Sendable () async -> Bool
     public var microphoneStatus: @Sendable () -> PermissionAuthorizationStatus
@@ -89,6 +93,13 @@ public struct PermissionSystemClient: Sendable {
     public var openSettingsURL: @Sendable (URL) -> Void
 
     public init(
+        preflightScreenRecording: @escaping @Sendable () -> Bool = { CGPreflightScreenCaptureAccess() },
+        screenRecordingStatus: @escaping @Sendable () async -> Bool = {
+            // A live check reflects consent expirations that preflight alone can miss.
+            (try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)) != nil
+        },
+        accessibilityStatus: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+        inputMonitoringStatus: @escaping @Sendable () -> Bool = { CGPreflightListenEventAccess() },
         cameraStatus: @escaping @Sendable () -> PermissionAuthorizationStatus = {
             PermissionAuthorizationStatus(avStatus: AVCaptureDevice.authorizationStatus(for: .video))
         },
@@ -105,6 +116,10 @@ public struct PermissionSystemClient: Sendable {
             NSWorkspace.shared.open(url)
         }
     ) {
+        self.preflightScreenRecording = preflightScreenRecording
+        self.screenRecordingStatus = screenRecordingStatus
+        self.accessibilityStatus = accessibilityStatus
+        self.inputMonitoringStatus = inputMonitoringStatus
         self.cameraStatus = cameraStatus
         self.requestCamera = requestCamera
         self.microphoneStatus = microphoneStatus
@@ -120,14 +135,25 @@ public struct PermissionSystemClient: Sendable {
 public final class PermissionManager {
     @ObservationIgnored private let client: PermissionSystemClient
 
-    public private(set) var screenRecordingGranted: Bool = false
+    private var checked: Set<PermissionKind> = []
+    public private(set) var screenRecordingGranted: Bool = false {
+        didSet { checked.insert(.screenRecording) }
+    }
     public private(set) var cameraGranted: Bool = false
     public private(set) var microphoneGranted: Bool = false
-    public private(set) var accessibilityGranted: Bool = false
-    public private(set) var inputMonitoringGranted: Bool = false
+    public private(set) var accessibilityGranted: Bool = false {
+        didSet { checked.insert(.accessibility) }
+    }
+    public private(set) var inputMonitoringGranted: Bool = false {
+        didSet { checked.insert(.inputMonitoring) }
+    }
 
-    public private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
-    public private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
+    public private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined {
+        didSet { checked.insert(.camera) }
+    }
+    public private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined {
+        didSet { checked.insert(.microphone) }
+    }
 
     public init(client: PermissionSystemClient = .live) {
         self.client = client
@@ -152,6 +178,20 @@ public final class PermissionManager {
         kind.primaryAction(for: status(for: kind))
     }
 
+    /// A system-reported .notDetermined is distinct from a status never checked.
+    public func knownStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus? {
+        checked.contains(kind) ? status(for: kind) : nil
+    }
+
+    /// Read cached authorization decisions without requesting access or listing windows.
+    public func preflightPermissions() {
+        screenRecordingGranted = client.preflightScreenRecording()
+        checkAccessibilityPermission()
+        checkInputMonitoringPermission()
+        checkCameraPermission()
+        checkMicrophonePermission()
+    }
+
     public func refreshAll() async {
         await checkScreenRecordingPermission()
         checkAccessibilityPermission()
@@ -163,14 +203,7 @@ public final class PermissionManager {
     // MARK: - Screen Recording
 
     public func checkScreenRecordingPermission() async {
-        // Query ScreenCaptureKit live (on-screen non-desktop windows only to keep XPC light)
-        // so runtime System Settings toggles and macOS 15 consent expirations reflect immediately.
-        do {
-            _ = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            screenRecordingGranted = true
-        } catch {
-            screenRecordingGranted = false
-        }
+        screenRecordingGranted = await client.screenRecordingStatus()
     }
 
     // MARK: - Camera
@@ -236,7 +269,7 @@ public final class PermissionManager {
     // MARK: - Accessibility
 
     public func checkAccessibilityPermission() {
-        accessibilityGranted = AXIsProcessTrusted()
+        accessibilityGranted = client.accessibilityStatus()
     }
 
     /// Prompt the user to grant Accessibility permission.
@@ -250,7 +283,7 @@ public final class PermissionManager {
     // MARK: - Input Monitoring
 
     public func checkInputMonitoringPermission() {
-        inputMonitoringGranted = CGPreflightListenEventAccess()
+        inputMonitoringGranted = client.inputMonitoringStatus()
     }
 
     /// Request Input Monitoring so global keystroke monitors can receive events.

@@ -11,13 +11,15 @@ final class PreferencesNavigation {
     }
 
     private var history: [PreferencesTab]
+    private let onSearchStart: () -> Void
     private var position = 0
     private(set) var query = ""
-    private(set) var selection = 0
+    private(set) var selection: SettingsSearch.Target?
     private(set) var destination: Destination?
 
-    init(initialTab: PreferencesTab) {
+    init(initialTab: PreferencesTab, onSearchStart: @escaping () -> Void = {}) {
         history = [initialTab]
+        self.onSearchStart = onSearchStart
     }
 
     var selectedTab: PreferencesTab { history[position] }
@@ -26,13 +28,29 @@ final class PreferencesNavigation {
     var isSearching: Bool { query.contains { !$0.isWhitespace } }
 
     func search(_ text: String) {
+        let wasSearching = isSearching
         query = text
-        selection = 0
+        selection = nil
         destination = nil
+        if !wasSearching && isSearching { onSearchStart() }
     }
 
-    func moveSelection(by delta: Int, count: Int) {
-        selection = max(0, min(selection + delta, count - 1))
+    func moveSelection(by delta: Int, in entries: [SettingsSearch.Entry]) {
+        guard !entries.isEmpty else {
+            selection = nil
+            return
+        }
+        let current = entries.firstIndex { $0.id == selection } ?? 0
+        selection = entries[max(0, min(current + delta, entries.count - 1))].id
+    }
+
+    func openResult(_ target: SettingsSearch.Target?, in entries: [SettingsSearch.Entry]) {
+        // A control can disappear between displaying the results and handling the event.
+        guard let match = entries.first(where: { target == nil || $0.id == target }) else {
+            moveSelection(by: 0, in: entries)
+            return
+        }
+        open(match)
     }
 
     func open(_ result: SettingsSearch.Entry) {

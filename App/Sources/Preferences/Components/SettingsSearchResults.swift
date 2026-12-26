@@ -2,33 +2,45 @@ import SwiftUI
 
 struct SettingsSearchResults: View {
     let navigation: PreferencesNavigation
-    let entries: [SettingsSearch.Entry]
+    let updateManager: UpdateManager?
+    let results: () -> [SettingsSearch.Entry]
     @State private var hovered: SettingsSearch.Target?
 
     var body: some View {
-        if entries.isEmpty {
-            Text("No matching settings")
-                .foregroundStyle(.secondary)
+        if let updateManager {
+            ObservingUpdates(manager: updateManager) { resultList(results()) }
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                            resultRow(entry, isSelected: index == navigation.selection)
-                                .id(entry.id)
+            resultList(results())
+        }
+    }
+
+    private func resultList(_ entries: [SettingsSearch.Entry]) -> some View {
+        ScrollViewReader { proxy in
+            Group {
+                if entries.isEmpty {
+                    Text("No matching settings")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(entries) { entry in
+                                resultRow(entry, isSelected: entry.id == navigation.selection)
+                                    .id(entry.id)
+                            }
                         }
-                    }
-                    .padding(16)
-                }
-                .onChange(of: navigation.selection) {
-                    if entries.indices.contains(navigation.selection) {
-                        proxy.scrollTo(entries[navigation.selection].id)
+                        .padding(16)
                     }
                 }
-                .onChange(of: entries) {
-                    navigation.moveSelection(by: 0, count: entries.count)
-                    if let first = entries.first { proxy.scrollTo(first.id, anchor: .top) }
-                }
+            }
+            .onChange(of: navigation.selection) {
+                if let selection = navigation.selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: entries, initial: true) {
+                navigation.moveSelection(by: 0, in: entries)
+                if let selection = navigation.selection { proxy.scrollTo(selection) }
+            }
+            .onChange(of: navigation.query) {
+                navigation.moveSelection(by: 0, in: entries)
             }
         }
     }
@@ -38,7 +50,7 @@ struct SettingsSearchResults: View {
         let tab = NSLocalizedString(entry.tab.titleKey, comment: "")
         let group = NSLocalizedString(entry.group, comment: "")
         return Button {
-            navigation.open(entry)
+            navigation.openResult(entry.id, in: results())
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: label)
@@ -58,4 +70,12 @@ struct SettingsSearchResults: View {
         .accessibilityLabel(Text(verbatim: "\(label), \(tab), \(group)"))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
+
+// The Updates section is mounted only on General, but a search can start on any page.
+private struct ObservingUpdates<Content: View>: View {
+    @ObservedObject var manager: UpdateManager
+    @ViewBuilder let content: () -> Content
+
+    var body: some View { content() }
 }

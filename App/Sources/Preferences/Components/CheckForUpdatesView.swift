@@ -105,7 +105,7 @@ final class UpdateManager: NSObject, ObservableObject {
         guard !hasStartedUpdater else { return }
         hasStartedUpdater = true
         isSyncingFromUpdater = true
-        canCheckForUpdates = isOffline ? false : self.updater.canCheckForUpdates
+        refreshCheckAvailability()
         automaticallyChecksForUpdates = self.updater.automaticallyChecksForUpdates
         updateCheckFrequency = UpdateCheckFrequency(closestTo: self.updater.updateCheckInterval)
         automaticallyDownloadsUpdates = self.updater.storedAutomaticallyDownloadsUpdates
@@ -115,14 +115,18 @@ final class UpdateManager: NSObject, ObservableObject {
         }
     }
 
+    func refreshCheckAvailability() {
+        canCheckForUpdates = !isOffline && updater.canCheckForUpdates
+    }
+
     /// Sparkle's properties are KVO-compliant; a stand-in updater is not, and
     /// keeps whatever state the test sets on it.
     private func startObservingSparkleUpdater() {
         guard let sparkleUpdater = updater as? SPUUpdater else { return }
 
-        canCheckObservation = sparkleUpdater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] updater, _ in
+        canCheckObservation = sparkleUpdater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, _ in
             Task { @MainActor in
-                self?.canCheckForUpdates = updater.canCheckForUpdates
+                self?.refreshCheckAvailability()
             }
         }
         autoCheckObservation = sparkleUpdater.observe(\.automaticallyChecksForUpdates, options: [.new]) { [weak self] updater, _ in

@@ -130,12 +130,13 @@ enum SettingsSearch {
             return entry
         }
         for kind in PermissionSettingsView.canonicalOrder {
-            let status = viewModel.permissionStatus(for: kind)
+            let keywords = viewModel.knownPermissionStatus(for: kind).map { status in
+                [status.isGranted ? "Allowed" : "Needs Access",
+                 kind.primaryAction(for: status) == .request ? "Request" : "Open Settings"]
+            } ?? []
             items.append(Entry(
                 .permission(kind), .permissions, "Privacy & Security", PermissionSettingsView.rowTitle(for: kind),
-                PermissionSettingsView.rowSubtitle(for: kind),
-                keywords: [status.isGranted ? "Allowed" : "Needs Access",
-                           kind.primaryAction(for: status) == .request ? "Request" : "Open Settings"]
+                PermissionSettingsView.rowSubtitle(for: kind), keywords: keywords
             ))
         }
         if viewModel.capturePresetsEnabled {

@@ -17,14 +17,6 @@ final class PreferencesViewModel {
     let networkPolicy: NetworkPolicy
     let interfaceLanguage = InterfaceLanguage()
 
-    private(set) var screenRecordingGranted: Bool = false
-    private(set) var accessibilityGranted: Bool = false
-    private(set) var inputMonitoringGranted: Bool = false
-    private(set) var cameraGranted: Bool = false
-    private(set) var microphoneGranted: Bool = false
-    private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
-    private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
-
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
         components.calendar = Calendar(identifier: .gregorian)
@@ -553,42 +545,27 @@ final class PreferencesViewModel {
     // MARK: Permissions
 
     func permissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus {
-        switch kind {
-        case .screenRecording:
-            screenRecordingGranted ? .authorized : .denied
-        case .accessibility:
-            accessibilityGranted ? .authorized : .denied
-        case .inputMonitoring:
-            inputMonitoringGranted ? .authorized : .denied
-        case .camera:
-            cameraStatus
-        case .microphone:
-            microphoneStatus
-        }
+        permissionManager.status(for: kind)
+    }
+
+    func knownPermissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus? {
+        permissionManager.knownStatus(for: kind)
+    }
+
+    func preflightPermissions() {
+        permissionManager.preflightPermissions()
     }
 
     func refreshPermissions() async {
         await permissionManager.refreshAll()
-        updatePermissionSnapshot()
     }
 
     func requestPermission(_ kind: PermissionKind) async {
         await permissionManager.requestOrOpenSettings(for: kind)
-        updatePermissionSnapshot()
     }
 
     func openPermissionSettings(_ kind: PermissionKind) {
         permissionManager.openSettings(for: kind)
-    }
-
-    private func updatePermissionSnapshot() {
-        screenRecordingGranted = permissionManager.screenRecordingGranted
-        accessibilityGranted = permissionManager.accessibilityGranted
-        inputMonitoringGranted = permissionManager.inputMonitoringGranted
-        cameraGranted = permissionManager.cameraGranted
-        microphoneGranted = permissionManager.microphoneGranted
-        cameraStatus = permissionManager.cameraStatus
-        microphoneStatus = permissionManager.microphoneStatus
     }
 
     // MARK: Version

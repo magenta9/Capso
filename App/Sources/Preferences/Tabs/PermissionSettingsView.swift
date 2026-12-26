@@ -33,9 +33,6 @@ struct PermissionSettingsView: View {
         .task {
             await viewModel.refreshPermissions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refresh()
-        }
     }
 
     var permissionRows: some View {

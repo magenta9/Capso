@@ -80,10 +80,9 @@ struct SettingsSearchField: NSViewRepresentable {
             case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
                 guard navigation.isSearching else { return false }
                 navigation.moveSelection(by: command == #selector(NSResponder.moveUp(_:)) ? -1 : 1,
-                                         count: parent.results().count)
+                                         in: parent.results())
             case #selector(NSResponder.insertNewline(_:)):
-                let results = parent.results()
-                if results.indices.contains(navigation.selection) { navigation.open(results[navigation.selection]) }
+                navigation.openResult(navigation.selection, in: parent.results())
             case #selector(NSResponder.cancelOperation(_:)):
                 guard !navigation.query.isEmpty else { return false }
                 navigation.search("")

@@ -83,7 +83,7 @@ struct PreferencesView: View {
     init(viewModel: PreferencesViewModel, updateManager: UpdateManager?, initialTab: PreferencesTab? = nil) {
         self.viewModel = viewModel
         self.updateManager = updateManager
-        navigation = PreferencesNavigation(initialTab: initialTab ?? .general)
+        navigation = PreferencesNavigation(initialTab: initialTab ?? .general, onSearchStart: viewModel.preflightPermissions)
     }
 
     var body: some View {
@@ -104,6 +104,13 @@ struct PreferencesView: View {
         .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
             if let tab = Self.resolveTab(from: notification.object) {
                 navigation.show(tab)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if navigation.isSearching {
+                viewModel.preflightPermissions()
+            } else if navigation.selectedTab == .permissions {
+                Task { await viewModel.refreshPermissions() }
             }
         }
     }
@@ -215,7 +222,7 @@ struct PreferencesView: View {
         .accessibilityHidden(searching)
         .overlay {
             if searching {
-                SettingsSearchResults(navigation: navigation, entries: searchResults())
+                SettingsSearchResults(navigation: navigation, updateManager: updateManager, results: searchResults)
             }
         }
     }

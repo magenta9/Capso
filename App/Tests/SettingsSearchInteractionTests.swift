@@ -2,6 +2,7 @@ import AppKit
 import KeyboardShortcuts
 import SharedKit
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -13,12 +14,13 @@ final class SettingsSearchInteractionTests: XCTestCase {
         navigation.search("   \n")
         XCTAssertFalse(navigation.isSearching)
         navigation.search("scroll")
-        navigation.moveSelection(by: -1, count: 2)
-        XCTAssertEqual(navigation.selection, 0)
-        navigation.moveSelection(by: 2, count: 2)
-        XCTAssertEqual(navigation.selection, 1)
+        let entries = [entry, SettingsItem.quickScreenshot.entry]
+        navigation.moveSelection(by: -1, in: entries)
+        XCTAssertEqual(navigation.selection, entry.id)
+        navigation.moveSelection(by: 2, in: entries)
+        XCTAssertEqual(navigation.selection, .item(.quickScreenshot))
         navigation.search("长截图")
-        XCTAssertEqual(navigation.selection, 0)
+        XCTAssertNil(navigation.selection)
         navigation.open(entry)
         XCTAssertEqual(navigation.selectedTab, .shortcuts)
         XCTAssertTrue(navigation.query.isEmpty)
@@ -119,14 +121,26 @@ final class SettingsSearchInteractionTests: XCTestCase {
         }
     }
 
+    private func permissionClient() -> PermissionSystemClient {
+        PermissionSystemClient(
+            preflightScreenRecording: { false },
+            screenRecordingStatus: { XCTFail("Unexpected live screen check"); return false },
+            accessibilityStatus: { true }, inputMonitoringStatus: { false },
+            cameraStatus: { .denied }, requestCamera: { XCTFail("Unexpected camera request"); return false },
+            microphoneStatus: { .notDetermined }, requestMicrophone: { XCTFail("Unexpected microphone request"); return false },
+            openSettingsURL: { _ in XCTFail("Unexpected System Settings action") }
+        )
+    }
+
     private func makeSettings(
-        tab: PreferencesTab, updates: UpdateManager? = nil
+        tab: PreferencesTab, updates: UpdateManager? = nil, permissions: PermissionSystemClient? = nil
     ) throws -> (PreferencesView, NSWindow) {
         let suite = "SettingsSearchInteractionTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
         let model = PreferencesViewModel(
-            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(),
+            settings: AppSettings(defaults: defaults),
+            permissionManager: PermissionManager(client: permissions ?? permissionClient()),
             networkPolicy: NetworkPolicy(isOffline: updates == nil)
         )
         let root = PreferencesView(viewModel: model, updateManager: updates, initialTab: tab)
@@ -209,6 +223,140 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertEqual(navigation.destination?.target, entry.id)
     }
 
+    func testChangingUpdateOptionsPreservesTheSelectedSearchTarget() async throws {
+        let updater = FakeSoftwareUpdater()
+        updater.automaticallyChecksForUpdates = false
+        let manager = UpdateManager(updater: updater, isOffline: false)
+        let (root, window) = try makeSettings(tab: .recording, updates: manager)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        func searchField() -> NSSearchField? {
+            descendants(content).compactMap { $0 as? NSSearchField }.first
+        }
+        await layout(window) { searchField() != nil }
+        let field = try XCTUnwrap(searchField())
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("Updates", replacementRange: NSRange(location: 0, length: 0))
+        editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+        XCTAssertEqual(root.navigation.selection, .item(.checkForUpdates))
+        manager.automaticallyChecksForUpdates = true
+        let entries = SettingsSearch.matches("Updates", viewModel: root.viewModel, updateManager: manager)
+        XCTAssertEqual(entries.firstIndex { $0.id == root.navigation.selection }, 2)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(root.navigation.destination?.target, .item(.checkForUpdates))
+        XCTAssertEqual(updater.checkForUpdateInformationCount, 0)
+        XCTAssertEqual(updater.checkForUpdatesCount, 0)
+    }
+
+    func testFirstSearchAndReactivationUsePassivePermissionChecks() async throws {
+        let camera = Mutex<PermissionAuthorizationStatus>(.authorized)
+        let checks = Mutex(0)
+        let fullChecks = Mutex(0)
+        var client = permissionClient()
+        client.cameraStatus = {
+            checks.withLock { $0 += 1 }
+            return camera.withLock { $0 }
+        }
+        client.screenRecordingStatus = {
+            fullChecks.withLock { $0 += 1 }
+            return false
+        }
+        let (root, window) = try makeSettings(tab: .recording, permissions: client)
+        defer { window.close() }
+        let navigation = root.navigation
+        let content = try XCTUnwrap(window.contentView)
+        func field() -> NSSearchField? { descendants(content).compactMap { $0 as? NSSearchField }.first }
+        await layout(window) { field() != nil }
+        XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(field())))
+        let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
+        editor.insertText("Camera", replacementRange: NSRange(location: 0, length: 0))
+        editor.insertText(" Allowed", replacementRange: NSRange(location: 6, length: 0))
+        await layout(window) { navigation.selection == .permission(.camera) }
+        XCTAssertEqual(navigation.selection, .permission(.camera))
+        XCTAssertEqual(checks.withLock { $0 }, 1)
+        XCTAssertEqual(root.viewModel.permissionStatus(for: .camera), .authorized)
+        camera.withLock { $0 = .denied }
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        await layout(window) { navigation.selection == nil }
+        XCTAssertNil(navigation.selection)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(navigation.selectedTab, .recording)
+        XCTAssertEqual(navigation.query, "Camera Allowed")
+        XCTAssertEqual(checks.withLock { $0 }, 2)
+        XCTAssertEqual(fullChecks.withLock { $0 }, 0)
+        editor.insertText("Camera Open Settings", replacementRange: NSRange(location: 0, length: 14))
+        await layout(window) { navigation.selection == .permission(.camera) }
+        XCTAssertEqual(checks.withLock { $0 }, 2)
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        await layout(window) { fullChecks.withLock { $0 } == 1 }
+        XCTAssertEqual(fullChecks.withLock { $0 }, 1)
+        XCTAssertEqual(navigation.selectedTab, .permissions)
+        XCTAssertEqual(navigation.destination?.target, .permission(.camera))
+        XCTAssertEqual(root.viewModel.permissionStatus(for: .camera), .denied)
+    }
+
+    func testBusyAndIdleUpdatesRefreshVisibleResultsAndUseTheDisplayedTarget() async throws {
+        for clickFirst in [false, true] {
+            let updater = FakeSoftwareUpdater()
+            updater.canCheckForUpdates = false
+            let manager = UpdateManager(updater: updater, isOffline: false)
+            let (root, window) = try makeSettings(tab: .recording, updates: manager)
+            defer { window.close() }
+            let content = try XCTUnwrap(window.contentView)
+            func field() -> NSSearchField? {
+                descendants(content).compactMap { $0 as? NSSearchField }.first
+            }
+            await layout(window) { field() != nil }
+            let initial = Set(descendants(content).compactMap { $0 as? NSScrollView })
+            func results() -> NSView? {
+                descendants(content).compactMap { $0 as? NSScrollView }
+                    .first { !initial.contains($0) }?.documentView
+            }
+            XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(field())))
+            let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
+            editor.insertText("Check for Updates", replacementRange: NSRange(location: 0, length: 0))
+            let navigation = root.navigation
+            await layout(window) { navigation.selection == .item(.checkAutomatically) && results() != nil }
+            XCTAssertEqual(navigation.selection, .item(.checkAutomatically))
+            let list = try XCTUnwrap(results())
+            let busyHeight = list.bounds.height
+            XCTAssertGreaterThan(busyHeight, 0)
+            for idle in [true, false, true] {
+                updater.canCheckForUpdates = idle
+                manager.refreshCheckAvailability()
+                await layout(window) {
+                    (list.bounds.height > busyHeight) == idle && navigation.selection == .item(.checkAutomatically)
+                }
+                XCTAssertEqual(list.bounds.height > busyHeight, idle)
+                XCTAssertEqual(navigation.query, "Check for Updates")
+                XCTAssertEqual(navigation.selection, .item(.checkAutomatically))
+                if idle && !clickFirst {
+                    editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
+                    XCTAssertEqual(navigation.selection, .item(.checkForUpdates))
+                }
+            }
+            if clickFirst {
+                let point = list.convert(CGPoint(x: list.bounds.midX, y: list.bounds.minY + 36), to: nil)
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                        pressure: type == .leftMouseDown ? 1 : 0
+                    )))
+                }
+            } else {
+                editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+                XCTAssertEqual(navigation.selection, .item(.checkAutomatically))
+                editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            }
+            await layout(window) { navigation.selectedTab == .general }
+            XCTAssertEqual(navigation.destination?.target, clickFirst ? .item(.checkForUpdates) : .item(.checkAutomatically))
+            XCTAssertEqual(updater.checkForUpdateInformationCount, 0)
+            XCTAssertEqual(updater.checkForUpdatesCount, 0)
+        }
+    }
+
     func testReturnRevealsTheRealAdvancedRecorderAndClearingKeepsFocus() async throws {
         let suite = "SettingsSearchInteractionTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -219,7 +367,9 @@ final class SettingsSearchInteractionTests: XCTestCase {
         defer {
             if !hadSubtitle { KeyboardShortcuts.setShortcut(nil, for: subtitle) }
         }
-        let model = PreferencesViewModel(settings: AppSettings(defaults: defaults), permissionManager: PermissionManager())
+        let model = PreferencesViewModel(
+            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(client: permissionClient())
+        )
         let root = PreferencesView(viewModel: model, updateManager: nil, initialTab: .recording)
         let window = PreferencesWindow.makeWindow(content: root)
         defer {
@@ -257,10 +407,12 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertTrue(root.navigation.query.isEmpty)
         XCTAssertTrue(search.currentEditor() === editor)
         type("capture")
+        let matches = SettingsSearch.matches("capture", viewModel: model, updateManager: nil)
+        XCTAssertGreaterThanOrEqual(matches.count, 2)
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
-        XCTAssertEqual(root.navigation.selection, 1)
+        XCTAssertEqual(root.navigation.selection, matches[1].id)
         editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
-        XCTAssertEqual(root.navigation.selection, 0)
+        XCTAssertEqual(root.navigation.selection, matches[0].id)
         type("长截图")
         await layout(window) { root.navigation.query == "长截图" }
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))

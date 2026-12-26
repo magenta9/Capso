@@ -1,6 +1,7 @@
 import AppKit
 import SharedKit
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -164,6 +165,40 @@ final class SettingsSearchTests: XCTestCase {
         for item in [SettingsItem.offlineMode, .translationProvider, .translationAPIKey, .testProviderConnection,
                      .translationProviderModel, .translationProviderEndpoint] {
             XCTAssertFalse(ids.contains(.item(item)))
+        }
+    }
+
+    func testPermissionResultsFollowKnownStatusesBeforeVisitingThePage() throws {
+        let suite = "SettingsSearchTests.permissions.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let camera = Mutex<PermissionAuthorizationStatus>(.authorized)
+        let manager = PermissionManager(client: PermissionSystemClient(
+            cameraStatus: { camera.withLock { $0 } },
+            requestCamera: { XCTFail("Search requested camera access"); return false },
+            microphoneStatus: { .notDetermined },
+            requestMicrophone: { XCTFail("Search requested microphone access"); return false },
+            openSettingsURL: { _ in XCTFail("Search opened System Settings") }
+        ))
+        let vm = PreferencesViewModel(settings: AppSettings(defaults: defaults), permissionManager: manager)
+        func has(_ query: String, _ kind: PermissionKind) -> Bool {
+            SettingsSearch.matches(query, viewModel: vm, updateManager: nil).contains { $0.id == .permission(kind) }
+        }
+        XCTAssertTrue(has("Screen Recording", .screenRecording))
+        XCTAssertFalse(has("Screen Recording Needs Access", .screenRecording))
+        XCTAssertFalse(has("Camera Request", .camera))
+        manager.checkCameraPermission()
+        manager.checkMicrophonePermission()
+        XCTAssertTrue(has("Camera Allowed", .camera))
+        XCTAssertTrue(has("Camera Open Settings", .camera))
+        XCTAssertTrue(has("Microphone Request", .microphone))
+        for status in [PermissionAuthorizationStatus.denied, .restricted, .notDetermined, .authorized] {
+            camera.withLock { $0 = status }
+            manager.checkCameraPermission()
+            XCTAssertEqual(vm.permissionStatus(for: .camera), status)
+            XCTAssertEqual(has("Camera Request", .camera), status == .notDetermined)
+            XCTAssertEqual(has("Camera Allowed", .camera), status == .authorized)
+            XCTAssertEqual(has("Camera Open Settings", .camera), status != .notDetermined)
         }
     }
 
