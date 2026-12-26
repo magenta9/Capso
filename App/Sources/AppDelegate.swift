@@ -299,10 +299,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performPendingImageFileOpen() {
-        guard let urls = imageFileOpenBuffer.takeIfReady(coordinatorIsReady: captureCoordinator != nil) else {
-            return
+        while let urls = imageFileOpenBuffer.takeIfReady(coordinatorIsReady: captureCoordinator != nil) {
+            captureCoordinator?.openImageFiles(urls)
         }
-        captureCoordinator?.openImageFiles(urls)
     }
 
     private func performPendingAutomationURLAction() {
