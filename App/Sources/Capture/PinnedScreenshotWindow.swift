@@ -68,11 +68,11 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         let scaleFactor = max(backingScaleFactor, 1.0)
         let pixelWidth = max(1, imagePixelSize.width)
         let pixelHeight = max(1, imagePixelSize.height)
-        let naturalWidth = max(1, pixelWidth / scaleFactor)
+        let naturalWidth = pixelWidth / scaleFactor
         let aspect = pixelHeight / pixelWidth
 
-        let fittingWidth = max(1, min(visibleFrame.width, visibleFrame.height / aspect))
-        let minWidth = max(1, min(defaultMinWidth, maxDisplayWidth / max(aspect, 1), fittingWidth))
+        let fittingWidth = min(max(1, visibleFrame.width), max(1, visibleFrame.height) / aspect)
+        let minWidth = min(defaultMinWidth, maxDisplayWidth / max(aspect, 1), fittingWidth)
         let maxWidth = max(minWidth, maxDisplayWidth)
         let maxInitialWidth = min(maxWidth, maxInitialLongSide / max(1, aspect), fittingWidth)
         let initialWidth = min(max(minWidth, min(naturalWidth, maxInitialWidth)), maxWidth)
@@ -158,8 +158,10 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         collectionBehavior = [.canJoinAllSpaces]
         contentAspectRatio = NSSize(width: image.width, height: image.height)
 
-        minSize = NSSize(width: layout.minWidth, height: min(layout.minWidth * imageHeightPerWidth, visible.height))
-        maxSize = NSSize(width: maxDisplayWidth, height: maxDisplayWidth * imageHeightPerWidth)
+        minSize = Self.panelSize(for: NSSize(
+            width: layout.minWidth, height: min(layout.minWidth * imageHeightPerWidth, visible.height)
+        ))
+        maxSize = Self.panelSize(for: NSSize(width: maxDisplayWidth, height: maxDisplayWidth * imageHeightPerWidth))
 
         screenshotView = PinnedScreenshotContentView(
             image: image,
@@ -176,7 +178,8 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         ) { [weak self] screen in
             guard let self else { return }
             animationGeneration &+= 1
-            let size = zoomSize(width: zoomFrame.width, on: screen, fit: true)
+            let width = displayedFrame?.size == frame.size ? zoomFrame.width : displayedImageFrame.width
+            let size = zoomSize(width: width, on: screen, fit: true)
             zoomFrame = WindowScreenPlacement.centered(size: size, in: screen.visibleFrame)
             finishZoom()
         }
@@ -366,6 +369,11 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         applyZoom(width: currentZoomFrame.width * factor, animate: animate)
     }
 
+    // A one-point panel can contain an image whose short side is less than one point.
+    private static func panelSize(for image: NSSize) -> NSSize {
+        NSSize(width: max(1, image.width), height: max(1, image.height))
+    }
+
     private func imageSize(fitting bounds: NSSize) -> NSSize {
         let width = min(bounds.width, bounds.height / imageHeightPerWidth)
         return NSSize(width: width, height: min(bounds.height, width * imageHeightPerWidth))
@@ -386,10 +394,11 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     private func zoomSize(width requested: CGFloat, on display: NSScreen?, fit: Bool = false) -> NSSize {
         let fitted = imageSize(fitting: display?.visibleFrame.size ?? maxSize)
         // Moving between connected displays does not trigger screen-loss recovery.
-        if minSize.width > fitted.width || minSize.height > fitted.height {
-            minSize = fitted
-        }
-        let width = min(max(minSize.width, requested), maxDisplayWidth)
+        let previousMinimum = imageSize(fitting: minSize)
+        let minimum = previousMinimum.width > fitted.width ? fitted : previousMinimum
+        let panelMinimum = Self.panelSize(for: minimum)
+        if minSize != panelMinimum { minSize = panelMinimum }
+        let width = min(max(minimum.width, requested), maxDisplayWidth)
         // Inverse wheel steps can leave a few ULPs above fit. AppKit rounds that up a full point.
         let atLimit = width - fitted.width <= fitted.width * CGFloat.ulpOfOne.squareRoot()
         if width >= fitted.width && (fit || atLimit) { return fitted }

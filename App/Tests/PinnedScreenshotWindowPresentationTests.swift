@@ -7,6 +7,72 @@ import XCTest
 
 @MainActor
 final class PinnedScreenshotWindowPresentationTests: XCTestCase {
+    func testShortPreviewZoomBadgeAvoidsOnlyVisibleButtonsAndRelayoutsWhenPinned() throws {
+        let controller = PinnedScreenshotController(
+            image: try makeImage(width: 400, height: 120), anchorRect: nil, sourcePixelScale: 2,
+            initiallyPinned: false, activatesApp: false, onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+        defer { controller.close() }
+        let pin = controller.contentWindowForTesting
+        let chrome = controller.chromeWindowForTesting
+        let view = chrome.chromeView
+        func checkBadge(visible: Bool) {
+            view.layoutSubtreeIfNeeded()
+            let badge = view.zoomBadge
+            XCTAssertEqual(view.lockButton.isHidden, !controller.isPinned)
+            XCTAssertEqual(badge.isHiddenOrHasHiddenAncestor, !visible)
+            if view.isActionBarVisible {
+                let bar = view.actionBarFrameForTesting
+                XCTAssertFalse(bar.isEmpty)
+                XCTAssertTrue(view.bounds.contains(bar))
+                XCTAssertNotNil(view.hitTest(NSPoint(x: bar.minX + 19, y: bar.midY)))
+                XCTAssertNotNil(view.hitTest(NSPoint(x: bar.maxX - 19, y: bar.midY)))
+            }
+            if visible {
+                XCTAssertGreaterThan(badge.alphaValue, 0)
+                XCTAssertTrue(view.bounds.contains(badge.frame))
+                XCTAssertEqual(badge.visibleRect, badge.bounds)
+                XCTAssertFalse(badge.bounds.isEmpty)
+                if view.isActionBarVisible {
+                    XCTAssertFalse(badge.frame.intersects(view.actionBarFrameForTesting))
+                }
+            }
+            for button in [view.pinButton, view.lockButton, view.closeButton] where !button.isHidden {
+                let point = NSPoint(x: button.frame.midX, y: button.frame.midY)
+                XCTAssertTrue(view.hitTest(point) === button)
+                if visible { XCTAssertFalse(badge.frame.intersects(button.frame)) }
+            }
+        }
+        pin.adjustScale(by: 1.1, animate: false)
+        XCTAssertEqual(view.zoomBadge.stringValue, "110%")
+        XCTAssertEqual(pin.frame.width, 220, accuracy: 1)
+        XCTAssertEqual(pin.frame.height, 66, accuracy: 1)
+        XCTAssertEqual(chrome.frame.size, pin.frame.size)
+        checkBadge(visible: true)
+        // AppKit can round the 1.1× target up to 221 pt. Also check the exact 220 pt boundary.
+        pin.setFrame(NSRect(origin: pin.frame.origin, size: NSSize(width: 220, height: 66)), display: false)
+        chrome.sync(to: pin.frame)
+        XCTAssertEqual(chrome.frame.size, NSSize(width: 220, height: 66))
+        XCTAssertTrue(view.lockButton.isHidden)
+        checkBadge(visible: true)
+        XCTAssertTrue(view.zoomBadge.frame.intersects(view.lockButton.frame))
+        controller.setPinned(true)
+        checkBadge(visible: true)
+        controller.setPinned(false)
+        checkBadge(visible: true)
+        XCTAssertEqual(view.zoomBadge.frame.midX, view.bounds.midX)
+        chrome.sync(to: NSRect(origin: pin.frame.origin, size: NSSize(width: 132, height: 56)))
+        controller.setPinned(true)
+        checkBadge(visible: false)
+        chrome.sync(to: NSRect(origin: pin.frame.origin, size: NSSize(width: 132, height: 120)))
+        view.setHovered(true, animated: false)
+        checkBadge(visible: false)
+        XCTAssertTrue(view.isActionBarVisible)
+        chrome.sync(to: NSRect(origin: pin.frame.origin, size: NSSize(width: 220, height: 120)))
+        checkBadge(visible: true)
+        XCTAssertTrue(view.isActionBarVisible)
+    }
+
     func testNarrowChromeKeepsIndependentTargetsAfterResizeAndPinChanges() {
         let chrome = PinnedScreenshotChromeWindow(
             frame: NSRect(x: 100, y: 100, width: 56, height: 672),
@@ -98,6 +164,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         ] {
             for pixels in [
                 NSSize(width: 1200, height: 2600), NSSize(width: 1000, height: 12000),
+                NSSize(width: 8, height: 12000), NSSize(width: 12000, height: 8),
                 NSSize(width: 12000, height: 1000), NSSize(width: 37, height: 1277),
                 NSSize(width: 979, height: 1033), NSSize(width: 600, height: 400)
             ] {

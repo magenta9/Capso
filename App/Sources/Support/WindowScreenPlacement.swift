@@ -77,8 +77,11 @@ struct WindowScreenPlacement {
                         // AppKit can round a window to whole points. Fit the original image instead.
                         let width = min(visible.width, visible.height / imageHeightPerWidth)
                         size = NSSize(width: width, height: min(visible.height, width * imageHeightPerWidth))
-                        if size.width < window.minSize.width || size.height < window.minSize.height {
-                            window.minSize = size
+                        let minimum = window.minSize
+                        if size.width < minimum.width || size.height < minimum.height {
+                            // A subpoint short side must not raise the minimum on the other axis.
+                            window.minSize = NSSize(width: min(minimum.width, size.width),
+                                                    height: min(minimum.height, size.height))
                         }
                     }
                     window.setFrame(centered(size: size, in: visible), display: window.isVisible)

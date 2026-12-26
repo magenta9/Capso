@@ -59,6 +59,7 @@ final class PinnedScreenshotChromeView: NSView {
             actionBarModel.isPinned = isPinned
             lockButton.isHidden = !isPinned
             updatePinButton()
+            layoutControls()
             updateActionBarVisibility(animated: false)
         }
     }
@@ -265,9 +266,14 @@ final class PinnedScreenshotChromeView: NSView {
 
         let width = min(68, max(0, area.width - 4))
         var badge = NSRect(x: area.midX - width / 2, y: top + 2, width: width, height: 28)
-        if badge.intersects(lockButton.frame) || badge.intersects(closeButton.frame)
-            || badge.intersects(pinButton.frame) {
-            badge.origin.y = lockButton.frame.maxY + 6
+        let leading = lockButton.isHidden ? pinButton.frame : pinButton.frame.union(lockButton.frame)
+        if badge.intersects(leading) || badge.intersects(closeButton.frame) {
+            let gap = closeButton.frame.minX - leading.maxX
+            if oneRow && gap >= width {
+                badge.origin.x = leading.maxX + (gap - width) / 2
+            } else {
+                badge.origin.y = leading.maxY + 6
+            }
         }
         zoomBadge.frame = badge
     }
@@ -286,8 +292,7 @@ final class PinnedScreenshotChromeView: NSView {
             return closeButton
         }
         if !actionBarHost.isHidden, actionBarHost.alphaValue > 0.01, actionBarHost.frame.contains(point) {
-            let localPoint = convert(point, to: actionBarHost)
-            return actionBarHost.hitTest(localPoint)
+            return actionBarHost.hitTest(point)
         }
         return nil
     }
@@ -345,7 +350,9 @@ final class PinnedScreenshotChromeView: NSView {
             if fitting.width > availableWidth + 1 || y < controlsBottom + 6 {
                 mode = .hidden
             } else {
-                let width = ceil(fitting.width)
+                // A manually sized hosting view can report zero before its first layout.
+                let width = fitting.width > 0 ? ceil(fitting.width)
+                    : Self.estimatedActionBarWidth(secondaryCount: secondaryCount, compact: mode == .compact)
                 let x = area.midX - width / 2
                 actionBarHost.frame = NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
             }
