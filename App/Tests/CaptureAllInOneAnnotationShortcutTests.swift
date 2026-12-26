@@ -706,6 +706,40 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
     }
 
+    func testCenterLockRepeatsAfterShiftReleaseDoNotSwitchTools() throws {
+        for shortcut in [SquareCenterLockShortcut.default, SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")] {
+            try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { toolbar, canvas in
+                let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+                let window = try XCTUnwrap(canvas.window)
+                if shortcut != .default {
+                    // Reinstall the toolbar monitor after SwiftUI has installed the tool monitor.
+                    toolbar.setInteractionEnabled(false)
+                    toolbar.setInteractionEnabled(true)
+                }
+                let end = NSPoint(x: 140, y: 60)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 100, y: 80), in: canvas))
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: canvas))
+                let corner = try XCTUnwrap(canvas.previewDragStart)
+                try sendLockKey(.keyDown, shortcut, in: canvas)
+                XCTAssertNotEqual(canvas.previewDragStart, corner)
+                try sendLockKey(.flagsChanged, shortcut, in: canvas, modifiers: [])
+                try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [], isRepeat: true)
+                window.contentView?.layoutSubtreeIfNeeded()
+                XCTAssertEqual(session.activeTool, .rectangle)
+                XCTAssertEqual(canvas.previewDragStart, corner)
+                canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, in: canvas, modifiers: []))
+                XCTAssertEqual(session.document.objects.count, 1)
+                XCTAssertTrue(session.document.objects.first is RectangleObject)
+                try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [], isRepeat: true)
+                XCTAssertEqual(session.activeTool, .rectangle)
+                try sendLockKey(.keyUp, shortcut, in: canvas, modifiers: [])
+                try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [])
+                XCTAssertEqual(session.activeTool, shortcut == .default ? .counter : .arrow)
+                try sendLockKey(.keyUp, shortcut, in: canvas, modifiers: [])
+            }
+        }
+    }
+
     func testShiftCReachesFocusedAnnotationText() throws {
         try withCenterLockToolbar(tool: .text) { toolbar, canvas in
             let window = try XCTUnwrap(canvas.window)
@@ -748,9 +782,84 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             XCTAssertEqual(preview, corner)
             try sendLockKey(.keyDown, .default, in: canvas)
             XCTAssertEqual(preview, CGRect(x: 10, y: 10, width: 80, height: 80))
+            try sendLockKey(.flagsChanged, .default, in: canvas, modifiers: [])
+            try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
+            XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .rectangle)
+            try sendLockKey(.flagsChanged, .default, in: canvas)
             try sendLockKey(.keyUp, .default, in: canvas)
             XCTAssertEqual(preview, corner)
+            try sendLockKey(.keyDown, .default, in: canvas)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: try XCTUnwrap(selection.window))
+            XCTAssertNotEqual(preview, corner)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: try XCTUnwrap(canvas.window))
+            XCTAssertEqual(preview, corner)
             selection.mouseUp(with: try mouse(.leftMouseUp, at: end, in: selection))
+        }
+    }
+
+    func testSelectionMouseUpDoesNotReleaseAHeldCenterKey() throws {
+        try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
+            let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+            let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+            let end = NSPoint(x: 240, y: 180)
+            selection.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 50, y: 50), in: selection))
+            try sendLockKey(.keyUp, .default, in: canvas)
+            selection.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: selection))
+            try sendLockKey(.keyDown, .default, in: canvas)
+            try sendLockKey(.flagsChanged, .default, in: canvas, modifiers: [])
+            selection.mouseUp(with: try mouse(.leftMouseUp, at: end, in: selection, modifiers: []))
+            XCTAssertEqual(session.activeTool, .rectangle)
+            try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
+            XCTAssertEqual(session.activeTool, .rectangle)
+            try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
+            try sendLockKey(.keyDown, .default, in: canvas, modifiers: [])
+            XCTAssertEqual(session.activeTool, .counter)
+            try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
+        }
+    }
+
+    func testCenterLockRepeatsReachUnrelatedTextAndActiveComposition() throws {
+        try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
+            let other = NSPanel(
+                contentRect: canvas.bounds, styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false
+            )
+            other.isReleasedWhenClosed = false
+            other.hidesOnDeactivate = false
+            defer { other.close() }
+            let text = RecordingTextView(frame: canvas.bounds)
+            other.contentView = text
+            try sendLockKey(.keyDown, .default, in: canvas)
+            try sendLockKey(.flagsChanged, .default, in: canvas, modifiers: [])
+            other.orderBack(nil)
+            other.makeKey()
+            XCTAssertTrue(other.makeFirstResponder(text))
+            XCTAssertTrue(other.firstResponder === text)
+            try sendLockKey(.keyDown, .default, in: text, modifiers: [], isRepeat: true)
+            XCTAssertEqual(text.keyCodes, [SquareCenterLockShortcut.default.keyCode])
+            XCTAssertEqual(text.string, "c")
+
+            let input = RecordingTextView(frame: canvas.bounds)
+            canvas.addSubview(input)
+            defer { input.removeFromSuperview() }
+            let window = try XCTUnwrap(canvas.window)
+            window.makeKey()
+            XCTAssertTrue(window.makeFirstResponder(input))
+            input.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0),
+                                replacementRange: NSRange(location: 0, length: 0))
+            try sendLockKey(.keyDown, .default, in: input, modifiers: [], isRepeat: true)
+            XCTAssertEqual(input.keyCodes, [SquareCenterLockShortcut.default.keyCode])
+            XCTAssertTrue(input.hasMarkedText())
+            XCTAssertEqual(input.string, "中文")
+            input.unmarkText()
+            XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .rectangle)
+        }
+    }
+
+    private final class RecordingTextView: NSTextView {
+        var keyCodes: [UInt16] = []
+        override func keyDown(with event: NSEvent) {
+            keyCodes.append(event.keyCode)
+            if !hasMarkedText() { super.keyDown(with: event) }
         }
     }
 
@@ -890,6 +999,9 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
             XCTAssertEqual(canvas.previewDragStart, corner)
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, in: canvas))
+            try sendLockKey(.keyDown, .default, in: canvas, modifiers: [])
+            XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .counter)
+            try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
         }
     }
 
@@ -899,12 +1011,13 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     ) throws {
         let keys = [
             "annotationLastTool", "squareCenterLockKeyCode", "squareCenterLockDisplayCharacter",
-            AllInOneToolSlot.shape.defaultsKey,
+            AllInOneToolSlot.shape.defaultsKey, AllInOneToolSlot.vector.defaultsKey,
         ]
         let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
         defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
         AppSettings().squareCenterLockShortcut = shortcut
         let toolbar = try makeFrozenToolbar()
+        toolbar.eventMonitorRegistrar.addGlobal = { _, _ in nil }
         defer { toolbar.close() }
         toolbar.show()
         let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
@@ -932,7 +1045,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         _ type: NSEvent.EventType, _ shortcut: SquareCenterLockShortcut, in view: NSView,
         modifiers: NSEvent.ModifierFlags = .shift, isRepeat: Bool = false
     ) throws {
-        let character = type == .flagsChanged ? "" : shortcut.displayCharacter
+        let key = modifiers.contains(.shift) ? shortcut.displayCharacter : shortcut.displayCharacter.lowercased()
+        let character = type == .flagsChanged ? "" : key
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: type, location: .zero, modifierFlags: modifiers, timestamp: 0,
             windowNumber: try XCTUnwrap(view.window).windowNumber, context: nil, characters: character,

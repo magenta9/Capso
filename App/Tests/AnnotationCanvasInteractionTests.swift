@@ -186,6 +186,40 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(line.end.y, line.start.y, accuracy: 0.001)
     }
 
+    func testStudioKeepsTheDrawingToolWhenShiftReleasesBeforeTheCenterKey() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+        UserDefaults.standard.set(AnnotationTool.rectangle.rawValue, forKey: "annotationLastTool")
+        let window = try makeEditor()
+        defer { window.close() }
+        window.show()
+        XCTAssertTrue(waitUntil(window: window) {
+            window.contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.currentTool == .rectangle
+        })
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.centerLockForPress = { _, _ in CenterLockKeyTracker() }
+        let shortcut = canvas.squareCenterLockShortcut
+        let key = shortcut.displayCharacter.lowercased()
+        let end = NSPoint(x: 160, y: 180)
+        canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 120, y: 160), modifierFlags: .shift))
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: end, modifierFlags: .shift))
+        let corner = try XCTUnwrap(canvas.previewDragStart)
+        NSApp.sendEvent(keyEvent(keyCode: shortcut.keyCode, characters: key.uppercased(), modifierFlags: .shift,
+                                 windowNumber: window.windowNumber))
+        XCTAssertNotEqual(canvas.previewDragStart, corner)
+        NSApp.sendEvent(keyEvent(type: .flagsChanged, keyCode: 56, characters: "", modifierFlags: [],
+                                 windowNumber: window.windowNumber))
+        NSApp.sendEvent(keyEvent(keyCode: shortcut.keyCode, characters: key, modifierFlags: [],
+                                 windowNumber: window.windowNumber, isRepeat: true))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(canvas.currentTool, .rectangle)
+        canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: end))
+        XCTAssertEqual(window.document.objects.count, 1)
+        XCTAssertTrue(window.document.objects.first is RectangleObject)
+        NSApp.sendEvent(keyEvent(type: .keyUp, keyCode: shortcut.keyCode, characters: key, modifierFlags: [],
+                                 windowNumber: window.windowNumber))
+    }
+
     func testTogglingCMidDragRecentersThePreviewLive() throws {
         let (view, _) = makeCanvas(tool: .rectangle)
 
@@ -2378,7 +2412,8 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         keyCode: UInt16,
         characters: String,
         modifierFlags: NSEvent.ModifierFlags,
-        windowNumber: Int = 0
+        windowNumber: Int = 0,
+        isRepeat: Bool = false
     ) -> NSEvent {
         NSEvent.keyEvent(
             with: type,
@@ -2389,7 +2424,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             context: nil,
             characters: characters,
             charactersIgnoringModifiers: characters,
-            isARepeat: false,
+            isARepeat: isRepeat,
             keyCode: keyCode
         )!
     }

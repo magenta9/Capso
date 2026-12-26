@@ -484,6 +484,7 @@ final class AnnotationCanvasNSView: NSView {
     private var squareLock = false
     /// Whether the configurable extra key (default C) is held.
     private var centerLockTracker = CenterLockKeyTracker()
+    var isCenterLockHeld: Bool { centerLockTracker.isHeld }
     /// A press can arrive before the key-down event. Sample the keyboard only at this boundary.
     var centerLockForPress: (NSEvent.ModifierFlags, SquareCenterLockShortcut) -> CenterLockKeyTracker = { flags, shortcut in
         var tracker = CenterLockKeyTracker()
@@ -2576,7 +2577,7 @@ final class AnnotationCanvasNSView: NSView {
         invalidateStaticImageMutation(previous: nil, current: renderBounds(for: object))
     }
 
-    /// Selection happens on press and insertion on first movement. Both survive interruption.
+    /// Selection happens on press and insertion beyond the drag threshold. Both survive interruption.
     @discardableResult
     func endCopyDrag(release: NSEvent? = nil) -> Bool {
         guard copyDrag != nil else { return false }
@@ -3170,13 +3171,14 @@ final class AnnotationCanvasNSView: NSView {
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
         guard !isEffectivelyInteractionDisabled, !isEditingText else { return false }
         let wasHeld = centerLockTracker.isHeld
+        if event.isARepeat { return wasHeld && event.keyCode == squareCenterLockShortcut.keyCode }
         guard event.type != .keyUp || wasHeld else { return false }
         let result = centerLockTracker.handle(
             event, shortcut: squareCenterLockShortcut, requireShiftOrDrag: true,
             isActiveDrag: isDragging && AnnotationDragConstraint.kind(for: currentTool) != .none
         )
         if result.shouldUpdateGeometry, wasHeld != centerLockTracker.isHeld { refreshConstrainedPreview() }
-        return result.consumed
+        return result.consumed || (event.type == .keyUp && wasHeld && !centerLockTracker.isHeld)
     }
 
     private func refreshConstrainedPreview() {

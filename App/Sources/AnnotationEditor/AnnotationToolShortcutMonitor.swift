@@ -7,6 +7,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
     let isEnabled: Bool
     let shouldHandleWindow: ((NSWindow) -> Bool)?
+    let isCenterLockHeld: (() -> Bool)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -14,10 +15,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
-        context.coordinator.hostView = view
-        context.coordinator.currentTool = $currentTool
-        context.coordinator.isEnabled = isEnabled
-        context.coordinator.shouldHandleWindow = shouldHandleWindow
+        updateNSView(view, context: context)
         context.coordinator.install()
         return view
     }
@@ -27,6 +25,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         context.coordinator.currentTool = $currentTool
         context.coordinator.isEnabled = isEnabled
         context.coordinator.shouldHandleWindow = shouldHandleWindow
+        context.coordinator.isCenterLockHeld = isCenterLockHeld
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -39,6 +38,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
         var shouldHandleWindow: ((NSWindow) -> Bool)?
+        var isCenterLockHeld: (() -> Bool)?
         private let settings = AppSettings()
         private var cachedCenterLockShortcut: SquareCenterLockShortcut
         private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
@@ -103,6 +103,12 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
                 return event
             }
 
+            // This monitor can run before the capture toolbar's monitor. Releasing
+            // Shift does not turn a held center key into a fresh tool shortcut.
+            if event.isARepeat, event.keyCode == cachedCenterLockShortcut.keyCode {
+                let canvas = hostView?.window?.firstResponder as? AnnotationCanvasNSView
+                if isCenterLockHeld?() ?? (canvas?.isCenterLockHeld == true) { return nil }
+            }
             currentTool?.wrappedValue = tool
             return nil
         }
@@ -135,13 +141,15 @@ extension View {
     func annotationToolShortcuts(
         currentTool: Binding<AnnotationTool>,
         isEnabled: Bool,
-        shouldHandleWindow: ((NSWindow) -> Bool)? = nil
+        shouldHandleWindow: ((NSWindow) -> Bool)? = nil,
+        isCenterLockHeld: (() -> Bool)? = nil
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
                 currentTool: currentTool,
                 isEnabled: isEnabled,
-                shouldHandleWindow: shouldHandleWindow
+                shouldHandleWindow: shouldHandleWindow,
+                isCenterLockHeld: isCenterLockHeld
             )
             .frame(width: 0, height: 0)
         )

@@ -168,6 +168,7 @@ final class CaptureAllInOneAnnotationOverlay {
     internal var animatedToolbarTargetFrameForTesting: CGRect? { animatedToolbarTargetFrame }
     var orderFront: (NSPanel) -> Void = { $0.orderFrontRegardless() }
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
+    var isSelectionCenterLockHeld: (() -> Bool)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
     var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
 
@@ -220,6 +221,9 @@ final class CaptureAllInOneAnnotationOverlay {
         session.shouldHandleShortcutWindow = { [weak self] window in
             guard let self else { return false }
             return self.owns(window: window) || (self.additionalShortcutWindowCheck?(window) ?? false)
+        }
+        session.isCenterLockHeld = { [weak self] in
+            self?.canvasView?.isCenterLockHeld == true || self?.isSelectionCenterLockHeld?() == true
         }
         session.onRequestToolbarLayout = { [weak self] in
             self?.handleInteractiveToolbarLayoutRequest()
@@ -1062,6 +1066,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
     var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
+    var isCenterLockHeld: (() -> Bool)?
     var onRequestToolbarLayout: (() -> Void)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
 
@@ -1715,7 +1720,8 @@ private struct AllInOneAnnotationCanvasView: View {
                 set: { session.switchTool($0) }
             ),
             isEnabled: !session.isEditingText && !session.isExporting && !session.isConfirmingDiscard,
-            shouldHandleWindow: session.shouldHandleShortcutWindow
+            shouldHandleWindow: session.shouldHandleShortcutWindow,
+            isCenterLockHeld: session.isCenterLockHeld
         )
     }
 }
