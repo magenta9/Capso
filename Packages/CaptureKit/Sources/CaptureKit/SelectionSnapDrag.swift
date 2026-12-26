@@ -79,23 +79,35 @@ public struct SelectionSnapDrag {
             }
             last = Sample(pointer: pointer, timestamp: timestamp, rawRect: rawRect, bypassed: bypassed)
         }
-        var rect = applying(locks, to: rawRect)
+        let rect: CGRect
         if let initialPreview {
-            guard !locks.isEmpty else { return SelectionSnapResult(rect: initialPreview, guides: []) }
-            let aligned = align(rect)
-            rect = locks.reduce(initialPreview) { preview, hit in
-                setting(hit.side, to: hit.side.position(in: aligned), in: preview)
-            }
-            // Quick capture uses this mixed-grid preview directly. Editing aligns it once more.
-            let editor = align(rect)
-            guard isAllowed(rect), isAllowed(editor), locks.allSatisfy({
-                projectedHit($0, in: rect) != nil && projectedHit($0, in: editor) != nil
-            }) else {
-                locks.removeAll()
-                return SelectionSnapResult(rect: initialPreview, guides: [])
-            }
+            rect = validatedPreview(initialPreview, raw: rawRect, align: align)
+        } else {
+            rect = applying(locks, to: rawRect)
         }
         return SelectionSnapResult(rect: rect, guides: locks.compactMap { $0.exact ? $0.side : nil })
+    }
+
+    private mutating func validatedPreview(_ free: CGRect, raw: CGRect, align: (CGRect) -> CGRect) -> CGRect {
+        // Dropping one of two corrections changes the other edge's span. Rebuild it from free drag.
+        while !locks.isEmpty {
+            let aligned = align(applying(locks, to: raw))
+            let preview = locks.reduce(free) { rect, hit in
+                setting(hit.side, to: hit.side.position(in: aligned), in: rect)
+            }
+            let editor = align(preview)
+            guard isAllowed(preview), isAllowed(editor) else {
+                locks.removeAll()
+                break
+            }
+            let count = locks.count
+            locks = locks.compactMap { hit in
+                guard let quick = projectedHit(hit, in: preview) else { return nil }
+                return preview == editor ? quick : projectedHit(quick, in: editor)
+            }
+            if locks.count == count { return preview }
+        }
+        return free
     }
 
     private func solve(

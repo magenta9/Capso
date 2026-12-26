@@ -388,6 +388,30 @@ struct SelectionSnapPixelsTests {
         }
     }
 
+    @Test("A surviving preview edge must still have a peak after the other axis returns to free drag",
+          arguments: [78, 79])
+    func initialPreviewContentSpan(firstRow: Int) throws {
+        let source = try image(width: 192, height: 160) { x, y in
+            [x >= 32 && y >= firstRow ? 255 : 0, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let field = SelectionSnapField(screenSize: display.size, imageSize: CGSize(width: 192, height: 160), geometry: [
+            .init(source: .window(1), side: .minYEdge, position: 49, span: 42...96),
+        ], content: pixels.edges(near:position:in:))
+        let raw = CGRect(x: 20, y: 20.5, width: 47.5, height: 32)
+        var drag = SelectionSnapDrag(
+            field: field, operation: .create, start: CGPoint(x: raw.maxX, y: raw.minY),
+            timestamp: 0, minimumSize: CGFloat(5).nextUp
+        )
+        // Y loses window overlap at 67.5 pt. Returning the top to 52.5 pt puts the editor's seventh vote at row 78.
+        let result = drag.update(
+            rawRect: raw, pointer: CGPoint(x: raw.minX, y: raw.maxY), timestamp: 1,
+            bypassed: false, initialPreview: raw
+        ) { CaptureDisplayGeometry.editorAlignedRect($0, screenSize: display.size, imageSize: field.imageSize) }
+        #expect(result.guides == (firstRow == 78 ? [.minXEdge] : []))
+        #expect(result.rect == (firstRow == 78 ? CGRect(x: 16, y: 20.5, width: 51.5, height: 32) : raw))
+    }
+
     @Test("Short text strokes, texture, slow gradients and flat fills give no target")
     func nonEdges() throws {
         var seed: UInt32 = 17
