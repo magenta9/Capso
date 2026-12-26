@@ -46,8 +46,15 @@ final class AnnotationTransformHistoryTests: XCTestCase {
     }
 
     func testRotatedCropTracksTheSamePixelsAcrossUndoAndRedo() async throws {
+        let (packed, decoded) = try rotationSources()
+        let fast = try await checkRotatedCropHistory(packed)
+        let fallback = try await checkRotatedCropHistory(decoded)
+        XCTAssertEqual(fast, fallback)
+    }
+
+    private func checkRotatedCropHistory(_ source: CGImage) async throws -> Data {
         let crop = CGRect(x: 5, y: 20, width: 60, height: 40)
-        let (editor, reference) = try editorAfterRemovingMask(crop: crop)
+        let (editor, reference) = try editorAfterRemovingMask(crop: crop, source: source)
         let draft = cropDraft(for: editor)
         draft.rotateCCW()
         await finishTransform(draft)
@@ -55,7 +62,10 @@ final class AnnotationTransformHistoryTests: XCTestCase {
         let reopened = reopen(editor)
         XCTAssertEqual(reopened.document.imageSize, CGSize(width: 80, height: 160))
         XCTAssertEqual(reopened.document.cropRect, CGRect(x: 20, y: 95, width: 40, height: 60))
-        try assertPixel(.red, in: png(reopened), x: 20, y: 44)
+        let first = try png(reopened)
+        try assertPixel(.red, in: first, x: 20, y: 44)
+        try assertPixel(.red, in: first, x: 10, y: 44)
+        try assertPixel(.blue, in: first, x: 26, y: 44)
 
         for _ in 0..<3 { reopened.undo() }
         XCTAssertEqual(reopened.document.imageSize, size)
@@ -65,7 +75,51 @@ final class AnnotationTransformHistoryTests: XCTestCase {
         try assertPixel(.black, in: masked, x: 15, y: 20)
         XCTAssertEqual(try maskedPixels(masked), reference)
         for _ in 0..<3 { reopened.redo() }
-        try assertPixel(.red, in: png(reopen(reopened)), x: 20, y: 44)
+        let redone = reopen(reopened)
+        XCTAssertEqual(try rgbaPixels(png(redone)), try rgbaPixels(first))
+
+        // The red patch now occupies x: 29..<45, y: 130..<150 before cropping.
+        let mask = PixelateObject(rect: CGRect(x: 28, y: 126, width: 24, height: 28), mode: .solid)
+        mask.style.color = .black
+        redone.document.addObject(mask)
+        redone.document.addObject(RectangleObject(
+            rect: CGRect(x: 35, y: 101, width: 8, height: 8),
+            style: StrokeStyle(color: AnnotationColor(nsColor: .green), filled: true)
+        ))
+        let annotated = reopen(redone)
+        let guarded = cropDraft(for: annotated)
+        guarded.rotateCCW()
+        XCTAssertFalse(guarded.isTransformingImage)
+        let result = try png(annotated)
+        XCTAssertEqual(result.width, 40)
+        XCTAssertEqual(result.height, 60)
+        try assertPixel(.green, in: result, x: 19, y: 10)
+        try assertPixel(.black, in: result, x: 20, y: 44)
+        try assertPixel(.blue, in: result, x: 7, y: 44)
+        return try maskedPixels(result)
+    }
+
+    func testFourLeftTurnsRestoreAllPixelsAndCropWithoutAddingAnUndoStep() async throws {
+        let crop = CGRect(x: 7, y: 12, width: 61, height: 42)
+        let (packed, decoded) = try rotationSources()
+        for source in [packed, decoded] {
+            let document = AnnotationDocument(imageSize: size)
+            document.setCropRect(crop)
+            let editor = AnnotationToolSession(document: document, sourceImage: source, defaults: defaults)
+            let draft = cropDraft(for: editor)
+            for turn in 1...4 {
+                draft.rotateCCW()
+                await finishTransform(draft, transformed: turn != 4)
+            }
+            XCTAssertEqual(draft.cropRect, crop)
+            XCTAssertEqual(draft.imageSize, size)
+            XCTAssertEqual(try rgbaPixels(draft.displayImage), try rgbaPixels(source))
+            draft.commit(to: editor)
+            XCTAssertTrue(editor.sourceImage === source)
+            editor.undo()
+            XCTAssertNil(document.cropRect)
+            XCTAssertFalse(document.canUndo)
+        }
     }
 
     func testFlipThenRotateUsesTheVisibleSubimageOriginAndReversesAsOneTransform() async throws {
@@ -112,17 +166,36 @@ final class AnnotationTransformHistoryTests: XCTestCase {
         context.setFillColor(NSColor.blue.cgColor)
         context.fill(CGRect(origin: .zero, size: size))
         context.setFillColor(NSColor.red.cgColor)
-        context.fill(CGRect(x: 10, y: 32, width: 20, height: 16))
+        context.fill(CGRect(x: 10, y: 35, width: 20, height: 16))
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func editorAfterRemovingMask(crop: CGRect? = nil) throws -> (editor: AnnotationToolSession, reference: Data) {
+    private func rotationSources() throws -> (CGImage, CGImage) {
+        // Packed RGBA uses vImage. Mapping alpha to 0.5...1 keeps all opaque pixels identical
+        // while requiring Quartz to honor a non-default decode array.
+        let source = try sourceImage()
+        XCTAssertEqual(source.bitsPerPixel, 32)
+        XCTAssertNil(source.decode)
+        let decoded = try XCTUnwrap(CGImage(
+            width: source.width, height: source.height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: source.bytesPerRow, space: try XCTUnwrap(source.colorSpace), bitmapInfo: source.bitmapInfo,
+            provider: try XCTUnwrap(source.dataProvider), decode: [0, 1, 0, 1, 0, 1, 0.5, 1],
+            shouldInterpolate: false, intent: .defaultIntent
+        ))
+        XCTAssertNotNil(decoded.decode)
+        XCTAssertEqual(try rgbaPixels(source), try rgbaPixels(decoded))
+        return (source, decoded)
+    }
+
+    private func editorAfterRemovingMask(
+        crop: CGRect? = nil, source: CGImage? = nil
+    ) throws -> (editor: AnnotationToolSession, reference: Data) {
         let document = AnnotationDocument(imageSize: size)
         if let crop { document.setCropRect(crop) }
         let mask = PixelateObject(rect: CGRect(x: 6, y: 28, width: 28, height: 24), mode: .solid)
         mask.style.color = .black
         document.addObject(mask)
-        let original = AnnotationToolSession(document: document, sourceImage: try sourceImage(), defaults: defaults)
+        let original = AnnotationToolSession(document: document, sourceImage: try source ?? sourceImage(), defaults: defaults)
         let reference = try maskedPixels(png(original))
         let editor = reopen(original)
         editor.document.removeObject(id: try XCTUnwrap(editor.document.objects.first?.id))
@@ -136,7 +209,7 @@ final class AnnotationTransformHistoryTests: XCTestCase {
         )
     }
 
-    private func finishTransform(_ draft: StudioCropDraft) async {
+    private func finishTransform(_ draft: StudioCropDraft, transformed: Bool = true) async {
         let finished = expectation(description: "crop transform finished")
         withObservationTracking {
             XCTAssertTrue(draft.isTransformingImage)
@@ -144,7 +217,7 @@ final class AnnotationTransformHistoryTests: XCTestCase {
             finished.fulfill()
         }
         await fulfillment(of: [finished], timeout: 3)
-        XCTAssertTrue(draft.didTransformImage)
+        XCTAssertEqual(draft.didTransformImage, transformed)
     }
 
     private func reopen(_ editor: AnnotationToolSession) -> AnnotationToolSession {
@@ -163,15 +236,18 @@ final class AnnotationTransformHistoryTests: XCTestCase {
         return try XCTUnwrap(NSBitmapImageRep(data: data)?.cgImage)
     }
 
-    private func maskedPixels(_ image: CGImage, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+    private func rgbaPixels(_ image: CGImage) throws -> Data {
         let context = try XCTUnwrap(CGContext(
             data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         ))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        let bytes = Data(bytes: try XCTUnwrap(context.data), count: context.bytesPerRow * image.height)
-        // Both the reference and the restored PNG must contain only black and blue.
+        return Data(bytes: try XCTUnwrap(context.data), count: context.bytesPerRow * image.height)
+    }
+
+    private func maskedPixels(_ image: CGImage, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+        let bytes = try rgbaPixels(image)
         let exposed = stride(from: 0, to: bytes.count, by: 4).contains { bytes[$0] > 127 }
         XCTAssertFalse(exposed, "A red pixel escaped the mask", file: file, line: line)
         return bytes
