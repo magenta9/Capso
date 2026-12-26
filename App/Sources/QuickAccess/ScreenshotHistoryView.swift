@@ -15,9 +15,9 @@ extension CaptureMode {
 
 @MainActor
 final class ScreenshotHistoryView: NSView {
-    private let allItems: [ScreenshotHistoryItem]
-    private var items: [ScreenshotHistoryItem]
-    private var index: Int
+    private var allItems: [ScreenshotHistoryItem]
+    private var items: [ScreenshotHistoryItem] = []
+    private var index = 0
     private let filters: [(mode: CaptureMode?, button: HistoryButton)] =
         [nil, CaptureMode.area, .window, .scrolling].map { mode in
             (mode, HistoryButton(mode?.historyLabel ?? String(localized: "All")))
@@ -34,6 +34,7 @@ final class ScreenshotHistoryView: NSView {
     private let fade = CAGradientLayer()
     private var previews: [HistoryThumbnail] = []
     private var settleTask: Task<Void, Never>?
+    private var firstClickID: UUID?
     private var position: CGFloat = 0
     private var stride: CGFloat = 1
     var onAnnotate: ((UUID) -> Void)?
@@ -42,8 +43,6 @@ final class ScreenshotHistoryView: NSView {
 
     init(items: [ScreenshotHistoryItem], selectedID: UUID?) {
         self.allItems = items
-        self.items = items
-        index = items.firstIndex { $0.id == selectedID } ?? 0
         super.init(frame: NSRect(x: 0, y: 0, width: 964, height: 318))
         wantsLayer = true
         layer?.backgroundColor = CapsoPalette.nsDarkHUDControlFill.cgColor
@@ -51,9 +50,7 @@ final class ScreenshotHistoryView: NSView {
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
         layer?.borderColor = CapsoPalette.nsDarkHUDRim.cgColor
-        for (mode, button) in filters {
-            button.isEnabled = mode == nil || items.contains { $0.mode == mode }
-            button.state = mode == nil ? .on : .off
+        for (_, button) in filters {
             button.target = self
             button.action = #selector(filter(_:))
             addSubview(button)
@@ -83,7 +80,7 @@ final class ScreenshotHistoryView: NSView {
         strip.addSubview(track)
         addSubview(strip)
         [closeButton, previous, next, title, time, restoreButton].forEach(addSubview)
-        reload()
+        reload(filter: nil, selecting: selectedID)
     }
 
     @available(*, unavailable)
@@ -177,11 +174,48 @@ final class ScreenshotHistoryView: NSView {
         track.layer?.add(animation, forKey: "position.x")
     }
 
-    private func reload() {
-        settleTask?.cancel()
+    func updateItems(_ updated: [ScreenshotHistoryItem]) {
+        guard updated != allItems else { return }
+        allItems = updated
+        let mode = filters.first { $0.button.state == .on }?.mode
+        reload(filter: mode, selecting: selectedID, preservingPosition: true)
+    }
+
+    private func reload(filter mode: CaptureMode?, selecting selection: UUID?, preservingPosition: Bool = false) {
+        let matches = mode.map { mode in allItems.filter { $0.mode == mode } } ?? allItems
+        let activeMode = matches.isEmpty ? nil : mode
+        for (type, button) in filters {
+            button.isEnabled = type == nil || allItems.contains { $0.mode == type }
+            button.state = type == activeMode ? .on : .off
+        }
+        let visible = matches.isEmpty ? allItems : matches
+        guard !preservingPosition || visible != items else { return }
+        let hadFocus = window?.firstResponder is HistoryThumbnail
+        let retained = visible.firstIndex { $0.id == selection }
+        if preservingPosition, let retained {
+            // Keep the same point under the pointer during a drag or a pending second click.
+            position += CGFloat(retained - index)
+        } else {
+            settleTask?.cancel()
+            firstClickID = nil
+            position = CGFloat(retained ?? 0)
+        }
+        index = retained ?? 0
         track.layer?.removeAnimation(forKey: "position.x")
-        previews.forEach { $0.removeFromSuperview() }
-        previews = items.map { item in
+        reconcileThumbnails(with: visible)
+        updateSelection(restoreFocus: hadFocus)
+    }
+
+    private func reconcileThumbnails(with updated: [ScreenshotHistoryItem]) {
+        let previous = previews
+        previews = updated.map { item in
+            if let oldIndex = items.firstIndex(where: { $0.id == item.id }) {
+                let button = previous[oldIndex]
+                if items[oldIndex] != item {
+                    button.update(item, date: dateFormatter.string(from: item.timestamp))
+                }
+                return button
+            }
             let button = HistoryThumbnail(item, date: dateFormatter.string(from: item.timestamp))
             button.target = self
             button.action = #selector(choose(_:))
@@ -189,19 +223,28 @@ final class ScreenshotHistoryView: NSView {
             button.drag = { [weak self] delta in
                 if let delta { self?.pan(by: delta) } else { self?.settle() }
             }
-            track.addSubview(button)
             return button
         }
-        position = CGFloat(index)
-        updateSelection()
+        for removed in previous where !previews.contains(removed) {
+            removed.annotate = nil
+            removed.drag = nil
+        }
+        items = updated
+        if previous != previews { track.subviews = previews }
     }
 
     @objc private func choose(_ sender: HistoryThumbnail) {
         guard let target = previews.firstIndex(of: sender) else { return }
+        if sender.mouseClickCount == 2 {
+            let id = items[target].id
+            if firstClickID == id { onAnnotate?(id) }
+            return
+        }
         index = target
         updateSelection()
         // Keep the same thumbnail under the pointer for the second click.
-        settle(after: sender.isMouseClick ? NSEvent.doubleClickInterval : 0)
+        firstClickID = sender.mouseClickCount == 1 ? selectedID : nil
+        settle(after: firstClickID == nil ? 0 : NSEvent.doubleClickInterval)
     }
 
     private func settle(after delay: TimeInterval = 0) {
@@ -249,13 +292,7 @@ final class ScreenshotHistoryView: NSView {
 
     @objc private func filter(_ sender: NSButton) {
         guard let filter = filters.first(where: { $0.button === sender }), sender.isEnabled else { return }
-        let selection = selectedID
-        items = allItems.filter { filter.mode == nil || $0.mode == filter.mode }
-        index = items.firstIndex { $0.id == selection } ?? 0
-        for (_, button) in filters {
-            button.state = button === sender ? .on : .off
-        }
-        reload()
+        reload(filter: filter.mode, selecting: selectedID)
     }
 
     @objc private func step(_ sender: NSButton) {
@@ -269,7 +306,7 @@ final class ScreenshotHistoryView: NSView {
         settle()
     }
 
-    private func updateSelection() {
+    private func updateSelection(restoreFocus: Bool = false) {
         previous.isEnabled = index > 0
         next.isEnabled = index + 1 < items.count
         previous.alphaValue = previous.isEnabled ? 1 : 0.32
@@ -279,7 +316,7 @@ final class ScreenshotHistoryView: NSView {
         for (i, preview) in previews.enumerated() where preview.selected != (i == index) {
             preview.selected = i == index
         }
-        if window?.firstResponder is HistoryThumbnail {
+        if restoreFocus || window?.firstResponder is HistoryThumbnail {
             window?.makeFirstResponder(previews[index])
         }
         title.stringValue = items[index].title
@@ -352,12 +389,11 @@ private final class HistoryThumbnail: NSButton {
     private static let longLabel = NSAttributedString(string: CaptureMode.scrolling.historyLabel, attributes: [
         .font: NSFont.systemFont(ofSize: 10.5, weight: .medium), .foregroundColor: NSColor.white
     ])
-    private let thumbnail: NSImage
-    private let longCapture: Bool
+    private var longCapture = false
     var annotate: (() -> Void)?
     var drag: ((CGFloat?) -> Void)?
     private var pointerX: CGFloat?
-    private(set) var isMouseClick = false
+    private(set) var mouseClickCount = 0
     override var canBecomeKeyView: Bool { selected && !isHiddenOrHasHiddenAncestor }
     override var acceptsFirstResponder: Bool { selected }
     var selected = false {
@@ -369,28 +405,32 @@ private final class HistoryThumbnail: NSButton {
     }
 
     init(_ item: ScreenshotHistoryItem, date: String) {
-        let source = item.thumbnail
-        thumbnail = NSImage(cgImage: source, size: NSSize(width: source.width, height: source.height))
-        longCapture = item.mode == .scrolling
         super.init(frame: .zero)
         isBordered = false
         title = ""
         alphaValue = 0.9
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.inVisibleRect, .mouseEnteredAndExited, .activeAlways], owner: self))
+        update(item, date: date)
+        cell?.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: String(localized: "Annotate")) { [weak self] in
+            guard let annotate = self?.annotate else { return false }
+            annotate()
+            return true
+        }])
+    }
+
+    func update(_ item: ScreenshotHistoryItem, date: String) {
+        let source = item.thumbnail
+        image = NSImage(cgImage: source, size: NSSize(width: source.width, height: source.height))
+        longCapture = item.mode == .scrolling
         var details = [item.title]
         if item.title != item.mode.historyLabel { details.append(item.mode.historyLabel) }
         if item.isAnnotated { details.append(String(localized: "Annotated")) }
         if let size = item.pixelSize { details.append("\(Int(size.width)) × \(Int(size.height)) px") }
         details.append(date)
         let label = details.joined(separator: " · ")
-        let edit = String(localized: "Annotate")
         toolTip = label + " · " + String(localized: "Double-click to annotate")
         cell?.setAccessibilityLabel(label)
-        cell?.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: edit) { [weak self] in
-            guard let annotate = self?.annotate else { return false }
-            annotate()
-            return true
-        }])
+        needsDisplay = true
     }
 
     @available(*, unavailable)
@@ -401,32 +441,28 @@ private final class HistoryThumbnail: NSButton {
 
     override func mouseDown(with event: NSEvent) {
         pointerX = event.locationInWindow.x
-        isMouseClick = true
+        mouseClickCount = event.clickCount
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let pointerX else { return }
         let delta = event.locationInWindow.x - pointerX
-        guard !isMouseClick || abs(delta) >= 5 else { return }
+        guard mouseClickCount == 0 || abs(delta) >= 5 else { return }
         self.pointerX = event.locationInWindow.x
-        isMouseClick = false
+        mouseClickCount = 0
         drag?(delta)
     }
 
     override func mouseUp(with event: NSEvent) {
         guard pointerX != nil else { return }
         pointerX = nil
-        guard isMouseClick else {
+        guard mouseClickCount != 0 else {
             drag?(nil)
             return
         }
-        defer { isMouseClick = false }
+        defer { mouseClickCount = 0 }
         guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
-        if event.clickCount == 2 {
-            annotate?()
-        } else {
-            sendAction(action, to: target)
-        }
+        sendAction(action, to: target)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -441,6 +477,7 @@ private final class HistoryThumbnail: NSButton {
         clip.addClip()
         NSColor.black.withAlphaComponent(0.23).setFill()
         clip.fill()
+        guard let thumbnail = image else { return }
         let size = thumbnail.size
         let scale = max(rect.width / size.width, rect.height / size.height)
         let width = size.width * scale

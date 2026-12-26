@@ -12,33 +12,32 @@ extension CaptureCoordinator {
     }
 
     func showScreenshotHistory(from card: QuickAccessWindow? = nil) {
-        guard hasScreenshotHistory, !isCaptureSelectionActive, !previewStack.isHidingForCapture else { return }
-        if let panel = screenshotHistoryPanel {
-            panel.makeKeyAndOrderFront(nil)
-            return
-        }
         guard let screen = card?.targetScreen ?? NSScreen.screens.first(where: {
             $0.frame.contains(NSEvent.mouseLocation)
         }) ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        prepareScreenshotHistory(on: screen, from: card)?.show(on: screen)
+    }
+
+    func prepareScreenshotHistory(on screen: NSScreen, from card: QuickAccessWindow? = nil) -> ScreenshotHistoryPanel? {
+        // Recording setup handles Escape before a history panel can dismiss itself.
+        guard hasScreenshotHistory, !isCaptureSelectionActive, !previewStack.isHidingForCapture,
+              overlaySessionArbiter?.activeKind != .recordingPreFlight else { return nil }
+        if let panel = previewStack.historyPanel { return panel }
 
         let panel = ScreenshotHistoryPanel(
-            items: screenshotHistory.entries.map { $0.item },
+            items: screenshotHistory.entries.map(\.item),
             selectedID: card?.historyID ?? screenshotHistory.lastClosedID ?? screenshotHistory.entries.first?.id,
             onRestore: { [weak self] id in self?.restoreScreenshot(id) },
             onAnnotate: { [weak self] id in self?.annotateScreenshot(id, on: screen) },
             onClear: { [weak self] in self?.clearScreenshotHistory() },
-            onClose: { [weak self] in
-                self?.screenshotHistoryPanel = nil
-                self?.previewStack.setHistoryOpen(false)
-            }
+            onClose: { [weak previewStack] in previewStack?.historyPanel = nil }
         )
-        screenshotHistoryPanel = panel
-        previewStack.setHistoryOpen(true)
-        panel.show(on: screen)
+        previewStack.historyPanel = panel
+        return panel
     }
 
     func clearScreenshotHistory() {
-        screenshotHistoryPanel?.close()
+        previewStack.historyPanel?.close()
         screenshotHistory.clear()
         refreshHistoryControls()
     }
@@ -84,6 +83,7 @@ extension CaptureCoordinator {
             if matchesOriginal, savedFile == nil, var current, current.result.image === output.image {
                 current.edits = output.edits
                 self.screenshotHistory.record(current)
+                self.refreshHistoryControls()
                 if case .quickAccess = destination { self.restoreScreenshot(id) }
                 return
             }
@@ -157,6 +157,7 @@ extension CaptureCoordinator {
 
     func refreshHistoryControls() {
         let entries = screenshotHistory.entries
+        previewStack.historyPanel?.updateItems(entries.map(\.item))
         for window in quickAccessWindows {
             window.updateHistory(count: entries.count, showsLatest: window.historyID == entries.first?.id)
         }

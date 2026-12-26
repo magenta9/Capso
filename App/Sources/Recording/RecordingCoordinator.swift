@@ -496,6 +496,7 @@ final class RecordingCoordinator {
             return false
         }
         arbiterHandle = handle
+        previewStack.historyPanel?.close()
         return true
     }
 

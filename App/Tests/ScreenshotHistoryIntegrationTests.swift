@@ -1,6 +1,7 @@
 import AppKit
 import AnnotationKit
 import CaptureKit
+import Carbon.HIToolbox
 import SharedKit
 import XCTest
 @testable import Capso
@@ -15,7 +16,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
     )
 
     override func tearDown() async throws {
-        capture.screenshotHistoryPanel?.close()
+        capture.previewStack.historyPanel?.close()
         capture.annotationWindow?.close()
         capture.closeAllQuickAccess()
         board.releaseGlobally()
@@ -175,28 +176,28 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
 
     func testHistoryOpensFromCardOrMenuAndCannotLeakIntoTheNextCapture() async throws {
         capture.showScreenshotHistory()
-        XCTAssertNil(capture.screenshotHistoryPanel)
+        XCTAssertNil(capture.previewStack.historyPanel)
         let id = UUID()
         let first = capture.showQuickAccess(for: try result(.window, at: 10), captureID: id)
         let second = capture.showQuickAccess(for: try result(.area, at: 20), captureID: UUID())
         first.onShowHistory?()
-        let panel = try XCTUnwrap(capture.screenshotHistoryPanel)
+        let panel = try XCTUnwrap(capture.previewStack.historyPanel)
         XCTAssertEqual(panel.selectedID, id)
         panel.close()
-        XCTAssertNil(capture.screenshotHistoryPanel)
+        XCTAssertNil(capture.previewStack.historyPanel)
         second.requestClose()
         first.requestClose()
         capture.showScreenshotHistory()
-        XCTAssertEqual(capture.screenshotHistoryPanel?.selectedID, id)
+        XCTAssertEqual(capture.previewStack.historyPanel?.selectedID, id)
         await capture.withQuickAccessHidden {
-            XCTAssertNil(self.capture.screenshotHistoryPanel)
+            XCTAssertNil(self.capture.previewStack.historyPanel)
             self.capture.showScreenshotHistory()
-            XCTAssertNil(self.capture.screenshotHistoryPanel)
+            XCTAssertNil(self.capture.previewStack.historyPanel)
         }
         capture.showScreenshotHistory()
-        XCTAssertNotNil(capture.screenshotHistoryPanel)
+        XCTAssertNotNil(capture.previewStack.historyPanel)
         capture.clearScreenshotHistory()
-        XCTAssertNil(capture.screenshotHistoryPanel)
+        XCTAssertNil(capture.previewStack.historyPanel)
         XCTAssertFalse(capture.hasScreenshotHistory)
         XCTAssertFalse(capture.canReopenQuickAccess)
         capture.restoreScreenshot(id)
@@ -261,6 +262,121 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         await task.value
         capture.restoreScreenshot(id)
         XCTAssertEqual(capture.quickAccessWindows.first?.preferredFileURL, saved)
+    }
+
+    func testOpenHistoryReconcilesSelectionWhenHiddenPreviewDeliveryEvictsTheOldestShot() async throws {
+        settings.playShutterSound = false
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoSave = false
+        let oldest = capture.rememberScreenshot(try result(.window, at: 0))
+        let remaining = capture.rememberScreenshot(try result(.window, at: 1))
+        for index in 2..<20 {
+            capture.rememberScreenshot(try result(.area, at: TimeInterval(index)))
+        }
+        let delivery = capture.deliverCaptureResultAsync(try result(.area, at: 20), action: .default)
+        capture.screenshotHistory.markClosed(oldest.id)
+        let screen = try XCTUnwrap(NSScreen.main)
+        let panel = try XCTUnwrap(capture.prepareScreenshotHistory(on: screen))
+        let filter = try XCTUnwrap(panel.contentView?.accessibilityChildren()?.compactMap {
+            $0 as? NSAccessibilityProtocol
+        }.first { $0.accessibilityLabel() == String(localized: "Window") })
+        _ = filter.accessibilityPerformPress()
+        XCTAssertEqual(panel.selectedID, oldest.id)
+        await delivery.value
+        XCTAssertNil(capture.screenshotHistory[oldest.id])
+        XCTAssertTrue(filter.isAccessibilitySelected())
+        XCTAssertEqual(panel.selectedID, remaining.id)
+
+        // Exercise the normal restore callback, keeping the resulting card off the desktop.
+        XCTAssertFalse(capture.previewStack.beginCapture())
+        defer {
+            capture.closeAllQuickAccess()
+            _ = capture.previewStack.endCapture()
+        }
+        panel.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: UInt16(kVK_Return)
+        )))
+        XCTAssertNil(capture.previewStack.historyPanel)
+        XCTAssertEqual(capture.quickAccessWindows.first?.historyID, remaining.id)
+    }
+
+    func testOpenHistoryRefreshesARevisionWithoutChangingTheSelection() throws {
+        let original = capture.rememberScreenshot(try result(.window, at: 1))
+        let screen = try XCTUnwrap(NSScreen.main)
+        let panel = try XCTUnwrap(capture.prepareScreenshotHistory(on: screen))
+        capture.rememberScreenshot(try result(.area, at: 2))
+        let editing = capture.historyEditing(for: original.result, id: original.id)
+        let document = AnnotationDocument(imageSize: original.result.captureRect.size)
+        document.addObject(RectangleObject(rect: CGRect(x: 1, y: 1, width: 10, height: 10)))
+        let edits = ScreenshotEdits(
+            sourceImage: original.result.image, document: document, beautify: BeautifySettings(), outputSize: nil
+        )
+        editing.commit(.init(image: try result(.window, at: 1, width: 441).image, edits: edits), .delivered(nil))
+        XCTAssertEqual(panel.selectedID, original.id)
+        let labels = try XCTUnwrap(panel.accessibilityChildren()?.compactMap {
+            ($0 as? NSAccessibilityProtocol)?.accessibilityLabel()
+        })
+        XCTAssertTrue(labels.contains { $0.contains("441 × 200 px") && $0.contains(String(localized: "Annotated")) })
+        XCTAssertTrue(labels.contains { $0.contains("320 × 200 px") })
+        capture.clearScreenshotHistory()
+        XCTAssertNil(capture.previewStack.historyPanel)
+    }
+
+    func testOpenHistoryRefreshesAnnotationStatusWhenEditsReuseTheExport() throws {
+        let entry = capture.rememberScreenshot(try result(.area, at: 1))
+        let panel = try XCTUnwrap(capture.prepareScreenshotHistory(on: XCTUnwrap(NSScreen.main)))
+        let thumbnail = try XCTUnwrap(panel.accessibilityChildren()?.compactMap {
+            $0 as? NSAccessibilityProtocol
+        }.first { $0.accessibilityLabel()?.contains("320 × 200 px") == true })
+        let annotated = String(localized: "Annotated")
+        XCTAssertFalse(try XCTUnwrap(thumbnail.accessibilityLabel()).contains(annotated))
+
+        let document = AnnotationDocument(imageSize: entry.result.captureRect.size)
+        document.addObject(RectangleObject(rect: CGRect(x: 4, y: 6, width: 20, height: 30)))
+        let edits = ScreenshotEdits(
+            sourceImage: entry.result.image, document: document, beautify: .init(), outputSize: nil
+        )
+        let editing = capture.historyEditing(for: entry.result, id: entry.id)
+        editing.commit(.init(image: entry.result.image, edits: edits), .delivered(nil))
+
+        XCTAssertEqual(capture.screenshotHistory[entry.id]?.exportID, entry.exportID)
+        XCTAssertEqual(panel.selectedID, entry.id)
+        XCTAssertTrue(try XCTUnwrap(thumbnail.accessibilityLabel()).contains(annotated))
+    }
+
+    func testRecordingPreflightClosesHistoryEvenWithoutAnOutsideClick() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let arbiter = OverlaySessionArbiter()
+        arbiter.isModalBlocked = { false }
+        capture.overlaySessionArbiter = arbiter
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        recording.overlaySessionArbiter = arbiter
+        let original = capture.rememberScreenshot(try result(.window, at: 1))
+        let card = QuickAccessWindow(result: original.result, settings: settings, screen: screen)
+        defer { card.close() }
+        let panel = try XCTUnwrap(capture.prepareScreenshotHistory(on: screen))
+        arbiter.isModalBlocked = { true }
+        recording.startRecordingFlow()
+        XCTAssertTrue(capture.previewStack.historyPanel === panel)
+        arbiter.isModalBlocked = { false }
+
+        // Cancel synchronously, before the deferred selection UI can be presented.
+        recording.startRecordingFlow()
+        let active = arbiter.activeKind
+        let previous = capture.previewStack.historyPanel
+        let fromMenu = capture.prepareScreenshotHistory(on: screen)
+        let fromCard = capture.prepareScreenshotHistory(on: screen, from: card)
+        recording.cancelPendingRecordingFlowForTesting()
+
+        XCTAssertEqual(active, .recordingPreFlight)
+        XCTAssertNil(previous)
+        XCTAssertNil(fromMenu)
+        XCTAssertNil(fromCard)
+        XCTAssertTrue(capture.hasScreenshotHistory)
+        let reopened = try XCTUnwrap(capture.prepareScreenshotHistory(on: screen))
+        XCTAssertFalse(reopened === panel)
     }
 
     func testReenteringAnEarlierEditorPreservesItsDraftAndOtherWindows() throws {

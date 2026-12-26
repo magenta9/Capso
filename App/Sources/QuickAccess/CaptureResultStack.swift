@@ -38,7 +38,13 @@ final class CaptureResultStack {
     @ObservationIgnored private var lastPolledPointerLocation: NSPoint?
     private var captureDepth = 0
     var isHidingForCapture: Bool { captureDepth > 0 }
-    private var isHistoryOpen = false
+    @ObservationIgnored var historyPanel: ScreenshotHistoryPanel? {
+        didSet {
+            for case let window as QuickAccessWindow in panels {
+                window.isHistoryOpen = historyPanel != nil
+            }
+        }
+    }
     @ObservationIgnored private weak var foregroundScreenshot: QuickAccessWindow?
     private var pageIndices: [CGDirectDisplayID: Int] = [:]
     private var deferred: [(panel: CaptureResultPanel, sourceFrame: NSRect?)] = []
@@ -61,7 +67,7 @@ final class CaptureResultStack {
 
     func present(_ panel: CaptureResultPanel, from sourceFrame: NSRect? = nil) {
         if let window = panel as? QuickAccessWindow {
-            window.isHistoryOpen = isHistoryOpen
+            window.isHistoryOpen = historyPanel != nil
             foregroundScreenshot = window
         }
         panel.onCollapseRequested = { [weak self] collapsed in
@@ -96,14 +102,6 @@ final class CaptureResultStack {
         if captureDepth == 0, panel.isVisible {
             panel.orderFrontRegardless()
             panel.refreshAutoDismissAfterInteraction()
-        }
-    }
-
-    func setHistoryOpen(_ open: Bool) {
-        guard isHistoryOpen != open else { return }
-        isHistoryOpen = open
-        for case let window as QuickAccessWindow in panels {
-            window.isHistoryOpen = open
         }
     }
 

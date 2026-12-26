@@ -36,7 +36,6 @@ final class CaptureCoordinator {
     @ObservationIgnored private var quickAccessHideCommitTask: Task<Void, Never>?
     @ObservationIgnored private var quickAccessHideCommitGeneration: UInt64 = 0
     let screenshotHistory = ScreenshotHistory()
-    @ObservationIgnored var screenshotHistoryPanel: ScreenshotHistoryPanel?
     /// Maximum previews kept on-screen. Oldest is evicted when exceeded.
     private let maxQuickAccessStackSize = 5
     private var quickAccessPreviewWindow: QuickAccessPreviewWindow?
@@ -1438,7 +1437,7 @@ final class CaptureCoordinator {
         var windows: [NSWindow] = previewStack.panels
         windows += previewStack.panels.compactMap(\.activeTransitionWindow)
         windows += quickAccessWindows.compactMap(\.accessoryPanel)
-        if let screenshotHistoryPanel { windows.append(screenshotHistoryPanel) }
+        if let historyPanel = previewStack.historyPanel { windows.append(historyPanel) }
         return windows
     }
 
@@ -2540,8 +2539,8 @@ final class CaptureCoordinator {
     /// captures so cards remain hidden until every active sampling interval
     /// finishes, and defer any newly created cards until then.
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
-        let hidHistory = screenshotHistoryPanel?.isVisible == true
-        screenshotHistoryPanel?.close()
+        let hidHistory = previewStack.historyPanel?.isVisible == true
+        previewStack.historyPanel?.close()
         let hidPanels = previewStack.beginCapture()
         defer {
             if previewStack.endCapture() { quickAccessHideCommitTask = nil }

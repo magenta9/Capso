@@ -2,7 +2,7 @@ import AppKit
 import CaptureKit
 import Carbon.HIToolbox
 
-struct ScreenshotHistoryItem: Identifiable {
+struct ScreenshotHistoryItem: Identifiable, Equatable {
     let id: UUID
     let mode: CaptureMode
     let title: String
@@ -69,6 +69,10 @@ final class ScreenshotHistoryPanel: NSPanel {
 
     func show(on screen: NSScreen) {
         guard onClose != nil else { return }
+        if isVisible {
+            makeKeyAndOrderFront(nil)
+            return
+        }
         let visible = screen.visibleFrame
         let size = history.fittedSize(in: visible.size)
         setFrame(NSRect(
@@ -87,6 +91,12 @@ final class ScreenshotHistoryPanel: NSPanel {
             },
             NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in self?.close() }
         ].compactMap { $0 }
+    }
+
+    func updateItems(_ items: [ScreenshotHistoryItem]) {
+        guard onClose != nil else { return }
+        guard !items.isEmpty else { close(); return }
+        history.updateItems(items)
     }
 
     override func resignKey() {

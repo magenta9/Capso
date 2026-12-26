@@ -50,14 +50,17 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         syncHistoryControls()
     }
 
+    override var accessoryFrame: NSRect? {
+        historyPlacement?.offsetBy(dx: frame.minX, dy: frame.minY)
+    }
+
     private func syncHistoryControls() {
-        guard historyCount > 0, let historyPlacement, !isClosing else {
+        guard historyCount > 0, let accessoryFrame, !isClosing else {
             accessoryPanel = nil
             return
         }
         let controls = accessoryPanel as? QuickAccessHistoryControls ?? QuickAccessHistoryControls(card: self)
-        let target = historyPlacement.offsetBy(dx: frame.minX, dy: frame.minY)
-        controls.setFrame(target, display: false)
+        controls.setFrame(accessoryFrame, display: false)
         controls.update(card: self, count: historyCount, showsLatest: showsLatest)
         accessoryPanel = controls
     }

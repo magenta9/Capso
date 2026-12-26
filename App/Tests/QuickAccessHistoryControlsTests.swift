@@ -126,6 +126,78 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         XCTAssertNotNil(latest.accessoryPanel)
     }
 
+    func testHistoryAttachedAfterPresentationLandsAboveTheCard() throws {
+        let settings = try makeSettings()
+        for (size, position, reducedMotion) in [(QuickAccessCardSize.default, QuickAccessPosition.bottomRight, false),
+                                                (.small, .bottomLeft, false), (.small, .bottomRight, true)] {
+            settings.quickAccessCardSize = size
+            settings.quickAccessPosition = position
+            let stack = CaptureResultStack(settings: settings)
+            let window = try makeWindow(settings)
+            window.historyID = UUID()
+            window.shouldReduceMotion = { reducedMotion }
+            defer {
+                window.orderOut(nil)
+                closeAll(stack)
+            }
+
+            // Resolve the real stack slot, then run the entrance off screen.
+            XCTAssertFalse(stack.beginCapture())
+            stack.present(window)
+            let slot = window.frame
+            let dx = try XCTUnwrap(NSScreen.screens.map(\.frame.maxX).max()) + 100 - slot.minX
+            window.setFrame(slot.offsetBy(dx: dx, dy: 0), display: false)
+            try XCTSkipIf(NSScreen.screens.contains { $0.frame.intersects(window.frame) })
+            XCTAssertTrue(stack.endCapture())
+            window.updateHistory(count: 2, showsLatest: false)
+            let controls = try historyControls(on: window)
+            if !reducedMotion {
+                XCTAssertTrue(controls.ignoresMouseEvents)
+                let landed = expectation(that: \.ignoresMouseEvents, on: controls, willEqual: false)
+                if size == .small {
+                    let resizing = expectation(forNotification: NSWindow.didResizeNotification, object: window)
+                    wait(for: [resizing], timeout: 3)
+                    window.updateHistory(count: 3, showsLatest: false)
+                }
+                wait(for: [landed], timeout: 3)
+            }
+            XCTAssertFalse(controls.ignoresMouseEvents)
+            XCTAssertTrue(controls.parent === window)
+            XCTAssertEqual(controls.alphaValue, 1)
+            XCTAssertEqual(window.frame, slot.offsetBy(dx: dx, dy: 0))
+            XCTAssertEqual(controls.frame.minX, window.frame.minX)
+            XCTAssertEqual(controls.frame.minY, window.frame.maxY + 8)
+            XCTAssertEqual(controls.frame.size, NSSize(width: slot.width, height: 28))
+            XCTAssertTrue(window.targetScreen.visibleFrame.contains(controls.frame.offsetBy(dx: -dx, dy: 0)))
+        }
+    }
+
+    func testHistoryWaitsForTheCurrentSlotWhenRepositionedDuringEntrance() throws {
+        let settings = try makeSettings()
+        for animated in [false, true] {
+            let window = try makeWindow(settings)
+            defer { window.orderOut(nil); window.close() }
+            window.shouldReduceMotion = { false }
+            window.historyPlacement = QuickAccessHistoryControls.placement(for: window, frame: window.frame, avoiding: [])
+            let x = try XCTUnwrap(NSScreen.screens.map(\.frame.maxX).max()) + 100
+            window.setFrameOrigin(NSPoint(x: x, y: window.frame.minY))
+            try XCTSkipIf(NSScreen.screens.contains { $0.frame.intersects(window.frame) })
+            let target = window.frame.offsetBy(dx: 90, dy: 42)
+            window.show()
+            window.updateHistory(count: 2, showsLatest: false)
+            let controls = try historyControls(on: window)
+            window.applyResolvedFrame(target, animated: animated)
+            if animated {
+                let landed = expectation(that: \.ignoresMouseEvents, on: controls, willEqual: false)
+                wait(for: [landed], timeout: 3)
+            }
+            XCTAssertFalse(controls.ignoresMouseEvents)
+            XCTAssertEqual(window.frame, target)
+            XCTAssertEqual(controls.frame.minX, target.minX)
+            XCTAssertEqual(controls.frame.minY, target.maxY + 8)
+        }
+    }
+
     func testHistoryStaysWithTheCardThroughEntranceSwipeAndExternalDrag() async throws {
         let settings = try makeSettings()
         let stack = CaptureResultStack(settings: settings)
@@ -169,7 +241,7 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         let recording = CaptureResultPanel(settings: settings, screen: saved.targetScreen, allowsAutoDismiss: false)
         recording.shouldReduceMotion = { true }
         stack.present(saved)
-        stack.setHistoryOpen(true)
+        openHistory(in: stack)
         stack.present(hovered)
         stack.present(recording)
         saved.suspendAutoDismiss()
@@ -184,7 +256,7 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         saved.suspendAutoDismiss()
         hovered.pointerLocation = { [unowned hovered] in NSPoint(x: hovered.frame.midX, y: hovered.frame.midY) }
         hovered.hoverChanged(true)
-        stack.setHistoryOpen(false)
+        stack.historyPanel?.close()
         XCTAssertFalse(saved.canFollowPointer)
         saved.resumeAutoDismiss()
         XCTAssertTrue(saved.canFollowPointer)
@@ -199,14 +271,14 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         window.historyID = UUID()
         window.updateHistory(count: 1, showsLatest: true)
         stack.present(window)
-        stack.setHistoryOpen(true)
+        openHistory(in: stack)
         let controls = try historyControls(on: window)
         let point = NSPoint(x: controls.frame.minX + 16, y: controls.frame.midY)
         window.pointerLocation = { point }
         let dismissed = expectation(description: "The pointer is still over the history entry")
         dismissed.isInverted = true
         window.onClose = { dismissed.fulfill() }
-        stack.setHistoryOpen(false)
+        stack.historyPanel?.close()
         wait(for: [dismissed], timeout: 1.2)
 
         let released = expectation(description: "Clearing history releases the pill's hover hold")
@@ -219,7 +291,7 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         let settings = try makeSettings(autoClose: true)
         let stack = CaptureResultStack(settings: settings)
         defer { closeAll(stack) }
-        stack.setHistoryOpen(true)
+        openHistory(in: stack)
         XCTAssertFalse(stack.beginCapture())
         let window = try makeWindow(settings)
         window.historyID = UUID()
@@ -228,7 +300,7 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
         dismissed.isInverted = true
         window.onClose = { dismissed.fulfill() }
         stack.present(window)
-        stack.setHistoryOpen(false)
+        stack.historyPanel?.close()
         XCTAssertFalse(window.isVisible)
         wait(for: [dismissed], timeout: 1.2)
         XCTAssertTrue(stack.endCapture())
@@ -249,6 +321,14 @@ final class QuickAccessHistoryControlsTests: XCTestCase {
             XCTAssertNil(window.onBackToLatest)
             XCTAssertNil(window.onDismissedUnused)
         }
+    }
+
+    private func openHistory(in stack: CaptureResultStack) {
+        stack.historyPanel = ScreenshotHistoryPanel(
+            items: [], selectedID: nil,
+            onRestore: { _ in XCTFail() }, onAnnotate: { _ in XCTFail() }, onClear: { XCTFail() },
+            onClose: { [weak stack] in stack?.historyPanel = nil }
+        )
     }
 
     private func historyControls(on window: QuickAccessWindow) throws -> NSWindow {

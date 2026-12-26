@@ -44,7 +44,6 @@ class CaptureResultPanel: NSPanel {
     }
     private var isTemporarilyHidden = false
     let page = CapturePreviewPage()
-    private var pendingPanelTargetFrame: NSRect?
     private var closeAnimationID = UUID()
     private(set) var isClosing = false
     private(set) var isCollapsed = false {
@@ -71,6 +70,8 @@ class CaptureResultPanel: NSPanel {
 
     var canDismissBySwipe: Bool { true }
 
+    var accessoryFrame: NSRect? { nil }
+
     var accessoryPanel: NSPanel? {
         didSet {
             guard accessoryPanel !== oldValue else { return }
@@ -90,6 +91,10 @@ class CaptureResultPanel: NSPanel {
     private func syncAccessoryVisibility() {
         guard let accessoryPanel else { return }
         let hidden = isAnimatingEntrance || isHiddenForDrag || swipeTracker != nil
+        // A child attached during a resize doesn't follow the entire entrance.
+        if !hidden, let accessoryFrame, accessoryPanel.frame != accessoryFrame {
+            accessoryPanel.setFrame(accessoryFrame, display: false)
+        }
         accessoryPanel.ignoresMouseEvents = hidden
         accessoryPanel.alphaValue = hidden ? 0 : 1
     }
@@ -120,17 +125,11 @@ class CaptureResultPanel: NSPanel {
         isTemporarilyHidden = true
         stopAutoDismissTimer()
         abandonSwipe()
-        if transitionWindow != nil {
-            cancelEntranceTransition()
-            alphaValue = 1
-        }
-        if isAnimatingEntrance {
-            isAnimatingEntrance = false
-            closeAnimationID = UUID()
-            if let target = pendingPanelTargetFrame {
+        if transitionWindow != nil || isAnimatingEntrance {
+            if isAnimatingEntrance, let target = frameAnimationTarget {
                 setFrame(target, display: false)
-                pendingPanelTargetFrame = nil
             }
+            cancelEntranceTransition()
             alphaValue = 1
         }
         animationBehavior = .none
@@ -379,13 +378,15 @@ class CaptureResultPanel: NSPanel {
         animateFrame(to: collapsedFrame, duration: shouldReduceMotion() ? 0 : 0.3)
     }
 
-    private func animateFrame(to target: NSRect, duration: TimeInterval) {
+    private func animateFrame(
+        to target: NSRect, duration: TimeInterval, timing: CAMediaTimingFunction = .init(name: .easeOut)
+    ) {
         let animationID = UUID()
         frameAnimationID = animationID
         frameAnimationTarget = target
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = duration
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.timingFunction = timing
             self.animator().setFrame(target, display: true)
             // A card hidden during an external drag stays hidden.
             if !self.isHiddenForDrag {
@@ -395,6 +396,7 @@ class CaptureResultPanel: NSPanel {
             MainActor.assumeIsolated {
                 guard let self, self.frameAnimationID == animationID else { return }
                 self.frameAnimationTarget = nil
+                if self.isAnimatingEntrance { self.isAnimatingEntrance = false }
             }
         })
     }
@@ -528,7 +530,6 @@ class CaptureResultPanel: NSPanel {
         let finalFrame = frame
         isClosing = false
         isTemporarilyHidden = false
-        pendingPanelTargetFrame = nil
         closeAnimationID = UUID()
         ignoresMouseEvents = false
         isHiddenForDrag = false
@@ -587,27 +588,14 @@ class CaptureResultPanel: NSPanel {
 
     private func showPanel(from startFrame: NSRect) {
         let finalFrame = frame
-        pendingPanelTargetFrame = finalFrame
+        isAnimatingEntrance = true
         setFrame(startFrame, display: false)
         alphaValue = 0
         animationBehavior = .none
         orderFrontRegardless()
 
-        isAnimatingEntrance = true
-        let animationID = closeAnimationID
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.42
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
-            self.animator().setFrame(finalFrame, display: true)
-            self.animator().alphaValue = 1
-        }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.closeAnimationID == animationID else { return }
-                self.isAnimatingEntrance = false
-                self.pendingPanelTargetFrame = nil
-            }
-        })
-
+        // A stack change can replace this animation. Only the last move reveals the controls.
+        animateFrame(to: finalFrame, duration: 0.42, timing: .init(controlPoints: 0.22, 0.8, 0.2, 1))
         scheduleAutoDismissTimerIfNeeded()
     }
 
@@ -644,7 +632,6 @@ class CaptureResultPanel: NSPanel {
         isClosing = true
         accessoryPanel = nil
         isTemporarilyHidden = false
-        pendingPanelTargetFrame = nil
         ignoresMouseEvents = true
         isHiddenForDrag = false
         swipeTimeout?.invalidate()
@@ -748,7 +735,11 @@ class CaptureResultPanel: NSPanel {
     }
 
     private func cancelEntranceTransition() {
-        isAnimatingEntrance = false
+        if isAnimatingEntrance {
+            frameAnimationID = UUID()
+            frameAnimationTarget = nil
+            isAnimatingEntrance = false
+        }
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
         transitionWindow?.cancelAndOrderOut()
@@ -842,16 +833,10 @@ class CaptureResultPanel: NSPanel {
             swipeOriginFrame = newFrame
             applySwipeOffset()
         } else if animated {
-            if isAnimatingEntrance {
-                pendingPanelTargetFrame = newFrame
-            }
-            guard frame != newFrame else { return }
+            guard (frameAnimationTarget ?? frame) != newFrame else { return }
             animateFrame(to: newFrame, duration: 0.25)
         } else {
-            if isAnimatingEntrance {
-                isAnimatingEntrance = false
-                pendingPanelTargetFrame = nil
-            }
+            frameAnimationID = UUID()
             frameAnimationTarget = nil
             // Cancel any in-flight AppKit `animator()` frame animation so it
             // cannot snap the panel back to its previous display on completion.
@@ -861,6 +846,10 @@ class CaptureResultPanel: NSPanel {
             }
             if frame != newFrame {
                 setFrame(newFrame, display: true)
+            }
+            if isAnimatingEntrance {
+                alphaValue = isHiddenForDrag ? 0 : 1
+                isAnimatingEntrance = false
             }
         }
     }
