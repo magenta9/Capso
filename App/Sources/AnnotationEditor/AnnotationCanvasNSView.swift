@@ -1024,8 +1024,9 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         if let ruler = object as? RulerObject {
-            let a = hypot(point.x - ruler.start.x, point.y - ruler.start.y)
-            let b = hypot(point.x - ruler.end.x, point.y - ruler.end.y)
+            let ends = ruler.visibleEndpoints(in: rulerViewport)
+            let a = ends.start.map { hypot(point.x - $0.x, point.y - $0.y) } ?? .infinity
+            let b = ends.end.map { hypot(point.x - $0.x, point.y - $0.y) } ?? .infinity
             guard min(a, b) <= 8 / effectiveZoomScale else { return nil }
             return a < b ? .pathStart : .pathEnd
         }
@@ -1671,7 +1672,7 @@ final class AnnotationCanvasNSView: NSView {
 
             if let edit = rulerEdit {
                 drawRuler(edit.draft, in: ctx)
-                drawEndpointHandles(ctx: ctx, start: edit.draft.start, end: edit.draft.end)
+                drawEndpointHandles(ctx: ctx, endpoints: edit.draft.visibleEndpoints(in: rulerViewport))
             } else if let selected = doc.selectedObject {
                 if let text = selected as? TextObject, text === editingOriginalObject {
                     // The live inline editor draws matching selection chrome below.
@@ -1681,7 +1682,7 @@ final class AnnotationCanvasNSView: NSView {
                     } else if let pathObject = selected as? any PathEditableAnnotation {
                         drawPathSelectionHandles(ctx: ctx, object: pathObject)
                     } else if let ruler = selected as? RulerObject {
-                        drawEndpointHandles(ctx: ctx, start: ruler.start, end: ruler.end)
+                        drawEndpointHandles(ctx: ctx, endpoints: ruler.visibleEndpoints(in: rulerViewport))
                     } else {
                         drawSelectionHandles(ctx: ctx, object: selected)
                     }
@@ -1770,13 +1771,13 @@ final class AnnotationCanvasNSView: NSView {
         ctx.restoreGState()
     }
 
-    private func drawEndpointHandles(ctx: CGContext, start: CGPoint, end: CGPoint) {
+    private func drawEndpointHandles(ctx: CGContext, endpoints: (start: CGPoint?, end: CGPoint?)) {
         ctx.saveGState()
         let scale = max(zoomScale, 0.1)
         let endpointSize: CGFloat = 8 / scale
         let lw: CGFloat = 1.5 / scale
         let accent = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
-        for center in [start, end] {
+        for case let center? in [endpoints.start, endpoints.end] {
             let rect = CGRect(
                 x: center.x - endpointSize / 2,
                 y: center.y - endpointSize / 2,
@@ -1812,7 +1813,7 @@ final class AnnotationCanvasNSView: NSView {
             ctx.setLineDash(phase: 0, lengths: [])
         }
 
-        drawEndpointHandles(ctx: ctx, start: object.start, end: object.end)
+        drawEndpointHandles(ctx: ctx, endpoints: (object.start, object.end))
 
         let controlPoint = object.controlPoint ?? pathMidpoint(object)
         let controlRect = CGRect(
@@ -2213,6 +2214,7 @@ final class AnnotationCanvasNSView: NSView {
             document.beginDrag()
             original.setEndpoints(start: draft.start, end: draft.end)
             document.endDrag()
+            if original.bounds.isNull { document.clearSelection() }
             onDocumentChanged?()
         }
         rulerSession?.syncSelection()

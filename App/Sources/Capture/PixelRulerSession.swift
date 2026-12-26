@@ -266,7 +266,7 @@ final class PixelRulerSession: ObservableObject {
         let old = preview
         preview = next
         if old != nil || next != nil { onPreviewChanged?(old, next) }
-        let mark = draft ?? selected ?? next
+        let mark = draft?.bounds.isNull == true ? nil : (draft ?? selected ?? next)
         let value = mark?.reading
         if reading != value { reading = value }
         if needsManualMeasurement != needsDrag { needsManualMeasurement = needsDrag }

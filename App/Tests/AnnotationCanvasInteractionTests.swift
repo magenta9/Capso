@@ -443,6 +443,93 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertNil(imageLayer.contents)
     }
 
+    func testFullyClippedRulerReleasesTheNextDragAndSurvivesUndo() throws {
+        let image = try makeImage(width: 240, height: 240)
+        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1, initialTool: .ruler)
+        let document = session.document
+        let (view, _) = makeCanvas(tool: .ruler)
+        view.document = document
+        view.rulerSession = session.ruler
+        view.sourceImage = image
+        view.onDocumentChanged = { session.markChanged() }
+        func at(_ x: CGFloat) -> CGPoint { view.convert(CGPoint(x: x, y: 80), to: nil) }
+
+        drag(view, from: at(120), to: at(200))
+        let mark = try XCTUnwrap(document.selectedObject as? RulerObject)
+        session.replaceSourceImage(try makeImage(width: 160, height: 240), displayScale: 1)
+        view.sourceImage = session.sourceImage
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: at(114)))
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: at(153)))
+        XCTAssertEqual(session.ruler.reading, "41 px")
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: at(154)))
+        XCTAssertNil(session.ruler.reading)
+        XCTAssertEqual(mark.start.x, 120)
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: at(154)))
+        XCTAssertEqual(mark.start.x, 160)
+        XCTAssertTrue(mark.bounds.isNull)
+        XCTAssertNil(document.selectedObjectID)
+        XCTAssertNil(session.selectedObjectID)
+        XCTAssertNil(session.ruler.reading)
+
+        drag(view, from: at(154), to: at(130))
+        XCTAssertEqual(document.objects.count, 2)
+        XCTAssertEqual(session.ruler.reading, "24 px")
+        XCTAssertEqual(mark.start.x, 160)
+        document.undo()
+        XCTAssertEqual(document.objects.count, 1)
+        document.undo()
+        XCTAssertEqual((document.objects.first as? RulerObject)?.start.x, 120)
+        document.redo()
+        session.replaceSourceImage(image, displayScale: 1)
+        let restored = try XCTUnwrap(document.objectAt(point: CGPoint(x: 180, y: 80)) as? RulerObject)
+        XCTAssertEqual(restored.reading, "40 px")
+    }
+
+    func testPastedRulerOnlyPaintsAndResizesRealEndpointsInsideTheImage() throws {
+        let source = AnnotationDocument(imageSize: CGSize(width: 500, height: 200))
+        let clipboard = AnnotationClipboard()
+        for length: CGFloat in [300, 440] {
+            let (view, document) = makeCanvas(tool: .rectangle)
+            document.updateImageSizePreservingObjects(size: CGSize(width: 300, height: 200))
+            func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { view.convert(CGPoint(x: x, y: y), to: nil) }
+            drag(view, from: at(255, 135), to: at(480, 178))
+            source.addObject(RulerObject(
+                start: CGPoint(x: 20, y: 68), end: CGPoint(x: 20 + length, y: 68),
+                pixelsPerPoint: 1, unit: .pixels, imageSize: source.imageSize
+            ))
+            XCTAssertTrue(clipboard.copySelection(from: source))
+            view.annotationClipboard = clipboard
+            view.keyDown(with: keyEvent(keyCode: 9, characters: "v", modifierFlags: .command))
+            let mark = try XCTUnwrap(document.selectedObject as? RulerObject)
+            XCTAssertEqual(mark.end, CGPoint(x: length, y: 80))
+
+            let area = CGRect(x: length - 5, y: 75, width: 10, height: 10)
+            for dirty in [view.bounds, area] {
+                let ctx = try XCTUnwrap(CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+                ctx.translateBy(x: -mark.end.x, y: -mark.end.y)
+                view.drawDynamicInteraction(in: dirty)
+                let alpha = try XCTUnwrap(ctx.data).load(fromByteOffset: 3, as: UInt8.self)
+                XCTAssertEqual(alpha > 0, length == 300)
+            }
+
+            if length == 300 {
+                drag(view, from: at(300, 80), to: at(297, 80))
+                XCTAssertEqual(mark.reading, "297 px")
+            } else {
+                drag(view, from: at(440, 80), to: at(428, 95))
+                XCTAssertEqual(mark.reading, "440 px")
+                let rect = try XCTUnwrap(document.objects.last as? RectangleObject)
+                XCTAssertEqual(rect.rect, CGRect(x: 428, y: 80, width: 12, height: 15))
+            }
+        }
+    }
+
     func testDirtyRectInvalidationIsLocalForDragAndFallsBackWithSpotlight() throws {
         let (view, document) = makeCanvas(tool: .select)
         view.sourceImage = try makeImage(width: 800, height: 600)
