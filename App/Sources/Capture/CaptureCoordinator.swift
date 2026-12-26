@@ -3323,6 +3323,7 @@ final class CaptureCoordinator {
                         ScreenshotSavePanel.save(
                             image,
                             output: ScreenshotOutputOptions(format: .png, quality: 1),
+                            allowedFormats: [.png],
                             pixelScale: ImagePixelScale.ofDisplay(config.displayID),
                             date: result.timestamp,
                             sourceAppName: metadata.sourceApplication?.name,

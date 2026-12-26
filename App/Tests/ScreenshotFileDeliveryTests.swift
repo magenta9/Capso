@@ -1,7 +1,11 @@
+import AnnotationKit
 import AppKit
 import CaptureKit
+import ImageIO
 import Observation
 import SharedKit
+import SwiftUI
+import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
 
@@ -167,6 +171,150 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
             XCTAssertEqual(ImageFileReader.image(at: URL(fileURLWithPath: path))?.width, result.image.width)
             XCTAssertEqual(try Data(contentsOf: target), Data([42]))
         }
+    }
+
+    func testScrollingSavePNGRemainsPNGOnlyWithAJPEGPreference() async throws {
+        settings.screenshotOutputFormat = .jpeg
+        let sample = try shot(width: 420).image
+        capture.makeScrollCaptureController = { config in
+            ScrollCaptureController(config: config, frameProvider: { sample })
+        }
+        defer {
+            capture.longCaptureOverlay?.close()
+            capture.dismissAllInOneForTesting()
+        }
+        let panelOpened = expectation(description: "Scrolling Save PNG")
+        capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            XCTAssertEqual(panel.allowedContentTypes, [.png])
+            XCTAssertFalse(panel.showsContentTypes)
+            XCTAssertEqual(panel.currentContentType, .png)
+            XCTAssertEqual(panel.nameFieldStringValue, "Shot.png")
+            panelOpened.fulfill()
+            return nil
+        })
+        let toolbar = try XCTUnwrap(capture.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 220, y: 180, width: 420, height: 240),
+            screen: try XCTUnwrap(NSScreen.main), frozenImage: nil
+        ))
+        toolbar.startLongCapture(.scrolling)
+        let model = try XCTUnwrap(capture.longCaptureOverlay?.model)
+        let firstFrame = expectation(description: "Synthetic frame stitched")
+        withObservationTracking { _ = model.frameCount } onChange: { firstFrame.fulfill() }
+        model.start()
+        await fulfillment(of: [firstFrame], timeout: 5)
+        model.savePNG()
+        await fulfillment(of: [panelOpened], timeout: 15)
+        XCTAssertEqual(settings.screenshotOutputFormat, .jpeg)
+        XCTAssertEqual(capture.screenshotHistory.entries.map(\.result.mode), [.scrolling])
+    }
+
+    func testReopenedCardSaveAsKeepsItsFormatAndClipboardWhileANewerCaptureAutoSaves() async throws {
+        settings.screenshotAutoSave = true
+        settings.screenshotShowPreview = true
+        settings.screenshotClipboardContent = .filePath
+        settings.screenshotOutputQualityPercent = 61
+        let store = self.store
+        let old = capture.rememberScreenshot(try shot(width: 144), dragFileStore: store)
+        let latest = UUID()
+        let ready = expectation(description: "New capture awaits automatic delivery")
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let pending = capture.deliverCaptureResultAsync(
+            try shot(width: 216), action: .default, captureID: latest, dragFileStore: store,
+            prepareDelivery: { result, id, config in
+                ready.fulfill()
+                resume.wait()
+                return CaptureCoordinator.prepareDeliveryPayload(
+                    for: result, captureID: id, config: config, dragFileStore: store
+                )
+            }
+        )
+        await fulfillment(of: [ready], timeout: 15)
+        let automatic = try XCTUnwrap(capture.quickAccessWindows.first)
+        capture.restoreScreenshot(old.id)
+        let reopened = try XCTUnwrap(capture.quickAccessWindows.first { $0.historyID == old.id })
+        let chosen = directory.appendingPathComponent("Older.jpg")
+        var panels = 0
+        capture.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            panels += 1
+            XCTAssertEqual(panel.currentContentType, .png)
+            panel.currentContentType = .jpeg
+            return chosen
+        })
+        automatic.onSaveAs?()
+        XCTAssertEqual(panels, 0)
+        reopened.onSaveAs?()
+        reopened.onSaveAs?()
+        resume.signal()
+        await pending.value
+        await waitForDelivery(reopened)
+
+        XCTAssertEqual(panels, 1)
+        XCTAssertEqual(capture.screenshotHistory.entries.map(\.id), [latest, old.id])
+        let saved = try XCTUnwrap(capture.screenshotHistory[old.id])
+        XCTAssertEqual(saved.preferredFileURL, chosen)
+        XCTAssertEqual(saved.result.timestamp, old.result.timestamp)
+        XCTAssertTrue(saved.result.image === old.result.image)
+        XCTAssertEqual(try imageType(at: chosen), "public.jpeg")
+        XCTAssertEqual(ImageFileReader.image(at: chosen)?.width, 144)
+        let path = try XCTUnwrap(board.string(forType: .string))
+        XCTAssertEqual(URL(fileURLWithPath: path).resolvingSymlinksInPath(), chosen.resolvingSymlinksInPath())
+        let autosaved = try XCTUnwrap(capture.screenshotHistory[latest]?.preferredFileURL)
+        XCTAssertEqual(try imageType(at: autosaved), "public.png")
+        XCTAssertEqual(ImageFileReader.image(at: autosaved)?.width, 216)
+        XCTAssertEqual(settings.screenshotOutputOptions, .init(format: .png, quality: 0.61))
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.filter { !$0.hasDirectoryPath }.map(\.lastPathComponent).sorted(), ["Older.jpg", "Shot.png"])
+    }
+
+    func testEditorSaveAsCommitsOnlyTheConfirmedFormatAndKeepsTheEditableSource() async throws {
+        settings.screenshotOutputFormat = .jpeg
+        settings.screenshotOutputQualityPercent = 67
+        capture.presentAnnotationEditor = { _ in }
+        let result = try shot()
+        let original = directory.appendingPathComponent("Original.png")
+        let data = try XCTUnwrap(ImageUtilities.pngData(from: result.image))
+        try data.write(to: original)
+        let entry = capture.rememberScreenshot(result, savedFile: SavedScreenshotFile(original), dragFileStore: store)
+        capture.annotateScreenshot(entry.id, on: nil)
+        let window = try XCTUnwrap(capture.annotationWindow)
+        defer { window.discardAndClose() }
+        let editor = try XCTUnwrap((window.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        window.document.addObject(RectangleObject(rect: CGRect(x: 10, y: 10, width: 40, height: 20)))
+        let rendered = try XCTUnwrap(AnnotationRenderer.render(
+            sourceImage: result.image, objects: window.document.objects, cropRect: nil, expandsCanvas: true
+        ))
+        let output = window.outputState.makeOutput(image: rendered, sourceImage: result.image, document: window.document)
+        let chosen = directory.appendingPathComponent("Annotated.png")
+        let changeCount = board.changeCount
+        var choices = 0
+        window.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            choices += 1
+            XCTAssertEqual(panel.currentContentType, .jpeg)
+            panel.currentContentType = .png
+            return choices == 1 ? nil : chosen
+        })
+        editor.onSaveAs(output, { true })
+        XCTAssertTrue(window.document.canUndo)
+        XCTAssertFalse(window.exportController.isInteractionLocked)
+        XCTAssertEqual(capture.screenshotHistory[entry.id]?.preferredFileURL, original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: chosen.path))
+
+        let closed = expectation(forNotification: NSWindow.willCloseNotification, object: window)
+        editor.onSaveAs(output, { true })
+        XCTAssertTrue(window.exportController.isInteractionLocked)
+        editor.onSaveAs(output, { true })
+        await fulfillment(of: [closed], timeout: 5)
+        let revision = try XCTUnwrap(capture.screenshotHistory[entry.id])
+        XCTAssertEqual(choices, 2)
+        XCTAssertEqual(revision.preferredFileURL, chosen)
+        XCTAssertTrue(revision.result.image === rendered)
+        XCTAssertTrue(revision.edits?.sourceImage === result.image)
+        XCTAssertEqual(revision.edits?.makeDocument().objects.count, 1)
+        XCTAssertEqual(try imageType(at: chosen), "public.png")
+        XCTAssertEqual(try Data(contentsOf: original), data)
+        XCTAssertEqual(board.changeCount, changeCount)
+        XCTAssertEqual(settings.screenshotOutputOptions, .init(format: .jpeg, quality: 0.67))
     }
 
     func testSaveAsOnlySupersedesAnotherCardsPendingCopyWhenConfirmed() async throws {
@@ -367,7 +515,7 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         for exists in [true, false] {
             let name = exists ? "Existing" : "New"
             let selected = directory.appendingPathComponent("\(name).png")
-            let retry = directory.appendingPathComponent("\(name)-retry.png")
+            let retry = directory.appendingPathComponent("\(name)-retry.JpEg")
             if exists { try Data([1]).write(to: selected) }
             let entry = capture.rememberScreenshot(try shot(), dragFileStore: store)
             let card = capture.presentQuickAccess(entry)
@@ -396,6 +544,7 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
             XCTAssertEqual(capture.screenshotHistory[entry.id]?.preferredFileURL, retry)
             let path = try XCTUnwrap(board.string(forType: .string))
             XCTAssertEqual(URL(fileURLWithPath: path).resolvingSymlinksInPath(), retry.resolvingSymlinksInPath())
+            XCTAssertEqual(try imageType(at: retry), "public.jpeg")
             XCTAssertEqual(ImageFileReader.image(at: retry)?.width, entry.result.image.width)
             XCTAssertEqual(try Data(contentsOf: selected), Data([42]))
         }
@@ -440,6 +589,11 @@ final class ScreenshotFileDeliveryTests: XCTestCase {
         let restored = try XCTUnwrap(capture.quickAccessWindows.first)
         XCTAssertEqual(restored.preferredFileURL, b)
         XCTAssertTrue(restored.canShowInFinder())
+    }
+
+    private func imageType(at url: URL) throws -> String {
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        return try XCTUnwrap(CGImageSourceGetType(source) as String?)
     }
 
     private func dragSource(_ card: QuickAccessWindow) throws -> DragSourceNSView {
