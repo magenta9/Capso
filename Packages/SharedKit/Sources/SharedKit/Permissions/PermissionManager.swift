@@ -134,6 +134,8 @@ public struct PermissionSystemClient: Sendable {
 @MainActor
 public final class PermissionManager {
     @ObservationIgnored private let client: PermissionSystemClient
+    @ObservationIgnored private var screenRecordingCheckID = 0
+    @ObservationIgnored private var appliedScreenRecordingCheckID = 0
 
     private var checked: Set<PermissionKind> = []
     public private(set) var screenRecordingGranted: Bool = false {
@@ -185,7 +187,10 @@ public final class PermissionManager {
 
     /// Read cached authorization decisions without requesting access or listing windows.
     public func preflightPermissions() {
-        screenRecordingGranted = client.preflightScreenRecording()
+        // Preflight can miss expired consent. Use it only until a live check completes.
+        if appliedScreenRecordingCheckID == 0 {
+            screenRecordingGranted = client.preflightScreenRecording()
+        }
         checkAccessibilityPermission()
         checkInputMonitoringPermission()
         checkCameraPermission()
@@ -203,7 +208,13 @@ public final class PermissionManager {
     // MARK: - Screen Recording
 
     public func checkScreenRecordingPermission() async {
-        screenRecordingGranted = await client.screenRecordingStatus()
+        screenRecordingCheckID += 1
+        let checkID = screenRecordingCheckID
+        let granted = await client.screenRecordingStatus()
+        // A slow launch check must not overwrite a newer refresh.
+        guard checkID > appliedScreenRecordingCheckID else { return }
+        appliedScreenRecordingCheckID = checkID
+        screenRecordingGranted = granted
     }
 
     // MARK: - Camera

@@ -344,6 +344,90 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertEqual(root.viewModel.permissionStatus(for: .camera), .denied)
     }
 
+    func testSearchCannotUndoALiveScreenRecordingDenialOnThePermissionsPage() async throws {
+        let liveChecks = Mutex(0)
+        var client = permissionClient()
+        client.preflightScreenRecording = { true }
+        client.screenRecordingStatus = {
+            liveChecks.withLock { $0 += 1 }
+            return false
+        }
+        let (root, window) = try makeSettings(tab: .permissions, permissions: client)
+        defer { window.close() }
+        let model = root.viewModel
+        let navigation = root.navigation
+        let field = try await searchField(in: window)
+        await layout(window) { model.knownPermissionStatus(for: .screenRecording) == .denied }
+        XCTAssertEqual(model.knownPermissionStatus(for: .screenRecording), .denied)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        func matches(_ suffix: String) -> Bool {
+            SettingsSearch.matches("Screen Recording " + suffix, viewModel: model, updateManager: nil)
+                .contains { $0.id == .permission(.screenRecording) }
+        }
+
+        editor.insertText("Screen Recording Allowed", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(navigation.isSearching)
+        XCTAssertFalse(matches("Allowed"))
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        XCTAssertFalse(matches("Allowed"))
+        XCTAssertTrue(matches("Needs Access"))
+        XCTAssertTrue(matches("Open Settings"))
+        XCTAssertFalse(matches("Request"))
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        await layout(window) { field.stringValue.isEmpty }
+        XCTAssertTrue(field.stringValue.isEmpty)
+        XCTAssertFalse(navigation.isSearching)
+        XCTAssertEqual(model.permissionStatus(for: .screenRecording), .denied)
+
+        editor.insertText("Screen Recording Needs Access", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        await layout(window) { navigation.selection == .permission(.screenRecording) }
+        XCTAssertEqual(navigation.selection, .permission(.screenRecording))
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(navigation.destination?.target, .permission(.screenRecording))
+        XCTAssertFalse(navigation.canGoBack)
+        XCTAssertEqual(model.permissionStatus(for: .screenRecording), .denied)
+        XCTAssertEqual(liveChecks.withLock { $0 }, 1)
+    }
+
+    func testSearchIgnoresALateScreenRecordingResultAfterANewerRefresh() async throws {
+        let responses = AsyncStream.makeStream(of: CheckedContinuation<Bool, Never>.self)
+        defer { responses.continuation.finish() }
+        var pending = responses.stream.makeAsyncIterator()
+        var client = permissionClient()
+        client.preflightScreenRecording = { true }
+        client.screenRecordingStatus = {
+            await withCheckedContinuation { responses.continuation.yield($0) }
+        }
+        let (root, window) = try makeSettings(tab: .recording, permissions: client)
+        defer { window.close() }
+        let model = root.viewModel
+        let earlier = Task { await model.refreshPermissions() }
+        let delayed = await pending.next()
+        let later = Task { await model.refreshPermissions() }
+        let latest = await pending.next()
+
+        XCTAssertNil(model.knownPermissionStatus(for: .screenRecording))
+        root.navigation.search("Screen Recording Allowed")
+        await layout(window) { root.navigation.selection == .permission(.screenRecording) }
+        XCTAssertEqual(root.navigation.selection, .permission(.screenRecording))
+        latest?.resume(returning: false)
+        await later.value
+        await layout(window) { root.navigation.selection == nil }
+        XCTAssertNil(root.navigation.selection)
+        XCTAssertEqual(model.permissionStatus(for: .screenRecording), .denied)
+        delayed?.resume(returning: true)
+        await earlier.value
+        XCTAssertEqual(model.permissionStatus(for: .screenRecording), .denied)
+
+        let refresh = Task { await model.refreshPermissions() }
+        await pending.next()?.resume(returning: true)
+        await refresh.value
+        await layout(window) { root.navigation.selection == .permission(.screenRecording) }
+        XCTAssertEqual(root.navigation.query, "Screen Recording Allowed")
+        XCTAssertEqual(root.navigation.selection, .permission(.screenRecording))
+    }
+
     func testBusyAndIdleUpdatesRefreshVisibleResultsAndUseTheDisplayedTarget() async throws {
         for clickFirst in [false, true] {
             let updater = FakeSoftwareUpdater()
