@@ -180,7 +180,7 @@ final class CaptureAllInOneToolbarWindow {
         selectionOverlayWindow?.ignoresMouseEvents = !enabled
         annotationOverlay?.setInteractionEnabled(enabled)
         if !enabled {
-            selectionOverlayView?.endSelectionDrag()
+            selectionOverlayView?.cancelSelectionDrag()
             isMonitorSessionActive = false
             monitorSessionToken &+= 1
             removeKeyboardMonitor()
@@ -201,7 +201,7 @@ final class CaptureAllInOneToolbarWindow {
         annotationOverlay?.close()
         annotationOverlay = nil
         removeSelectionMouseMonitor()
-        selectionOverlayView?.endSelectionDrag()
+        selectionOverlayView?.cancelSelectionDrag()
         selectionOverlayWindow?.close()
         selectionOverlayWindow?.contentView = nil
         selectionOverlayWindow = nil
@@ -1289,7 +1289,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     func setSelectionRect(_ selectionRect: CGRect) {
-        if snapDrag != nil { endSelectionDrag() }
+        if snapDrag != nil { cancelSelectionDrag() }
         self.selectionRect = selectionRect.standardized
     }
 
@@ -1302,7 +1302,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     func setActivePreset(_ preset: CapturePreset) {
-        endSelectionDrag()
+        cancelSelectionDrag()
         activePreset = preset
         activePresetChoice = presets.first(where: { $0.preset == preset })
         syncLayers()
@@ -1310,7 +1310,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     func setActivePresetChoice(_ choice: CapturePreset.Choice) {
-        endSelectionDrag()
+        cancelSelectionDrag()
         activePreset = choice.preset
         activePresetChoice = choice
         syncLayers()
@@ -1558,7 +1558,7 @@ final class AllInOneSelectionOverlayView: NSView {
         // the fixed-size move path) so a Shift press that lands before the first
         // mouseDragged recomputes from this press point instead of `.zero` or the
         // previous drag's endpoint.
-        endSelectionDrag()
+        cancelSelectionDrag()
         lastDragPoint = point
         let flags = dragModifiers(event)
         squareLock = flags.contains(.shift)
@@ -1750,22 +1750,25 @@ final class AllInOneSelectionOverlayView: NSView {
         onSelectionPreviewChanged?(selectionRect)
     }
 
-    func endSelectionDrag() {
+    fileprivate func cancelSelectionDrag() {
         dragOperation = .none
         hasDragMotion = false
         snapDrag = nil
         snapGuides.clear()
     }
 
+    // A display change keeps the last preview, including its deferred highlighter OCR.
+    func endSelectionDrag(at releasePoint: CGPoint? = nil) {
+        if case .none = dragOperation { return }
+        cancelSelectionDrag()
+        window?.invalidateCursorRects(for: self)
+        updateAccessibilityValue(postNotification: true)
+        onSelectionChanged?(selectionRect)
+        updateCursor(for: releasePoint ?? lastDragPoint)
+    }
+
     override func mouseUp(with event: NSEvent) {
-        guard case .none = dragOperation else {
-            endSelectionDrag()
-            window?.invalidateCursorRects(for: self)
-            updateAccessibilityValue(postNotification: true)
-            onSelectionChanged?(selectionRect)
-            updateCursor(for: convert(event.locationInWindow, from: nil))
-            return
-        }
+        endSelectionDrag(at: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseMoved(with event: NSEvent) {
