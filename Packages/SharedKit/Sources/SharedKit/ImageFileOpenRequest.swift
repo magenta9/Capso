@@ -87,21 +87,16 @@ public enum ImageFileOpenRequest {
 }
 
 public struct ImageFileOpenBuffer: Sendable {
-    private var pendingURLs: [URL]?
+    private var pendingBatches: [[URL]] = []
 
     public init() {}
 
     public mutating func enqueue(_ urls: [URL]) {
-        if let existing = pendingURLs {
-            pendingURLs = existing + urls
-        } else {
-            pendingURLs = urls
-        }
+        pendingBatches.append(urls)
     }
 
     public mutating func takeIfReady(coordinatorIsReady: Bool) -> [URL]? {
-        guard coordinatorIsReady, let urls = pendingURLs else { return nil }
-        pendingURLs = nil
-        return urls
+        guard coordinatorIsReady, !pendingBatches.isEmpty else { return nil }
+        return pendingBatches.removeFirst()
     }
 }

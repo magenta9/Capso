@@ -444,29 +444,49 @@ final class CaptureCoordinator {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    @ObservationIgnored var readImageFile: @Sendable (URL) -> (image: CGImage, pixelScale: CGFloat)? = {
+        ImageFileReader.imageForEditing(at: $0)
+    }
+    @ObservationIgnored private(set) var imageFileOpenTask: Task<Bool, Never>?
+
+    /// Wait for the previous editor to open before starting the next batch.
     @discardableResult
-    func openImageFiles(_ urls: [URL]) -> Bool {
-        let candidates = urls.filter(ImageFileReader.isSupported)
-        var opened: (URL, CGImage, CGFloat)?
-        for url in candidates {
-            if let (image, pixelScale) = ImageFileReader.imageForEditing(at: url) {
-                opened = (url, image, pixelScale)
-                break
-            }
-        }
-        guard let (url, image, pixelScale) = opened else {
-            if !urls.isEmpty {
-                showToast(
+    func openImageFiles(_ urls: [URL]) -> Task<Bool, Never> {
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main
+        let task = Task { [weak self, previous = imageFileOpenTask, readImageFile] in
+            _ = await previous?.value
+            guard !urls.isEmpty, self != nil, !Task.isCancelled else { return false }
+            let (count, opened) = await Task.detached(priority: .userInitiated) {
+                let candidates = urls.filter(ImageFileReader.isSupported)
+                var opened: (URL, CGImage, CGFloat)?
+                for url in candidates {
+                    if let (image, scale) = readImageFile(url) {
+                        opened = (url, image, scale)
+                        break
+                    }
+                }
+                return (candidates.count, opened)
+            }.value
+            guard let self, !Task.isCancelled else { return false }
+            guard let (url, image, pixelScale) = opened else {
+                self.showToast(
                     String(localized: "Couldn't open image"),
                     icon: "photo.on.rectangle.angled",
                     iconColor: .systemYellow
                 )
+                return false
             }
-            return false
+            self.presentOpenedImage(image, pixelScale: pixelScale, url: url, screen: screen, candidateCount: count)
+            return true
         }
+        imageFileOpenTask = task
+        return task
+    }
 
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-            ?? NSScreen.main
+    private func presentOpenedImage(
+        _ image: CGImage, pixelScale: CGFloat, url: URL, screen: NSScreen?, candidateCount: Int
+    ) {
         let result = CaptureResult(
             image: image,
             mode: .area,
@@ -476,16 +496,15 @@ final class CaptureCoordinator {
             pixelScale: pixelScale
         )
 
-        if candidates.count > 1 {
+        if candidateCount > 1 {
             showToast(
-                String(localized: "Opened 1 of \(candidates.count) images"),
+                String(localized: "Opened 1 of \(candidateCount) images"),
                 icon: "photo.on.rectangle.angled",
                 iconColor: .systemYellow
             )
         }
 
         openAnnotationEditor(result, anchorScreen: screen, openedFileURL: url)
-        return true
     }
 
     func openImageFilesWithPanel() {

@@ -235,7 +235,8 @@ final class AnnotationEditorSaveTests: XCTestCase {
         let data = try XCTUnwrap(ImageUtilities.pngData(from: original.image))
         try data.write(to: file)
         settings.openedImageSaveBehavior = .ask
-        XCTAssertTrue(capture.openImageFiles([file]))
+        let opened = await capture.openImageFiles([file]).value
+        XCTAssertTrue(opened)
         let window = try XCTUnwrap(capture.annotationWindow)
         let editor = try view(window)
         let output = try annotatedImage(window, source: original)

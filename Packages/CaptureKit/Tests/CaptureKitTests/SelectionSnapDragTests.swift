@@ -318,6 +318,54 @@ struct SelectionSnapDragTests {
         }
     }
 
+    @Test("A rejected perpendicular preview must not release a held edge",
+          arguments: [CGFloat(299.5), 300], [false, true])
+    func initialPreviewOverlap(anchor: CGFloat, transposed: Bool) {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let image = CGSize(width: 1600, height: 1200)
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            transposed ? CGPoint(x: y, y: x) : CGPoint(x: x, y: y)
+        }
+        func window(_ id: CGWindowID, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> WindowInfo {
+            let origin = point(x, y), size = point(w, h)
+            let frame = CGRect(x: origin.x, y: bounds.height - origin.y - size.y, width: size.x, height: size.y)
+            return WindowInfo(id: id, title: "", appName: "Test", frame: frame)
+        }
+        let field = SelectionSnapField(displayBounds: bounds, imageSize: image, windows: .init(selectable: [
+            window(1, 200, 50, 300, 300), window(2, 250, 400, 250, 150),
+        ]))
+        let start = point(anchor, 100)
+        var drag = SelectionSnapDrag(
+            field: field, operation: .create, start: start, timestamp: 0, minimumSize: CGFloat(5).nextUp
+        )
+        func draw(_ x: CGFloat, _ y: CGFloat, bypass: Bool = false, release: Bool = false) -> SelectionSnapResult {
+            let end = point(x, y)
+            let raw = CaptureSelectionGeometry.rect(from: start, to: end, in: bounds, minSize: .zero)
+            return drag.update(
+                rawRect: raw, pointer: end, timestamp: 0, bypassed: bypass, allowsAcquisition: !release,
+                initialPreview: CaptureDisplayGeometry.pixelAlignedRect(raw, backingScale: 2)
+            ) { CaptureDisplayGeometry.editorAlignedRect($0, screenSize: bounds.size, imageSize: image) }
+        }
+        let held: CGRectEdge = transposed ? .minYEdge : .minXEdge
+        let both: [CGRectEdge] = transposed ? [.maxXEdge, .minYEdge] : [.minXEdge, .maxYEdge]
+        #expect(draw(205, 395).guides.isEmpty)
+        #expect(draw(204, 395).guides == [held])
+        // The editor overlaps 50 of 100 pt. A half-point anchor leaves only 49.5 of 99.5 in quick capture.
+        let result = draw(204, 396)
+        #expect(result.guides == (anchor == 300 ? both : [held]))
+        let crop = CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: result.rect, screenSize: bounds.size, imageSize: image
+        )
+        #expect((transposed ? image.height - crop.maxY : crop.minX) == 400)
+        #expect((transposed ? image.height - crop.minY : crop.maxX) == anchor * 2)
+        #expect((transposed ? result.rect.maxX : result.rect.maxY) == (anchor == 300 ? 400 : 396))
+        let free = draw(204, 396, bypass: true)
+        #expect(free.guides.isEmpty)
+        #expect((transposed ? free.rect.minY : free.rect.minX) == 204)
+        #expect(draw(204, 396) == result)
+        #expect(draw(205, 396, release: true) == result)
+    }
+
     @Test("Enter at 4, hold through 5, then ease out to 8 without accumulating corrections")
     func softRelease() {
         var drag = SelectionSnapDrag(

@@ -364,7 +364,7 @@ final class OpenedImageSaveTests: XCTestCase {
         XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
     }
 
-    func testResolveSaveChoiceHostWindowDoesNotHijackUnrelatedAnnotationWindow() throws {
+    func testResolveSaveChoiceHostWindowDoesNotHijackUnrelatedAnnotationWindow() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer {
             coordinator.annotationWindow?.close()
@@ -373,7 +373,8 @@ final class OpenedImageSaveTests: XCTestCase {
 
         // Open File B in coordinator.annotationWindow so it is visible.
         let fileBURL = try writePNG(width: 6, height: 6, in: exportDir)
-        XCTAssertTrue(coordinator.openImageFiles([fileBURL]))
+        let openedB = await coordinator.openImageFiles([fileBURL]).value
+        XCTAssertTrue(openedB)
         let fileBWindow = try XCTUnwrap(coordinator.annotationWindow)
         XCTAssertTrue(fileBWindow.isVisible)
 
@@ -564,7 +565,7 @@ final class OpenedImageSaveTests: XCTestCase {
         XCTAssertEqual(editorWindow.document.objects.count, 1)
     }
 
-    func testClosingEarlierEditorDoesNotClearConcurrentEditorReference() throws {
+    func testClosingEarlierEditorDoesNotClearConcurrentEditorReference() async throws {
         let (coordinator, _, exportDir) = try makeCoordinatorWithTempExport()
         defer {
             coordinator.annotationWindow?.close()
@@ -574,11 +575,13 @@ final class OpenedImageSaveTests: XCTestCase {
         let fileAURL = try writePNG(width: 6, height: 6, in: exportDir)
         let fileBURL = try writePNG(width: 8, height: 8, in: exportDir)
 
-        XCTAssertTrue(coordinator.openImageFiles([fileAURL]))
+        let openedA = await coordinator.openImageFiles([fileAURL]).value
+        XCTAssertTrue(openedA)
         let editorA = try XCTUnwrap(coordinator.annotationWindow)
         defer { editorA.close() }
 
-        XCTAssertTrue(coordinator.openImageFiles([fileBURL]))
+        let openedB = await coordinator.openImageFiles([fileBURL]).value
+        XCTAssertTrue(openedB)
         let editorB = try XCTUnwrap(coordinator.annotationWindow)
         defer { editorB.close() }
 
