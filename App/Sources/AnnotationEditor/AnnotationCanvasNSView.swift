@@ -264,7 +264,7 @@ final class AnnotationCanvasNSView: NSView {
 
     var document: AnnotationDocument? {
         willSet {
-            if document !== newValue { resetModifierGestures() }
+            if document !== newValue { resetModifierGestures(keepingConsumedKey: true) }
         }
     }
     var annotationClipboard = AnnotationClipboard.shared
@@ -356,7 +356,7 @@ final class AnnotationCanvasNSView: NSView {
     var currentTool: AnnotationTool = .select {
         didSet {
             guard oldValue != currentTool else { return }
-            resetModifierGestures()
+            resetModifierGestures(keepingConsumedKey: true)
             sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
             cancelStudioRulerEdit()
         }
@@ -482,15 +482,10 @@ final class AnnotationCanvasNSView: NSView {
     /// 1:1 and line tools snap to 45°. Seeded on mouse down so a Shift press
     /// that precedes the drag is honored.
     private var squareLock = false
-    /// Whether the configurable extra key (default C) is held.
-    private var centerLockTracker = CenterLockKeyTracker()
-    var isCenterLockHeld: Bool { centerLockTracker.isHeld }
+    private var centerLock = AnnotationCenterLock()
+    var heldCenterKey: UInt16? { centerLock.heldKey(for: squareCenterLockShortcut) }
     /// A press can arrive before the key-down event. Sample the keyboard only at this boundary.
-    var centerLockForPress: (NSEvent.ModifierFlags, SquareCenterLockShortcut) -> CenterLockKeyTracker = { flags, shortcut in
-        var tracker = CenterLockKeyTracker()
-        tracker.syncOnMouseDown(modifiers: flags, shortcut: shortcut)
-        return tracker
-    }
+    var centerLockForPress: AnnotationCenterLock.Sampler = AnnotationCenterLock.sample
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
@@ -541,11 +536,15 @@ final class AnnotationCanvasNSView: NSView {
         return true
     }
 
-    func resetModifierGestures() {
+    func resetModifierGestures(keepingConsumedKey: Bool = false) {
         endCopyDrag()
-        guard centerLockTracker.isHeld else { return }
-        centerLockTracker.reset()
-        refreshConstrainedPreview()
+        let wasHeld = centerLock.gesture.isHeld
+        if keepingConsumedKey {
+            centerLock.gesture.reset()
+        } else {
+            centerLock = AnnotationCenterLock()
+        }
+        if wasHeld { refreshConstrainedPreview() }
     }
 
     @objc private func canvasWindowDidResignKey(_ notification: Notification) {
@@ -2161,7 +2160,7 @@ final class AnnotationCanvasNSView: NSView {
             from: start,
             to: end,
             tool: currentTool,
-            centerLock: centerLockTracker.isHeld
+            centerLock: centerLock.gesture.isHeld
         )
     }
 
@@ -2377,7 +2376,7 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = point
         dragCurrent = point
         squareLock = event.modifierFlags.contains(.shift)
-        centerLockTracker = centerLockForPress(event.modifierFlags, squareCenterLockShortcut)
+        centerLock.gesture = centerLockForPress(event.modifierFlags, squareCenterLockShortcut)
         isDragging = true
         lastPreviewDirtyImageRect = nil
         hasBegunObjectDrag = false
@@ -3170,15 +3169,14 @@ final class AnnotationCanvasNSView: NSView {
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
         guard !isEffectivelyInteractionDisabled, !isEditingText else { return false }
-        let wasHeld = centerLockTracker.isHeld
-        if event.isARepeat { return wasHeld && event.keyCode == squareCenterLockShortcut.keyCode }
-        guard event.type != .keyUp || wasHeld else { return false }
-        let result = centerLockTracker.handle(
-            event, shortcut: squareCenterLockShortcut, requireShiftOrDrag: true,
+        guard event.type != .keyUp || heldCenterKey == event.keyCode else { return false }
+        let wasHeld = centerLock.gesture.isHeld
+        let result = centerLock.handle(
+            event, shortcut: squareCenterLockShortcut,
             isActiveDrag: isDragging && AnnotationDragConstraint.kind(for: currentTool) != .none
         )
-        if result.shouldUpdateGeometry, wasHeld != centerLockTracker.isHeld { refreshConstrainedPreview() }
-        return result.consumed || (event.type == .keyUp && wasHeld && !centerLockTracker.isHeld)
+        if result.shouldUpdateGeometry, wasHeld != centerLock.gesture.isHeld { refreshConstrainedPreview() }
+        return result.consumed
     }
 
     private func refreshConstrainedPreview() {

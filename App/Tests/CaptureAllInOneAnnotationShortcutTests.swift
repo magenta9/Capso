@@ -707,11 +707,13 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     }
 
     func testCenterLockRepeatsAfterShiftReleaseDoNotSwitchTools() throws {
-        for shortcut in [SquareCenterLockShortcut.default, SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")] {
+        let custom = SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")
+        let cases: [(SquareCenterLockShortcut, Bool)] = [(.default, false), (.default, true), (custom, false), (custom, true)]
+        for (shortcut, reinstallToolbar) in cases {
             try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { toolbar, canvas in
                 let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
                 let window = try XCTUnwrap(canvas.window)
-                if shortcut != .default {
+                if reinstallToolbar {
                     // Reinstall the toolbar monitor after SwiftUI has installed the tool monitor.
                     toolbar.setInteractionEnabled(false)
                     toolbar.setInteractionEnabled(true)
@@ -732,11 +734,105 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
                 XCTAssertTrue(session.document.objects.first is RectangleObject)
                 try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [], isRepeat: true)
                 XCTAssertEqual(session.activeTool, .rectangle)
+
+                let panel = try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow)
+                XCTAssertFalse(panel.canBecomeKey)
+                XCTAssertTrue(window.firstResponder === canvas)
+                let observation = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didResignKeyNotification, object: window, queue: nil
+                ) { _ in XCTFail("The toolbar tap must preserve canvas focus") }
+                defer { NotificationCenter.default.removeObserver(observation) }
+                session.tapSlot(.select)
+                window.contentView?.layoutSubtreeIfNeeded()
+                XCTAssertEqual(canvas.currentTool, .select)
+                XCTAssertTrue(window.firstResponder === canvas)
+                try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [], isRepeat: true)
+                XCTAssertEqual(session.activeTool, .select, "key=\(shortcut.displayCharacter), reinstall=\(reinstallToolbar)")
                 try sendLockKey(.keyUp, shortcut, in: canvas, modifiers: [])
                 try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [])
                 XCTAssertEqual(session.activeTool, shortcut == .default ? .counter : .arrow)
                 try sendLockKey(.keyUp, shortcut, in: canvas, modifiers: [])
             }
+        }
+    }
+
+    func testConsumedCenterKeySurvivesAnotherModifiedPressOnEitherSurface() throws {
+        let cases = [(false, false), (true, true), (false, true), (true, false)]
+        for (fromSelection, toSelection) in cases {
+            try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
+                let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+                let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+                try finishDragHoldingCenterKey(in: fromSelection ? selection : canvas, keyboard: canvas)
+                XCTAssertEqual(session.activeTool, .rectangle)
+
+                // Option excludes the physical key from the new gesture's geometry.
+                let next: NSView = toSelection ? selection : canvas
+                let point = NSPoint(x: 15, y: 15)
+                next.mouseDown(with: try mouse(.leftMouseDown, at: point, in: next, modifiers: .option))
+                try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
+                XCTAssertEqual(session.activeTool, .rectangle, "selection=\(fromSelection) → \(toSelection)")
+                next.mouseUp(with: try mouse(.leftMouseUp, at: point, in: next, modifiers: []))
+                try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
+                try sendLockKey(.keyDown, .default, in: canvas, modifiers: [])
+                XCTAssertEqual(session.activeTool, .counter)
+                try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
+            }
+        }
+    }
+
+    func testCenterKeyProtectionEndsOnFocusLossDisableOrSessionReplacement() throws {
+        enum Boundary: CaseIterable { case focusLoss, disable, replace }
+        for boundary in Boundary.allCases {
+            for fromSelection in [false, true] {
+                try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
+                    let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+                    try finishDragHoldingCenterKey(in: fromSelection ? selection : canvas, keyboard: canvas)
+                    try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
+                    XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .rectangle)
+
+                    switch boundary {
+                    case .focusLoss:
+                        let window = try XCTUnwrap(canvas.window)
+                        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+                    case .disable:
+                        toolbar.setInteractionEnabled(false)
+                        toolbar.setInteractionEnabled(true)
+                    case .replace:
+                        toolbar.close()
+                        toolbar.show()
+                        toolbar.annotationOverlay?.session?.selectSubtool(.rectangle)
+                    }
+                    let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+                    window.contentView?.layoutSubtreeIfNeeded()
+                    let target = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+                    XCTAssertTrue(window.makeFirstResponder(target))
+                    XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .rectangle)
+                    try sendLockKey(.keyDown, .default, in: target, modifiers: [], isRepeat: true)
+                    XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .counter,
+                                   "\(boundary), selection=\(fromSelection)")
+                    try sendLockKey(.keyUp, .default, in: target, modifiers: [])
+                }
+            }
+        }
+    }
+
+    func testSelectionCenterKeyReleasedInTextDoesNotBlockANewUnconsumedRepeat() throws {
+        try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
+            let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+            let window = try XCTUnwrap(canvas.window)
+            try finishDragHoldingCenterKey(in: selection, keyboard: canvas)
+            let text = RecordingTextView(frame: canvas.bounds)
+            canvas.addSubview(text)
+            defer { text.removeFromSuperview() }
+            XCTAssertTrue(window.makeFirstResponder(text))
+            try sendLockKey(.keyUp, .default, in: text, modifiers: [])
+            XCTAssertEqual(text.releasedKeyCodes, [SquareCenterLockShortcut.default.keyCode])
+            try sendLockKey(.keyDown, .default, in: text, modifiers: [])
+            XCTAssertEqual(text.string, "c")
+            XCTAssertTrue(window.makeFirstResponder(canvas))
+            try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
+            XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .counter)
+            try sendLockKey(.keyUp, .default, in: canvas, modifiers: [])
         }
     }
 
@@ -797,17 +893,21 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
     }
 
+    private func finishDragHoldingCenterKey(in surface: NSView, keyboard: AnnotationCanvasNSView) throws {
+        let end = NSPoint(x: 240, y: 180)
+        surface.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 50, y: 50), in: surface))
+        try sendLockKey(.keyUp, .default, in: keyboard)
+        surface.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: surface))
+        try sendLockKey(.keyDown, .default, in: keyboard)
+        try sendLockKey(.flagsChanged, .default, in: keyboard, modifiers: [])
+        surface.mouseUp(with: try mouse(.leftMouseUp, at: end, in: surface, modifiers: []))
+    }
+
     func testSelectionMouseUpDoesNotReleaseAHeldCenterKey() throws {
         try withCenterLockToolbar(tool: .rectangle) { toolbar, canvas in
             let selection = try XCTUnwrap(toolbar.selectionOverlayView)
             let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
-            let end = NSPoint(x: 240, y: 180)
-            selection.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 50, y: 50), in: selection))
-            try sendLockKey(.keyUp, .default, in: canvas)
-            selection.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: selection))
-            try sendLockKey(.keyDown, .default, in: canvas)
-            try sendLockKey(.flagsChanged, .default, in: canvas, modifiers: [])
-            selection.mouseUp(with: try mouse(.leftMouseUp, at: end, in: selection, modifiers: []))
+            try finishDragHoldingCenterKey(in: selection, keyboard: canvas)
             XCTAssertEqual(session.activeTool, .rectangle)
             try sendLockKey(.keyDown, .default, in: canvas, modifiers: [], isRepeat: true)
             XCTAssertEqual(session.activeTool, .rectangle)
@@ -857,6 +957,11 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
 
     private final class RecordingTextView: NSTextView {
         var keyCodes: [UInt16] = []
+        var releasedKeyCodes: [UInt16] = []
+        override func keyUp(with event: NSEvent) {
+            releasedKeyCodes.append(event.keyCode)
+            super.keyUp(with: event)
+        }
         override func keyDown(with event: NSEvent) {
             keyCodes.append(event.keyCode)
             if !hasMarkedText() { super.keyDown(with: event) }

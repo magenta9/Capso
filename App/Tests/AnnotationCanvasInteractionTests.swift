@@ -216,6 +216,15 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: end))
         XCTAssertEqual(window.document.objects.count, 1)
         XCTAssertTrue(window.document.objects.first is RectangleObject)
+        NSApp.sendEvent(keyEvent(keyCode: 1, characters: "s", modifierFlags: [], windowNumber: window.windowNumber))
+        NSApp.sendEvent(keyEvent(type: .keyUp, keyCode: 1, characters: "s", modifierFlags: [],
+                                 windowNumber: window.windowNumber))
+        XCTAssertTrue(waitUntil(window: window) { canvas.currentTool == .select })
+        XCTAssertTrue(window.firstResponder === canvas)
+        NSApp.sendEvent(keyEvent(keyCode: shortcut.keyCode, characters: key, modifierFlags: [],
+                                 windowNumber: window.windowNumber, isRepeat: true))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(canvas.currentTool, .select)
         NSApp.sendEvent(keyEvent(type: .keyUp, keyCode: shortcut.keyCode, characters: key, modifierFlags: [],
                                  windowNumber: window.windowNumber))
     }

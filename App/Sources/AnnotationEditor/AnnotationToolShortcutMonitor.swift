@@ -3,11 +3,49 @@ import SwiftUI
 import AnnotationKit
 import SharedKit
 
+/// A new drag samples its own geometry. A key-down we consumed still owns
+/// its repeats until the matching key-up or loss of keyboard focus.
+struct AnnotationCenterLock {
+    typealias Sampler = (NSEvent.ModifierFlags, SquareCenterLockShortcut) -> CenterLockKeyTracker
+
+    var gesture = CenterLockKeyTracker()
+    private var consumedKey: UInt16?
+
+    static func sample(_ flags: NSEvent.ModifierFlags, _ shortcut: SquareCenterLockShortcut) -> CenterLockKeyTracker {
+        var tracker = CenterLockKeyTracker()
+        tracker.syncOnMouseDown(modifiers: flags, shortcut: shortcut)
+        return tracker
+    }
+
+    func heldKey(for shortcut: SquareCenterLockShortcut) -> UInt16? {
+        consumedKey ?? (gesture.isHeld ? shortcut.keyCode : nil)
+    }
+
+    mutating func handle(
+        _ event: NSEvent, modifiers: NSEvent.ModifierFlags? = nil,
+        shortcut: SquareCenterLockShortcut, isActiveDrag: Bool
+    ) -> CenterLockKeyTracker.HandleResult {
+        let held = heldKey(for: shortcut) == event.keyCode
+        if event.isARepeat {
+            return .init(consumed: held, shouldUpdateGeometry: false)
+        }
+        let result = gesture.handle(
+            event, modifiers: modifiers, shortcut: shortcut, requireShiftOrDrag: true, isActiveDrag: isActiveDrag
+        )
+        if event.type == .keyDown, result.consumed { consumedKey = event.keyCode }
+        if event.type == .keyUp, held {
+            consumedKey = nil
+            return .init(consumed: true, shouldUpdateGeometry: result.shouldUpdateGeometry)
+        }
+        return result
+    }
+}
+
 private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
     let isEnabled: Bool
     let shouldHandleWindow: ((NSWindow) -> Bool)?
-    let isCenterLockHeld: (() -> Bool)?
+    let heldCenterKey: (() -> UInt16?)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -25,7 +63,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         context.coordinator.currentTool = $currentTool
         context.coordinator.isEnabled = isEnabled
         context.coordinator.shouldHandleWindow = shouldHandleWindow
-        context.coordinator.isCenterLockHeld = isCenterLockHeld
+        context.coordinator.heldCenterKey = heldCenterKey
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -38,7 +76,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
         var shouldHandleWindow: ((NSWindow) -> Bool)?
-        var isCenterLockHeld: (() -> Bool)?
+        var heldCenterKey: (() -> UInt16?)?
         private let settings = AppSettings()
         private var cachedCenterLockShortcut: SquareCenterLockShortcut
         private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
@@ -105,9 +143,9 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
             // This monitor can run before the capture toolbar's monitor. Releasing
             // Shift does not turn a held center key into a fresh tool shortcut.
-            if event.isARepeat, event.keyCode == cachedCenterLockShortcut.keyCode {
+            if event.isARepeat {
                 let canvas = hostView?.window?.firstResponder as? AnnotationCanvasNSView
-                if isCenterLockHeld?() ?? (canvas?.isCenterLockHeld == true) { return nil }
+                if event.keyCode == (heldCenterKey?() ?? canvas?.heldCenterKey) { return nil }
             }
             currentTool?.wrappedValue = tool
             return nil
@@ -142,14 +180,14 @@ extension View {
         currentTool: Binding<AnnotationTool>,
         isEnabled: Bool,
         shouldHandleWindow: ((NSWindow) -> Bool)? = nil,
-        isCenterLockHeld: (() -> Bool)? = nil
+        heldCenterKey: (() -> UInt16?)? = nil
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
                 currentTool: currentTool,
                 isEnabled: isEnabled,
                 shouldHandleWindow: shouldHandleWindow,
-                isCenterLockHeld: isCenterLockHeld
+                heldCenterKey: heldCenterKey
             )
             .frame(width: 0, height: 0)
         )
