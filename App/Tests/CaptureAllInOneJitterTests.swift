@@ -554,6 +554,76 @@ final class CaptureAllInOneJitterTests: XCTestCase {
 
     // MARK: - P1-2: On-demand highlighter OCR with version guard and cancellation
 
+    func testInterruptedResizeRestoresHighlighterRegionsForTheLastPreviewOnlyOnce() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let image = try makeImage(width: Int(bounds.width * 2), height: Int(bounds.height * 2))
+        let freeze = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [screen.displayID: (bounds, image)]))
+        let rect = CGRect(x: bounds.width - 200, y: 200, width: 160, height: 150)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: rect, screen: screen, presets: [.freeform], activePreset: .freeform,
+            frozenImage: image, snapSource: try XCTUnwrap(freeze.source(for: screen, image: image))
+        )
+        toolbar.eventMonitorRegistrar = EventMonitorRegistrar(
+            addGlobal: { _, _ in nil }, addLocal: { _, _ in nil }, remove: { _ in }
+        )
+        defer { toolbar.close() }
+        toolbar.show()
+        let view = try XCTUnwrap(toolbar.selectionOverlayView)
+        freeze.onInvalidation = { [weak view] in view?.endSelectionDrag() }
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let original = try XCTUnwrap(overlay.session?.sourceImage)
+        let oldLine = CGRect(x: 20, y: 80, width: 120, height: 18)
+        let newLine = CGRect(x: 320, y: 20, width: 60, height: 18)
+        let requests = Mutex<[CGImage]>([])
+        overlay.close()
+        overlay.recognizeTextRegions = { image in
+            requests.withLock { $0.append(image) }
+            return image === original ? [oldLine] : [newLine]
+        }
+        overlay.show(sourceImage: original, selectionRect: rect)
+        let session = try XCTUnwrap(overlay.session)
+        let defaults = UserDefaults.standard
+        let keys = [AnnotationStyleDefaults.Key.lastTool, AllInOneToolSlot.brush.defaultsKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        let initial = expectation(description: "Original crop recognized")
+        let resized = expectation(description: "Wider crop recognized")
+        let observation = session.canvasGeometry.$textRegions.sink { regions in
+            if regions == [oldLine] { initial.fulfill() }
+            if regions == [newLine] { resized.fulfill() }
+        }
+        defer { observation.cancel() }
+        session.switchTool(.highlighter)
+        await fulfillment(of: [initial], timeout: 2)
+
+        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: rect.midY), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        view.mouseDown(with: try mouse(.leftMouseDown, x: rect.maxX))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: bounds.width - 3))
+        let preview = session.sourceImage
+        XCTAssertEqual(preview.width, 400)
+        XCTAssertEqual(view.snapGuides.sides, [.maxXEdge])
+        XCTAssertTrue(session.textRegions.isEmpty)
+        XCTAssertFalse(session.hasActiveOCRTaskForTesting)
+        var finalized: [CGRect] = []
+        toolbar.onSelectionRectDidChange = { finalized.append($0) }
+        var changed = SelectionDisplayLayout.current
+        changed.scales[screen.displayID] = screen.backingScaleFactor == 2 ? 1 : 2
+        freeze.updateLayout(changed)
+        XCTAssertTrue(view.snapGuides.sides.isEmpty)
+        XCTAssertFalse(view.wantsMouseEvents(at: CGPoint(x: rect.midX, y: rect.midY)))
+        await fulfillment(of: [resized], timeout: 2)
+        view.mouseUp(with: try mouse(.leftMouseUp, x: rect.maxX - 50))
+        XCTAssertEqual(finalized, [CGRect(x: rect.minX, y: 200, width: 200, height: 150)])
+        XCTAssertTrue(session.sourceImage === preview)
+        XCTAssertEqual(requests.withLock { $0.map(ObjectIdentifier.init) }, [original, preview].map(ObjectIdentifier.init))
+    }
+
     func testHighlighterOCRIsOnDemandVersionGuardedAndCancellable() async throws {
         let imageA = try makeImage(width: 200, height: 120)
         let imageB = try makeImage(width: 240, height: 140)

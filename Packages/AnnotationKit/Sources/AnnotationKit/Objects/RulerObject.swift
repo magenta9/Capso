@@ -123,6 +123,13 @@ public final class RulerObject: AnnotationObject, TrackedAnnotationObject, @unch
 
     public var bounds: CGRect { fullPresentation.bounds }
 
+    /// A clipped shaft can remain visible without either of its real endpoints.
+    public func visibleEndpoints(in viewport: CGRect? = nil) -> (start: CGPoint?, end: CGPoint?) {
+        let layout = Presentation(self, viewport: viewport, pixelsPerPoint: pixelsPerPoint)
+        guard layout.isVisible else { return (nil, nil) }
+        return (layout.isOnCanvas(start) ? start : nil, layout.isOnCanvas(end) ? end : nil)
+    }
+
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
         fullPresentation.hitTest(point: point, threshold: threshold)
     }
@@ -205,13 +212,13 @@ extension RulerObject.Presentation {
         )
     }
 
-    private var isVisible: Bool {
+    fileprivate var isVisible: Bool {
         guard pixelsPerPoint.isFinite, pixelsPerPoint > 0, !canvas.isEmpty else { return false }
         let clipped = canvas.intersection(segment.frame)
         return horizontal ? clipped.width > 0 : clipped.height > 0
     }
 
-    private func isOnCanvas(_ point: CGPoint) -> Bool {
+    fileprivate func isOnCanvas(_ point: CGPoint) -> Bool {
         // Source pixel edges include the right and bottom boundaries.
         point.x >= canvas.minX && point.x <= canvas.maxX
             && point.y >= canvas.minY && point.y <= canvas.maxY

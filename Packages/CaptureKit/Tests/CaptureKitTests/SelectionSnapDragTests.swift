@@ -459,7 +459,7 @@ struct SelectionSnapDragTests {
             let raw = CGRect(x: anchor.x, y: anchor.y, width: point.x - anchor.x, height: point.y - anchor.y)
             var drag = SelectionSnapDrag(
                 field: field, operation: .resize(.topRight), start: CGPoint(x: point.x - 2, y: point.y - 2),
-                timestamp: 0, minimumSize: 24, previewScale: 2
+                timestamp: 0, minimumSize: 24
             )
             return drag.update(rawRect: raw, pointer: point, timestamp: 0, bypassed: false, align: aligned)
         }
@@ -478,9 +478,32 @@ struct SelectionSnapDragTests {
         #expect(resize(to: beyondTop).guides.isEmpty)
     }
 
+    @Test("A correction must leave more than five points after the free anchor is rounded")
+    func initialPreviewMinimum() {
+        let image = CGSize(width: 600, height: 450)
+        let edge = CGFloat(302) / 1.5
+        let field = SelectionSnapField(screenSize: screen, imageSize: image, geometry: [
+            .init(source: .window(1), side: .maxXEdge, position: edge, span: 0...300)
+        ])
+        for x: CGFloat in [196, 196.3] {
+            var drag = SelectionSnapDrag(
+                field: field, operation: .create, start: CGPoint(x: x, y: 50), timestamp: 0,
+                minimumSize: CGFloat(5).nextUp
+            )
+            let raw = CGRect(x: x, y: 50, width: 203 - x, height: 100)
+            let free = CaptureDisplayGeometry.pixelAlignedRect(raw, backingScale: 2)
+            let result = drag.update(
+                rawRect: raw, pointer: CGPoint(x: 203, y: 150), timestamp: 1, bypassed: false, initialPreview: free
+            ) { CaptureDisplayGeometry.editorAlignedRect($0, screenSize: screen, imageSize: image) }
+            #expect(result.guides == (x == 196 ? [.maxXEdge] : []))
+            #expect(result.rect.minX == free.minX)
+            #expect(abs(result.rect.maxX - (x == 196 ? edge : free.maxX)) < 1e-6)
+        }
+    }
+
     @Test("Crossing the draw anchor releases the old side without disturbing the orthogonal lock")
     func reverseWhileDrawing() {
-        let anchor = CGPoint(x: 100, y: 100)
+        let anchor = CGPoint(x: 100.5, y: 100.5)
         var drag = SelectionSnapDrag(
             field: window, operation: .create, start: anchor, timestamp: 0, minimumSize: CGFloat(5).nextUp
         )
@@ -489,13 +512,19 @@ struct SelectionSnapDragTests {
             let raw = CaptureSelectionGeometry.rect(
                 from: anchor, to: point, in: CGRect(origin: .zero, size: screen), minSize: .zero
             )
-            return drag.update(rawRect: raw, pointer: point, timestamp: 0, bypassed: false, align: wholePoints)
+            return drag.update(
+                rawRect: raw, pointer: point, timestamp: 0, bypassed: false, initialPreview: raw, align: wholePoints
+            )
         }
-        #expect(draw(to: 148).guides == [.maxXEdge, .maxYEdge])
+        let forward = draw(to: 148)
+        #expect(forward.guides == [.maxXEdge, .maxYEdge])
+        #expect(forward.rect == CGRect(origin: anchor, size: CGSize(width: 49.5, height: 39.5)))
         let reversed = draw(to: 53)
-        #expect(reversed.rect == CGRect(x: 53, y: 100, width: 47, height: 40))
+        #expect(reversed.rect == CGRect(x: 53, y: 100.5, width: 47.5, height: 39.5))
         #expect(reversed.guides == [.maxYEdge])
         #expect(draw(to: 53) == reversed)
-        #expect(draw(to: 52).guides == [.minXEdge, .maxYEdge])
+        let reacquired = draw(to: 52)
+        #expect(reacquired.guides == [.minXEdge, .maxYEdge])
+        #expect(reacquired.rect == CGRect(x: 50, y: 100.5, width: 50.5, height: 39.5))
     }
 }

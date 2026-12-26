@@ -18,6 +18,46 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
         return ruler
     }
 
+    func testPastedRulersUseTheSameDensityForOpenedAndClipboardImages() async throws {
+        let suite = "AnnotationCanvasClipboardShortcutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults), capturePasteboard: board)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let image = try makeImage()
+        let clipboard = AnnotationClipboard()
+        let original = copyRuler(density: 2, into: clipboard)
+
+        for (scale, reading): (CGFloat, String) in [(1, "48 pt"), (1.5, "32 pt"), (2, "24 pt")] {
+            let png = try XCTUnwrap(ImageUtilities.pngData(from: image, pixelScale: scale))
+            try png.write(to: file)
+            for viaClipboard in [false, true] {
+                if viaClipboard {
+                    board.clearContents()
+                    XCTAssertTrue(board.setData(png, forType: .png))
+                    coordinator.editClipboardImage(pasteboard: board)
+                    await coordinator.waitForClipboardTasksForTesting()
+                } else {
+                    XCTAssertTrue(coordinator.openImageFiles([file]))
+                }
+                let editor = try XCTUnwrap(coordinator.annotationWindow)
+                defer { editor.close() }
+                editor.contentView?.layoutSubtreeIfNeeded()
+                let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+                canvas.annotationClipboard = clipboard
+                let paste = try commandEvent(character: "v", keyCode: 9, windowNumber: editor.windowNumber)
+                XCTAssertTrue(editor.performKeyEquivalent(with: paste))
+                let ruler = try XCTUnwrap(editor.document.selectedObject as? RulerObject)
+                XCTAssertEqual(ruler.reading, reading, viaClipboard ? "Clipboard" : "File")
+                XCTAssertEqual(ruler.end.x - ruler.start.x, 48)
+                XCTAssertEqual(original.reading, "24 pt")
+            }
+        }
+    }
+
     func testStudioPastesRulersAtTheImageScaleRegardlessOfCanvasZoom() throws {
         let image = try makeImage()
         let clipboard = AnnotationClipboard()

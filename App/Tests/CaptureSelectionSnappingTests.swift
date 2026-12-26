@@ -584,21 +584,50 @@ final class CaptureSelectionSnappingTests: XCTestCase {
         XCTAssertEqual(view.currentSelectionRect, nudged)
     }
 
-    func testFractionalPixelMustSurviveBothTheQuickCropAndEditorGrid() throws {
-        let image = try makeImage(size: CGSize(width: 600, height: 450))
-        let session = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [1: (bounds, image)]))
+    func testFractionalPixelMustSurviveBothTheQuickCropAndEditorGrid() async throws {
+        let edge = CGFloat(302) / 1.5
+        let image = try makeImage(divider: edge, scale: 1.5)
+        let imageSize = CGSize(width: image.width, height: image.height)
         let candidate = WindowInfo(
             id: 77, title: "Fractional", appName: "Example",
-            frame: CGRect(x: CGFloat(302) / 1.5 - 200, y: 150, width: 200, height: 300)
+            frame: CGRect(x: edge - 200, y: 150, width: 200, height: 300)
         )
-        session.install(SelectionSnapWindows(selectable: [candidate]), excluding: [], on: [1])
-        let view = initialView(try XCTUnwrap(session.source(displayID: 1, bounds: bounds, image: image)))
-        defer { view.restoreCursorIfNeeded() }
-        view.mouseDown(with: try mouse(.leftMouseDown, 100, 200))
-        view.mouseDragged(with: try mouse(.leftMouseDragged, 198, 447))
-        XCTAssertEqual(view.selectionRect.maxX, 198)
-        XCTAssertEqual(view.selectionRect.maxY, 450)
-        XCTAssertEqual(view.snapGuides.sides, [.maxYEdge])
+        let host = RetinaWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        for mode in [SelectionSnappingMode.windows, .windowsAndContent] {
+            let session = try XCTUnwrap(SelectionSnapSession(mode: mode, displays: [1: (bounds, image)]))
+            let windows = mode == .windows ? [candidate] : []
+            session.install(SelectionSnapWindows(selectable: windows), excluding: [], on: [1])
+            let source = try XCTUnwrap(session.source(displayID: 1, bounds: bounds, image: image))
+            await source.prepareForDrag()?.value
+            for forward in [true, false] {
+                let view = initialView(source)
+                host.contentView = view
+                defer { view.restoreCursorIfNeeded(); host.contentView = nil }
+                var committed: CGRect?
+                view.onSelectionComplete = { committed = $0 }
+                let end: CGFloat = forward ? 198 : 204
+                let side: CGRectEdge = forward ? .maxXEdge : .minXEdge
+                view.mouseDown(with: try mouse(.leftMouseDown, forward ? 100 : 420, 200))
+                view.mouseDragged(with: try mouse(.leftMouseDragged, end, 447))
+                let preview = view.selectionRect
+                XCTAssertEqual(view.snapGuides.sides, mode == .windows && forward ? [side, .maxYEdge] : [side])
+                XCTAssertEqual(forward ? preview.maxX : preview.minX, edge, accuracy: 1e-6)
+                XCTAssertEqual(preview.maxY, mode == .windows && forward ? 450 : 447)
+                view.mouseUp(with: try mouse(.leftMouseUp, end, 447))
+                let quick = try XCTUnwrap(committed)
+                XCTAssertEqual(quick, preview)
+                for rect in [quick, source.alignedForEditor(quick)] {
+                    let crop = CaptureDisplayGeometry.frozenImageCropRect(
+                        screenLocalRect: rect, screenSize: bounds.size, imageSize: imageSize
+                    )
+                    XCTAssertEqual(forward ? crop.maxX : crop.minX, 302)
+                    let cut = try XCTUnwrap(image.cropping(to: crop))
+                    let x = forward ? cut.width - 1 : 0
+                    let sample = try XCTUnwrap(CaptureMagnifier.samplePixel(in: cut, x: x, y: cut.height / 2))
+                    XCTAssertEqual(sample.r, forward ? 0 : 255)
+                }
+            }
+        }
     }
 
     func testSnappedReticleFollowsAlignedPreviewOnBothAxes() throws {
@@ -678,6 +707,50 @@ final class CaptureSelectionSnappingTests: XCTestCase {
 
     private final class RetinaWindow: NSWindow {
         override var backingScaleFactor: CGFloat { 2 }
+    }
+
+    func testInitialSnapAndReleasePreserveTheFreeDragPixelsOnEveryOtherEdge() throws {
+        let host = RetinaWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let source = try source()
+        let imageSize = CGSize(width: 1600, height: 1200)
+        for forward in [true, false] {
+            let view = initialView(source)
+            host.contentView = view
+            defer { view.restoreCursorIfNeeded(); host.contentView = nil }
+            let anchor: CGFloat = forward ? 112.5 : 420.5
+            let direction: CGFloat = forward ? 1 : -1
+            let side: CGRectEdge = forward ? .maxXEdge : .minXEdge
+            var committed: CGRect?
+            view.onSelectionComplete = { committed = $0 }
+            view.mouseDown(with: try mouse(.leftMouseDown, anchor, 200.5))
+            func check(_ expected: CGFloat, locked: Bool) {
+                let rect = view.selectionRect
+                XCTAssertEqual(view.snapGuides.sides, locked ? [side] : [])
+                XCTAssertEqual(forward ? rect.minX : rect.maxX, anchor)
+                XCTAssertEqual(forward ? rect.maxX : rect.minX, expected)
+                XCTAssertEqual(rect.minY, 200.5)
+                XCTAssertEqual(rect.maxY, 380.5)
+                for output in [rect, source.alignedForEditor(rect)] {
+                    let crop = CaptureDisplayGeometry.frozenImageCropRect(
+                        screenLocalRect: output, screenSize: bounds.size, imageSize: imageSize
+                    )
+                    XCTAssertEqual(forward ? crop.maxX : crop.minX, expected * 2)
+                }
+            }
+            for (raw, expected) in [(-5, -5), (-3, 0), (5, 0), (6, 3), (7, 5), (8, 8)] {
+                let end = 300 + direction * CGFloat(raw)
+                view.mouseDragged(with: try mouse(.leftMouseDragged, end, 380.5))
+                check(300 + direction * CGFloat(expected), locked: expected == 0)
+                if raw == -3 {
+                    view.handleFlagsChanged(try flags(.option))
+                    check(end, locked: false)
+                    view.handleFlagsChanged(try flags([]))
+                    check(300, locked: true)
+                }
+            }
+            view.mouseUp(with: try mouse(.leftMouseUp, 300 + direction * 8, 380.5))
+            XCTAssertEqual(committed, view.selectionRect)
+        }
     }
 
     func testEasedReleaseHasTheSameSourcePixelsInPreviewQuickCaptureAndEditor() throws {

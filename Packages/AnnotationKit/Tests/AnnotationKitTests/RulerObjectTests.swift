@@ -76,6 +76,38 @@ struct RulerObjectTests {
         #expect(preview.hitTest(point: CGPoint(x: 184, y: 95), threshold: 0))
     }
 
+    @Test("Ruler handles belong to real endpoints of a positive visible span", arguments: [
+        (159, 160, true, true), (159, 200, true, false), (160, 200, false, false),
+        (-40, 1, false, true), (-40, 0, false, false), (-40, 200, false, false)
+    ])
+    func visibleEndpoints(low: Int, high: Int, lowerVisible: Bool, upperVisible: Bool) {
+        let crop = CGRect(x: 0, y: 0, width: 160, height: 160)
+        for vertical in [false, true] {
+            func point(_ n: Int) -> CGPoint {
+                vertical ? CGPoint(x: 160, y: n) : CGPoint(x: n, y: 160)
+            }
+            for reverse in [false, true] {
+                let ruler = RulerObject(
+                    start: point(reverse ? high : low), end: point(reverse ? low : high),
+                    pixelsPerPoint: 2, unit: .pixels, imageSize: CGSize(width: 320, height: 320)
+                )
+                let zoomed = ruler.visibleEndpoints(in: crop)
+                #expect(zoomed.start == ((reverse ? upperVisible : lowerVisible) ? ruler.start : nil))
+                #expect(zoomed.end == ((reverse ? lowerVisible : upperVisible) ? ruler.end : nil))
+                ruler.imageSize = crop.size
+                let clipped = ruler.visibleEndpoints()
+                #expect(clipped.start == zoomed.start && clipped.end == zoomed.end)
+                #expect(ruler.bounds.isNull == (low >= 160 || high <= 0))
+                if low == 160 {
+                    ruler.move(by: vertical ? CGSize(width: 0, height: -60) : CGSize(width: -60, height: 0))
+                    let restored = ruler.visibleEndpoints()
+                    #expect(restored.start == ruler.start && restored.end == ruler.end)
+                    #expect(ruler.reading == "40 px")
+                }
+            }
+        }
+    }
+
     @Test("Panning past the midpoint leaves only the visible shaft and tick selectable")
     func partiallyVisible() throws {
         let viewport = CGRect(x: 140, y: 46, width: 160, height: 128)

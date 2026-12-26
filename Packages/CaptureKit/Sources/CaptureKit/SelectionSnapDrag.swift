@@ -1,7 +1,7 @@
 import Foundation
 
 public struct SelectionSnapResult: Sendable, Equatable {
-    /// The corrected point-space rectangle, before the caller's usual alignment.
+    /// The corrected point-space rectangle, ready to display when an initial preview was supplied.
     public let rect: CGRect
     /// Only sides that will survive alignment and cropping exactly.
     public let guides: [CGRectEdge]
@@ -22,7 +22,6 @@ public struct SelectionSnapDrag {
     private let operation: Operation
     private let start: CGPoint
     private let minimumSize: CGFloat
-    private let previewScale: CGFloat?
     private var last: Sample
     private var hasDragged = false
     private var locks: [Hit] = []
@@ -40,14 +39,12 @@ public struct SelectionSnapDrag {
         start: CGPoint,
         timestamp: TimeInterval,
         minimumSize: CGFloat,
-        initialRect: CGRect? = nil,
-        previewScale: CGFloat? = nil
+        initialRect: CGRect? = nil
     ) {
         self.field = field
         self.operation = operation
         self.start = start
         self.minimumSize = minimumSize
-        self.previewScale = previewScale
         // Clamping a drag to the minimum size or display can consume pointer travel.
         // Start edits at the actual edges and redraws at the new anchor.
         let anchor = CGRect(origin: start, size: .zero)
@@ -59,14 +56,15 @@ public struct SelectionSnapDrag {
         last = Sample(pointer: start, timestamp: timestamp, rawRect: rawRect)
     }
 
-    /// Always correct the original pointer-derived rectangle. `align` projects a proposal
-    /// through all destination stages for validation only, including any editor handoff.
+    /// Measure motion on the raw rectangle. Initial capture supplies its free-drag preview
+    /// so only the corrected sides adopt the editor grid, including while easing out.
     public mutating func update(
         rawRect: CGRect,
         pointer: CGPoint,
         timestamp: TimeInterval,
         bypassed: Bool,
         allowsAcquisition: Bool = true,
+        initialPreview: CGRect? = nil,
         align: (CGRect) -> CGRect
     ) -> SelectionSnapResult {
         if pointer != last.pointer || rawRect != last.rawRect || bypassed != last.bypassed {
@@ -81,10 +79,23 @@ public struct SelectionSnapDrag {
             }
             last = Sample(pointer: pointer, timestamp: timestamp, rawRect: rawRect, bypassed: bypassed)
         }
-        return SelectionSnapResult(
-            rect: applying(locks, to: rawRect),
-            guides: locks.compactMap { $0.exact ? $0.side : nil }
-        )
+        var rect = applying(locks, to: rawRect)
+        if let initialPreview {
+            guard !locks.isEmpty else { return SelectionSnapResult(rect: initialPreview, guides: []) }
+            let aligned = align(rect)
+            rect = locks.reduce(initialPreview) { preview, hit in
+                setting(hit.side, to: hit.side.position(in: aligned), in: preview)
+            }
+            // Quick capture uses this mixed-grid preview directly. Editing aligns it once more.
+            let editor = align(rect)
+            guard isAllowed(rect), isAllowed(editor), locks.allSatisfy({
+                projectedHit($0, in: rect) != nil && projectedHit($0, in: editor) != nil
+            }) else {
+                locks.removeAll()
+                return SelectionSnapResult(rect: initialPreview, guides: [])
+            }
+        }
+        return SelectionSnapResult(rect: rect, guides: locks.compactMap { $0.exact ? $0.side : nil })
     }
 
     private func solve(
@@ -118,12 +129,18 @@ public struct SelectionSnapDrag {
                 hits.append(hit)
             }
         }
-        // Each hit already passed independently. The other correction can change its overlap.
         if hits.count == 2 {
             let projected = align(applying(hits, to: rawRect))
-            hits.removeAll { $0.exact ? !isExact($0, in: projected) : !$0.target.overlaps(projected) }
+            let accepted = hits.compactMap { projectedHit($0, in: projected) }
+            guard accepted.count == 1 else { return accepted }
+            // Reuse only the survivor's original sample when projecting it alone.
+            hits.removeAll { $0.side != accepted[0].side }
         }
-        return hits
+        // Alignment alone can shift the sampled interval, including on the next drag event.
+        guard let hit = hits.first, hit.target.source == .content else { return hits }
+        let single = align(setting(hit.side, to: hit.position, in: rawRect))
+        guard !hit.target.wasSampled(in: single) else { return hits }
+        return projectedHit(hit, in: single).map { [$0] } ?? []
     }
 
     private func applying(_ hits: [Hit], to raw: CGRect) -> CGRect {
@@ -152,14 +169,35 @@ public struct SelectionSnapDrag {
         guard abs(offset) < Self.releaseDistance else { return nil }
         var target = edge
         if edge.source == .content {
-            // The raw search can miss neighbors just beyond its radius. Require the same
-            // unambiguous target-centered peak on acquisition and on every held frame.
-            guard let match = contentTarget(near: side, position: edge.position, in: raw),
-                  match.side == side, match.position == edge.position else { return nil }
+            guard let match = matchingContent(on: side, at: edge.position, in: raw) else { return nil }
             target = match
         }
         let hit = Hit(side: side, target: target, offset: offset)
         return canReach(hit, in: raw, align: align) ? hit : nil
+    }
+
+    private func projectedHit(_ hit: Hit, in rect: CGRect) -> Hit? {
+        var checked = hit
+        // A content span records the sampled interval. Only geometry has a fixed visible segment.
+        if hit.target.source == .content, !hit.target.wasSampled(in: rect) {
+            let prior = locks.first {
+                $0.side == hit.side && $0.target.source == .content
+                    && $0.target.position == hit.target.position && $0.target.wasSampled(in: rect)
+            }
+            guard let target = prior?.target ?? matchingContent(on: hit.side, at: hit.target.position, in: rect)
+            else { return nil }
+            checked = Hit(side: hit.side, target: target, offset: hit.offset)
+        }
+        guard checked.exact ? isExact(checked, in: rect) : checked.target.overlaps(rect) else { return nil }
+        return checked
+    }
+
+    // A raw search can miss nearby competitors. Acquisition, holding and projection all require
+    // the same unambiguous peak when searching from the target itself.
+    private func matchingContent(on side: CGRectEdge, at position: CGFloat, in rect: CGRect) -> SelectionSnapEdge? {
+        guard let match = contentTarget(near: side, position: position, in: rect),
+              match.side == side, match.position == position else { return nil }
+        return match
     }
 
     private func candidate(
@@ -212,16 +250,7 @@ public struct SelectionSnapDrag {
     private func canReach(_ hit: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Bool {
         guard hit.target.overlaps(raw) else { return false }
         let proposed = setting(hit.side, to: hit.target.position, in: raw)
-        guard isAllowed(proposed) else { return false }
-        // Quick Screenshot crops the preview directly. A later editor alignment
-        // can mask a one-pixel error introduced by the display's backing grid.
-        if let previewScale {
-            let preview = CaptureDisplayGeometry.pixelAlignedRect(
-                proposed, backingScale: previewScale, in: CGRect(origin: .zero, size: field.screenSize)
-            )
-            guard isExact(hit, in: preview) else { return false }
-        }
-        return isExact(hit, in: align(proposed))
+        return isAllowed(proposed) && isExact(hit, in: align(proposed))
     }
 
     private func isExact(_ hit: Hit, in projected: CGRect) -> Bool {
@@ -284,7 +313,14 @@ public struct SelectionSnapDrag {
 }
 
 private extension SelectionSnapEdge {
+    func wasSampled(in rect: CGRect) -> Bool {
+        span.lowerBound == (side.isX ? rect.minY : rect.minX)
+            && span.upperBound == (side.isX ? rect.maxY : rect.maxX)
+    }
+
     func overlaps(_ rect: CGRect) -> Bool {
+        // A content edge needs a full voting interval. The final projection verifies its pixels.
+        if source == .content { return (side.isX ? rect.height : rect.width) >= 24 }
         let low = side.isX ? rect.minY : rect.minX
         let high = side.isX ? rect.maxY : rect.maxX
         let overlap = min(high, span.upperBound) - max(low, span.lowerBound)

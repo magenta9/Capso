@@ -348,6 +348,7 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func setInteractionEnabled(_ enabled: Bool) {
+        session?.isInteractionEnabled = enabled
         canvasWindow?.ignoresMouseEvents = !enabled
         toolbarWindow?.ignoresMouseEvents = !enabled
         if enabled, let rect = toolbarSelectionRect {
@@ -904,12 +905,14 @@ final class AllInOneCanvasGeometryState: ObservableObject {
     /// Keep the same source pixel under the pointer. The capture scale stays
     /// independent of this temporary, clipped view into the frozen image.
     func zoomRuler(to factor: CGFloat, around point: CGPoint? = nil) {
+        guard factor.isFinite, factor > 0 else { return }
         let target = min(8, max(1, factor))
         guard target != rulerZoom else { return }
         let focus = point ?? CGPoint(
             x: canvasOrigin.x + CGFloat(sourceImage.width) / (2 * rulerZoom),
             y: canvasOrigin.y + CGFloat(sourceImage.height) / (2 * rulerZoom)
         )
+        guard focus.x.isFinite, focus.y.isFinite else { return }
         let shift = 1 - rulerZoom / target
         rulerZoom = target
         panRuler(by: CGSize(
@@ -919,6 +922,7 @@ final class AllInOneCanvasGeometryState: ObservableObject {
     }
 
     func panRuler(by delta: CGSize) {
+        guard delta.width.isFinite, delta.height.isFinite else { return }
         let limit = 1 - 1 / rulerZoom
         let origin = CGPoint(
             x: min(CGFloat(sourceImage.width) * limit, max(0, canvasOrigin.x + delta.width)),
@@ -1024,6 +1028,9 @@ final class AllInOneAnnotationSession: ObservableObject {
     var savedLoupeMagnification: CGFloat { style.loupeMagnification }
 
     private(set) var isInvalidated = false
+    fileprivate var isInteractionEnabled = true {
+        didSet { if !isInteractionEnabled { ruler.suspend() } }
+    }
     private let settings: AppSettings
     private let ocrLoader: HighlighterTextRegionLoader
     private enum DiscardAction {
@@ -1180,6 +1187,11 @@ final class AllInOneAnnotationSession: ObservableObject {
             widthFallbacks: .allInOne
         )
         ruler.onEdit = { [weak self] in self?.markChanged() }
+        ruler.acceptsCanvasInput = { [weak self] tool in
+            guard let self else { return false }
+            return self.isInteractionEnabled && !self.isInvalidated && !self.isExporting
+                && !self.isConfirmingDiscard && self.currentTool == tool
+        }
         if initialTool == .ruler { slotSelections[.vector] = .ruler }
 
         if initialTool == .highlighter {
@@ -1355,7 +1367,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func requestDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
         guard !isConfirmingDiscard else { return }
-        if ruler.isInteracting { ruler.cancelGesture() }
+        ruler.suspend()
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
@@ -1366,6 +1378,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     func dismissDiscardConfirmation() {
         guard isConfirmingDiscard else { return }
         pendingDiscardAction = nil
+        if activeTool == .ruler { ruler.resume() }
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
     }
@@ -1615,7 +1628,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     ) {
         exportController.export(
             beforeCommit: {
-                if self.ruler.isInteracting { self.ruler.cancelGesture() }
+                self.ruler.suspend()
                 self.commitEditingTrigger += 1
             },
             makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
@@ -1690,12 +1703,8 @@ private struct AllInOneAnnotationCanvasView: View {
             onTextEditingEnded: {
                 session.handleTextEditingEnded()
             },
-            onMagnify: { delta, point in
-                if session.activeTool == .ruler { canvasGeometry.magnifyRuler(by: delta, at: point) }
-            },
-            onScroll: { event in
-                if session.activeTool == .ruler { session.ruler.scroll(event) }
-            }
+            onMagnify: { session.ruler.magnify(by: $0, at: $1) },
+            onScroll: { session.ruler.scroll($0) }
         )
         .background(Color.clear)
         .allowsHitTesting(!session.isExporting && !session.isConfirmingDiscard)
