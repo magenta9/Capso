@@ -615,14 +615,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
         let title = String(localized: "Show in Finder")
         try Data([1]).write(to: url)
-        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), preferredFileURL: url)
+        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), savedFile: SavedScreenshotFile(url))
         let menu = try XCTUnwrap(saved.contentView?.menu)
         let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
         menu.performActionForItem(at: index)
         XCTAssertEqual(revealed, [url])
         XCTAssertFalse(coordinator.hasQuickAccess)
 
-        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), preferredFileURL: url)
+        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), savedFile: SavedScreenshotFile(url))
         try FileManager.default.removeItem(at: url)
         let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
         deleted.menuNeedsUpdate(deletedMenu)
@@ -631,7 +631,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(revealed, [url])
         for preferredURL in [url, nil] {
             let card = coordinator.showQuickAccess(
-                for: result, captureID: UUID(), preferredFileURL: preferredURL
+                for: result, captureID: UUID(), savedFile: SavedScreenshotFile(preferredURL)
             )
             let cardMenu = try XCTUnwrap(card.contentView?.menu)
             XCTAssertNil(cardMenu.item(withTitle: title))
@@ -1063,7 +1063,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 ),
                 settings: settings,
                 screen: try XCTUnwrap(NSScreen.main),
-                preferredFileURL: autoSavedURL,
+                savedFile: SavedScreenshotFile(autoSavedURL),
                 dragFileStore: guardedStore
             )
             window.show()
@@ -1431,7 +1431,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let window = coordinator.showQuickAccess(
             for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
             captureID: UUID(),
-            preferredFileURL: tempFile
+            savedFile: SavedScreenshotFile(tempFile)
         )
         defer {
             window.delivery.finish(showSuccess: false)
@@ -1928,7 +1928,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            preferredFileURL: autoSavedURL,
+            savedFile: SavedScreenshotFile(autoSavedURL),
             dragFileStore: store
         )
         defer { window2.orderOut(nil) }

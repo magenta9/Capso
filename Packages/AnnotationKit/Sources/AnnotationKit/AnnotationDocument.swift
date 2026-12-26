@@ -11,9 +11,15 @@ public final class AnnotationDocument {
     public private(set) var selectedObjectID: ObjectID?
     public private(set) var cropRect: CGRect?
 
+    /// The editor owns the pixels. A reopened document binds its own image before
+    /// crossing a transform in history, without retaining an image per undo step.
+    @ObservationIgnored public var transformSourceImage: (@MainActor (CGAffineTransform) -> Bool)?
+
     private static let maxUndoDepth = 50
     private var undoStack: [UndoEntry] = []
     private var redoStack: [UndoEntry] = []
+    private var reopenedCheckpoint: UUID?
+    private var oldestCheckpoint: UUID?
 
     @ObservationIgnored
     private var objectsByID: [ObjectID: any AnnotationObject] = [:]
@@ -37,7 +43,8 @@ public final class AnnotationDocument {
     @ObservationIgnored
     private var isApplyingInternalTransform = false
 
-    internal var activeDragSessionID: UInt64? {
+    /// Only the owner of the current gesture should finish it.
+    public var activeDragSessionID: UInt64? {
         pendingDrag?.sessionID
     }
 
@@ -313,8 +320,13 @@ public final class AnnotationDocument {
         case reordered(from: Int, to: Int)
         case offsetAll(dx: CGFloat, dy: CGFloat)
         case cropRectChanged(old: CGRect?, new: CGRect?)
-        case imageReplaced(oldSize: CGSize, newSize: CGSize, oldCropRect: CGRect?)
+        case imageReplaced(oldSize: CGSize, newSize: CGSize, oldCropRect: CGRect?, transform: CGAffineTransform)
         case batch([AnnotationDelta])
+
+        var imageTransform: CGAffineTransform {
+            if case let .imageReplaced(_, _, _, transform) = self { return transform }
+            return .identity
+        }
 
         var snapshotCount: Int {
             switch self {
@@ -345,13 +357,23 @@ public final class AnnotationDocument {
 
     private struct UndoEntry {
         var delta: AnnotationDelta
+        var checkpoint: UUID?
         /// Deferred coordinate shift accumulated by `updateImageSizePreservingObjects`,
         /// applied lazily only if/when this delta is undone or redone.
         var pendingOffset: CGSize = .zero
     }
 
-    public var canUndo: Bool { !undoStack.isEmpty }
-    public var canRedo: Bool { !redoStack.isEmpty }
+    public var canUndo: Bool { canApply(undoStack.last) }
+    public var canRedo: Bool { canApply(redoStack.last) }
+
+    private func canApply(_ entry: UndoEntry?) -> Bool {
+        guard let entry else { return false }
+        return entry.delta.imageTransform.isIdentity || transformSourceImage != nil
+    }
+
+    /// Undo can return to the saved pixels while leaving a new branch to redo.
+    /// Traversing existing steps alone does not change the branch.
+    public private(set) var hasNewUndoSteps = false
 
     /// Diagnostic counters for tests & benchmarks verifying O(1) delta undo memory.
     internal var retainedUndoSnapshotCount: Int {
@@ -386,11 +408,35 @@ public final class AnnotationDocument {
     /// destructive edits which don't leave visible objects behind — e.g. a
     /// rotate/flip via `replaceImage` — still count as unsaved work.
     public var hasUnsavedChanges: Bool {
-        !objects.isEmpty || cropRect != nil || canUndo
+        if let reopenedCheckpoint {
+            let current = undoStack.isEmpty ? oldestCheckpoint : undoStack.last?.checkpoint
+            return current != reopenedCheckpoint
+        }
+        return !objects.isEmpty || cropRect != nil || canUndo
     }
 
     public init(imageSize: CGSize) {
         self.imageSize = imageSize
+    }
+
+    /// A new editing session owns its objects. Mark the exact undo step as
+    /// clean so an undo followed by a different edit at the same depth is dirty.
+    public func copyForReopening() -> AnnotationDocument {
+        sealPendingDragIfNeeded()
+        let copy = AnnotationDocument(imageSize: imageSize)
+        copy.addObjects(objects.map { $0.copy() })
+        copy.cropRect = cropRect
+        copy.undoStack = undoStack
+        copy.redoStack = redoStack
+        copy.hasNewUndoSteps = false
+        let checkpoint = UUID()
+        copy.reopenedCheckpoint = checkpoint
+        if let last = copy.undoStack.indices.last {
+            copy.undoStack[last].checkpoint = checkpoint
+        } else {
+            copy.oldestCheckpoint = checkpoint
+        }
+        return copy
     }
 
     // MARK: - Copy-on-Write Mutation Capture for Direct Property Edits
@@ -666,13 +712,13 @@ public final class AnnotationDocument {
     /// (coordinates are no longer meaningful), and pushes an undo delta.
     /// Callers are expected to avoid calling this when `objects` is non-empty
     /// — the annotations' coordinates would be invalidated.
-    public func replaceImage(size: CGSize) {
+    public func replaceImage(size: CGSize, transform: CGAffineTransform = .identity) {
         sealPendingDragIfNeeded()
         let oldSize = imageSize
         let oldCrop = cropRect
         imageSize = size
         cropRect = nil
-        pushDelta(.imageReplaced(oldSize: oldSize, newSize: size, oldCropRect: oldCrop))
+        pushDelta(.imageReplaced(oldSize: oldSize, newSize: size, oldCropRect: oldCrop, transform: transform))
     }
 
     /// Updates the backing image size while keeping annotation coordinates meaningful.
@@ -721,21 +767,29 @@ public final class AnnotationDocument {
 
     public func undo() {
         sealPendingDragIfNeeded()
-        guard let entry = undoStack.popLast() else { return }
+        guard let entry = undoStack.last, applyImageTransform(entry.delta.imageTransform.inverted()) else { return }
+        undoStack.removeLast()
         let redoDelta = applyReverse(entry.delta, offset: entry.pendingOffset)
-        redoStack.append(UndoEntry(delta: redoDelta, pendingOffset: .zero))
+        redoStack.append(UndoEntry(delta: redoDelta, checkpoint: entry.checkpoint))
         selectedObjectID = nil
     }
 
     public func redo() {
         sealPendingDragIfNeeded()
-        guard let entry = redoStack.popLast() else { return }
+        guard let entry = redoStack.last, applyImageTransform(entry.delta.imageTransform) else { return }
+        redoStack.removeLast()
         let undoDelta = applyForward(entry.delta, offset: entry.pendingOffset)
-        undoStack.append(UndoEntry(delta: undoDelta, pendingOffset: .zero))
+        undoStack.append(UndoEntry(delta: undoDelta, checkpoint: entry.checkpoint))
         selectedObjectID = nil
     }
 
     // MARK: - Delta Application Helpers
+
+    /// A failed image allocation must leave both the stack and the coordinates
+    /// intact. Otherwise the next undo could put a redaction on unrelated pixels.
+    private func applyImageTransform(_ transform: CGAffineTransform) -> Bool {
+        transform.isIdentity || transformSourceImage?(transform) == true
+    }
 
     private func applyReverse(_ delta: AnnotationDelta, offset: CGSize) -> AnnotationDelta {
         switch delta {
@@ -804,10 +858,10 @@ public final class AnnotationDocument {
             cropRect = old
             return .cropRectChanged(old: old, new: new)
 
-        case let .imageReplaced(oldSize, newSize, oldCropRect):
+        case let .imageReplaced(oldSize, _, oldCropRect, _):
             imageSize = oldSize
             cropRect = oldCropRect
-            return .imageReplaced(oldSize: oldSize, newSize: newSize, oldCropRect: oldCropRect)
+            return delta
 
         case let .batch(subdeltas):
             var redoSubdeltas: [AnnotationDelta] = []
@@ -890,10 +944,10 @@ public final class AnnotationDocument {
             cropRect = new
             return .cropRectChanged(old: old, new: new)
 
-        case let .imageReplaced(oldSize, newSize, oldCropRect):
+        case let .imageReplaced(_, newSize, _, _):
             imageSize = newSize
             cropRect = nil
-            return .imageReplaced(oldSize: oldSize, newSize: newSize, oldCropRect: oldCropRect)
+            return delta
 
         case let .batch(subdeltas):
             var undoSubdeltas: [AnnotationDelta] = []
@@ -1014,9 +1068,11 @@ public final class AnnotationDocument {
     }
 
     private func pushDelta(_ delta: AnnotationDelta) {
+        hasNewUndoSteps = true
         undoStack.append(UndoEntry(delta: delta, pendingOffset: .zero))
         if undoStack.count > Self.maxUndoDepth {
-            undoStack.removeFirst(undoStack.count - Self.maxUndoDepth)
+            // Undoing every retained step now lands just after the evicted step.
+            oldestCheckpoint = undoStack.removeFirst().checkpoint
         }
         redoStack.removeAll(keepingCapacity: true)
     }
@@ -1076,7 +1132,7 @@ public final class AnnotationDocument {
         case .cropRectChanged:
             return .cropRectChanged(old: nil, new: nil)
         case .imageReplaced:
-            return .imageReplaced(oldSize: newSize, newSize: newSize, oldCropRect: nil)
+            return .imageReplaced(oldSize: newSize, newSize: newSize, oldCropRect: nil, transform: .identity)
         case let .batch(subdeltas):
             return .batch(subdeltas.map { clearCropAndUpdateSize(in: $0, newSize: newSize) })
         default:

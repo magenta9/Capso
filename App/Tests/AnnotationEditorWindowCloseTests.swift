@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 import AnnotationKit
 import SharedKit
@@ -23,18 +24,216 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
 
     private func makeWindow(
         initialDocument: AnnotationDocument? = nil,
+        history: ScreenshotHistoryEditing? = nil,
         onClose: @escaping () -> Void
     ) throws -> AnnotationEditorWindow {
         AnnotationEditorWindow(
-            image: try makeTestImage(),
+            image: try history?.original?.image ?? makeTestImage(),
             initialDocument: initialDocument,
+            history: history,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: onClose
         )
+    }
+
+    func testSavePanelWriteKeepsEditorOpenUntilTheWriteFinishes() throws {
+        var closed = false
+        let window = try makeWindow(onClose: { closed = true })
+        defer { window.close() }
+        window.show()
+        window.beginExternalSave()
+        XCTAssertFalse(window.windowShouldClose(window))
+        window.requestClose()
+        XCTAssertFalse(closed)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+        window.endExternalSave()
+        window.requestClose()
+        XCTAssertTrue(closed)
+    }
+
+    func testExternalSaveBlocksDiscardCloseAndDuplicateDeliveryUntilUnlocked() throws {
+        var closes = 0
+        var deliveries = 0
+        let image = try makeTestImage()
+        let history = ScreenshotHistoryEditing(
+            original: .init(image: image, edits: nil),
+            commit: { _, _ in deliveries += 1 }
+        )
+        let window = AnnotationEditorWindow(
+            image: image, history: history,
+            screenshotOutput: .init(format: .png, quality: 1), screenshotFilenameTemplate: "Screenshot",
+            onSave: { _, _ in XCTFail("Duplicate save") },
+            onCopy: { _ in XCTFail("Copy during save") },
+            onPin: { _, _ in XCTFail("Pin during save") },
+            onClose: { closes += 1 }
+        )
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<AnnotationEditorView>)
+        let output = AnnotationEditorOutput(image: image, edits: nil)
+        window.savePanelPresentation = .init(schedule: { present in
+            XCTFail("Save As during save")
+            present()
+        }, chooseURL: { _ in nil })
+        window.exportController.attachWindow(window)
+        window.beginExternalSave()
+        host.rootView.onSaveAs(output, { true })
+        host.rootView.onSave(output, { true })
+        host.rootView.onCopy(output)
+        host.rootView.onPin(output)
+        try XCTUnwrap(host.rootView.onReturnToQuickAccess)(output)
+        window.requestClose()
+        window.discardAndClose()
+        window.close()
+        XCTAssertEqual(closes, 0)
+        XCTAssertEqual(deliveries, 0)
+        XCTAssertTrue(window.exportController.isExternalSaveInProgress)
+        window.endExternalSave()
+        window.requestClose()
+        window.close()
+        window.discardAndClose()
+        XCTAssertEqual(closes, 1)
+
+        // SwiftUI may update the window accessor while AppKit still retains the closed panel.
+        window.exportController.attachWindow(window)
+        XCTAssertTrue(window.exportController.isClosed)
+    }
+
+    func testConcurrentSaveAsAndPendingRedactionCannotLeaveAnEditorLocked() throws {
+        let first = try makeWindow(onClose: {})
+        let second = try makeWindow(onClose: {})
+        var pending: (@MainActor () -> Void)?
+        defer {
+            pending?()
+            first.close()
+            second.close()
+        }
+        let presentation = SavePanelPresentation(schedule: { pending = $0 }, chooseURL: { _ in nil })
+        first.savePanelPresentation = presentation
+        second.savePanelPresentation = presentation
+        let a = try XCTUnwrap(first.contentView as? NSHostingView<AnnotationEditorView>)
+        let b = try XCTUnwrap(second.contentView as? NSHostingView<AnnotationEditorView>)
+        let rendered = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        a.rootView.onSaveAs(rendered, { true })
+        XCTAssertTrue(first.exportController.isExternalSaveInProgress)
+        b.rootView.onSaveAs(rendered, { true })
+        XCTAssertFalse(second.exportController.isInteractionLocked)
+        try XCTUnwrap(pending)()
+        pending = nil
+        XCTAssertFalse(first.exportController.isInteractionLocked)
+
+        second.autoRedactor.detect = { _ in [] }
+        second.autoRedactor.run(
+            image: { rendered.image }, document: second.document, mode: .solid, style: .init(), onAdded: {}
+        )
+        XCTAssertTrue(second.autoRedactor.isRunning)
+        b.rootView.onSaveAs(rendered, { true })
+        XCTAssertNil(pending)
+        XCTAssertFalse(second.exportController.isInteractionLocked)
+    }
+
+    func testSuccessfulSaveAsDoesNotCloseAnEditorWhoseRevisionHasChanged() async throws {
+        var closed = false
+        let window = try makeWindow(onClose: { closed = true })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: url)
+        }
+        window.show()
+        window.savePanelPresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in url })
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<AnnotationEditorView>)
+        let output = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        host.rootView.onSaveAs(output, { window.document.objects.isEmpty })
+        XCTAssertTrue(window.exportController.isInteractionLocked)
+        window.document.addObject(RectangleObject(rect: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while window.exportController.isInteractionLocked, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(ImageFileReader.image(at: url))
+        XCTAssertFalse(window.exportController.isInteractionLocked)
+        XCTAssertFalse(closed)
+        XCTAssertTrue(window.document.hasUnsavedChanges)
+    }
+
+    func testCopyAndPinDeliverAnUneditedHistoryImageWithoutRendering() throws {
+        let original = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        for (key, code) in [("c", UInt16(8)), ("p", UInt16(35))] {
+            var delivered: AnnotationEditorOutput?
+            let history = ScreenshotHistoryEditing(original: original) { output, destination in
+                if case .delivered(nil) = destination { delivered = output }
+            }
+            let window = try makeWindow(history: history, onClose: {})
+            defer { window.close() }
+            let event = try makeKeyEvent(
+                character: key, keyCode: code, modifiers: .command, windowNumber: window.windowNumber
+            )
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            let result = try XCTUnwrap(delivered)
+            XCTAssertTrue(result.image === original.image)
+            XCTAssertNil(result.edits)
+        }
+    }
+
+    func testOutputSettingsAndDocumentShareTheCloseAndReuseDecision() throws {
+        let window = try makeWindow(onClose: {})
+        defer { window.close() }
+        let state = window.outputState
+        let initial = state.beautify
+        state.beautify.isEnabled.toggle()
+        XCTAssertFalse(window.windowShouldClose(window))
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        state.beautify = initial
+        XCTAssertTrue(window.windowShouldClose(window))
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+
+        state.outputSize = CGSize(width: 3, height: 3)
+        window.requestClose()
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        state.outputSize = nil
+        XCTAssertTrue(window.windowShouldClose(window))
+    }
+
+    func testReusingCheckpointPixelsPreservesTheNewRedoBranch() throws {
+        let image = try makeTestImage(width: 160, height: 80)
+        let source = AnnotationDocument(imageSize: CGSize(width: 160, height: 80))
+        func rectangle(_ x: Int) -> RectangleObject {
+            RectangleObject(rect: CGRect(x: x, y: 20, width: 14, height: 20))
+        }
+        source.addObject(rectangle(10))
+        source.addObject(rectangle(50))
+        source.undo()
+        let edits = ScreenshotEdits(
+            sourceImage: image, document: source, beautify: .init(), outputSize: CGSize(width: 80, height: 40)
+        )
+        let original = AnnotationEditorOutput(image: try makeTestImage(width: 80, height: 40), edits: edits)
+        let history = ScreenshotHistoryEditing(original: original) { _, _ in XCTFail() }
+        let window = try makeWindow(history: history, onClose: {})
+        defer { window.close() }
+        let state = window.outputState
+        let document = window.document
+        document.addObject(rectangle(100))
+        XCTAssertNil(state.reusableOutput(for: document))
+        document.undo()
+        XCTAssertFalse(document.hasUnsavedChanges)
+
+        let output = try XCTUnwrap(state.reusableOutput(for: document))
+        XCTAssertTrue(output.image === original.image)
+        XCTAssertTrue(output.edits?.sourceImage === image)
+        let reopened = try XCTUnwrap(output.edits?.makeDocument())
+        reopened.redo()
+        XCTAssertEqual((reopened.objects.last as? RectangleObject)?.rect.minX, 100)
+        state.outputSize = nil
+        XCTAssertNil(state.reusableOutput(for: document))
+        XCTAssertFalse(window.windowShouldClose(window))
+        state.outputSize = edits.outputSize
+        XCTAssertTrue(window.windowShouldClose(window))
+        state.beautify.isEnabled.toggle()
+        XCTAssertNil(state.reusableOutput(for: document))
+        XCTAssertFalse(window.windowShouldClose(window))
     }
 
     func testRequestCloseClosesCleanEditorWithoutPrompt() throws {
@@ -131,9 +330,9 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             image: try makeTestImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in
+            onSave: { _, didSave in
                 saveCount += 1
-                return true
+                didSave(nil)
             },
             onCopy: { _ in copyCount += 1 },
             onPin: { _, _ in pinCount += 1 },
@@ -473,6 +672,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             .pin,
             .save,
             .saveAs,
+            .returnToQuickAccess,
             .ocr,
             .close,
         ] {
@@ -486,6 +686,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         state.syncCropDraftState(hasUncommittedChanges: true, isTransformingImage: true)
         XCTAssertEqual(state.requestAction(.switchMode(.annotate)), .blockedTransforming)
         XCTAssertEqual(state.requestAction(.save), .blockedTransforming)
+        XCTAssertEqual(state.requestAction(.returnToQuickAccess), .blockedTransforming)
         XCTAssertEqual(state.requestAction(.close), .blockedTransforming)
         XCTAssertNil(state.pendingCropGuardAction)
     }
@@ -632,9 +833,9 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             image: try makeTestImage(width: 200, height: 150),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in
+            onSave: { _, didSave in
                 saveCount += 1
-                return true
+                didSave(nil)
             },
             onCopy: { _ in copyCount += 1 },
             onPin: { _, _ in },

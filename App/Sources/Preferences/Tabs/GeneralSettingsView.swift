@@ -237,8 +237,8 @@ struct GeneralSettingsView: View {
 }
 
 struct MenuBarClickActionPicker: View {
-    /// Local Screenshot History is disabled in this build, so omit `.screenshotHistory`
-    /// from the configurable click actions.
+    /// The retired library click action still falls back to the menu. Recent
+    /// screenshots have a separate, configurable item in that menu.
     static let configurableActions: [MenuBarClickAction] = MenuBarClickAction.allCases.filter {
         $0 != .showMenu && $0 != .screenshotHistory
     }

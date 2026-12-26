@@ -58,6 +58,8 @@ final class SubtitleCaptureTests: XCTestCase {
         let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
         XCTAssertEqual(exported.width, 160)
         XCTAssertEqual(exported.height, 168)
+        XCTAssertEqual(coordinator.screenshotHistory.entries.map(\.result.mode), [.subtitles])
+        XCTAssertEqual(coordinator.screenshotHistory.entries.first?.preferredFileURL, png)
     }
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
@@ -80,6 +82,24 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertNotNil(ready.onSubtitles)
     }
 
+    func testClearingHistoryDuringSubtitleExportPreservesTheFileWithoutRestoringTheCapture() async throws {
+        let movie = try RecordingVideoFixture.make()
+        let png = movie.deletingPathExtension().appendingPathExtension("png")
+        defer {
+            try? FileManager.default.removeItem(at: movie)
+            try? FileManager.default.removeItem(at: png)
+        }
+        let coordinator = CaptureCoordinator(settings: AppSettings())
+        let editor = try await openMovie(movie, on: coordinator)
+        editor.capture()
+        await editor.operation?.value
+        editor.finish(.png(png))
+        coordinator.clearScreenshotHistory()
+        await editor.operation?.value
+        XCTAssertNotNil(ImageFileReader.image(at: png))
+        XCTAssertFalse(coordinator.hasScreenshotHistory)
+    }
+
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {
         let frame = makeFrame(1)
         let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
@@ -92,7 +112,10 @@ final class SubtitleCaptureTests: XCTestCase {
             schedule: { completions.append($0) }, chooseURL: { _ in chosen }
         )
         var outputs: [Int] = []
-        window.onOutput = { image, _ in outputs.append(image.height) }
+        window.onOutput = { export, _ in
+            XCTAssertEqual(export.savedFile?.currentURL, file)
+            outputs.append(export.image.height)
+        }
         window.savePNG()
         window.capture()
         try XCTUnwrap(completions.first)()

@@ -42,6 +42,7 @@ final class AnnotationEditorClosePromptState {
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// Internal (not private) so tests can assert on document state.
     let document: AnnotationDocument
+    let outputState: AnnotationEditorOutputState
     /// Shared Container 3 (`3B`) studio session state owned jointly with `AnnotationEditorView`.
     let studioState: StudioSessionState
     private(set) lazy var autoRedactor = AutoRedactor(screen: { [weak self] in self?.screen })
@@ -53,7 +54,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private let anchorVisibleFrame: NSRect
     private var hasAppliedPreferredFrame = false
     private var alphaValueBeforeDrag: CGFloat?
-    private let onCloseCallback: () -> Void
+    private var onCloseCallback: (() -> Void)?
     /// Non-modal in-window discard confirmation banner state.
     let closePromptState = AnnotationEditorClosePromptState()
     /// Injectable IME composition hook for deterministic unit tests.
@@ -65,6 +66,13 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// asynchronous post-render saves (e.g. Overwrite Original) can keep
     /// editing disabled until disk persistence completes.
     let exportController = AnnotationExportController()
+    var savePanelPresentation = SavePanelPresentation.live
+
+    private var canDeliver: Bool {
+        onCloseCallback != nil && !exportController.isClosed && !exportController.isInteractionLocked
+            && !autoRedactor.isRunning && !studioState.isTransformingImage
+            && !closePromptState.isShowingDiscardConfirmation && !studioState.isShowingCropGuard
+    }
 
     func beginExternalSave() {
         exportController.beginExternalSave()
@@ -79,6 +87,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     init(
         image: CGImage,
         initialDocument: AnnotationDocument? = nil,
+        history: ScreenshotHistoryEditing? = nil,
         anchorScreen: NSScreen? = nil,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
@@ -86,15 +95,19 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (CGImage) -> Bool,
+        onSave: @escaping (_ image: CGImage, _ didSave: @escaping @MainActor (SavedScreenshotFile?) -> Void) -> Void,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
+        self.outputState = AnnotationEditorOutputState(original: history?.original)
+        let initialEdits = history?.original?.edits
+        let image = initialEdits?.sourceImage ?? image
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
-        self.document = initialDocument ?? AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        self.document = initialEdits?.makeDocument() ?? initialDocument
+            ?? AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
         self.onCloseCallback = onClose
 
         // Prefer the screen where the capture originated (the one the user was
@@ -152,7 +165,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         self.delegate = self
 
-        let initialBeautify = BeautifySettings.saved()
+        let initialBeautify = outputState.beautify
         let previewContentPixelSize = initialBeautify.isEnabled
             ? CGSize(width: imgW + initialBeautify.outerInset * 2, height: imgH + initialBeautify.outerInset * 2)
             : CGSize(width: imgW, height: imgH)
@@ -166,6 +179,16 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             availableViewportSize: initialCanvasViewport
         )
 
+        let returnToCard: ((AnnotationEditorOutput) -> Void)?
+        if let history, history.original != nil {
+            returnToCard = { [weak self] output in
+                guard let self, self.canDeliver else { return }
+                history.commit(output, .quickAccess)
+                self.close()
+            }
+        } else {
+            returnToCard = nil
+        }
         let view = AnnotationEditorView(
             sourceImage: image,
             document: document,
@@ -180,43 +203,49 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             closePromptState: closePromptState,
             studioState: studioState,
             initialZoomScale: initialZoomScale,
-            onSave: { [weak self] rendered in
-                // `onSave` may cancel (e.g. the user dismisses an "overwrite
-                // vs. save a copy" prompt) — only close the window when a
-                // save actually happened, otherwise the editor should stay open.
-                guard onSave(rendered) else { return }
-                MainActor.assumeIsolated {
-                    self?.close()
+            outputState: outputState,
+            onSave: { [weak self] rendered, isCurrent in
+                guard let self, self.canDeliver else { return }
+                onSave(rendered.image) { [weak self] file in
+                    guard let self, self.canDeliver, isCurrent() else { return }
+                    history?.commit(rendered, .delivered(file))
+                    self.close()
                 }
             },
-            onSaveAs: { [weak self] rendered in
-                MainActor.assumeIsolated {
-                    ScreenshotSavePanel.save(
-                        rendered,
-                        output: screenshotOutput,
-                        pixelScale: pixelScale,
-                        date: captureDate,
-                        sourceAppName: sourceAppName,
-                        sourceWindowTitle: sourceWindowTitle,
-                        template: screenshotFilenameTemplate
-                    ) { url in
-                        guard url != nil else { return }
-                        self?.close()
-                    }
+            onSaveAs: { [weak self] rendered, isCurrent in
+                guard let self, self.canDeliver, !SavePanelPresentation.isPresenting else { return }
+                self.beginExternalSave()
+                ScreenshotSavePanel.save(
+                    rendered.image,
+                    output: screenshotOutput,
+                    pixelScale: pixelScale,
+                    date: captureDate,
+                    sourceAppName: sourceAppName,
+                    sourceWindowTitle: sourceWindowTitle,
+                    template: screenshotFilenameTemplate,
+                    presentation: self.savePanelPresentation
+                ) { [weak self] file in
+                    guard let self, self.exportController.isExternalSaveInProgress,
+                          !self.exportController.isClosed else { return }
+                    self.endExternalSave()
+                    guard let file, self.canDeliver, isCurrent() else { return }
+                    history?.commit(rendered, .delivered(file))
+                    self.close()
                 }
             },
             onCopy: { [weak self] rendered in
-                onCopy(rendered)
-                MainActor.assumeIsolated {
-                    self?.close()
-                }
+                guard let self, self.canDeliver else { return }
+                onCopy(rendered.image)
+                history?.commit(rendered, .delivered(nil))
+                self.close()
             },
             onPin: { [weak self] rendered in
-                MainActor.assumeIsolated {
-                    onPin(rendered, self?.frame)
-                    self?.close()
-                }
+                guard let self, self.canDeliver else { return }
+                onPin(rendered.image, self.frame)
+                history?.commit(rendered, .delivered(nil))
+                self.close()
             },
+            onReturnToQuickAccess: returnToCard,
             beginOCR: beginOCR,
             onDragStarted: { [weak self] in
                 MainActor.assumeIsolated {
@@ -285,12 +314,18 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func discardAndClose() {
-        closePromptState.isShowingDiscardConfirmation = false
-        studioState.clearCropDraftFlags()
+        guard !exportController.isInteractionLocked else { return }
         close()
     }
 
+    override func close() {
+        // A direct close can cancel a render, but must not abandon a submitted write.
+        guard onCloseCallback != nil, !exportController.isExternalSaveInProgress else { return }
+        super.close()
+    }
+
     private func canCloseOrPromptDiscard() -> Bool {
+        guard onCloseCallback != nil, !exportController.isInteractionLocked else { return false }
         switch studioState.requestAction(.close) {
         case .blockedTransforming:
             return false
@@ -300,7 +335,11 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         case .proceedNow:
             break
         }
-        guard document.hasUnsavedChanges else {
+        if let canvas = contentView?.firstSubview(of: AnnotationCanvasNSView.self), canvas.isEditingText {
+            guard !hasActiveMarkedText() else { return false }
+            canvas.commitTextEditingIfNeeded()
+        }
+        guard outputState.hasUnsavedChanges(in: document) else {
             closePromptState.isShowingDiscardConfirmation = false
             return true
         }
@@ -314,6 +353,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        guard let onCloseCallback else { return }
+        self.onCloseCallback = nil
+        exportController.invalidate()
         closePromptState.isShowingDiscardConfirmation = false
         studioState.clearCropDraftFlags()
         autoRedactor.cancel()

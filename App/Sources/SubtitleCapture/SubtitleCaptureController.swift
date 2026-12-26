@@ -16,7 +16,8 @@ final class SubtitleCaptureController {
 
     let session: SubtitleSession
     let player: AVPlayer?
-    var onOutput: ((CGImage, Output) throws -> Void)?
+    @ObservationIgnored var onBeginExport: (() -> Void)?
+    var onOutput: ((SubtitleSession.Export, Output) throws -> Void)?
     var onClose: (() -> Void)?
     @ObservationIgnored var onRequestCloseWindow: (() -> Void)?
     var mode: Mode = .manual {
@@ -215,12 +216,13 @@ final class SubtitleCaptureController {
         guard activity == .idle else { return }
         isConfirmingDiscard = false
         stopPlayer()
+        let destination: ScreenshotFileDestination? = if case .png(let url) = output { .init(chosen: url) } else { nil }
+        onBeginExport?()
         perform(.exporting) { [weak self] in
             guard let self else { return }
-            let url: URL? = if case .png(let url) = output { url } else { nil }
-            let image = try await session.render(savingPNGTo: url)
+            let export = try await session.export(savingPNGTo: destination)
             try Task.checkCancellation()
-            try onOutput?(image, output)
+            try onOutput?(export, output)
             closeSessionOrWindow()
         }
     }

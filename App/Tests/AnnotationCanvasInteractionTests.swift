@@ -13,6 +13,46 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         pumpRunLoop()
     }
 
+    func testReopenedSelectionKeepsRedoAndInspectorEditsUndoToSavedStyle() throws {
+        let (view, source) = makeCanvas(tool: .select)
+        source.addObject(RectangleObject(
+            rect: CGRect(x: 150, y: 220, width: 160, height: 160),
+            style: StrokeStyle(color: .red, filled: true)
+        ))
+        source.addObject(RectangleObject(rect: CGRect(x: 0, y: 0, width: 30, height: 30)))
+        source.undo()
+        let reopened = source.copyForReopening()
+        view.document = reopened
+        let suite = "ReopenedSelection.\(UUID())"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let session = AnnotationToolSession(
+            document: reopened, sourceImage: try makeImage(width: 800, height: 600),
+            defaults: try XCTUnwrap(UserDefaults(suiteName: suite))
+        )
+        session.currentTool = .select
+        click(view, at: NSPoint(x: 220, y: 300))
+        XCTAssertNotNil(reopened.selectedObject)
+        XCTAssertFalse(reopened.hasUnsavedChanges)
+        XCTAssertTrue(reopened.canRedo)
+        session.style.color = .blue
+        XCTAssertTrue(reopened.hasUnsavedChanges)
+        XCTAssertFalse(reopened.canRedo)
+        XCTAssertEqual(reopened.objects.first?.style.color, .blue)
+        session.undo()
+        XCTAssertFalse(reopened.hasUnsavedChanges)
+        XCTAssertEqual(reopened.objects.first?.style.color, .red)
+
+        reopened.selectObject(id: reopened.objects.first?.id)
+        session.handleSizeSliderEditingChanged(true)
+        session.sliderValue = 8
+        session.sliderValue = 11
+        session.handleSizeSliderEditingChanged(false)
+        XCTAssertEqual(reopened.objects.first?.style.lineWidth, 11)
+        session.undo()
+        XCTAssertEqual(reopened.objects.first?.style.lineWidth, 3)
+        XCTAssertFalse(reopened.hasUnsavedChanges)
+    }
+
     func testShiftDragCommitsASquareRectangle() throws {
         let (view, document) = makeCanvas(tool: .rectangle)
 
@@ -254,6 +294,31 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(document.selectedObjectID, rect.id)
     }
 
+    func testClosingAReopenedDocumentChecksUncommittedInlineText() throws {
+        let document = AnnotationDocument(imageSize: CGSize(width: 600, height: 400))
+        document.addObject(TextObject(text: "Before", origin: CGPoint(x: 80, y: 80), boxSize: CGSize(width: 240, height: 70)))
+        let window = AnnotationEditorWindow(
+            image: try makeImage(width: 600, height: 400), initialDocument: document.copyForReopening(),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot", onSave: { _, didSave in didSave(nil) },
+            onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { window.close() }
+        window.show()
+        _ = waitUntil(window: window) { window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.currentTool = .select
+        let point = canvas.convert(NSPoint(x: 100 * canvas.zoomScale, y: 95 * canvas.zoomScale), to: nil)
+        click(canvas, at: point, clickCount: 2, windowNumber: window.windowNumber)
+        let field = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        field.insertText("After", replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+        XCTAssertFalse(window.windowShouldClose(window))
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        XCTAssertEqual((window.document.objects.first as? TextObject)?.text, "After")
+        window.document.undo()
+        XCTAssertEqual((window.document.objects.first as? TextObject)?.text, "Before")
+    }
+
     func testFullEditorKeepsTextToolActiveAcrossMultipleLabelsAndNextSession() throws {
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
         let previousFontSize = UserDefaults.standard.object(forKey: "annotationTextFontSize")
@@ -269,7 +334,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -346,7 +411,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -918,8 +983,8 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
             initialZoomScale: 1.0,
-            onSave: { _ in },
-            onSaveAs: { _ in },
+            onSave: { _, _ in },
+            onSaveAs: { _, _ in },
             onCopy: { _ in },
             onPin: { _ in },
             onDragStarted: {},
@@ -1577,7 +1642,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             anchorScreen: try XCTUnwrap(NSScreen.main),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
         )
     }
 

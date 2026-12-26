@@ -15,10 +15,13 @@ struct AnnotationEditorView: View {
     let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
-    let onSave: (CGImage) -> Void
-    let onSaveAs: (CGImage) -> Void
-    let onCopy: (CGImage) -> Void
-    let onPin: (CGImage) -> Void
+    typealias SaveAction = @MainActor (_ output: AnnotationEditorOutput, _ isCurrent: @escaping () -> Bool) -> Void
+    let onSave: SaveAction
+    let onSaveAs: SaveAction
+    let onCopy: (AnnotationEditorOutput) -> Void
+    let onPin: (AnnotationEditorOutput) -> Void
+    let onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)?
+    private let outputState: AnnotationEditorOutputState
     let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
@@ -33,10 +36,7 @@ struct AnnotationEditorView: View {
     /// Internal test seam exposing the live crop draft state without retaining it.
     var onCropDraftCreated: ((StudioCropDraft) -> Void)? = nil
 
-    /// The working image shown in the canvas. Starts equal to the incoming
-    /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
-    /// Annotations live in this image's coordinate space.
-    @State private var sourceImage: CGImage
+    private var sourceImage: CGImage { session.sourceImage }
     @State private var cachedDragFallbackImage: NSImage
     @State private var session: AnnotationToolSession
     @State private var cropDraft: StudioCropDraft
@@ -55,10 +55,12 @@ struct AnnotationEditorView: View {
         closePromptState: AnnotationEditorClosePromptState = AnnotationEditorClosePromptState(),
         studioState: StudioSessionState = StudioSessionState(),
         initialZoomScale: CGFloat? = nil,
-        onSave: @escaping (CGImage) -> Void,
-        onSaveAs: @escaping (CGImage) -> Void,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage) -> Void,
+        outputState: AnnotationEditorOutputState = .init(),
+        onSave: @escaping SaveAction,
+        onSaveAs: @escaping SaveAction,
+        onCopy: @escaping (AnnotationEditorOutput) -> Void,
+        onPin: @escaping (AnnotationEditorOutput) -> Void,
+        onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)? = nil,
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
@@ -82,6 +84,7 @@ struct AnnotationEditorView: View {
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
         self.onPin = onPin
+        self.onReturnToQuickAccess = onReturnToQuickAccess
         self.beginOCR = beginOCR
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
@@ -90,15 +93,14 @@ struct AnnotationEditorView: View {
         self.onRegisterPresetApplier = onRegisterPresetApplier
         self.onSessionCreated = onSessionCreated
         self.onCropDraftCreated = onCropDraftCreated
-        self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
             initialValue: NSImage(size: NSSize(width: 1, height: 1))
         )
-        let initialBeautify = BeautifySettings.saved()
+        self.outputState = outputState
         let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
             imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
             cropRect: document.cropRect,
-            beautifySettings: initialBeautify,
+            beautifySettings: outputState.beautify,
             isInspectorVisible: studioState.isInspectorVisible
         )
         let toolSession = AnnotationToolSession(document: document, sourceImage: sourceImage)
@@ -107,12 +109,10 @@ struct AnnotationEditorView: View {
         self._cropDraft = State(initialValue: StudioCropDraft(
             sourceImage: sourceImage,
             initialCropRect: document.cropRect,
-            initialOutputSize: nil,
+            initialOutputSize: outputState.outputSize,
             canTransformImage: document.objects.isEmpty
         ))
-        self._activeCropRect = State(initialValue: document.cropRect)
         self._exportController = State(initialValue: exportController ?? AnnotationExportController())
-        self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
         self._cropZoomScale = State(initialValue: seededZoom)
     }
@@ -149,17 +149,18 @@ struct AnnotationEditorView: View {
         )
     }
 
-    @State private var beautifySettings: BeautifySettings
+    private var beautifySettings: BeautifySettings { outputState.beautify }
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var zoomScale: CGFloat
     @State private var cropZoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
     @State private var cropViewportSize: CGSize = .zero
-    @State private var outputSize: CGSize?
+    private var outputSize: CGSize? {
+        get { outputState.outputSize }
+        nonmutating set { outputState.outputSize = newValue }
+    }
     @State private var dragController = AnnotationDragController()
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
-    @State private var liquidGlassSourceVersion = 0
-    @State private var activeCropRect: CGRect?
     @State private var exportController: AnnotationExportController
 
     @State private var autoBalanceCache = AutoBalanceCache()
@@ -191,7 +192,7 @@ struct AnnotationEditorView: View {
 
     private struct LiquidGlassPreviewTaskID: Equatable {
         let isNeeded: Bool
-        let sourceVersion: Int
+        let sourceImageID: ObjectIdentifier
         let cropRect: CGRect?
     }
 
@@ -258,13 +259,13 @@ struct AnnotationEditorView: View {
         let resolvedCanvasRect = canvasRect
         let resolvedVisible = visibleRect(for: resolvedCanvasRect)
         let fullImageRect = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
-        return resolvedVisible == fullImageRect ? activeCropRect : resolvedVisible
+        return resolvedVisible == fullImageRect ? document.cropRect : resolvedVisible
     }
 
     private var liquidGlassPreviewTaskID: LiquidGlassPreviewTaskID {
         LiquidGlassPreviewTaskID(
             isNeeded: beautifySettings.isEnabled && beautifySettings.backgroundStyle == .liquidGlass,
-            sourceVersion: liquidGlassSourceVersion,
+            sourceImageID: ObjectIdentifier(sourceImage),
             cropRect: liquidGlassCropRect
         )
     }
@@ -316,8 +317,8 @@ struct AnnotationEditorView: View {
     var body: some View {
         @Bindable var bindableSession = session
         return VStack(spacing: 0) {
-            toolbar(areActionShortcutsEnabled: !isEditorLocked)
-                .disabled(isEditorLocked)
+            toolbar(areActionShortcutsEnabled: !isEditorLocked && !autoRedactor.isRunning)
+                .disabled(isEditorLocked || autoRedactor.isRunning)
 
             if closePromptState.isShowingDiscardConfirmation {
                 discardConfirmationBanner
@@ -377,16 +378,14 @@ struct AnnotationEditorView: View {
                 && !isEditorLocked
         )
         .background {
-            if !closePromptState.isShowingDiscardConfirmation
-                && !studioState.isShowingCropGuard
-                && !studioState.isInspectorTextInputFocused {
+            if !isEditorLocked && !studioState.isInspectorTextInputFocused {
                 AnnotationEscapeKeyHandler {
                     guard !StudioTextInputFocus.isInspectorTextInputFocused(),
                           !StudioTextInputFocus.hasActiveMarkedText() else { return }
                     if studioState.isCropMode {
                         selectMode(.annotate)
                     } else {
-                        session.handleEscape(isCropMode: false)
+                        session.handleEscape(isCropMode: false, onIdle: requestReturnToQuickAccess)
                     }
                 }
             }
@@ -402,6 +401,12 @@ struct AnnotationEditorView: View {
             await refreshLiquidGlassBackdropIfNeeded()
         }
         .task(id: ObjectIdentifier(sourceImage)) {
+            if !studioState.isCropMode, cropDraft.sourceImage !== sourceImage {
+                resetCropDraft()
+            }
+            if let backdrop = liquidGlassBackdropCache, backdrop.sourceImage !== sourceImage {
+                liquidGlassBackdropCache = nil
+            }
             await refreshDragFallbackThumbnail(for: sourceImage)
         }
         .onAppear {
@@ -430,9 +435,6 @@ struct AnnotationEditorView: View {
             session.zoomScale = newZoom
         }
         .onChange(of: session.editRevision) { _, _ in
-            if activeCropRect != document.cropRect {
-                activeCropRect = document.cropRect
-            }
             cropDraft.canTransformImage = document.objects.isEmpty
             invalidateDragCache()
         }
@@ -487,7 +489,7 @@ struct AnnotationEditorView: View {
 
     private var saveAsKeyHandler: some View {
         Group {
-            if !isEditorLocked && !studioState.isTransformingImage {
+            if !isEditorLocked && !studioState.isTransformingImage && !autoRedactor.isRunning {
                 Button {
                     let mods = studioState.activeKeyEquivalentModifiers
                         ?? NSApp.currentEvent?.modifierFlags
@@ -638,6 +640,7 @@ struct AnnotationEditorView: View {
         @Bindable var bindableSession = session
         _ = session.editRevision
         let ocrAction: (() -> Void)? = beginOCR != nil ? { requestOCR() } : nil
+        let returnAction: (() -> Void)? = onReturnToQuickAccess != nil ? { requestReturnToQuickAccess() } : nil
         return AnnotationToolbar(
             mode: studioState.mode,
             onSelectMode: { selectMode($0) },
@@ -667,16 +670,14 @@ struct AnnotationEditorView: View {
             onSaveAs: { saveAs() },
             onCopy: { copy() },
             onPin: { pin() },
+            onReturnToQuickAccess: returnAction,
             onOCR: ocrAction,
             dragThumbnail: dragFallbackImage,
             dragController: dragController,
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: session.isEditingText
-                || closePromptState.isShowingDiscardConfirmation
-                || studioState.isCropMode
-                || studioState.isShowingCropGuard,
+            isDragDisabled: session.isEditingText || autoRedactor.isRunning || studioState.isCropMode || isEditorLocked,
             isTransformingImage: studioState.isTransformingImage,
             areActionShortcutsEnabled: areActionShortcutsEnabled
         )
@@ -935,12 +936,7 @@ struct AnnotationEditorView: View {
         if target == .crop {
             autoRedactor.cancel()
             session.commitEditingTrigger += 1
-            cropDraft.reset(
-                sourceImage: sourceImage,
-                initialCropRect: document.cropRect,
-                initialOutputSize: outputSize,
-                canTransformImage: document.objects.isEmpty
-            )
+            resetCropDraft()
             studioState.syncCropDraftState(
                 hasUncommittedChanges: cropDraft.hasUncommittedChanges,
                 isTransformingImage: cropDraft.isTransformingImage
@@ -959,8 +955,7 @@ struct AnnotationEditorView: View {
     private func applyCropFromInspector() {
         guard !cropDraft.isTransformingImage else { return }
         cropDraft.commitPendingDimensionDrafts()
-        let payload = cropDraft.commitPayload()
-        commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+        commitCrop()
         studioState.clearCropDraftFlags()
         studioState.mode = .annotate
     }
@@ -969,15 +964,9 @@ struct AnnotationEditorView: View {
         guard !cropDraft.isTransformingImage else { return }
         guard let pendingAction = studioState.consumePendingCropGuardAction() else { return }
         if apply {
-            let payload = cropDraft.commitPayload()
-            commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+            commitCrop()
         } else {
-            cropDraft.reset(
-                sourceImage: sourceImage,
-                initialCropRect: document.cropRect,
-                initialOutputSize: outputSize,
-                canTransformImage: document.objects.isEmpty
-            )
+            resetCropDraft()
         }
         studioState.clearCropDraftFlags()
 
@@ -986,16 +975,19 @@ struct AnnotationEditorView: View {
             transitionToMode(target)
         case .copy:
             studioState.mode = .annotate
-            performExportAction(onCopy)
+            copy()
         case .pin:
             studioState.mode = .annotate
-            performExportAction(onPin)
+            pin()
         case .save:
             studioState.mode = .annotate
             performSave()
         case .saveAs:
             studioState.mode = .annotate
-            performExportAction(onSaveAs)
+            performSave(asNewFile: true)
+        case .returnToQuickAccess:
+            studioState.mode = .annotate
+            returnToQuickAccess()
         case .ocr:
             studioState.mode = .annotate
             performOCR()
@@ -1016,7 +1008,7 @@ struct AnnotationEditorView: View {
             set: { newValue in
                 guard newValue != beautifySettings else { return }
                 let aspectRatioChanged = newValue.aspectRatio != beautifySettings.aspectRatio
-                beautifySettings = newValue
+                outputState.beautify = newValue
                 // Bump drag revision immediately so persistence debouncing
                 // never delays invalidating a stale drag cache.
                 invalidateDragCache()
@@ -1068,23 +1060,22 @@ struct AnnotationEditorView: View {
         )
     }
 
-    private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
-        if let newImage {
-            sourceImage = newImage
-            liquidGlassBackdropCache = nil
-            liquidGlassSourceVersion += 1
-            document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
-            document.setCropRect(newRect)
-            session.updateSourceImage(newImage)
-        } else {
-            document.setCropRect(newRect)
-        }
-        activeCropRect = document.cropRect
-        outputSize = newOutputSize
-        session.handleDocumentChanged()
+    private func resetCropDraft() {
+        cropDraft.reset(
+            sourceImage: sourceImage,
+            initialCropRect: document.cropRect,
+            initialOutputSize: outputSize,
+            canTransformImage: document.objects.isEmpty
+        )
+    }
+
+    private func commitCrop() {
+        cropDraft.commit(to: session)
+        outputSize = cropDraft.committedOutputSize
     }
 
     private func autoRedact() {
+        guard !isEditorLocked else { return }
         autoRedactor.run(
             image: { sourceImage },
             document: document,
@@ -1193,7 +1184,7 @@ struct AnnotationEditorView: View {
     }
 
     private func prepareDragIfNeeded() {
-        guard !session.isEditingText, !studioState.isCropMode else { return }
+        guard !isEditorLocked, !session.isEditingText, !studioState.isCropMode, !autoRedactor.isRunning else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
             makeSnapshot: { makeRenderSnapshot() },
@@ -1234,9 +1225,38 @@ struct AnnotationEditorView: View {
         )
     }
 
-    private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        guard !closePromptState.isShowingDiscardConfirmation,
-              !studioState.isShowingCropGuard else { return }
+    private func requestReturnToQuickAccess() {
+        guard onReturnToQuickAccess != nil, !isEditorLocked,
+              studioState.requestAction(.returnToQuickAccess) == .proceedNow else { return }
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53 {
+            EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+        }
+        returnToQuickAccess()
+    }
+
+    private func returnToQuickAccess() {
+        guard let onReturnToQuickAccess else { return }
+        deliverCurrentOutput(onReturnToQuickAccess)
+    }
+
+    private func deliverCurrentOutput(_ completion: @escaping (AnnotationEditorOutput) -> Void) {
+        guard !isEditorLocked, !exportController.isClosed, !autoRedactor.isRunning else { return }
+        if !session.isEditingText, let output = outputState.reusableOutput(for: document) {
+            flushPendingBeautifyChanges()
+            completion(output)
+        } else {
+            performExportAction(completion)
+        }
+    }
+
+    private func performExportAction(_ completion: @escaping (AnnotationEditorOutput) -> Void) {
+        renderForExport { image in
+            completion(outputState.makeOutput(image: image, sourceImage: sourceImage, document: document))
+        }
+    }
+
+    private func renderForExport(_ completion: @escaping (CGImage) -> Void) {
+        guard !autoRedactor.isRunning, !isEditorLocked else { return }
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
@@ -1262,7 +1282,7 @@ struct AnnotationEditorView: View {
 
     private func performOCR() {
         guard let beginOCR else { return }
-        performExportAction(beginOCR(exportController.hostWindow?.screen))
+        renderForExport(beginOCR(exportController.hostWindow?.screen))
     }
 
     private func save() {
@@ -1272,30 +1292,31 @@ struct AnnotationEditorView: View {
         let wantsSaveAs = eventMods.contains(.option) || eventMods.contains(.shift)
         let action: StudioSessionState.PendingAction = wantsSaveAs ? .saveAs : .save
         guard studioState.requestAction(action) == .proceedNow else { return }
-        if action == .saveAs {
-            performExportAction(onSaveAs)
-        } else {
-            performSave()
-        }
-    }
-
-    private func performSave() {
-        performExportAction(onSave)
+        performSave(asNewFile: wantsSaveAs)
     }
 
     private func saveAs() {
         guard studioState.requestAction(.saveAs) == .proceedNow else { return }
-        performExportAction(onSaveAs)
+        performSave(asNewFile: true)
+    }
+
+    private func performSave(asNewFile: Bool = false) {
+        guard !asNewFile || !SavePanelPresentation.isPresenting else { return }
+        let submit = asNewFile ? onSaveAs : onSave
+        performExportAction { rendered in
+            let submitted = currentExportEditRevision()
+            submit(rendered) { !autoRedactor.isRunning && currentExportEditRevision() == submitted }
+        }
     }
 
     private func copy() {
         guard studioState.requestAction(.copy) == .proceedNow else { return }
-        performExportAction(onCopy)
+        deliverCurrentOutput(onCopy)
     }
 
     private func pin() {
         guard studioState.requestAction(.pin) == .proceedNow else { return }
-        performExportAction(onPin)
+        deliverCurrentOutput(onPin)
     }
 }
 
@@ -1351,10 +1372,8 @@ final class AnnotationExportController {
     }
 
     func attachWindow(_ window: NSWindow?) {
-        guard let window else { return }
-        if hostWindow === window && !isClosed {
-            return
-        }
+        // SwiftUI can update its window accessor after the panel has closed.
+        guard let window, hostWindow !== window else { return }
         hostWindow = window
         isClosed = false
     }
@@ -1654,6 +1673,7 @@ final class AnnotationDragController {
     @ObservationIgnored private let dragFileStore: QuickAccessDragFileStore
     private(set) var revision: Int = 0
     private(set) var preparedDrag: PreparedDrag?
+    @ObservationIgnored private var preparedOutput: ScreenshotOutputOptions?
 
     @ObservationIgnored private var preparationTask: Task<Void, Never>?
     @ObservationIgnored private var preparingRevision: Int?
@@ -1675,12 +1695,13 @@ final class AnnotationDragController {
     }
 
     /// Returns the cached drag payload only when it matches the current revision
-    /// and its backing file is still readable on disk.
+    /// and still refers to the file produced for that revision.
     func readyDragForCurrentRevision() -> PreparedDrag? {
         guard !isClosed,
               let preparedDrag,
               preparedDrag.revision == revision,
-              FileManager.default.isReadableFile(atPath: preparedDrag.fileURL.path) else {
+              let preparedOutput,
+              dragFileStore.cachedFileURL(for: preparedDrag.fileID, output: preparedOutput) == preparedDrag.fileURL else {
             return nil
         }
         return preparedDrag
@@ -1765,7 +1786,8 @@ final class AnnotationDragController {
             guard !Task.isCancelled,
                   !self.isClosed,
                   self.revision == targetRevision,
-                  let (fileURL, thumbnailCG) = result else {
+                  let (fileURL, thumbnailCG) = result,
+                  store.cachedFileURL(for: fileID, output: output) == fileURL else {
                 if self.activeDragFileID != fileID,
                    !self.deliveredFileIDs.contains(fileID) {
                     Task.detached(priority: .utility) {
@@ -1785,6 +1807,7 @@ final class AnnotationDragController {
                 fileURL: fileURL,
                 thumbnail: thumbnail
             )
+            self.preparedOutput = output
             self.preparedDrag = prepared
             self.onPreparedReady?(prepared)
         }

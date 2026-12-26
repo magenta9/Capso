@@ -143,6 +143,25 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         wait(for: [copied], timeout: 1)
     }
 
+    func testUnavailableAnnotationSessionDoesNotDeliverTheUnannotatedSelection() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let actions = try XCTUnwrap(overlay.session?.actions)
+        toolbar.onCopy = { _ in XCTFail("Copied the original selection") }
+        toolbar.onSave = { _ in XCTFail("Saved the original selection") }
+        toolbar.onPin = { _ in XCTFail("Pinned the original selection") }
+
+        // An attached overlay without a session completes renderImage synchronously with nil.
+        overlay.close()
+        XCTAssertTrue(toolbar.annotationOverlay === overlay)
+        XCTAssertNil(overlay.session)
+        actions.onCopy()
+        actions.onSave()
+        actions.onPin()
+    }
+
     func testReturnCopiesTheRenderedAnnotationImage() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let toolbar = CaptureAllInOneToolbarWindow(

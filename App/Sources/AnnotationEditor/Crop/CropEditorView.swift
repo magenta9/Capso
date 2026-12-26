@@ -9,22 +9,21 @@ enum CropImageTransform: Sendable, Equatable {
     case rotate90CCW
     case flipHorizontal
 
-    func apply(to image: CGImage) -> CGImage? {
+    func mapping(in size: CGSize) -> CGAffineTransform {
         switch self {
         case .rotate90CCW:
-            return ImageTransforms.rotate90CCW(image)
+            return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.width)
         case .flipHorizontal:
-            return ImageTransforms.flipHorizontal(image)
+            return CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: size.width, ty: 0)
         }
     }
 
+    func apply(to image: CGImage) -> CGImage? {
+        ImageTransforms.apply(mapping(in: CGSize(width: image.width, height: image.height)), to: image)
+    }
+
     func apply(to rect: CGRect, in size: CGSize) -> CGRect {
-        switch self {
-        case .rotate90CCW:
-            return RectTransforms.rotate90CCW(rect, in: size)
-        case .flipHorizontal:
-            return RectTransforms.flipHorizontal(rect, in: size)
-        }
+        rect.applying(mapping(in: size))
     }
 }
 

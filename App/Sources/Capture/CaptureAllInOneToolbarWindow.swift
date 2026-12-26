@@ -580,11 +580,9 @@ final class CaptureAllInOneToolbarWindow {
         }
         annotationOverlay.renderImage(for: purpose, afterCommit: { [weak self] image in
             guard let self else { return }
-            if let image {
-                onRendered?(image, self.screenLocalSelectionRect)
-            } else {
-                onLive?(self.screenLocalSelectionRect)
-            }
+            // Falling back to the original selection could expose redacted pixels.
+            guard let image else { NSSound.beep(); return }
+            onRendered?(image, self.screenLocalSelectionRect)
         })
     }
 

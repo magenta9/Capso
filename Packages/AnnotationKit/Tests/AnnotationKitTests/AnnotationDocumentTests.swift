@@ -6,6 +6,79 @@ import CoreGraphics
 
 @Suite("AnnotationDocument")
 struct AnnotationDocumentTests {
+    @Test("Reopening isolates changes and keeps the previous edits undoable")
+    @MainActor
+    func reopenWithEditableHistory() throws {
+        let original = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let frame = CGRect(x: 20, y: 30, width: 100, height: 50)
+        original.addObject(RectangleObject(rect: frame))
+        original.setCropRect(CGRect(x: 0, y: 0, width: 400, height: 200))
+
+        let reopened = original.copyForReopening()
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(reopened.canUndo)
+        #expect(reopened.selectedObjectID == nil)
+        reopened.undo()
+        #expect(reopened.cropRect == nil)
+        #expect(reopened.hasUnsavedChanges)
+        reopened.redo()
+        #expect(reopened.cropRect == original.cropRect)
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(!reopened.hasNewUndoSteps)
+        reopened.undo()
+        let shape = try #require(reopened.objects.first as? RectangleObject)
+        reopened.beginDrag()
+        shape.move(by: CGSize(width: 40, height: 20))
+        reopened.endDrag()
+        #expect(reopened.hasUnsavedChanges)
+        #expect(reopened.hasNewUndoSteps)
+        #expect((original.objects.first as? RectangleObject)?.rect == frame)
+        #expect(original.cropRect != nil)
+        #expect(original.hasUnsavedChanges)
+        reopened.undo()
+        #expect((reopened.objects.first as? RectangleObject)?.rect == frame)
+    }
+
+    @Test("Reopening an empty checkpoint preserves redo and resets branch tracking")
+    @MainActor
+    func undoToEmptyCheckpoint() {
+        let original = AnnotationDocument(imageSize: CGSize(width: 120, height: 60))
+        #expect(!original.hasNewUndoSteps)
+        original.addObject(RectangleObject(rect: CGRect(x: 20, y: 10, width: 15, height: 25)))
+        original.undo()
+        #expect(!original.hasUnsavedChanges)
+        #expect(original.hasNewUndoSteps)
+        let reopened = original.copyForReopening()
+        #expect(!reopened.hasNewUndoSteps)
+        #expect(reopened.canRedo)
+        reopened.redo()
+        reopened.undo()
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(!reopened.hasNewUndoSteps)
+    }
+
+    @Test("Reopening a document at its oldest retained undo step starts clean")
+    @MainActor
+    func reopenAtOldestRetainedStep() {
+        let original = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        for _ in 0...50 {
+            original.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 100, height: 50)))
+        }
+        while original.canUndo { original.undo() }
+        let reopened = original.copyForReopening()
+        #expect(!reopened.objects.isEmpty)
+        #expect(!reopened.hasUnsavedChanges)
+        reopened.redo()
+        #expect(reopened.hasUnsavedChanges)
+        reopened.undo()
+        #expect(!reopened.hasUnsavedChanges)
+        for _ in 0...50 {
+            reopened.addObject(RectangleObject(rect: CGRect(x: 22, y: 30, width: 100, height: 50)))
+        }
+        while reopened.canUndo { reopened.undo() }
+        #expect(reopened.hasUnsavedChanges)
+    }
+
     @Test("Add and remove objects")
     @MainActor
     func addRemove() {
@@ -185,6 +258,52 @@ struct AnnotationDocumentTests {
         #expect(doc.hasUnsavedChanges == true)
         doc.undo()
         #expect(doc.hasUnsavedChanges == false)
+    }
+
+    @Test("Transform history binds to the reopened image and only advances after a successful replacement")
+    @MainActor
+    func transactionalImageTransform() {
+        let size = CGSize(width: 160, height: 80)
+        let crop = CGRect(x: 5, y: 12, width: 35, height: 60)
+        let rotatedSize = CGSize(width: size.height, height: size.width)
+        let rotation = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.width)
+        let original = AnnotationDocument(imageSize: size)
+        original.setCropRect(crop)
+        original.transformSourceImage = { _ in
+            Issue.record("The reopened document used the original editor")
+            return false
+        }
+        original.replaceImage(size: rotatedSize, transform: rotation)
+        let reopened = original.copyForReopening()
+
+        reopened.undo()
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(reopened.imageSize == rotatedSize)
+
+        var transforms: [CGAffineTransform] = []
+        // Fail the first attempt in each direction, then let the retry proceed.
+        reopened.transformSourceImage = {
+            transforms.append($0)
+            return transforms.count.isMultiple(of: 2)
+        }
+        reopened.undo()
+        #expect(reopened.imageSize == rotatedSize)
+        #expect(reopened.cropRect == nil)
+        #expect(reopened.canUndo && !reopened.canRedo)
+        #expect(!reopened.hasUnsavedChanges)
+        reopened.undo()
+        #expect(reopened.imageSize == size)
+        #expect(reopened.cropRect == crop)
+        #expect(reopened.hasUnsavedChanges)
+        reopened.redo()
+        #expect(reopened.canRedo)
+        #expect(reopened.cropRect == crop)
+        reopened.redo()
+        #expect(reopened.imageSize == rotatedSize)
+        #expect(reopened.cropRect == nil)
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(transforms == [rotation.inverted(), rotation.inverted(), rotation, rotation])
+        #expect(original.imageSize == rotatedSize)
     }
 
     @Test("Replacing the image (rotate/flip) marks the document dirty")

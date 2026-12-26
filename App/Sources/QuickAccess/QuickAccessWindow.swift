@@ -8,13 +8,13 @@ import SharedKit
 @MainActor
 @Observable
 final class QuickAccessPreferredFileState {
-    var url: URL?
+    var file: SavedScreenshotFile?
     var isAutoSavePending: Bool
     var canShowInFinder: Bool = false
     var dragPreparationRequestCount: UInt64 = 0
 
-    init(url: URL?, isAutoSavePending: Bool) {
-        self.url = url
+    init(file: SavedScreenshotFile?, isAutoSavePending: Bool) {
+        self.file = file
         self.isAutoSavePending = isAutoSavePending
     }
 }
@@ -34,10 +34,63 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         didSet { syncShowInFinderAvailability() }
     }
     var onDismissedUnused: (() -> Void)?
+    var historyID: UUID?
+    var onShowHistory: (() -> Void)?
+    var onBackToLatest: (() -> Void)?
+    private var historyCount = 0
+    private var showsLatest = true
+    var historyPlacement: NSRect? {
+        didSet { if historyPlacement != oldValue { syncHistoryControls() } }
+    }
+
+    func updateHistory(count: Int, showsLatest: Bool) {
+        guard count != historyCount || showsLatest != self.showsLatest else { return }
+        historyCount = count
+        self.showsLatest = showsLatest
+        syncHistoryControls()
+    }
+
+    override var accessoryFrame: NSRect? {
+        historyPlacement?.offsetBy(dx: frame.minX, dy: frame.minY)
+    }
+
+    private func syncHistoryControls() {
+        guard historyCount > 0, let accessoryFrame, !isClosing else {
+            accessoryPanel = nil
+            return
+        }
+        let controls = accessoryPanel as? QuickAccessHistoryControls ?? QuickAccessHistoryControls(card: self)
+        controls.setFrame(accessoryFrame, display: false)
+        controls.update(card: self, count: historyCount, showsLatest: showsLatest)
+        accessoryPanel = controls
+    }
+
+    override func beginClosing() -> UUID? {
+        historyPlacement = nil
+        onShowHistory = nil
+        onBackToLatest = nil
+        onDismissedUnused = nil
+        return super.beginClosing()
+    }
 
     let delivery = CaptureDelivery()
     private let preferredFileState: QuickAccessPreferredFileState
     private let targetLanguageDisplay: String?
+
+    var isHistoryOpen = false {
+        didSet {
+            guard isHistoryOpen != oldValue else { return }
+            if isHistoryOpen {
+                stopAutoDismissTimer()
+            } else if isVisible {
+                refreshAutoDismissAfterInteraction()
+            }
+        }
+    }
+
+    override var isAutoDismissHeld: Bool {
+        super.isAutoDismissHeld || isHistoryOpen || isProtectedFromEviction
+    }
 
     override var canDismissBySwipe: Bool {
         !isProtectedFromEviction
@@ -61,19 +114,21 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         requestClose()
     }
 
-    var preferredFileURL: URL? {
-        get { preferredFileState.url }
+    var preferredFileURL: URL? { savedFile?.currentURL }
+
+    var savedFile: SavedScreenshotFile? {
+        get { preferredFileState.file }
         set {
-            preferredFileState.url = newValue
+            preferredFileState.file = newValue
             syncShowInFinderAvailability()
         }
     }
 
-    func finishAutoSave(url: URL?, failureReason: String?) {
+    func finishAutoSave(file: SavedScreenshotFile?, failureReason: String?) {
         preferredFileState.isAutoSavePending = false
         guard !isClosing else { return }
-        if let url {
-            preferredFileURL = url
+        if let file {
+            savedFile = file
             delivery.finish(showSuccess: false)
             resumeAutoDismiss()
         } else {
@@ -124,14 +179,14 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
         precomputedThumbnail: CGImage? = nil,
-        preferredFileURL: URL? = nil,
+        savedFile: SavedScreenshotFile? = nil,
         isAutoSavePending: Bool = false,
         dragFileStore: QuickAccessDragFileStore = .shared
     ) {
         let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
         self.targetLanguageDisplay = Self.targetLanguageDisplay(settings: settings)
         self.preferredFileState = QuickAccessPreferredFileState(
-            url: preferredFileURL,
+            file: savedFile,
             isAutoSavePending: isAutoSavePending
         )
         super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
@@ -176,8 +231,6 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             onClose:     { [weak self] in self?.requestClose() },
             dragFileStore: dragFileStore,
             preferredFileState: preferredFileState,
-            preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
-            isAutoSavePendingProvider: { [preferredFileState] in preferredFileState.isAutoSavePending },
             delivery: delivery,
             page: page,
             onFailureDismissed: { [weak self] in self?.resumeAutoDismiss() }

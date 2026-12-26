@@ -69,7 +69,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
                 image: image, pixelScale: CGFloat(destinationDensity),
                 screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
                 screenshotFilenameTemplate: "Screenshot",
-                onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+                onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
             )
             defer { editor.close() }
             editor.contentView?.layoutSubtreeIfNeeded()
@@ -193,7 +193,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copiedRenderedImage = true },
             onPin: { _, _ in },
             onClose: {}
@@ -229,7 +229,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -252,7 +252,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -277,7 +277,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -296,7 +296,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -331,7 +331,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -394,7 +394,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in shouldNotCopy.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -415,7 +415,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}

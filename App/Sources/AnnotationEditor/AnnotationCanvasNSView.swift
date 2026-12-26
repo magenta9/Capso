@@ -473,6 +473,7 @@ final class AnnotationCanvasNSView: NSView {
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
     private var dragObjectID: ObjectID?
+    private var hasBegunObjectDrag = false
     private var dragObjectRef: (any AnnotationObject)?
     private var lastHoveredObjectRef: (any AnnotationObject)?
     private var lastHoveredObjectIndex: Int = -1
@@ -2306,6 +2307,7 @@ final class AnnotationCanvasNSView: NSView {
         )
         isDragging = true
         lastPreviewDirtyImageRect = nil
+        hasBegunObjectDrag = false
         activeResizeHandle = nil
         resizeOriginalTextFontSize = nil
         resizeOriginalFreehandPoints = nil
@@ -2339,7 +2341,6 @@ final class AnnotationCanvasNSView: NSView {
             }
             dragObjectID = selected.id
             dragObjectRef = selected
-            doc.beginDrag()
             applyCursorIfNeeded(cursorForHandle(handle))
             invalidateDynamicImageMutation(
                 previous: interactiveBounds(for: selected, isSelected: true),
@@ -2404,7 +2405,6 @@ final class AnnotationCanvasNSView: NSView {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
                 dragObjectRef = obj
-                doc.beginDrag()
                 if let pixelate = obj as? PixelateObject, let src = sourceImage {
                     PixelateObject.prewarmInteractiveCache(
                         for: src,
@@ -2494,6 +2494,13 @@ final class AnnotationCanvasNSView: NSView {
             )
             editor.resizeBox(to: rect)
             return
+        }
+
+        // A click that only selects an object must leave the redo stack intact.
+        if dragObjectID != nil, !hasBegunObjectDrag {
+            guard point != dragStart else { return }
+            document?.beginDrag()
+            hasBegunObjectDrag = true
         }
 
         if let handle = activeResizeHandle, let objID = dragObjectID,

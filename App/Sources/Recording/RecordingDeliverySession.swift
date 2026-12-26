@@ -28,31 +28,6 @@ private enum RecordingFileIOExecutor {
     }
 }
 
-// MARK: - Recording File Identity Verification
-
-struct RecordingFileIdentity: Equatable, Sendable {
-    let deviceID: dev_t
-    let inode: ino_t
-    let fileSize: Int64
-    let modifiedSeconds: Int
-    let modifiedNanoseconds: Int
-
-    nonisolated static func of(_ url: URL) -> RecordingFileIdentity? {
-        var info = stat()
-        guard lstat(url.path, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG else {
-            return nil
-        }
-        return RecordingFileIdentity(
-            deviceID: info.st_dev,
-            inode: info.st_ino,
-            fileSize: Int64(info.st_size),
-            modifiedSeconds: info.st_mtimespec.tv_sec,
-            modifiedNanoseconds: info.st_mtimespec.tv_nsec
-        )
-    }
-}
-
 // MARK: - Single-Flight Recording Delivery Session
 
 @MainActor
@@ -91,17 +66,17 @@ final class RecordingDeliverySession {
     private struct InFlightEntry {
         let task: Task<CompletedArtifact, Error>
         let progress: ProgressMulticaster
-        let sourceIdentity: RecordingFileIdentity
+        let sourceIdentity: DeliveryFileIdentity
     }
 
     private struct CompletedArtifact: Sendable {
         let url: URL
-        let sourceIdentity: RecordingFileIdentity
-        let artifactIdentity: RecordingFileIdentity
+        let sourceIdentity: DeliveryFileIdentity
+        let artifactIdentity: DeliveryFileIdentity
     }
 
     private let sourceURL: URL
-    private var sourceIdentity: RecordingFileIdentity?
+    private var sourceIdentity: DeliveryFileIdentity?
     private let exporter: ArtifactExporter
     private let fileCopier: ArtifactCopier
     private let stagingDirectory: URL
@@ -118,7 +93,7 @@ final class RecordingDeliverySession {
 
     init(
         sourceURL: URL,
-        sourceIdentity: RecordingFileIdentity? = nil,
+        sourceIdentity: DeliveryFileIdentity? = nil,
         exporter: @escaping ArtifactExporter,
         fileCopier: @escaping ArtifactCopier = { source, destination in
             try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
@@ -149,7 +124,7 @@ final class RecordingDeliverySession {
         codec: VideoCodec,
         to destination: URL,
         progress: (@Sendable (Double) -> Void)?
-    ) async throws -> RecordingFileIdentity {
+    ) async throws -> DeliveryFileIdentity {
         guard !isInvalidated else { throw CancellationError() }
         activeLeaseCount += 1
         defer {
@@ -169,14 +144,14 @@ final class RecordingDeliverySession {
                 self.completedArtifacts[key] = nil
             }
         }
-        guard RecordingFileIdentity.of(completed.url) == completed.artifactIdentity,
+        guard DeliveryFileIdentity.of(completed.url) == completed.artifactIdentity,
               completed.artifactIdentity.fileSize > 0 else {
             evictIfMatching()
             throw CocoaError(.fileReadNoSuchFile)
         }
         try await fileCopier(completed.url, destination)
-        guard RecordingFileIdentity.of(completed.url) == completed.artifactIdentity,
-              let copiedIdentity = RecordingFileIdentity.of(destination),
+        guard DeliveryFileIdentity.of(completed.url) == completed.artifactIdentity,
+              let copiedIdentity = DeliveryFileIdentity.of(destination),
               copiedIdentity.fileSize == completed.artifactIdentity.fileSize,
               copiedIdentity.fileSize > 0 else {
             evictIfMatching()
@@ -214,7 +189,7 @@ final class RecordingDeliverySession {
         let exportFormat: DirectRecordingExportFormat = format == .gif ? .gif : .mp4
         let key = ExportKey(format: exportFormat, quality: quality, codec: codec)
 
-        guard let currentIdentity = RecordingFileIdentity.of(sourceURL) else {
+        guard let currentIdentity = DeliveryFileIdentity.of(sourceURL) else {
             completedArtifacts.removeAll()
             cancelAndTrackInFlightTasks()
             sourceIdentity = nil
@@ -229,7 +204,7 @@ final class RecordingDeliverySession {
 
         if let existing = completedArtifacts[key],
            existing.sourceIdentity == currentIdentity,
-           RecordingFileIdentity.of(existing.url) == existing.artifactIdentity,
+           DeliveryFileIdentity.of(existing.url) == existing.artifactIdentity,
            existing.artifactIdentity.fileSize > 0 {
             progress?(1.0)
             return existing
@@ -279,8 +254,8 @@ final class RecordingDeliverySession {
             let artifact = try await exportFn(source, options, { value in
                 multicaster.broadcast(value)
             })
-            guard RecordingFileIdentity.of(source) == currentIdentity,
-                  let artifactIdentity = RecordingFileIdentity.of(artifact),
+            guard DeliveryFileIdentity.of(source) == currentIdentity,
+                  let artifactIdentity = DeliveryFileIdentity.of(artifact),
                   artifactIdentity.fileSize > 0 else {
                 try? FileManager.default.removeItem(at: artifact)
                 try? FileManager.default.removeItem(at: destination)
@@ -308,7 +283,7 @@ final class RecordingDeliverySession {
                 try? FileManager.default.removeItem(at: destination)
                 throw CancellationError()
             }
-            if RecordingFileIdentity.of(sourceURL) == currentIdentity {
+            if DeliveryFileIdentity.of(sourceURL) == currentIdentity {
                 completedArtifacts[key] = completed
             }
             return completed

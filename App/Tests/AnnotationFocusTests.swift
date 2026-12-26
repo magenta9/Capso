@@ -72,7 +72,7 @@ final class AnnotationFocusTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -538,7 +538,7 @@ final class AnnotationFocusTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in copyCount += 1 },
             onPin: { _, _ in },
             onClose: { closeCount += 1 }

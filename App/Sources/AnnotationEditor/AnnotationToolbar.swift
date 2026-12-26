@@ -28,6 +28,7 @@ struct AnnotationToolbar: View {
     var onSaveAs: () -> Void = {}
     let onCopy: () -> Void
     let onPin: () -> Void
+    var onReturnToQuickAccess: (() -> Void)?
     var onOCR: (() -> Void)?
     let dragThumbnail: NSImage
     var dragController: AnnotationDragController? = nil
@@ -41,7 +42,8 @@ struct AnnotationToolbar: View {
     @State private var slotSelections: [AllInOneToolSlot: AnnotationTool] = Self.loadStoredSlotSelections()
 
     private var plan: StudioTopbarFoldingPlan {
-        StudioTopbarFoldingPlan.resolve(forWidth: availableWidth, hasOCR: onOCR != nil)
+        let reservedWidth: CGFloat = onReturnToQuickAccess == nil ? 0 : 36
+        return StudioTopbarFoldingPlan.resolve(forWidth: availableWidth - reservedWidth, hasOCR: onOCR != nil)
     }
 
     private var activeSlot: AllInOneToolSlot {
@@ -89,14 +91,40 @@ struct AnnotationToolbar: View {
     // MARK: - Left: Mode Switcher
 
     private var modeSwitcher: some View {
+        ViewThatFits(in: .horizontal) {
+            modeButtons(labels: true)
+            if onReturnToQuickAccess != nil { modeButtons(labels: false) }
+        }
+        .padding(2)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.28))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
+                .allowsHitTesting(false)
+        )
+    }
+
+    private func modeButtons(labels: Bool) -> some View {
         HStack(spacing: 2) {
             ForEach(StudioSessionState.Mode.allCases) { targetMode in
                 let isSelected = mode == targetMode
                 Button {
                     onSelectMode(targetMode)
                 } label: {
-                    Text(targetMode.localizedTitle)
-                        .font(.system(size: plan.usesCompactLabels ? 11 : 12, weight: isSelected ? .semibold : .medium))
+                    Group {
+                        if labels {
+                            Text(targetMode.localizedTitle)
+                                .font(.system(size: plan.usesCompactLabels ? 11 : 12, weight: isSelected ? .semibold : .medium))
+                        } else {
+                            Image(systemName: targetMode.symbolName)
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 15)
+                        }
+                    }
                         .foregroundStyle(isSelected ? Color.white : CapsoPalette.studioMutedText)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -110,21 +138,11 @@ struct AnnotationToolbar: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isTransformingImage && targetMode != mode)
+                .help(targetMode.localizedTitle)
                 .accessibilityLabel(targetMode.localizedTitle)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(2)
-        .frame(height: 30)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.black.opacity(0.28))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        )
     }
 
     // MARK: - Center: 8-Slot Grouped Tool Strip
@@ -279,6 +297,14 @@ struct AnnotationToolbar: View {
             }
 
             saveActionButton
+
+            if let onReturnToQuickAccess {
+                AnnotationToolbarIconButton(
+                    systemName: "checkmark", help: "Return to Quick Access", action: onReturnToQuickAccess
+                )
+                .accessibilityLabel("Return to Quick Access")
+                .accessibilityIdentifier("studio-return-to-quick-access")
+            }
         }
     }
 

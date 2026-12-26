@@ -101,7 +101,7 @@ final class SavePanelPresentationTests: XCTestCase {
         var chooseCount = 0
         var scheduled: (@MainActor () -> Void)?
         let done = expectation(description: "Write succeeded")
-        var saved: URL?
+        var saved: SavedScreenshotFile?
         var didComplete = false
         let presentation = SavePanelPresentation(
             schedule: { scheduled = $0 },
@@ -121,9 +121,9 @@ final class SavePanelPresentationTests: XCTestCase {
             sourceWindowTitle: "Untitled",
             template: FileNaming.defaultScreenshotTemplate,
             presentation: presentation
-        ) { url in
+        ) { file in
             didComplete = true
-            saved = url
+            saved = file
             done.fulfill()
         }
 
@@ -138,14 +138,14 @@ final class SavePanelPresentationTests: XCTestCase {
 
         XCTAssertEqual(chooseCount, 1)
         XCTAssertTrue(didComplete)
-        let url = try XCTUnwrap(saved)
+        let url = try XCTUnwrap(saved?.currentURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         XCTAssertFalse(try Data(contentsOf: url).isEmpty)
     }
 
     func testScreenshotSaveCancelWritesNothing() throws {
         var didComplete = false
-        var saved: URL?
+        var saved: SavedScreenshotFile?
         var scheduled: (@MainActor () -> Void)?
         let presentation = SavePanelPresentation(
             schedule: { scheduled = $0 },
@@ -160,9 +160,9 @@ final class SavePanelPresentationTests: XCTestCase {
             sourceWindowTitle: nil,
             template: "Shot",
             presentation: presentation
-        ) { url in
+        ) { file in
             didComplete = true
-            saved = url
+            saved = file
         }
 
         XCTAssertFalse(didComplete)
@@ -204,7 +204,7 @@ final class SavePanelPresentationTests: XCTestCase {
 
         let done = expectation(description: "Fallback toast presented and completion called with nil")
         var completionCount = 0
-        var completedURL: URL?
+        var completedFile: SavedScreenshotFile?
 
         ScreenshotSavePanel.save(
             try makeImage(width: 3, height: 3),
@@ -215,16 +215,16 @@ final class SavePanelPresentationTests: XCTestCase {
             template: "Shot",
             presentation: .init(schedule: { $0() }, chooseURL: { _ in target }),
             onFailure: nil
-        ) { url in
+        ) { file in
             completionCount += 1
-            completedURL = url
+            completedFile = file
             done.fulfill()
         }
 
         wait(for: [done], timeout: 2)
 
         XCTAssertEqual(completionCount, 1)
-        XCTAssertNil(completedURL)
+        XCTAssertNil(completedFile)
         let toast = try XCTUnwrap(presenter.activeToast, "Expected fallback Toast instead of modal NSAlert")
         XCTAssertTrue(toast.isVisible)
         XCTAssertEqual(toast.resolvedIconColor, .recoveryWarning)

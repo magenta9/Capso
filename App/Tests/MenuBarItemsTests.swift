@@ -67,6 +67,21 @@ final class MenuBarItemsTests: XCTestCase {
         ] + footer)
     }
 
+    func testHistoryRemainsAccessibleAfterTheLastPreviewAndRespectsMenuCustomization() {
+        XCTAssertFalse(rows.contains("showScreenshotHistory"))
+        content.hasScreenshotHistory = true
+        XCTAssertEqual(rows.filter { $0 == "showScreenshotHistory" }, ["showScreenshotHistory"])
+        XCTAssertFalse(rows.contains("reopenQuickAccess"))
+
+        content.canReopen = true
+        XCTAssertTrue(rows.contains("reopenQuickAccess"))
+        XCTAssertTrue(rows.contains("showScreenshotHistory"))
+        let group = MenuBarGroup.screenshots
+        defaults.set(group.layout.rawHidden([.screenshotHistory]), forKey: group.hiddenKey)
+        XCTAssertFalse(rows.contains("showScreenshotHistory"))
+        XCTAssertTrue(rows.contains("reopenQuickAccess"))
+    }
+
     func testChangesApplyOnNextUpdateAndStayInsideGroup() {
         let original = rows
         defaults.set("stitchVideoSubtitles", forKey: MenuBarGroup.screenshots.hiddenKey)

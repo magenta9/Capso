@@ -60,7 +60,7 @@ final class AnnotationToolSession {
     let document: AnnotationDocument
     let ocrLoader: HighlighterTextRegionLoader
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored var sourceImage: CGImage
+    private(set) var sourceImage: CGImage
     @ObservationIgnored var zoomScale: CGFloat = 1
 
     var currentTool: AnnotationTool {
@@ -114,6 +114,7 @@ final class AnnotationToolSession {
     @ObservationIgnored private var isSyncingFromDefaults = false
     @ObservationIgnored private var isWritingDefaults = false
     @ObservationIgnored private var hasUnpersistedWidthEdit = false
+    @ObservationIgnored private var sliderDragID: UInt64?
     @ObservationIgnored private var activeTextFontSizeModified = false
     @ObservationIgnored private var hasDeferredExternalDefaultsSync = false
     @ObservationIgnored private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
@@ -132,6 +133,12 @@ final class AnnotationToolSession {
         self.currentTool = initialTool
         self.style = AnnotationStyleState.load(for: initialTool, defaults: defaults, widthFallbacks: .standard)
         self.presets = AnnotationStylePreset.decodeList(AnnotationStyleDefaults.loadPresetsData(defaults: defaults))
+        // Canvas shortcuts and toolbar buttons both pass through the document.
+        document.transformSourceImage = { [weak self] transform in
+            guard let self, let image = ImageTransforms.apply(transform, to: self.sourceImage) else { return false }
+            self.updateSourceImage(image)
+            return true
+        }
         startObservingDefaults()
     }
 
@@ -224,13 +231,7 @@ final class AnnotationToolSession {
 
     func handleDisappear() {
         stopObservingDefaults()
-        if hasUnpersistedWidthEdit {
-            if isEditingText, let fontSize = activeTextFontSize {
-                persistWidth(fontSize, for: .text)
-            } else {
-                persistWidth(style.lineWidth, for: currentTool)
-            }
-        }
+        finishSizeSliderEditing()
         ocrLoader.cancel()
     }
 
@@ -241,11 +242,12 @@ final class AnnotationToolSession {
     }
 
     func handleDocumentChanged() {
+        finishSizeSliderEditing()
         editRevision += 1
     }
 
     func handleExternalDocumentMutation() {
-        editRevision += 1
+        handleDocumentChanged()
         externalRedrawRevision += 1
     }
 
@@ -265,6 +267,7 @@ final class AnnotationToolSession {
     }
 
     func clearSelectionLocally() {
+        finishSizeSliderEditing()
         let previousDynamicBounds = document.selectedObject.map {
             AnnotationCanvasNSView.interactiveBounds(for: $0, isSelected: true, zoomScale: zoomScale)
         }
@@ -288,14 +291,28 @@ final class AnnotationToolSession {
     }
 
     func handleSizeSliderEditingChanged(_ isEditing: Bool) {
-        isAdjustingSizeSlider = isEditing
-        guard !isEditing else { return }
-        if isEditingText, let fontSize = activeTextFontSize {
-            if hasUnpersistedWidthEdit {
+        if isEditing {
+            isAdjustingSizeSlider = true
+        } else {
+            finishSizeSliderEditing()
+        }
+    }
+
+    private var hasPendingSliderEdit: Bool {
+        sliderDragID != nil && sliderDragID == document.activeDragSessionID
+    }
+
+    func finishSizeSliderEditing() {
+        guard isAdjustingSizeSlider else { return }
+        isAdjustingSizeSlider = false
+        if hasPendingSliderEdit { document.endDrag() }
+        sliderDragID = nil
+        if hasUnpersistedWidthEdit {
+            if isEditingText, let fontSize = activeTextFontSize {
                 persistWidth(fontSize, for: .text)
+            } else {
+                persistWidth(style.lineWidth, for: currentTool)
             }
-        } else if hasUnpersistedWidthEdit {
-            persistWidth(style.lineWidth, for: currentTool)
         }
         if let pixelate = document.selectedObject as? PixelateObject {
             let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
@@ -332,7 +349,9 @@ final class AnnotationToolSession {
         reconcileDeferredExternalDefaultsIfNeeded()
     }
 
-    func handleEscape(isCropMode: Bool = false, onExitCropMode: (() -> Void)? = nil) {
+    func handleEscape(
+        isCropMode: Bool = false, onExitCropMode: (() -> Void)? = nil, onIdle: (() -> Void)? = nil
+    ) {
         switch AnnotationEscapePolicy.action(
             isEditingText: isEditingText,
             isCropMode: isCropMode,
@@ -343,7 +362,7 @@ final class AnnotationToolSession {
         case .exitCropMode: onExitCropMode?()
         case .switchToSelectTool: switchToSelectTool()
         case .clearSelection: clearSelectionLocally()
-        case .none: break
+        case .none: onIdle?()
         }
     }
 
@@ -404,7 +423,13 @@ final class AnnotationToolSession {
     private func mutateSelectedObject<Object: AnnotationObject>(_ obj: Object, _ mutate: (Object) -> Void) {
         let oldStatic = AnnotationCanvasNSView.renderBounds(for: obj)
         let oldDynamic = AnnotationCanvasNSView.interactiveBounds(for: obj, isSelected: true, zoomScale: zoomScale)
+        if !hasPendingSliderEdit { document.beginDrag() }
         mutate(obj)
+        if isAdjustingSizeSlider {
+            sliderDragID = document.activeDragSessionID
+        } else {
+            document.endDrag()
+        }
         let newStatic = AnnotationCanvasNSView.renderBounds(for: obj)
         let newDynamic = AnnotationCanvasNSView.interactiveBounds(for: obj, isSelected: true, zoomScale: zoomScale)
         editRevision += 1
@@ -432,10 +457,10 @@ final class AnnotationToolSession {
     }
 
     private func handleToolChange(from oldTool: AnnotationTool, to newTool: AnnotationTool) {
-        clearSelectionLocally()
         if !isEditingText && !isSyncingFromDefaults && hasUnpersistedWidthEdit {
             persistWidth(style.lineWidth, for: oldTool)
         }
+        clearSelectionLocally()
         let presetWidth = pendingPresetWidth
         pendingPresetWidth = nil
         let targetWidth = presetWidth ?? savedWidth(for: newTool)

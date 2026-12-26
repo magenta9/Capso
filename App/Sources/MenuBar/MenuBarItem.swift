@@ -6,7 +6,7 @@ enum MenuBarItem: String {
     case allInOne, translateText, captureText, scrollingCapture, selfTimer
     case recordArea, cameraPiP
     case togglePins
-    case saveAllQuickAccess, closeAllQuickAccess, reopenQuickAccess
+    case saveAllQuickAccess, closeAllQuickAccess, reopenQuickAccess, screenshotHistory
     case editClipboardImage, openImageFile, stitchVideoSubtitles
     case hideDesktopIcons
 
@@ -23,6 +23,7 @@ enum MenuBarItem: String {
         case .saveAllQuickAccess: String(localized: "Save All Screenshots in Quick Access")
         case .closeAllQuickAccess: String(localized: "Close All Screenshot Previews")
         case .reopenQuickAccess: String(localized: "Reopen Last Closed Screenshot")
+        case .screenshotHistory: String(localized: "Screenshot History...")
         case .editClipboardImage: String(localized: "Edit Clipboard Image")
         case .openImageFile: String(localized: "Open Image…")
         case .stitchVideoSubtitles: String(localized: "Stitch Video Subtitles…")
@@ -59,7 +60,7 @@ enum MenuBarGroup: String, CaseIterable {
         case .screenshots:
             return ToolbarItemLayout(defaultOrder: [
                 .togglePins,
-                .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
+                .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess, .screenshotHistory,
                 .editClipboardImage, .openImageFile, .stitchVideoSubtitles,
             ])
         case .other:
