@@ -129,6 +129,8 @@ final class CaptureOverlayWindow: NSPanel {
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
         smartSelection: SmartSelection? = nil,
+        snapSource: SelectionSnapSource? = nil,
+        launchModifiers: SelectionDragModifiers? = nil,
         displayID: CGDirectDisplayID? = nil
     ) {
         self.displayID = displayID ?? screen.displayID
@@ -167,6 +169,10 @@ final class CaptureOverlayWindow: NSPanel {
             allowsMultiWindowSelection: allowsMultiWindowSelection,
             smartSelection: smartSelection
         )
+        if smartSelection == .screenshot {
+            overlayView.snapSource = snapSource
+            overlayView.launchModifiers = launchModifiers
+        }
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
@@ -270,34 +276,10 @@ final class CaptureOverlayWindow: NSPanel {
         return target
     }
 
-    /// Attach window snap candidates to overlays. When using the default
-    /// `CGWindowListCopyWindowInfo` snapshot (~1-3ms), candidates attach
-    /// immediately on the current frame with zero hover lag. Custom async
-    /// enumerators still run asynchronously without retaining overlays.
-    static func attachWindowSnapCandidates(
-        to overlays: [CaptureOverlayWindow],
-        excluding panels: [NSWindow],
-        excludingWindowIDs: Set<CGWindowID> = [],
-        enumerateWindows: (@Sendable () async throws -> [WindowInfo])? = nil
-    ) {
+    /// Recording uses the current window list. Still screenshots keep their frozen list for reselection.
+    static func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow], excluding panels: [NSWindow]) {
         guard !overlays.isEmpty else { return }
-        let excluded = excludingWindowIDs.union((panels + overlays).map { CGWindowID($0.windowNumber) })
-
-        if let enumerateWindows {
-            let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
-            overlays.forEach(targets.add)
-            let startTime = CFAbsoluteTimeGetCurrent()
-            Task {
-                guard let windows = try? await enumerateWindows() else { return }
-                let candidates = windows.filter { !excluded.contains($0.id) }
-                let shouldAnimate = (CFAbsoluteTimeGetCurrent() - startTime) >= 0.05
-                for overlay in targets.allObjects where overlay.isVisible {
-                    overlay.setWindowSnapCandidates(candidates, animated: shouldAnimate)
-                }
-            }
-            return
-        }
-
+        let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
         let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
         for overlay in overlays where overlay.isVisible {
             overlay.setWindowSnapCandidates(candidates, animated: false)

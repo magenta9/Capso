@@ -1,0 +1,264 @@
+import CapsoTestSupport
+import CoreGraphics
+import Foundation
+import Testing
+@testable import CaptureKit
+
+@Suite("SelectionSnapPixels")
+struct SelectionSnapPixelsTests {
+    private let display = CGRect(x: 0, y: 0, width: 96, height: 80)
+
+    private func image(
+        width: Int = 96, height: Int = 80, padding: Int = 0,
+        alpha: CGImageAlphaInfo = .last, order: CGBitmapInfo = .byteOrder32Big,
+        space: CFString = CGColorSpace.sRGB,
+        pixel: (Int, Int) -> SIMD4<UInt8>
+    ) throws -> CGImage {
+        let stride = width * 4 + padding
+        var bytes = Data(count: stride * height)
+        bytes.withUnsafeMutableBytes { buffer in
+            for y in 0..<height {
+                for x in 0..<width {
+                    buffer.storeBytes(of: pixel(x, y), toByteOffset: y * stride + x * 4, as: SIMD4<UInt8>.self)
+                }
+            }
+        }
+        let provider = try #require(CGDataProvider(data: bytes as CFData))
+        let colorSpace = try #require(CGColorSpace(name: space))
+        return try #require(CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+            space: colorSpace, bitmapInfo: order.union(CGBitmapInfo(rawValue: alpha.rawValue)),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+    }
+
+    @Test("A held position finds the actual column boundary and keeps the full selection span")
+    func verticalBoundary() throws {
+        let source = try image { x, y in
+            x >= 37 && (12..<62).contains(y) ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let selection = CGRect(x: 27, y: 18, width: 40, height: 50)
+        #expect(pixels.edges(near: .minXEdge, position: 31, in: selection) == [
+            SelectionSnapEdge(source: .content, side: .minXEdge, position: 37, span: 18...68)
+        ])
+    }
+
+    private static let boundaries: [(Int, Int, Int, Int, CGFloat, CGFloat)] = [
+        (96, 80, 37, 21, 37.0, 59.0),
+        (192, 160, 75, 43, 37.5, 58.5),
+        (288, 240, 112, 65, 37 + 1.0 / 3, 58 + 1.0 / 3),
+        (384, 320, 149, 87, 37.25, 58.25),
+        (120, 128, 47, 35, 37.6, 58.125),
+    ]
+
+    @Test("Pixel boundaries map through each display scale, including flipped rows", arguments: boundaries)
+    func scaledBoundaries(width: Int, height: Int, column: Int, row: Int, x: CGFloat, y: CGFloat) throws {
+        let source = try image(width: width, height: height) { x, y in
+            x >= column && y >= row ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let rect = CGRect(x: 43, y: 12, width: 47, height: 41)
+        let left = try #require(pixels.edges(near: .minXEdge, position: x + 6, in: rect).first)
+        let top = try #require(pixels.edges(near: .maxYEdge, position: y - 6, in: rect).first)
+        #expect(abs(left.position - x) < 1e-9)
+        #expect(abs(top.position - y) < 1e-9)
+        #expect(top.side == .maxYEdge && top.span == 43...90)
+        #expect(pixels.edges(near: .minXEdge, position: x + 6.01, in: rect).isEmpty)
+        #expect(pixels.edges(near: .maxYEdge, position: y - 6.01, in: rect).isEmpty)
+    }
+
+    @Test("Unusable display dimensions do not create a sampler")
+    func invalidSize() throws {
+        let image = try makeSolidImage(width: 8, height: 8, rgba: .white)
+        for invalid in [CGFloat.zero, -1, .nan, .infinity] {
+            #expect(SelectionSnapPixels(image: image, screenSize: CGSize(width: invalid, height: 80)) == nil)
+            #expect(SelectionSnapPixels(image: image, screenSize: CGSize(width: 96, height: invalid)) == nil)
+        }
+    }
+
+    @Test("Only a complete tangent span of at least 24 points can vote")
+    func minimumSpan() throws {
+        let image = try makeCheckerboardImage(width: 96, height: 80, squareSize: 40, light: .white, dark: .black)
+        let pixels = try #require(SelectionSnapPixels(image: image, screenSize: display.size))
+        func positions(y: CGFloat, height: CGFloat) -> [CGFloat] {
+            let rect = CGRect(x: 8, y: y, width: 32, height: height)
+            return pixels.edges(near: .maxXEdge, position: 40, in: rect).map(\.position)
+        }
+        #expect(positions(y: 0, height: 24) == [40])
+        #expect(positions(y: 8.02, height: 24) == [40])
+        #expect(positions(y: 0, height: 23.99).isEmpty)
+        #expect(positions(y: -10, height: 24).isEmpty)
+        #expect(positions(y: 65, height: 24).isEmpty)
+    }
+
+    @Test("Cropped, padded P3 rows preserve clipped greens and ignore changes in alpha or padding")
+    func pixelFormats() throws {
+        for (alpha, order) in [
+            (CGImageAlphaInfo.last, CGBitmapInfo.byteOrder32Big),
+            (.first, .byteOrder32Big), (.noneSkipFirst, .byteOrder32Little),
+            (.noneSkipLast, .byteOrder32Big), (.premultipliedFirst, .byteOrder32Little),
+            (.premultipliedLast, .byteOrder32Big),
+        ] {
+            let source = try image(
+                width: 104, height: 87, padding: 3, alpha: alpha, order: order, space: CGColorSpace.displayP3
+            ) { x, _ in
+                let a: UInt8 = x < 44 ? 128 : 255
+                let premultiplied = alpha == .premultipliedFirst || alpha == .premultipliedLast
+                let red: UInt8 = premultiplied ? a : 255
+                let green: UInt8 = x < 41 ? 0 : (premultiplied && a == 128 ? 4 : 8)
+                if alpha == .first { return [a, red, green, 0] }
+                if order == .byteOrder32Little { return [0, green, red, a] }
+                return [red, green, 0, a]
+            }
+            let crop = try #require(source.cropping(to: CGRect(x: 4, y: 5, width: 96, height: 80)))
+            let pixels = try #require(SelectionSnapPixels(image: crop, screenSize: display.size))
+            #expect(pixels.edges(near: .minXEdge, position: 38, in: display).map(\.position) == [37], "\(alpha)")
+        }
+    }
+
+    @Test("Seven agreeing samples support an edge, six against five do not")
+    func opposingDirections() throws {
+        for (split, accepted) in [(32, true), (36, false), (44, false), (48, true)] {
+            let source = try image { x, y in
+                let brighter = (x < 37) != (y < split)
+                return [0, 0, brighter ? 8 : 0, 255]
+            }
+            let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+            let result = pixels.edges(near: .maxXEdge, position: 38, in: display)
+            #expect(result.map(\.position) == (accepted ? [37] : []), "split at row \(split)")
+        }
+    }
+
+    @Test("A rounded button's short side is judged away from the corners")
+    func roundedCorners() throws {
+        let button = CGRect(x: 18, y: 9, width: 62, height: 30)
+        // Radius 7 around the inset rectangle in top-left pixel coordinates.
+        let source = try image { x, y in
+            let dx = max(0, 25 - x, x - 72)
+            let dy = max(0, 48 - y, y - 63)
+            return dx * dx + dy * dy <= 49 ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        #expect(pixels.edges(near: .maxXEdge, position: 81, in: button) == [
+            SelectionSnapEdge(source: .content, side: .maxXEdge, position: 80, span: 9...39)
+        ])
+    }
+
+    @Test("A horizontal step must persist two points each way in the same channel and direction")
+    func tangentialContrast() throws {
+        let selection = CGRect(x: 7, y: 55, width: 82, height: 24)
+        // At 1.5x horizontally, the probe centers are 9 px apart and each neighbor is 3 px away.
+        let cases: [(Int, SIMD4<UInt8>, [CGFloat])] = [
+            (3, [130, 60, 60, 255], []), (6, [60, 60, 30, 255], []),
+            (3, [60, 60, 67, 255], []), (6, [130, 60, 68, 255], [56]),
+        ]
+        for (phase, neighbor, expected) in cases {
+            let source = try image(width: 144) { x, y in
+                if y < 24 { return [60, 60, 60, 255] }
+                return x % 9 == phase ? neighbor : [60, 60, 120, 255]
+            }
+            let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+            let result = pixels.edges(near: .minYEdge, position: 55, in: selection)
+            #expect(result.map(\.position) == expected)
+        }
+    }
+
+    @Test("Only the strongest boundary survives an antialiased ramp")
+    func softEdge() throws {
+        let source = try image { x, _ in
+            let red: UInt8 = switch x {
+            case ..<34: 0
+            case 34: 18
+            case 35: 43
+            case 36: 100
+            case 37: 125
+            default: 134
+            }
+            return [red, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        #expect(pixels.edges(near: .minXEdge, position: 33, in: display).map(\.position) == [36])
+        #expect(pixels.edges(near: .maxXEdge, position: 39, in: display).map(\.position) == [36])
+        #expect(pixels.edges(near: .minXEdge, position: 29, in: display).isEmpty)
+    }
+
+    @Test("A one-pixel divider uses the outer face on every side, even at the search limit")
+    func thinStrokes() throws {
+        let source = try image { x, y in
+            x == 37 || y == 24 ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        func positions(_ side: CGRectEdge, near position: CGFloat) -> [CGFloat] {
+            pixels.edges(near: side, position: position, in: display).map(\.position)
+        }
+        #expect(positions(.minXEdge, near: 43) == [37])
+        #expect(positions(.maxXEdge, near: 32) == [38])
+        #expect(positions(.minYEdge, near: 61) == [55])
+        #expect(positions(.maxYEdge, near: 50) == [56])
+        #expect(positions(.maxXEdge, near: 31).isEmpty)
+        #expect(positions(.minYEdge, near: 62).isEmpty)
+    }
+
+    @Test("Two competing peaks reach the drag solver, three in range suppress snapping")
+    func competingEdges() throws {
+        let source = try image { x, _ in
+            (34..<38).contains(x) || x >= 44 ? [0, 90, 0, 255] : [0, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        func positions(_ position: CGFloat) -> [CGFloat] {
+            pixels.edges(near: .maxXEdge, position: position, in: display).map(\.position).sorted()
+        }
+        #expect(positions(36) == [34, 38])
+        #expect(positions(37.99) == [34, 38])
+        #expect(positions(38).isEmpty)
+        #expect(positions(40).isEmpty)
+        #expect(positions(43) == [38, 44])
+    }
+
+    @Test("Short text strokes, texture, slow gradients and flat fills give no target")
+    func nonEdges() throws {
+        var seed: UInt32 = 17
+        let source = try image(width: 128) { x, y in
+            let intensity: UInt8
+            switch x {
+            case ..<32:
+                let column = (x + 3 * (y / 12)) % 8, row = y % 12
+                let ink = (column == 1 && row < 8) || (column < 6 && (row == 1 || row == 4))
+                intensity = ink ? 16 : 240
+            case 32..<64:
+                seed = seed &* 1664525 &+ 1013904223
+                intensity = UInt8(seed >> 24)
+            case 64..<96:
+                intensity = UInt8((x - 64) * 7)
+            default:
+                intensity = 128
+            }
+            return [intensity, intensity, intensity, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: CGSize(width: 128, height: 80)))
+        for x in [0, 32, 64, 96] {
+            let rect = CGRect(x: x, y: 0, width: 32, height: 80)
+            #expect(pixels.edges(near: .minXEdge, position: rect.midX, in: rect).isEmpty)
+            #expect(pixels.edges(near: .maxYEdge, position: rect.midY, in: rect).isEmpty)
+        }
+    }
+
+    @Test("Search at display limits only compares pixels that exist on both sides")
+    func displayLimits() throws {
+        let source = try image { x, y in
+            x == 0 || x == 95 || y == 0 || y == 79 ? [255, 0, 0, 255] : [0, 0, 0, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        for (side, center, boundary) in [
+            (CGRectEdge.minXEdge, CGFloat(0), CGFloat(1)), (.maxXEdge, 96, 95),
+            (.maxYEdge, 80, 79), (.minYEdge, 0, 1)
+        ] {
+            #expect(pixels.edges(near: side, position: center, in: display).map(\.position) == [boundary])
+        }
+        for invalid in [CGFloat.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
+            #expect(pixels.edges(near: .minXEdge, position: invalid, in: display).isEmpty)
+        }
+        #expect(pixels.edges(near: .minYEdge, position: 0, in: .null).isEmpty)
+    }
+}

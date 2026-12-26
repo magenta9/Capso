@@ -18,5 +18,8 @@ _Avoid_: Text block, OCR item
 
 ## Smart Screenshot
 
+**Selection Snapping**:
+Temporary alignment of a moving selection edge with a visible window, display, or content edge. Moving the whole selection preserves its size. Drawing or resizing keeps the opposite edge fixed.
+
 **Pixel Ruler**:
 An axis-aligned distance on a frozen screenshot, measured in source pixels or display points. A preview is temporary. A fixed measurement is an editable annotation that appears in the output.
