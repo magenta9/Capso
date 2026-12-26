@@ -1,10 +1,9 @@
 // Packages/OCRKit/Sources/OCRKit/TextRecognizer.swift
 import Foundation
 import CoreGraphics
+import CoreText
 import os
 import Vision
-
-private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "OCRKit")
 
 /// Recognition accuracy level.
 public enum RecognitionLevel: Sendable {
@@ -49,77 +48,28 @@ public enum TextRecognizer {
         detectURLs: Bool = true,
         qos: DispatchQoS.QoSClass
     ) async throws -> [TextRegion] {
-        try await recognize(
+        try await VisionImageAnalyzer.analyze(
             image: image,
-            languages: languages,
-            level: level,
-            detectURLs: detectURLs,
-            allowsFastFallback: fastReadsPreferredLanguages,
-            run: { image, languages, level, detectURLs in
-                try await recognizeWithVision(
-                    image: image,
-                    languages: languages,
-                    level: level,
-                    detectURLs: detectURLs,
-                    qos: qos
-                )
-            }
-        )
-    }
-
-    /// Recognition with an injectable runner, so the neural-engine fallback
-    /// below can be exercised without a real (and non-reproducible) ANE fault.
-    static func recognize(
-        image: CGImage,
-        languages: [String]?,
-        level: RecognitionLevel,
-        detectURLs: Bool,
-        allowsFastFallback: () -> Bool = { true },
-        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion]
-    ) async throws -> [TextRegion] {
-        try await withFastFallback(level: level, allowsFastFallback: allowsFastFallback) { level in
-            try await run(image, languages, level, detectURLs)
-        }
-    }
-
-    static func withFastFallback<Region: Sendable>(
-        level: RecognitionLevel,
-        allowsFastFallback: () -> Bool,
-        run: @Sendable (RecognitionLevel) async throws -> [Region]
-    ) async throws -> [Region] {
-        try Task.checkCancellation()
-        do {
-            return try await run(level)
-        } catch let accurateError {
-            // Short-circuit cancellation immediately without retrying at `.fast`.
-            if accurateError is CancellationError || Task.isCancelled {
-                throw CancellationError()
-            }
-            // Only `.accurate` has a fallback; an explicit `.fast` failure is
-            // the underlying error and must propagate unchanged.
-            guard level == .accurate, allowsFastFallback() else { throw accurateError }
-
-            logger.warning("""
-                Accurate OCR failed, retrying with the fast level: \
-                \(accurateError.localizedDescription, privacy: .public)
-                """)
-            do {
-                return try await run(.fast)
-            } catch {
-                if error is CancellationError || Task.isCancelled {
-                    throw CancellationError()
-                }
-                throw accurateError
-            }
-        }
+            options: .init(includeBarcodes: false, detectURLs: detectURLs, languages: languages, level: level, qos: qos)
+        ).textRegions
     }
 
     static func fastReadsPreferredLanguages() -> Bool {
-        fastSupports(Locale.preferredLanguages, fastLanguages: fastLanguages())
+        let languages = preferredRecognitionLanguages(in: .standard, preferred: Locale.preferredLanguages)
+        return fastSupports(languages)
+    }
+
+    /// The app's interface language can prepend an unrelated script to Locale.preferredLanguages.
+    static func preferredRecognitionLanguages(in defaults: UserDefaults, preferred: [String]) -> [String] {
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        guard let app = defaults.persistentDomain(forName: domain)?["AppleLanguages"] as? [String], !app.isEmpty,
+              let system = defaults.persistentDomain(forName: UserDefaults.globalDomain)?["AppleLanguages"] as? [String],
+              !system.isEmpty else { return preferred }
+        return system
     }
 
     /// True when every preferred language is one the `.fast` level can read.
-    static func fastSupports(_ preferredLanguages: [String], fastLanguages: [String]) -> Bool {
+    static func fastSupports(_ preferredLanguages: [String], fastLanguages: [String] = cachedFastLanguages) -> Bool {
         let supported = Set(fastLanguages.compactMap { Locale.Language(identifier: $0).languageCode })
         return preferredLanguages.allSatisfy { identifier in
             Locale.Language(identifier: identifier).languageCode.map(supported.contains) ?? false
@@ -188,81 +138,55 @@ public enum TextRecognizer {
         return (try? request.supportedRecognitionLanguages()) ?? []
     }()
 
-    private static func fastLanguages() -> [String] {
-        cachedFastLanguages
-    }
-
     static let visionConcurrencyLimiter = VisionConcurrencyLimiter(maxConcurrent: 2)
 
-    private static func recognizeWithVision(
-        image: CGImage,
-        languages: [String]?,
-        level: RecognitionLevel,
-        detectURLs: Bool,
-        qos: DispatchQoS.QoSClass
-    ) async throws -> [TextRegion] {
-        try await recognizeWithVision(
-            image: image,
-            languages: languages,
-            level: level,
-            detectURLs: detectURLs,
-            qos: qos,
-            limiter: visionConcurrencyLimiter,
-            onRequestCreated: nil,
-            performRequest: nil
-        )
-    }
-
-    static func recognizeWithVision(
-        image: CGImage,
-        languages: [String]?,
-        level: RecognitionLevel,
-        detectURLs: Bool,
-        qos: DispatchQoS.QoSClass,
-        limiter: VisionConcurrencyLimiter = visionConcurrencyLimiter,
-        onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)?,
-        performRequest: (@Sendable (CGImage, VNRecognizeTextRequest) throws -> Void)?
-    ) async throws -> [TextRegion] {
-        let imageSize = CGSize(width: image.width, height: image.height)
-        return try await Self.performRequest(
-            image: image,
-            languages: languages,
-            level: level,
-            usesLanguageCorrection: true,
-            qos: qos,
-            limiter: limiter,
-            onRequestCreated: onRequestCreated,
-            performRequest: performRequest
-        ) { observations in
-            Self.regions(from: observations, imageSize: imageSize, detectURLs: detectURLs)
-        }
-    }
-
-    /// Maps `VNRecognizedTextObservation`s into sorted pixel-coordinate `[TextRegion]`s.
     static func regions(
-        from observations: [VNRecognizedTextObservation],
-        imageSize: CGSize,
-        detectURLs: Bool
+        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, detectURLs: Bool
     ) -> [TextRegion] {
+        let lines = tiles.map { TiledTextRequest.reconcile($0, with: whole) } ?? whole
         var regions: [TextRegion] = []
-        regions.reserveCapacity(observations.count)
-        for observation in observations {
-            guard let candidate = observation.topCandidates(1).first else { continue }
-
+        regions.reserveCapacity(lines.count)
+        for line in lines {
+            guard let candidate = line.observation.topCandidates(1).first else { continue }
             let text = candidate.string
-            let isURL = detectURLs && Self.containsHTTPURL(text)
-
             regions.append(TextRegion(
                 text: text,
-                boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
+                boundingBox: line.box,
                 confidence: candidate.confidence,
-                isURL: isURL
+                isURL: detectURLs && containsHTTPURL(text)
             ))
         }
+        let ordered = sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+        guard tiles != nil, !whole.isEmpty else { return ordered }
+        return rejoinFragments(ordered, within: whole.map { $0.outline() })
+    }
 
-        // Sort top-to-bottom with strict weak ordering, then cluster rows
-        // within a 10px Y tolerance and sort each row left-to-right.
-        return sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+    /// A more detailed read sometimes splits a short phrase at a space. Only
+    /// rejoin close neighbors on the same baseline within one original line.
+    static func rejoinFragments(_ rows: [TextRegion], within originals: [CGPath]) -> [TextRegion] {
+        var result: [TextRegion] = []
+        for row in rows {
+            let next = row.boundingBox
+            guard let previous = result.last else {
+                result.append(row)
+                continue
+            }
+            let first = previous.boundingBox
+            let height = min(first.height, next.height)
+            let gap = next.minX - first.maxX
+            let left = CGPoint(x: first.midX, y: first.midY)
+            let right = CGPoint(x: next.midX, y: next.midY)
+            guard gap >= 0, gap <= 0.6 * height, abs(first.midY - next.midY) < height / 4,
+                  originals.contains(where: { $0.contains(left) && $0.contains(right) }) else {
+                result.append(row)
+                continue
+            }
+            result[result.count - 1] = TextRegion(
+                text: previous.text + " " + row.text, boundingBox: first.union(next),
+                confidence: min(previous.confidence, row.confidence), isURL: previous.isURL || row.isURL
+            )
+        }
+        return result
     }
 
     /// Converts Vision's bottom-left normalized coords to top-left image coords.
@@ -273,98 +197,6 @@ public enum TextRecognizer {
             width: box.width * imageSize.width,
             height: box.height * imageSize.height
         )
-    }
-
-    /// Runs one Vision text request with bounded concurrency and cancellation, mapping its observations.
-    static func performRequest<Region: Sendable>(
-        image: CGImage,
-        languages: [String]?,
-        level: RecognitionLevel,
-        usesLanguageCorrection: Bool = true,
-        qos: DispatchQoS.QoSClass = .userInitiated,
-        limiter: VisionConcurrencyLimiter = visionConcurrencyLimiter,
-        onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)? = nil,
-        performRequest: (@Sendable (CGImage, VNRecognizeTextRequest) throws -> Void)? = nil,
-        transform: @escaping @Sendable ([VNRecognizedTextObservation]) -> [Region]
-    ) async throws -> [Region] {
-        try Task.checkCancellation()
-        let permit = try await limiter.acquire()
-        let cancellationState = VisionRequestCancellationState()
-        defer { cancellationState.detach() }
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let oneShot = OneShotContinuation(continuation)
-                if cancellationState.isCancelled {
-                    permit.release()
-                    oneShot.resume(throwing: CancellationError())
-                    return
-                }
-
-                nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
-                    defer { cancellationState.detach() }
-                    if cancellationState.isCancelled {
-                        oneShot.resume(throwing: CancellationError())
-                        return
-                    }
-                    if let error {
-                        oneShot.resume(throwing: error)
-                        return
-                    }
-
-                    let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                    oneShot.resume(returning: transform(observations))
-                }
-
-                request.recognitionLevel = level == .fast
-                    ? .fast : .accurate
-                if let languages {
-                    request.recognitionLanguages = languages
-                }
-                request.automaticallyDetectsLanguage = languages == nil
-                request.usesLanguageCorrection = usesLanguageCorrection
-
-                onRequestCreated?(request, cancellationState)
-
-                guard cancellationState.attach(request: request, cancelContinuation: {
-                    oneShot.resume(throwing: CancellationError())
-                }) else {
-                    request.cancel()
-                    cancellationState.detach()
-                    permit.release()
-                    oneShot.resume(throwing: CancellationError())
-                    return
-                }
-
-                let runner: @Sendable (CGImage, VNRecognizeTextRequest) throws -> Void = performRequest ?? { image, request in
-                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                    try handler.perform([request])
-                }
-                // perform blocks; run off Swift's cooperative pool with bounded Vision concurrency.
-                DispatchQueue.global(qos: qos).async {
-                    defer {
-                        permit.release()
-                        cancellationState.detach()
-                    }
-                    if cancellationState.isCancelled {
-                        request.cancel()
-                        oneShot.resume(throwing: CancellationError())
-                        return
-                    }
-                    do {
-                        try runner(image, request)
-                    } catch {
-                        if cancellationState.isCancelled {
-                            oneShot.resume(throwing: CancellationError())
-                        } else {
-                            oneShot.resume(throwing: error)
-                        }
-                    }
-                }
-            }
-        } onCancel: {
-            cancellationState.cancel()
-        }
     }
 
     static func sortTopToBottomLeftToRight(
@@ -415,28 +247,61 @@ public enum TextRecognizer {
         return ordered
     }
 
-    /// Prewarm Vision's text-recognition models so the first real OCR request
-    /// doesn't pay the one-time model-loading cost. Runs a throwaway request
-    /// (with the same configuration as a real call) on a blank image at `.utility` QoS.
-    /// Safe to call from a background task at app launch; errors are ignored.
-    public static func prewarm() async {
-        guard let image = makeBlankImage() else { return }
-        _ = try? await recognize(image: image, level: .accurate, detectURLs: false, qos: .utility)
+    /// Some Vision builds can perform only the first accurate read in a process.
+    /// Each preparation helper submits all its scripts together in that read.
+    public static func prewarm() async -> Bool {
+        await prewarm(performRequests: nil)
     }
 
-    private static func makeBlankImage() -> CGImage? {
-        let size = 64
+    static func prewarm(performRequests: (@Sendable (CGImage, [VNRequest]) throws -> Void)?) async -> Bool {
+        let lines = await readSamples([
+            "这是一行用于测试截图文字识别的中文",
+            "The quick brown fox jumps over the lazy dog",
+        ], performRequests: performRequests)
+        return ["中文", "quick"].allSatisfy { word in
+            lines.contains { $0.text.filter { !$0.isWhitespace }.contains(word) }
+        }
+    }
+
+    /// Arabic/Thai and Devanagari use separate models. Neither blocks a capture.
+    public static func prewarmOtherScripts() async {
+        _ = await readSamples([
+            "هذا سطر لاختبار التعرف على النص",
+            "यह पाठ पहचान की जाँच के लिए एक पंक्ति है",
+        ])
+    }
+
+    private static func readSamples(
+        _ lines: [String],
+        performRequests: (@Sendable (CGImage, [VNRequest]) throws -> Void)? = nil
+    ) async -> [TextRegion] {
+        guard !Task.isCancelled, let image = makePrewarmImage(lines),
+              let analysis = try? await VisionImageAnalyzer.analyzeBestEffort(
+                  image: image,
+                  options: .init(includeBarcodes: false, detectURLs: false, qos: .utility),
+                  allowsFastFallback: { false },
+                  performRequests: performRequests
+              ), analysis.textError == nil else { return [] }
+        return analysis.result.textRegions
+    }
+
+    private static func makePrewarmImage(_ lines: [String]) -> CGImage? {
+        let lineHeight = 60
         guard let context = CGContext(
-            data: nil,
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
+            data: nil, width: 700, height: lineHeight * lines.count, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 26, nil)
+        for (index, text) in lines.reversed().enumerated() {
+            let line = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font
+            ])
+            context.textPosition = CGPoint(x: 20, y: 20 + index * lineHeight)
+            CTLineDraw(CTLineCreateWithAttributedString(line), context)
+        }
         return context.makeImage()
     }
 }
@@ -488,14 +353,9 @@ final class VisionRequestCancellationState: @unchecked Sendable {
         state.withLockUnchecked { $0.cancelled }
     }
 
-    func attach(request: VNRequest, cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
-        attach(requests: [request], cancelContinuation: cancelContinuation)
-    }
-
-    func attach(requests: [VNRequest], cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
+    func attach(cancelContinuation: @escaping @Sendable () -> Void) -> Bool {
         state.withLockUnchecked { s in
             guard !s.cancelled else { return false }
-            s.requests = requests.map { WeakRequestBox(request: $0) }
             s.cancelContinuation = cancelContinuation
             return true
         }

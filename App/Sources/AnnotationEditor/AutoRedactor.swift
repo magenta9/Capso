@@ -83,7 +83,9 @@ final class AutoRedactor {
     ) -> Outcome {
         guard case .success(let regions) = result else { return .failed }
         guard !regions.isEmpty else { return .nothingFound }
-        let rects = document.rectsNotYetRedacted(regions.map(\.boundingBox))
+        let rects = document.rectsNotYetRedacted(
+            regions.map(\.boundingBox), requiredSolidOpacity: mode == .solid ? style.opacity : nil
+        )
         guard !rects.isEmpty else { return .alreadyRedacted }
         document.addObjects(rects.map { rect in
             let redaction = PixelateObject(rect: rect, blockSize: style.lineWidth, mode: mode)
@@ -94,24 +96,9 @@ final class AutoRedactor {
     }
 
     private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
-        do {
-            let analysis = try await VisionImageAnalyzer.analyze(
-                image: image,
-                options: VisionImageAnalysisOptions(
-                    includeText: false,
-                    includeBarcodes: false,
-                    includeSensitiveData: true,
-                    detectURLs: false,
-                    usesLanguageCorrection: false
-                )
-            )
-            return analysis.sensitiveRegions
-        } catch {
-            try Task.checkCancellation()
-            let lines = try await OCRProcessFallback.recognize(image: image, detectURLs: false)
-            return SensitiveDataDetector.detectRegions(
-                from: lines, imageSize: CGSize(width: image.width, height: image.height)
-            )
+        try await OCRPrewarmer.shared.waitForHelper()
+        return try await SensitiveDataDetector.detectRegions(in: image) { _ in
+            try await OCRProcessFallback.retrySensitiveRegions(in: image)
         }
     }
 

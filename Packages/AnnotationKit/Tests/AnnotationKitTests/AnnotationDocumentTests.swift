@@ -356,4 +356,72 @@ struct AnnotationDocumentTests {
         let underAShape = CGRect(x: 0, y: 100, width: 100, height: 20)
         #expect(doc.rectsNotYetRedacted([nearlySame, partlyCovered, underAShape]) == [partlyCovered, underAShape])
     }
+
+    @Test("Only complete containment by a redaction suppresses a smaller rescan", arguments: RedactionMode.allCases)
+    @MainActor
+    func containedRescan(mode: RedactionMode) {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let covered = CGRect(x: 20, y: 40, width: 250, height: 80)
+        doc.addObject(PixelateObject(rect: covered, mode: mode))
+        doc.addObject(RectangleObject(rect: covered.offsetBy(dx: 320, dy: 0)))
+        let small = CGRect(x: 20, y: 66, width: 206, height: 32)
+        let partial = small.offsetBy(dx: -1, dy: 0)
+        let larger = covered.insetBy(dx: -20, dy: -30)
+        let elsewhere = small.offsetBy(dx: 320, dy: 0)
+        let candidates = [small, partial, larger, elsewhere]
+        #expect(doc.rectsNotYetRedacted(candidates) == [partial, larger, elsewhere])
+        let needsSolid = doc.rectsNotYetRedacted([small, covered], requiredSolidOpacity: 1)
+        #expect(needsSolid == (mode == .solid ? [] : [small, covered]))
+    }
+
+    @Test("Only a visible source filter above a solid mask requires another solid pass",
+          arguments: [RedactionMode.blur, .pixelate], [0, 100, 206, 320])
+    @MainActor
+    func sourceFilterAboveSolid(mode: RedactionMode, offset: Int) {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let target = CGRect(x: 20, y: 66, width: 206, height: 32)
+        let filter = PixelateObject(rect: target.offsetBy(dx: CGFloat(offset), dy: 0), mode: mode)
+        let solid = PixelateObject(rect: target.insetBy(dx: -10, dy: -20), mode: .solid)
+        doc.addObjects([filter, solid])
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1).isEmpty)
+        doc.undo()
+
+        doc.addObjects([solid, filter, RectangleObject(rect: target)])
+        let expected = offset < 206 ? [target] : []
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1) == expected)
+        #expect(doc.rectsNotYetRedacted([target]).isEmpty)
+        doc.addObject(PixelateObject(rect: target, mode: .solid))
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1).isEmpty)
+        doc.undo()
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1) == expected)
+    }
+
+    @Test("Only the visible part of the rounded filter crop can expose an earlier mask")
+    @MainActor
+    func partialSolidRepair() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let target = CGRect(x: 20, y: 40, width: 200, height: 40)
+        doc.addObject(PixelateObject(rect: target, mode: .solid))
+        doc.addObject(PixelateObject(rect: target.offsetBy(dx: 199.8, dy: 0), mode: .blur))
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1).isEmpty)
+        doc.addObject(PixelateObject(rect: target.offsetBy(dx: 160, dy: 0), mode: .blur))
+        doc.addObject(PixelateObject(rect: target.offsetBy(dx: -10, dy: 0), mode: .solid))
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1) == [target])
+        doc.addObject(PixelateObject(rect: target.offsetBy(dx: 190, dy: 0), mode: .solid))
+        #expect(doc.rectsNotYetRedacted([target], requiredSolidOpacity: 1).isEmpty)
+    }
+
+    @Test("A translucent mask cannot suppress a stronger solid redaction")
+    @MainActor
+    func translucentRescan() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let mask = PixelateObject(rect: CGRect(x: 20, y: 40, width: 250, height: 80), mode: .solid)
+        mask.style.opacity = 0.5
+        doc.addObject(mask)
+        let small = mask.rect.insetBy(dx: 20, dy: 20)
+        #expect(doc.rectsNotYetRedacted([small], requiredSolidOpacity: 1) == [small])
+        #expect(doc.rectsNotYetRedacted([small], requiredSolidOpacity: 0.5).isEmpty)
+        mask.style.opacity = 0
+        #expect(doc.rectsNotYetRedacted([small]) == [small])
+    }
 }

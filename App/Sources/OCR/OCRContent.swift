@@ -2,18 +2,19 @@ import CoreGraphics
 import Foundation
 import OCRKit
 
-/// Printed text and QR codes read from one image in a single Vision image-upload pass.
+/// Printed text and QR codes read from one image.
 enum OCRContent {
-    /// Reads printed text and QR codes in ONE `VNImageRequestHandler.perform([barcodeRequest, textRequest])`
-    /// pass (eliminating duplicate 5K `CGImage` decodes/uploads into Vision).
+    /// Text and QR codes share the initial image upload. Extra text tiles do not rescan codes.
     /// A failure on one side is only reported when the other found nothing.
     static func recognize(image: CGImage, detectURLs: Bool) async throws -> [TextRegion] {
+        try await OCRPrewarmer.shared.waitForHelper()
         if await OCRProcessFallback.isUsingFreshProcessFallback() {
             async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
             let text: [TextRegion]
             do {
                 text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
             } catch {
+                try Task.checkCancellation()
                 guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
                 return merge(text: [], codes: codes)
             }
@@ -43,6 +44,7 @@ enum OCRContent {
             )
             return merge(text: recovered, codes: codes)
         } catch {
+            try Task.checkCancellation()
             guard !codes.isEmpty else { throw error }
             return merge(text: [], codes: codes)
         }

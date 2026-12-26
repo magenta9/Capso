@@ -7,8 +7,7 @@ import Vision
 
 private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "OCRKit")
 
-/// Configuration for `VisionImageAnalyzer`, controlling which analyses execute within
-/// a single `VNImageRequestHandler` image decode/upload pass.
+/// Analyses to perform together on one source image.
 public struct VisionImageAnalysisOptions: Sendable, Equatable {
     /// Extract sorted OCR text regions (`[TextRegion]`).
     public var includeText: Bool
@@ -50,7 +49,7 @@ public struct VisionImageAnalysisOptions: Sendable, Equatable {
     public static let `default` = VisionImageAnalysisOptions()
 }
 
-/// Combined result produced by a single-pass `VisionImageAnalyzer` run.
+/// Combined result produced by `VisionImageAnalyzer`.
 public struct VisionImageAnalysisResult: Sendable {
     public let textRegions: [TextRegion]
     public let barcodeRegions: [TextRegion]
@@ -80,24 +79,26 @@ public struct VisionImagePartialAnalysisResult: Sendable {
     public let result: VisionImageAnalysisResult
     public let textError: (any Error)?
     public let barcodeError: (any Error)?
+    /// A successful first read when a later tile failed. Keep it separate from
+    /// the requested result so callers can still retry the failed analysis.
+    public let textBeforeTileFailure: [TextRegion]
 
     public init(
         result: VisionImageAnalysisResult,
         textError: (any Error)? = nil,
-        barcodeError: (any Error)? = nil
+        barcodeError: (any Error)? = nil,
+        textBeforeTileFailure: [TextRegion] = []
     ) {
         self.result = result
         self.textError = textError
         self.barcodeError = barcodeError
+        self.textBeforeTileFailure = textBeforeTileFailure
     }
 }
 
-/// Unified single-pass Vision analyzer that uploads a `CGImage` into ONE `VNImageRequestHandler`
-/// and runs `[VNDetectBarcodesRequest, VNRecognizeTextRequest]` together, reusing the resulting
-/// `VNRecognizedTextObservation`s across OCR text extraction and exact-box `SensitiveDataDetector`
-/// redaction — eliminating duplicate 5K image uploads and redundant text recognition passes.
+/// Text and QR detection share a whole-image read. Only accurate OCR on large
+/// images can require extra tiles, also shared with sensitive text detection.
 public enum VisionImageAnalyzer {
-    /// Runs all requested analyses in ONE `VNImageRequestHandler` pass.
     /// Throws if text recognition fails (after optional `.fast` fallback), or if barcode detection
     /// was the only requested analysis and failed.
     public static func analyze(
@@ -114,8 +115,7 @@ public enum VisionImageAnalyzer {
         return partial.result
     }
 
-    /// Runs all requested analyses in ONE `VNImageRequestHandler` pass and returns any partial
-    /// results alongside per-branch errors instead of discarding barcodes when text fails.
+    /// Preserves QR reads and all observed sensitive matches even when a later tile fails.
     public static func analyzeBestEffort(
         image: CGImage,
         options: VisionImageAnalysisOptions = .default
@@ -140,220 +140,199 @@ public enum VisionImageAnalyzer {
     ) async throws -> VisionImagePartialAnalysisResult {
         try Task.checkCancellation()
 
-        let needsTextPass = options.includeText || options.includeSensitiveData
-        let needsBarcodePass = options.includeBarcodes
-        guard needsTextPass || needsBarcodePass else {
+        guard options.includeText || options.includeSensitiveData || options.includeBarcodes else {
             return VisionImagePartialAnalysisResult(result: .empty)
         }
 
+        // Hold a single permit until the blocking Vision call has drained, even if
+        // cancellation has already resumed the caller. Tiles run serially under it.
         let permit = try await limiter.acquire()
-        let cancellationState = VisionRequestCancellationState()
-        defer { cancellationState.detach() }
-
-        let imageSize = CGSize(width: image.width, height: image.height)
-
+        let cancellation = VisionRequestCancellationState()
+        let reader = Reader(
+            options: options, cancellation: cancellation, allowsFastFallback: allowsFastFallback,
+            onRequestsCreated: onRequestsCreated, performRequests: performRequests
+        )
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let oneShot = OneShotContinuation(continuation)
-                if cancellationState.isCancelled {
-                    permit.release()
-                    oneShot.resume(throwing: CancellationError())
-                    return
-                }
-
-                // Prepare requests: barcode before text so if text hits a degraded ANE
-                // `CRImageReaderError`, barcode results from the same handler are already ready.
-                nonisolated(unsafe) var requests: [VNRequest] = []
-                requests.reserveCapacity(2)
-
-                let barcodeCompletionError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
-                let textCompletionError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
-
-                nonisolated(unsafe) let barcodeRequest: VNDetectBarcodesRequest?
-                if needsBarcodePass {
-                    let req = VNDetectBarcodesRequest { _, error in
-                        if let error {
-                            barcodeCompletionError.withLock { $0 = error }
-                        }
-                    }
-                    req.symbologies = [.qr]
-                    barcodeRequest = req
-                    requests.append(req)
-                } else {
-                    barcodeRequest = nil
-                }
-
-                nonisolated(unsafe) let textRequest: VNRecognizeTextRequest?
-                if needsTextPass {
-                    let req = makeTextRequest(options: options, level: options.level) { _, error in
-                        if let error {
-                            textCompletionError.withLock { $0 = error }
-                        }
-                    }
-                    textRequest = req
-                    requests.append(req)
-                } else {
-                    textRequest = nil
-                }
-
-                onRequestsCreated?(requests, cancellationState)
-
-                guard cancellationState.attach(requests: requests, cancelContinuation: {
+                guard cancellation.attach(cancelContinuation: {
                     oneShot.resume(throwing: CancellationError())
                 }) else {
-                    for req in requests { req.cancel() }
-                    cancellationState.detach()
                     permit.release()
                     oneShot.resume(throwing: CancellationError())
                     return
                 }
-
                 DispatchQueue.global(qos: options.qos).async {
                     defer {
+                        cancellation.detach()
                         permit.release()
-                        cancellationState.detach()
                     }
-                    if cancellationState.isCancelled {
-                        for req in requests { req.cancel() }
-                        oneShot.resume(throwing: CancellationError())
-                        return
-                    }
-
-                    // Construct ONE VNImageRequestHandler so the 5K CGImage is decoded/uploaded ONCE
-                    // across barcode detection, accurate OCR, and any `.fast` fallback retry.
-                    let sharedHandler: VNImageRequestHandler? = performRequests == nil
-                        ? VNImageRequestHandler(cgImage: image, options: [:])
-                        : nil
-
-                    func runBatch(_ batch: [VNRequest]) throws {
-                        if let performRequests {
-                            try performRequests(image, batch)
-                        } else if let sharedHandler {
-                            try sharedHandler.perform(batch)
-                        }
-                    }
-
-                    var barcodeObservations: [VNBarcodeObservation] = []
-                    var textObservations: [VNRecognizedTextObservation] = []
-                    var barcodeError: (any Error)?
-                    var textError: (any Error)?
-
                     do {
-                        // Single combined Vision perform([barcodeRequest, textRequest]) call!
-                        try runBatch(requests)
-                        if let barcodeRequest {
-                            barcodeObservations = barcodeRequest.results ?? []
-                        }
-                        if let textRequest {
-                            textObservations = textRequest.results ?? []
-                        }
-                        barcodeError = barcodeCompletionError.withLock { $0 }
-                        textError = textCompletionError.withLock { $0 }
+                        oneShot.resume(returning: try reader.analyze(image))
                     } catch {
-                        if cancellationState.isCancelled {
-                            oneShot.resume(throwing: CancellationError())
-                            return
-                        }
-
-                        if let barcodeRequest, let results = barcodeRequest.results {
-                            barcodeObservations = results
-                        }
-
-                        let cbBarcodeErr = barcodeCompletionError.withLock { $0 }
-                        let cbTextErr = textCompletionError.withLock { $0 }
-
-                        if needsBarcodePass && needsTextPass {
-                            if let cbBarcodeErr {
-                                barcodeError = cbBarcodeErr
-                            }
-                            if cbBarcodeErr != nil, cbTextErr == nil {
-                                // Barcode failed; reuse text results if Vision already populated them,
-                                // otherwise run text alone on the same handler.
-                                if let textRequest {
-                                    if let existingResults = textRequest.results {
-                                        textObservations = existingResults
-                                    } else {
-                                        do {
-                                            try runBatch([textRequest])
-                                            textObservations = textRequest.results ?? []
-                                            textError = textCompletionError.withLock { $0 }
-                                        } catch let secondError {
-                                            textError = secondError
-                                        }
-                                    }
-                                }
-                            } else {
-                                textError = cbTextErr ?? error
-                            }
-                        } else if needsTextPass {
-                            textError = cbTextErr ?? error
-                        } else {
-                            barcodeError = cbBarcodeErr ?? error
-                        }
+                        oneShot.resume(throwing: error)
                     }
-
-                    // Fast fallback on degraded ANE, reusing the SAME VNImageRequestHandler (zero re-upload!).
-                    if let accurateError = textError,
-                       needsTextPass,
-                       !cancellationState.isCancelled,
-                       options.level == .accurate,
-                       allowsFastFallback() {
-                        logger.warning("""
-                            Unified accurate OCR failed, retrying with the fast level: \
-                            \(accurateError.localizedDescription, privacy: .public)
-                            """)
-                        let fastRequest = makeTextRequest(options: options, level: .fast, completionHandler: nil)
-                        if cancellationState.updateRequests([fastRequest]) {
-                            do {
-                                try runBatch([fastRequest])
-                                textObservations = fastRequest.results ?? []
-                                textError = nil
-                            } catch {
-                                if cancellationState.isCancelled {
-                                    oneShot.resume(throwing: CancellationError())
-                                    return
-                                }
-                                // Keep original accurateError just like TextRecognizer.withFastFallback.
-                                textError = accurateError
-                            }
-                        } else {
-                            fastRequest.cancel()
-                            oneShot.resume(throwing: CancellationError())
-                            return
-                        }
-                    }
-
-                    if cancellationState.isCancelled {
-                        oneShot.resume(throwing: CancellationError())
-                        return
-                    }
-
-                    let textRegions: [TextRegion] = (options.includeText && textError == nil)
-                        ? TextRecognizer.regions(from: textObservations, imageSize: imageSize, detectURLs: options.detectURLs)
-                        : []
-                    let sensitiveRegions: [SensitiveRegion] = (options.includeSensitiveData && textError == nil)
-                        ? SensitiveDataDetector.detectRegions(from: textObservations, imageSize: imageSize)
-                        : []
-                    let barcodeRegions: [TextRegion] = (options.includeBarcodes && barcodeError == nil)
-                        ? BarcodeRecognizer.regions(from: barcodeObservations, imageSize: imageSize)
-                        : []
-
-                    let result = VisionImageAnalysisResult(
-                        textRegions: textRegions,
-                        barcodeRegions: barcodeRegions,
-                        sensitiveRegions: sensitiveRegions
-                    )
-                    oneShot.resume(
-                        returning: VisionImagePartialAnalysisResult(
-                            result: result,
-                            textError: textError,
-                            barcodeError: barcodeError
-                        )
-                    )
                 }
             }
         } onCancel: {
-            cancellationState.cancel()
+            cancellation.cancel()
+        }
+    }
+
+    private struct Batch {
+        var text: [VNRecognizedTextObservation] = []
+        var codes: [VNBarcodeObservation] = []
+        var textError: (any Error)?
+        var barcodeError: (any Error)?
+        var textLevel: RecognitionLevel
+
+        func lines(in tile: CGRect) -> [RecognizedLine] {
+            text.map { RecognizedLine(observation: $0, tile: tile, level: textLevel) }
+        }
+    }
+
+    private struct Reader: Sendable {
+        let options: VisionImageAnalysisOptions
+        let cancellation: VisionRequestCancellationState
+        let allowsFastFallback: @Sendable () -> Bool
+        let onRequestsCreated: (@Sendable ([VNRequest], VisionRequestCancellationState) -> Void)?
+        let performRequests: (@Sendable (CGImage, [VNRequest]) throws -> Void)?
+
+        func analyze(_ image: CGImage) throws -> VisionImagePartialAnalysisResult {
+            let size = CGSize(width: image.width, height: image.height)
+            var batch = try autoreleasepool { try read(image, includeBarcodes: options.includeBarcodes) }
+            let bounds = CGRect(origin: .zero, size: size)
+            let whole = batch.lines(in: bounds)
+            var tiles: TiledTextRequest.Reading?
+            var textBeforeTileFailure: [TextRegion] = []
+            if batch.textError == nil, options.includeText || options.includeSensitiveData,
+               batch.textLevel == .accurate {
+                tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile, rect in
+                    let result = try read(tile, includeBarcodes: false)
+                    if let error = result.textError { throw error }
+                    return result.lines(in: rect)
+                }
+                if let error = tiles?.error {
+                    batch.textError = error
+                    if options.includeText {
+                        textBeforeTileFailure = TextRecognizer.regions(from: whole, detectURLs: options.detectURLs)
+                    }
+                }
+            }
+
+            var text: [TextRegion] = []
+            if batch.textError == nil, options.includeText {
+                text = TextRecognizer.regions(from: whole, tiles: tiles?.lines, detectURLs: options.detectURLs)
+            }
+            var sensitive: [SensitiveRegion] = []
+            if options.includeSensitiveData {
+                sensitive = SensitiveDataDetector.detectRegions(
+                    from: whole, tiles: tiles, imageSize: size, recordRefinements: !options.usesLanguageCorrection
+                )
+                if !options.usesLanguageCorrection, tiles != nil, batch.textError == nil {
+                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in
+                        try autoreleasepool { try read(crop, includeBarcodes: false, correctingSpacing: true).text }
+                    }
+                }
+            }
+            let result = VisionImageAnalysisResult(
+                textRegions: text,
+                barcodeRegions: BarcodeRecognizer.regions(from: batch.codes, imageSize: size),
+                sensitiveRegions: sensitive
+            )
+            return VisionImagePartialAnalysisResult(
+                result: result, textError: batch.textError, barcodeError: batch.barcodeError,
+                textBeforeTileFailure: textBeforeTileFailure
+            )
+        }
+
+        /// One handler per image, including retries, so an error never re-uploads
+        /// the entire source or repeats a successful barcode request.
+        private func read(_ image: CGImage, includeBarcodes: Bool, correctingSpacing: Bool = false) throws -> Batch {
+            if cancellation.isCancelled { throw CancellationError() }
+            var options = self.options
+            if correctingSpacing { options.usesLanguageCorrection = true }
+            let handler = performRequests == nil ? VNImageRequestHandler(cgImage: image, options: [:]) : nil
+            func perform(_ requests: [VNRequest]) throws {
+                guard cancellation.updateRequests(requests) else { throw CancellationError() }
+                if let performRequests {
+                    try performRequests(image, requests)
+                } else {
+                    try handler?.perform(requests)
+                }
+            }
+
+            let barcodeFailure = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+            let textFailure = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+            var requests: [VNRequest] = []
+            var barcode: VNDetectBarcodesRequest?
+            var text: VNRecognizeTextRequest?
+            if includeBarcodes {
+                // QR first, so a degraded text model can still yield barcodes.
+                let request = VNDetectBarcodesRequest { _, error in
+                    if let error { barcodeFailure.withLock { $0 = error } }
+                }
+                request.symbologies = [.qr]
+                barcode = request
+                requests.append(request)
+            }
+            if options.includeText || options.includeSensitiveData {
+                let request = makeTextRequest(options: options, level: options.level) { _, error in
+                    if let error { textFailure.withLock { $0 = error } }
+                }
+                text = request
+                requests.append(request)
+            }
+            onRequestsCreated?(requests, cancellation)
+
+            var batch = Batch(textLevel: options.level)
+            do {
+                try perform(requests)
+            } catch {
+                if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
+                if let text {
+                    if barcodeFailure.withLock({ $0 }) != nil, textFailure.withLock({ $0 }) == nil {
+                        // A barcode error may have interrupted the batch before text started.
+                        if text.results == nil {
+                            do {
+                                try perform([text])
+                            } catch {
+                                batch.textError = error
+                            }
+                        }
+                    } else {
+                        batch.textError = error
+                    }
+                } else {
+                    batch.barcodeError = error
+                }
+            }
+            batch.barcodeError = barcodeFailure.withLock { $0 } ?? batch.barcodeError
+            batch.textError = textFailure.withLock { $0 } ?? batch.textError
+            if batch.barcodeError == nil { batch.codes = barcode?.results ?? [] }
+            if batch.textError == nil { batch.text = text?.results ?? [] }
+            if cancellation.isCancelled || batch.textError is CancellationError { throw CancellationError() }
+
+            if batch.textError != nil, !correctingSpacing, options.level == .accurate, allowsFastFallback(),
+               TextRecognizer.fastSupports(options.languages ?? []) {
+                logger.warning("Accurate OCR failed, retrying at fast level")
+                let failure = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+                let fast = makeTextRequest(options: options, level: .fast) { _, error in
+                    if let error { failure.withLock { $0 = error } }
+                }
+                do {
+                    try perform([fast])
+                    if let error = failure.withLock({ $0 }) { throw error }
+                    batch.text = fast.results ?? []
+                    batch.textError = nil
+                    batch.textLevel = .fast
+                } catch {
+                    if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
+                    // Keep the accurate error for the app's process fallback.
+                }
+            }
+            if cancellation.isCancelled { throw CancellationError() }
+            return batch
         }
     }
 

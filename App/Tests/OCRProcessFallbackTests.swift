@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import OCRKit
 import XCTest
 @testable import Capso
@@ -7,6 +8,63 @@ final class OCRProcessFallbackTests: XCTestCase {
     private static let engineError = NSError(
         domain: "TextRecognition.CRImageReaderError", code: 1
     )
+
+    func testPreparationCommandsRunWithoutStartingTheApplication() async throws {
+        XCTAssertFalse(OCRProcessFallback.runHelperIfRequested())
+        try await OCRProcessFallback.prewarmInFreshProcess(.primary)
+        try await OCRProcessFallback.prewarmInFreshProcess(.otherScripts)
+    }
+
+    func testFreshProcessUsesItsFirstReadOnlyForATileEngineFailure() throws {
+        let line = TextRegion(text: "渡口", boundingBox: CGRect(x: 72, y: 310, width: 120, height: 60), confidence: 1)
+        let partial = VisionImagePartialAnalysisResult(
+            result: .empty, textError: Self.engineError, textBeforeTileFailure: [line]
+        )
+        let recovered = try OCRFallbackRouter.textInFreshProcess(partial)
+        XCTAssertEqual(recovered.map(\.text), [line.text])
+        XCTAssertEqual(recovered.map(\.boundingBox), [line.boundingBox])
+
+        let unrelated = NSError(domain: "OtherOCRFailure", code: 42)
+        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
+            result: .empty, textError: unrelated, textBeforeTileFailure: [line]
+        ))) { XCTAssertEqual($0 as NSError, unrelated) }
+        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
+            result: .empty, textError: Self.engineError
+        ))) { XCTAssertEqual($0 as NSError, Self.engineError) }
+    }
+
+    func testMalformedHelperCommandDoesNotFallThroughToNormalLaunch() async throws {
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        for arguments in [
+            ["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"],
+            ["--capso-ocr-helper", "file:///input", "file:///output", "fast", "sensitive"]
+        ] {
+            let status = try await OCRProcessFallback.runProcess(executableURL: executable, arguments: arguments)
+            XCTAssertEqual(status, EX_USAGE)
+        }
+    }
+
+    func testLatchedRetryReturnsExactSensitiveRegionsFromTheHelper() async throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 1000, height: 140, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1000, height: 140))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: "Contact jane.doe@example.com for details",
+            attributes: [.init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 42, nil)]
+        ))
+        context.textPosition = CGPoint(x: 40, y: 48)
+        CTLineDraw(line, context)
+        let image = try XCTUnwrap(context.makeImage())
+        let expected = try await SensitiveDataDetector.detectRegions(in: image)
+        XCTAssertEqual(expected.map(\.matchedText), ["jane.doe@example.com"])
+        let router = OCRFallbackRouter()
+        _ = try await router.recover(automaticLanguages: true, primaryError: Self.engineError) { [TextRegion]() }
+        let recovered = try await OCRProcessFallback.retrySensitiveRegions(in: image, router: router)
+        XCTAssertEqual(recovered, expected)
+    }
 
     func testSuccessfulRecognitionDoesNotLaunchHelper() async throws {
         let regions = try await OCRProcessFallback.recognize(

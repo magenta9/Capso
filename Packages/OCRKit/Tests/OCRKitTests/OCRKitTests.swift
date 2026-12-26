@@ -1,5 +1,6 @@
 import CapsoTestSupport
 import CoreGraphics
+import CoreText
 import Foundation
 import os
 import Testing
@@ -20,11 +21,34 @@ struct OCRKitTests {
         #expect(value == "first")
     }
 
-    /// Prewarm must complete without throwing or crashing, even though it
-    /// recognizes a blank image with no text in it.
-    @Test("Prewarm completes without error")
-    func prewarmCompletes() async {
-        await TextRecognizer.prewarm()
+    @Test("Prewarm succeeds only when Vision reads both Chinese and English samples")
+    func prewarmRecognizesSamples() async {
+        #expect(await TextRecognizer.prewarm())
+    }
+
+    @Test("A single accurate read must recognize both languages before marking preparation complete")
+    func prewarmRequiresBothLanguages() async {
+        enum Input: CaseIterable { case both, firstOnly, secondOnly, failure }
+        for input in Input.allCases {
+            let levels = Locked<[VNRequestTextRecognitionLevel]>([])
+            let succeeded = await TextRecognizer.prewarm { image, batch in
+                let request = try #require(batch.first as? VNRecognizeTextRequest)
+                #expect(batch.count == 1)
+                levels.withLock { $0.append(request.recognitionLevel) }
+                guard input != .failure, levels.value.count == 1 else { throw Self.accurateEngineError }
+                let source: CGImage
+                if input == .both {
+                    source = image
+                } else {
+                    let half = image.height / 2
+                    let row = CGRect(x: 0, y: input == .firstOnly ? 0 : half, width: image.width, height: half)
+                    source = try #require(image.cropping(to: row))
+                }
+                try VNImageRequestHandler(cgImage: source, options: [:]).perform(batch)
+            }
+            #expect(succeeded == (input == .both))
+            #expect(levels.value == [.accurate])
+        }
     }
 
     // MARK: - Neural engine fallback
@@ -39,32 +63,61 @@ struct OCRKitTests {
         try makeSolidImage(width: 8, height: 8, rgba: .clear)
     }
 
+    private func sampleImage() throws -> CGImage {
+        let context = try makeBitmapContext(width: 640, height: 96)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 640, height: 96))
+        let text = NSAttributedString(string: "Sample document", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 44, nil)
+        ])
+        context.textPosition = CGPoint(x: 28, y: 30)
+        CTLineDraw(CTLineCreateWithAttributedString(text), context)
+        return try #require(context.makeImage())
+    }
+
+    /// Drive the text-only path through the same request runner as combined OCR.
+    private func recognizeWithVision(
+        image: CGImage,
+        level: RecognitionLevel = .accurate,
+        limiter: VisionConcurrencyLimiter = TextRecognizer.visionConcurrencyLimiter,
+        allowsFastFallback: @escaping @Sendable () -> Bool = { true },
+        onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)? = nil,
+        performRequest: @escaping @Sendable (CGImage, VNRecognizeTextRequest) throws -> Void
+    ) async throws -> [TextRegion] {
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeBarcodes: false, detectURLs: false, level: level),
+            limiter: limiter,
+            allowsFastFallback: allowsFastFallback,
+            onRequestsCreated: { batch, state in
+                if let request = batch.first as? VNRecognizeTextRequest { onRequestCreated?(request, state) }
+            },
+            performRequests: { image, batch in
+                #expect(batch.count == 1)
+                try performRequest(image, #require(batch.first as? VNRecognizeTextRequest))
+            }
+        )
+        if let error = partial.textError { throw error }
+        return partial.result.textRegions
+    }
+
     /// A degraded system Neural Engine fails every `.accurate` request. The
     /// capture must still produce text by degrading to the `.fast` level
     /// instead of surfacing the error to the user.
     @Test("Accurate failure falls back to fast")
     func accurateFailureFallsBackToFast() async throws {
-        let image = try blankImage()
-        let fastRegion = TextRegion(text: "fast", boundingBox: .zero, confidence: 1)
-        let levels = Locked<[RecognitionLevel]>([])
+        let image = try sampleImage()
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
-        let regions = try await TextRecognizer.recognize(
-            image: image,
-            languages: nil,
-            level: .accurate,
-            detectURLs: false
-        ) { _, _, level, _ in
+        let regions = try await recognizeWithVision(image: image) { input, request in
+            let level = request.recognitionLevel
             levels.withLock { $0.append(level) }
-            switch level {
-            case .accurate:
-                throw Self.accurateEngineError
-            case .fast:
-                return [fastRegion]
-            }
+            if level == .accurate { throw Self.accurateEngineError }
+            try VNImageRequestHandler(cgImage: input, options: [:]).perform([request])
         }
 
         #expect(levels.value == [.accurate, .fast])
-        #expect(regions.map(\.text) == ["fast"])
+        #expect(regions.map(\.text) == ["Sample document"])
     }
 
     /// `.fast` can't read CJK, so falling back would hand the user garbage.
@@ -72,16 +125,11 @@ struct OCRKitTests {
     @Test("No fallback when fast cannot read user languages")
     func noFallbackWhenFastCannotReadUserLanguages() async throws {
         let image = try blankImage()
-        let levels = Locked<[RecognitionLevel]>([])
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
         do {
-            _ = try await TextRecognizer.recognize(
-                image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false,
-                allowsFastFallback: { false }
-            ) { _, _, level, _ in
+            _ = try await recognizeWithVision(image: image, allowsFastFallback: { false }) { _, request in
+                let level = request.recognitionLevel
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -102,25 +150,48 @@ struct OCRKitTests {
         #expect(!TextRecognizer.fastSupports(["ko-KR"], fastLanguages: []))
     }
 
+    @Test("Interface language changes never enable or disable the system OCR fallback")
+    func interfaceLanguageDoesNotChangeFastFallback() throws {
+        final class LanguageDefaults: UserDefaults {
+            var system: [String] = []
+            var app: [String] = []
+            override func persistentDomain(forName name: String) -> [String: Any]? {
+                ["AppleLanguages": name == UserDefaults.globalDomain ? system : app]
+            }
+        }
+        let defaults = try #require(LanguageDefaults(suiteName: "ocr.languages.\(UUID())"))
+        let fast = ["en-US", "de-DE"]
+        for script in ["ja-JP", "zh-Hans-CN", "ko-KR"] {
+            defaults.system = ["en-US"]
+            defaults.app = [script, "en-US"]
+            let english = TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: defaults.app)
+            #expect(TextRecognizer.fastSupports(english, fastLanguages: fast))
+
+            defaults.system = [script, "en-US"]
+            defaults.app = ["en-US", script]
+            let multilingual = TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: defaults.app)
+            #expect(!TextRecognizer.fastSupports(multilingual, fastLanguages: fast))
+        }
+        defaults.app = []
+        #expect(TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: ["de-DE"]) == ["de-DE"])
+        defaults.app = ["en-US"]
+        defaults.system = []
+        #expect(TextRecognizer.preferredRecognitionLanguages(in: defaults, preferred: ["ja-JP"]) == ["ja-JP"])
+    }
+
     /// A successful `.accurate` request must not pay for a second pass.
     @Test("Accurate success does not fall back")
     func accurateSuccessDoesNotFallBack() async throws {
-        let image = try blankImage()
-        let accurateRegion = TextRegion(text: "accurate", boundingBox: .zero, confidence: 1)
-        let levels = Locked<[RecognitionLevel]>([])
+        let image = try sampleImage()
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
-        let regions = try await TextRecognizer.recognize(
-            image: image,
-            languages: nil,
-            level: .accurate,
-            detectURLs: false
-        ) { _, _, level, _ in
-            levels.withLock { $0.append(level) }
-            return [accurateRegion]
+        let regions = try await recognizeWithVision(image: image) { input, request in
+            levels.withLock { $0.append(request.recognitionLevel) }
+            try VNImageRequestHandler(cgImage: input, options: [:]).perform([request])
         }
 
         #expect(levels.value == [.accurate])
-        #expect(regions.map(\.text) == ["accurate"])
+        #expect(regions.map(\.text) == ["Sample document"])
     }
 
     /// `.fast` is already the fallback, so its failure is the real error and
@@ -128,15 +199,11 @@ struct OCRKitTests {
     @Test("Fast failure propagates without retry")
     func fastFailurePropagatesWithoutRetry() async throws {
         let image = try blankImage()
-        let levels = Locked<[RecognitionLevel]>([])
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
         do {
-            _ = try await TextRecognizer.recognize(
-                image: image,
-                languages: nil,
-                level: .fast,
-                detectURLs: false
-            ) { _, _, level, _ in
+            _ = try await recognizeWithVision(image: image, level: .fast) { _, request in
+                let level = request.recognitionLevel
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -153,15 +220,11 @@ struct OCRKitTests {
     @Test("Fallback failure reports original error")
     func fallbackFailureReportsOriginalError() async throws {
         let image = try blankImage()
-        let levels = Locked<[RecognitionLevel]>([])
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
         do {
-            _ = try await TextRecognizer.recognize(
-                image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false
-            ) { _, _, level, _ in
+            _ = try await recognizeWithVision(image: image) { _, request in
+                let level = request.recognitionLevel
                 levels.withLock { $0.append(level) }
                 if level == .fast {
                     throw NSError(domain: "TextRecognition.FastFailure", code: 7)
@@ -179,19 +242,13 @@ struct OCRKitTests {
     @Test("Cancellation short-circuits before fast fallback retry")
     func cancellationShortCircuitsBeforeFastFallback() async throws {
         let image = try blankImage()
-        let levels = Locked<[RecognitionLevel]>([])
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
 
         let task = Task {
-            try await TextRecognizer.recognize(
-                image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false,
-                allowsFastFallback: { true }
-            ) { _, _, level, _ in
+            try await recognizeWithVision(image: image) { _, request in
+                let level = request.recognitionLevel
                 levels.withLock { $0.append(level) }
-                withUnsafeCurrentTask { $0?.cancel() }
-                throw Self.accurateEngineError
+                throw CancellationError()
             }
         }
 
@@ -201,6 +258,35 @@ struct OCRKitTests {
         } catch {
             #expect(error is CancellationError)
         }
+        #expect(levels.value == [.accurate])
+    }
+
+    @Test("A late engine failure after cancellation cannot start fast fallback")
+    func lateEngineFailureAfterCancellation() async throws {
+        let image = try blankImage()
+        let limiter = VisionConcurrencyLimiter(maxConcurrent: 1)
+        let entered = AsyncSignal()
+        let finish = DispatchSemaphore(value: 0)
+        defer { finish.signal() }
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
+        let task = Task {
+            try await recognizeWithVision(image: image, limiter: limiter) { _, request in
+                let level = request.recognitionLevel
+                levels.withLock { $0.append(level) }
+                if level == .accurate {
+                    entered.signal()
+                    #expect(finish.wait(timeout: .now() + 5) == .success)
+                }
+                throw Self.accurateEngineError
+            }
+        }
+        try #require(try await entered.wait(timeout: .seconds(5)))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        finish.signal()
+        // The caller resumes before Vision drains. Wait for the worker before checking retries.
+        let permit = try await limiter.acquire()
+        permit.release()
         #expect(levels.value == [.accurate])
     }
 
@@ -242,12 +328,9 @@ struct OCRKitTests {
         let image = try blankImage()
         let probe = WeakVisionProbe()
 
-        let regions = try await TextRecognizer.recognizeWithVision(
+        let regions = try await recognizeWithVision(
             image: image,
-            languages: nil,
             level: .fast,
-            detectURLs: false,
-            qos: .userInitiated,
             onRequestCreated: { request, state in
                 probe.record(request: request, state: state)
             },
@@ -267,12 +350,9 @@ struct OCRKitTests {
         let completionProbe = WeakVisionProbe()
 
         do {
-            _ = try await TextRecognizer.recognizeWithVision(
+            _ = try await recognizeWithVision(
                 image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false,
-                qos: .userInitiated,
+                allowsFastFallback: { false },
                 onRequestCreated: { request, state in
                     completionProbe.record(request: request, state: state)
                 },
@@ -288,12 +368,9 @@ struct OCRKitTests {
 
         let performProbe = WeakVisionProbe()
         do {
-            _ = try await TextRecognizer.recognizeWithVision(
+            _ = try await recognizeWithVision(
                 image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false,
-                qos: .userInitiated,
+                allowsFastFallback: { false },
                 onRequestCreated: { request, state in
                     performProbe.record(request: request, state: state)
                 },
@@ -316,12 +393,9 @@ struct OCRKitTests {
         let releasePerform = DispatchSemaphore(value: 0)
 
         let task = Task {
-            try await TextRecognizer.recognizeWithVision(
+            try await recognizeWithVision(
                 image: image,
-                languages: nil,
-                level: .accurate,
-                detectURLs: false,
-                qos: .userInitiated,
+                allowsFastFallback: { false },
                 onRequestCreated: { request, state in
                     probe.record(request: request, state: state)
                 },
@@ -378,15 +452,13 @@ struct OCRKitTests {
             releaseFirstTwo.signal()
         }
         let t1 = Task {
-            try await TextRecognizer.recognizeWithVision(
-                image: image, languages: nil, level: .fast, detectURLs: false,
-                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            try await recognizeWithVision(
+                image: image, level: .fast, limiter: limiter, performRequest: runner
             )
         }
         let t2 = Task {
-            try await TextRecognizer.recognizeWithVision(
-                image: image, languages: nil, level: .fast, detectURLs: false,
-                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            try await recognizeWithVision(
+                image: image, level: .fast, limiter: limiter, performRequest: runner
             )
         }
 
@@ -395,9 +467,8 @@ struct OCRKitTests {
 
         // Queue a 3rd task and wait until it is actually registered in the limiter queue before cancelling.
         let queuedCancelled = Task {
-            try await TextRecognizer.recognizeWithVision(
-                image: image, languages: nil, level: .fast, detectURLs: false,
-                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            try await recognizeWithVision(
+                image: image, level: .fast, limiter: limiter, performRequest: runner
             )
         }
         try #require(try await waitUntil(timeout: .seconds(5)) { limiter.debugQueuedWaiterCount >= 1 })
@@ -416,9 +487,8 @@ struct OCRKitTests {
         _ = try await t1.value
         _ = try await t2.value
 
-        let followUp = try await TextRecognizer.recognizeWithVision(
-            image: image, languages: nil, level: .fast, detectURLs: false,
-            qos: .userInitiated, limiter: limiter, onRequestCreated: nil,
+        let followUp = try await recognizeWithVision(
+            image: image, level: .fast, limiter: limiter,
             performRequest: { _, request in
                 request.completionHandler?(request, nil)
             }

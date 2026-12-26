@@ -29,7 +29,7 @@ public struct SensitiveMatch: Equatable, Sendable {
 }
 
 /// A piece of sensitive text within an image.
-public struct SensitiveRegion: Equatable, Sendable {
+public struct SensitiveRegion: Codable, Equatable, Sendable {
     public let kind: SensitiveDataKind
     public let matchedText: String
     /// Bounding box in image coordinates (top-left origin, pixel dimensions).
@@ -39,6 +39,35 @@ public struct SensitiveRegion: Equatable, Sendable {
         self.kind = kind
         self.matchedText = matchedText
         self.boundingBox = boundingBox
+    }
+
+    // A complete retry can independently refine an earlier observation. Keep
+    // its exact identity across the helper's Codable boundary, never just a suffix.
+    fileprivate struct Source: Codable, Hashable, Sendable {
+        let kind: SensitiveDataKind
+        let text: String
+        let box: CGRect
+    }
+
+    fileprivate var source: Source { Source(kind: kind, text: matchedText, box: boundingBox) }
+    fileprivate var refinedFrom: [Source]?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
+
+    fileprivate func refining(_ original: Self) -> Self {
+        var result = self
+        result.refinedFrom = (refinedFrom ?? []) + (original.refinedFrom ?? []) + [original.source]
+        return result
+    }
+
+    fileprivate func covering(_ other: Self) -> Self {
+        var result = Self(
+            kind: kind,
+            matchedText: matchedText.count >= other.matchedText.count ? matchedText : other.matchedText,
+            boundingBox: boundingBox.union(other.boundingBox)
+        )
+        result.refinedFrom = refinedFrom
+        return result
     }
 }
 
@@ -515,45 +544,125 @@ public enum SensitiveDataDetector {
         return widths
     }()
 
-    /// Recognizes text in `image` and returns a box around each sensitive substring.
+    /// A retry can add matches or reproduce and refine a known observation.
     public static func detectRegions(
         in image: CGImage,
         languages: [String]? = nil,
-        level: RecognitionLevel = .accurate
+        level: RecognitionLevel = .accurate,
+        recover: @Sendable (any Error) async throws -> [SensitiveRegion] = { throw $0 }
     ) async throws -> [SensitiveRegion] {
-        let imageSize = CGSize(width: image.width, height: image.height)
-        return try await TextRecognizer.withFastFallback(
-            level: level,
-            allowsFastFallback: TextRecognizer.fastReadsPreferredLanguages
-        ) { level in
-            // Language correction would "fix" keys and addresses into words.
-            try await TextRecognizer.performRequest(
-                image: image, languages: languages, level: level, usesLanguageCorrection: false
-            ) { observations in
-                detectRegions(from: observations, imageSize: imageSize)
-            }
+        // Language correction would "fix" keys and addresses into words.
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(
+                includeText: false, includeBarcodes: false, includeSensitiveData: true, detectURLs: false,
+                languages: languages, level: level, usesLanguageCorrection: false
+            )
+        )
+        return try await resolveRegions(from: partial, recover: recover)
+    }
+
+    static func resolveRegions(
+        from partial: VisionImagePartialAnalysisResult,
+        recover: @Sendable (any Error) async throws -> [SensitiveRegion]
+    ) async throws -> [SensitiveRegion] {
+        try Task.checkCancellation()
+        let original = partial.result.sensitiveRegions
+        guard let failure = partial.textError else { return original }
+        if failure is CancellationError { throw failure }
+        do {
+            let additional = try await recover(failure)
+            try Task.checkCancellation()
+            let confirmed = Set(additional.flatMap { [$0.source] + ($0.refinedFrom ?? []) })
+            return mergeDuplicates(original.filter { !confirmed.contains($0.source) } + additional)
+        } catch {
+            try Task.checkCancellation()
+            guard !original.isEmpty, !(error is CancellationError) else { throw error }
+            return mergeDuplicates(original)
         }
     }
 
     /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s
     /// using `VNRecognizedText.boundingBox(for:)` (falling back to glyph-width estimation only
-    /// if Vision does not return a substring box). Enables zero-extra-Vision-pass redaction
-    /// from a single unified `VNImageRequestHandler` run.
+    /// if Vision does not return a substring box).
     public static func detectRegions(
         from observations: [VNRecognizedTextObservation],
         imageSize: CGSize
     ) -> [SensitiveRegion] {
-        var result: [SensitiveRegion] = []
-        for observation in observations {
-            guard let candidate = observation.topCandidates(1).first else { continue }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        return detectRegions(from: observations.map { RecognizedLine(observation: $0, tile: bounds) }, imageSize: imageSize)
+    }
+
+    static func detectRegions(
+        from whole: [RecognizedLine], tiles: TiledTextRequest.Reading? = nil,
+        imageSize: CGSize, recordRefinements: Bool = false
+    ) -> [SensitiveRegion] {
+        let first = matches(in: whole, imageSize: imageSize)
+        guard let tiles else { return mergeDuplicates(first.map(\.region)) }
+        return reconcile(
+            first, deferred: matches(in: tiles.deferred, imageSize: imageSize),
+            with: matches(in: tiles.lines, imageSize: imageSize),
+            interrupted: tiles.error != nil, recordRefinements: recordRefinements
+        )
+    }
+
+    static func reconcile(
+        _ first: [ObservedMatch], deferred: [ObservedMatch], with details: [ObservedMatch],
+        interrupted: Bool, recordRefinements: Bool
+    ) -> [SensitiveRegion] {
+        var regions = details.map(\.region)
+        // A retry needs the individual whole-image boxes. An edge field can
+        // already have a reliable replacement before a later tile fails.
+        var retained = interrupted ? first.map(\.region) : []
+        for originals in interrupted ? [deferred] : [first, deferred] {
+            for source in originals {
+                // Pair fields in both directions, independently for each pass.
+                let candidates = details.indices.filter { source.overlaps(details[$0]) }
+                guard candidates.count == 1, let index = candidates.first,
+                      originals.lazy.filter({ details[index].overlaps($0) }).prefix(2).count == 1 else {
+                    retained.append(source.region)
+                    continue
+                }
+                if details[index].canRefine(source) {
+                    if recordRefinements { regions[index] = regions[index].refining(source.region) }
+                } else if interrupted {
+                    retained.append(source.region)
+                } else {
+                    // Fast reads and different spellings can miss either end.
+                    regions[index] = regions[index].covering(source.region)
+                }
+            }
+        }
+        return interrupted ? retained + regions : mergeDuplicates(regions + retained)
+    }
+
+    struct ObservedMatch {
+        let region: SensitiveRegion
+        let line: RecognizedLine
+        let hasExactBox: Bool
+
+        func canRefine(_ other: Self) -> Bool {
+            line.level == .accurate && hasExactBox && other.hasExactBox && region.matchedText == other.region.matchedText
+        }
+
+        func overlaps(_ other: Self) -> Bool {
+            let a = region.boundingBox, b = other.region.boundingBox
+            let overlap = a.intersection(b)
+            return region.kind == other.region.kind && !overlap.isEmpty && overlap.width >= min(a.width, b.width) / 2
+                && overlap.height >= min(a.height, b.height) / 2 && line.overlaps(other.line)
+        }
+    }
+
+    private static func matches(in lines: [RecognizedLine], imageSize: CGSize) -> [ObservedMatch] {
+        var result: [ObservedMatch] = []
+        for line in lines {
+            guard let candidate = line.observation.topCandidates(1).first else { continue }
             let matches = detectMatches(in: candidate.string)
             guard !matches.isEmpty else { continue }
-            let lineBox = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: imageSize)
+            let lineBox = line.box
             var cachedLayout: LineLayout?
             for match in matches {
-                let exactBox = (try? candidate.boundingBox(for: match.range)).map {
-                    TextRecognizer.pixelRect(fromVision: $0.boundingBox, imageSize: imageSize)
-                }
+                let exactBox = (try? candidate.boundingBox(for: match.range)).map { line.pixelRect($0.boundingBox) }
                 let box: CGRect
                 if let exactBox {
                     box = exactBox
@@ -562,10 +671,106 @@ public enum SensitiveDataDetector {
                     cachedLayout = layout
                     box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
                 }
-                result.append(region(for: match, box: box, imageSize: imageSize))
+                result.append(ObservedMatch(
+                    region: region(for: match, box: box, imageSize: imageSize), line: line,
+                    hasExactBox: exactBox?.isEmpty == false
+                ))
             }
         }
-        return mergeDuplicates(result)
+        return result
+    }
+
+    private static let horizontalPadding: CGFloat = 4
+
+    /// Without language correction Vision can join adjacent words to an email.
+    /// Require both a visible word gap and a second reading that only adds spaces.
+    /// An uncertain boundary keeps the original, wider mask.
+    static func verifyEmailBoundaries(
+        _ regions: [SensitiveRegion], in image: CGImage,
+        read: (CGImage) throws -> [VNRecognizedTextObservation]
+    ) rethrows -> [SensitiveRegion] {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        return try regions.map { region in
+            guard region.kind == .email else { return region }
+            let box = region.boundingBox
+            let gaps = wordGaps(in: image, box: box)
+            guard !gaps.words.isEmpty || gaps.leftPadding != nil || gaps.rightPadding != nil else { return region }
+            let tile = box.insetBy(dx: -3 * box.height, dy: -box.height).intersection(bounds)
+            guard let crop = image.cropping(to: tile) else { return region }
+            for observation in try read(crop) {
+                let line = RecognizedLine(observation: observation, tile: tile)
+                guard line.box.contains(CGPoint(x: box.midX, y: box.midY)),
+                      let candidate = observation.topCandidates(1).first,
+                      candidate.string.filter({ !$0.isWhitespace }).contains(region.matchedText) else { continue }
+                for match in detectMatches(in: candidate.string) where match.kind == .email {
+                    guard region.matchedText.contains(match.matchedText),
+                          let word = try? candidate.boundingBox(for: match.range), !word.boundingBox.isEmpty else { continue }
+                    let corrected = line.pixelRect(word.boundingBox)
+                    var left = box.minX, right = box.maxX
+                    // With the same complete address, trim only padding that
+                    // crosses a blank gap confirmed in both readings.
+                    if region.matchedText == match.matchedText {
+                        if let gap = gaps.leftPadding, gap.contains(corrected.minX),
+                           candidate.string[..<match.range.lowerBound].last?.isWhitespace == true {
+                            left = gap.lowerBound
+                        }
+                        if let gap = gaps.rightPadding, gap.contains(corrected.maxX),
+                           candidate.string[match.range.upperBound...].first?.isWhitespace == true {
+                            right = gap.upperBound
+                        }
+                        if left == box.minX, right == box.maxX { continue }
+                    }
+                    if !region.matchedText.hasPrefix(match.matchedText) {
+                        guard let gap = gaps.words.first(where: { $0.contains(corrected.minX) }) else { continue }
+                        left = gap.upperBound - horizontalPadding
+                    }
+                    if !region.matchedText.hasSuffix(match.matchedText) {
+                        guard let gap = gaps.words.first(where: { $0.contains(corrected.maxX) }) else { continue }
+                        right = gap.lowerBound + horizontalPadding
+                    }
+                    guard right > left else { continue }
+                    let mask = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
+                    let verified = SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
+                    return verified.refining(region)
+                }
+            }
+            return region
+        }
+    }
+
+    private struct WordGaps {
+        var words: [ClosedRange<CGFloat>] = []
+        var leftPadding: ClosedRange<CGFloat>?
+        var rightPadding: ClosedRange<CGFloat>?
+    }
+
+    /// Only count uninterrupted background columns inside the word. Use a small
+    /// crop so this check never decodes another full-sized screenshot buffer.
+    private static func wordGaps(in image: CGImage, box: CGRect) -> WordGaps {
+        let width = Int(box.width), height = Int(box.height)
+        var gaps = WordGaps()
+        guard width > 0, height > 0, width <= 2000, height <= 200, let crop = image.cropping(to: box),
+              let context = CGContext(
+                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ), let data = context.data else { return gaps }
+        context.draw(crop, in: CGRect(origin: .zero, size: box.size))
+        let pixels = data.bindMemory(to: UInt32.self, capacity: width * height)
+        let background = pixels[0]
+        let minimum = max(6, Int(ceil(box.height / 3)))
+        let padding = Int(horizontalPadding)
+        var start = 0
+        for x in 0..<width {
+            if (0..<height).allSatisfy({ pixels[$0 * width + x] == background }) { continue }
+            if start > 0, x - start >= padding {
+                let gap = (box.minX + CGFloat(start))...(box.minX + CGFloat(x))
+                if x - start >= minimum { gaps.words.append(gap) }
+                if start < padding, box.minX > 0 { gaps.leftPadding = gap }
+                if x > width - padding, box.maxX < CGFloat(image.width) { gaps.rightPadding = gap }
+            }
+            start = x + 1
+        }
+        return gaps
     }
 
     /// Same as `detectRegions(in:)` for text that was already recognized. The position
@@ -591,7 +796,7 @@ public enum SensitiveDataDetector {
 
     /// Adds a margin so glyph edges stay covered, on whole pixels within the image.
     private static func region(for match: SensitiveMatch, box: CGRect, imageSize: CGSize) -> SensitiveRegion {
-        let padded = box.insetBy(dx: -4, dy: -2).integral
+        let padded = box.insetBy(dx: -horizontalPadding, dy: -2).integral
             .intersection(CGRect(origin: .zero, size: imageSize))
         return SensitiveRegion(kind: match.kind, matchedText: match.matchedText, boundingBox: padded)
     }

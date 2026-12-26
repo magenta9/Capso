@@ -13,6 +13,18 @@ import UniformTypeIdentifiers
 /// model's initial-load path and succeeds, so this is deliberately a fallback
 /// rather than Capso's normal OCR path.
 enum OCRProcessFallback {
+    enum PrewarmStage: String, Sendable {
+        case primary = "--capso-ocr-prewarm"
+        case otherScripts = "--capso-ocr-prewarm-other-scripts"
+    }
+
+    private enum HelperOutput: String, Sendable {
+        case text = "0"
+        case textWithURLs = "1"
+        case sensitive
+    }
+
+    static let prewarmTimeout: TimeInterval = 180
     private static let helperArgument = "--capso-ocr-helper"
     private static let router = OCRFallbackRouter()
     private static let helperLimiter = OCRHelperLimiter(maxConcurrent: 1)
@@ -23,12 +35,22 @@ enum OCRProcessFallback {
     static let defaultHelperTimeout: TimeInterval = 30.0
     static let defaultKillEscalationGracePeriod: TimeInterval = 0.5
 
-    static var shouldSkipPrewarm: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
-    }
-
     static func isUsingFreshProcessFallback() async -> Bool {
         await router.isUsingFreshProcess
+    }
+
+    /// A transient tile error can clear on retry. Use the same uncorrected
+    /// detection in either process so a latched helper keeps precise masks too.
+    static func retrySensitiveRegions(
+        in image: CGImage, router: OCRFallbackRouter = router
+    ) async throws -> [SensitiveRegion] {
+        @Sendable func detectInFreshProcess() async throws -> [SensitiveRegion] {
+            try await readInFreshProcess(image: image, level: .accurate, output: .sensitive)
+        }
+        if await router.isUsingFreshProcess { return try await detectInFreshProcess() }
+        return try await SensitiveDataDetector.detectRegions(in: image) { error in
+            try await router.recover(automaticLanguages: true, primaryError: error, fallback: detectInFreshProcess)
+        }
     }
 
     static func recoverTextAfterPrimaryFailure(
@@ -70,42 +92,61 @@ enum OCRProcessFallback {
         detectURLs: Bool,
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion],
         retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
-        router: OCRFallbackRouter = OCRFallbackRouter()
+        router: OCRFallbackRouter = OCRFallbackRouter(),
+        waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
-        try await router.recognize(
+        if level == .accurate { try await waitForHelper() }
+        return try await router.recognize(
             automaticLanguages: languages == nil,
             primary: { try await run(image, languages, level, detectURLs) },
             fallback: { try await retry(image, languages, level, detectURLs) }
         )
     }
 
-    /// Runs before normal Capso startup when this executable was launched by
-    /// `recognizeInFreshProcess`. It intentionally performs only one direct
-    /// Vision request, then exits without creating windows or registering
-    /// shortcuts.
+    static func prewarmInFreshProcess(_ stage: PrewarmStage) async throws {
+        guard let executable = Bundle.main.executableURL else {
+            throw OCRProcessFallbackError.executableNotFound
+        }
+        let status = try await runProcess(
+            executableURL: executable, arguments: [stage.rawValue], timeout: prewarmTimeout
+        )
+        guard status == 0 else { throw OCRProcessFallbackError.helperFailed(status) }
+    }
+
+    /// Both helpers call OCRKit directly, before app startup or any wait for preparation.
     static func runHelperIfRequested() -> Bool {
         let arguments = CommandLine.arguments
-        guard arguments.count == 6, arguments[1] == helperArgument,
-              let inputURL = URL(string: arguments[2]),
-              let outputURL = URL(string: arguments[3]),
-              let level = recognitionLevel(for: arguments[4]) else {
-            return false
+        guard arguments.count > 1 else { return false }
+        if let stage = PrewarmStage(rawValue: arguments[1]) {
+            guard arguments.count == 2 else { exit(EX_USAGE) }
+            // Enforce the deadline even if the parent no longer exists.
+            DispatchQueue.global().asyncAfter(deadline: .now() + prewarmTimeout) { _exit(1) }
+            Task.detached(priority: .utility) {
+                switch stage {
+                case .primary:
+                    exit(await TextRecognizer.prewarm() ? 0 : 1)
+                case .otherScripts:
+                    await TextRecognizer.prewarmOtherScripts()
+                    exit(0)
+                }
+            }
+            dispatchMain()
         }
+        guard arguments[1] == helperArgument else { return false }
+        guard arguments.count == 6,
+              let inputURL = URL(string: arguments[2]), inputURL.isFileURL,
+              let outputURL = URL(string: arguments[3]), outputURL.isFileURL,
+              let level = recognitionLevel(for: arguments[4]),
+              let output = HelperOutput(rawValue: arguments[5]),
+              output != .sensitive || level == .accurate else { exit(EX_USAGE) }
 
-        let detectURLs = arguments[5] == "1"
         let semaphore = DispatchSemaphore(value: 0)
         let exitCode = ExitCodeBox()
 
         Task.detached(priority: .userInitiated) {
             defer { semaphore.signal() }
             do {
-                let regions = try await recognizeImageFile(
-                    at: inputURL,
-                    languages: nil,
-                    level: level,
-                    detectURLs: detectURLs
-                )
-                let data = try JSONEncoder().encode(regions.map(EncodedRegion.init))
+                let data = try await recognizeImageFile(at: inputURL, level: level, output: output)
                 try data.write(to: outputURL, options: .atomic)
                 exitCode.value = 0
             } catch {
@@ -126,6 +167,15 @@ enum OCRProcessFallback {
         // current app callers do not supply an explicit language list; fail
         // closed rather than silently producing a different recognition mode.
         guard languages == nil else { throw OCRProcessFallbackError.explicitLanguagesUnsupported }
+        let regions: [EncodedRegion] = try await readInFreshProcess(
+            image: image, level: level, output: detectURLs ? .textWithURLs : .text
+        )
+        return regions.map(TextRegion.init)
+    }
+
+    private static func readInFreshProcess<Region: Decodable & Sendable>(
+        image: CGImage, level: RecognitionLevel, output: HelperOutput
+    ) async throws -> [Region] {
         guard let executableURL = Bundle.main.executableURL else {
             throw OCRProcessFallbackError.executableNotFound
         }
@@ -151,7 +201,7 @@ enum OCRProcessFallback {
                         inputURL.absoluteString,
                         outputURL.absoluteString,
                         level == .fast ? "fast" : "accurate",
-                        detectURLs ? "1" : "0",
+                        output.rawValue,
                     ],
                     timeout: defaultHelperTimeout,
                     escalationGracePeriod: defaultKillEscalationGracePeriod
@@ -163,8 +213,7 @@ enum OCRProcessFallback {
 
                 let regions = try await runOnHelperIOQueue {
                     let data = try Data(contentsOf: outputURL)
-                    let encoded = try JSONDecoder().decode([EncodedRegion].self, from: data)
-                    return encoded.map(TextRegion.init)
+                    return try JSONDecoder().decode([Region].self, from: data)
                 }
                 await cleanupTemporaryDirectory(directory)
                 return regions
@@ -244,21 +293,22 @@ enum OCRProcessFallback {
     }
 
     private static func recognizeImageFile(
-        at url: URL,
-        languages: [String]?,
-        level: RecognitionLevel,
-        detectURLs: Bool
-    ) async throws -> [TextRegion] {
+        at url: URL, level: RecognitionLevel, output: HelperOutput
+    ) async throws -> Data {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw OCRProcessFallbackError.invalidInputImage
         }
-        return try await TextRecognizer.recognize(
+        if output == .sensitive {
+            let masks = try await SensitiveDataDetector.detectRegions(in: image)
+            return try JSONEncoder().encode(masks)
+        }
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
-            languages: languages,
-            level: level,
-            detectURLs: detectURLs
+            options: .init(includeBarcodes: false, detectURLs: output == .textWithURLs, level: level)
         )
+        let regions = try OCRFallbackRouter.textInFreshProcess(partial)
+        return try JSONEncoder().encode(regions.map(EncodedRegion.init))
     }
 
     /// Writes lossless uncompressed TIFF for local temporary IPC with the helper
@@ -570,16 +620,26 @@ actor OCRFallbackRouter {
         prefersFreshProcess
     }
 
-    func recover(
+    /// On affected systems even a fresh process can read only its first image.
+    static func textInFreshProcess(_ partial: VisionImagePartialAnalysisResult) throws -> [TextRegion] {
+        try Task.checkCancellation()
+        guard let error = partial.textError else { return partial.result.textRegions }
+        guard isEngineFailure(error), !partial.textBeforeTileFailure.isEmpty else { throw error }
+        return partial.textBeforeTileFailure
+    }
+
+    private static func isEngineFailure(_ error: any Error) -> Bool {
+        error.localizedDescription.contains("TextRecognition.CRImageReaderError")
+            || String(describing: error).contains("CRImageReaderError")
+    }
+
+    func recover<Region: Sendable>(
         automaticLanguages: Bool,
         primaryError: any Error,
-        fallback: @Sendable () async throws -> [TextRegion]
-    ) async throws -> [TextRegion] {
+        fallback: @Sendable () async throws -> [Region]
+    ) async throws -> [Region] {
         try Task.checkCancellation()
-        guard primaryError.localizedDescription.contains("TextRecognition.CRImageReaderError")
-                || String(describing: primaryError).contains("CRImageReaderError") else {
-            throw primaryError
-        }
+        guard Self.isEngineFailure(primaryError) else { throw primaryError }
         let regions = try await fallback()
         try Task.checkCancellation()
         if automaticLanguages {

@@ -503,13 +503,40 @@ public final class AnnotationDocument {
         }
     }
 
-    /// Drops the rects an existing redaction already covers almost exactly
-    /// (intersection over union of at least `threshold`).
-    public func rectsNotYetRedacted(_ rects: [CGRect], threshold: CGFloat = 0.8) -> [CGRect] {
-        let redacted = objects.compactMap { ($0 as? PixelateObject)?.rect }
-        guard !redacted.isEmpty else { return rects }
+    /// Drops fully contained or nearly identical redactions. A solid scan
+    /// requires an existing solid mask at least as opaque as the requested one.
+    public func rectsNotYetRedacted(
+        _ rects: [CGRect], threshold: CGFloat = 0.8, requiredSolidOpacity: CGFloat? = nil
+    ) -> [CGRect] {
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        let layers = objects.reversed().compactMap { object -> (rect: CGRect, samplesSource: Bool)? in
+            guard let mask = object as? PixelateObject else { return nil }
+            if mask.mode == .solid {
+                guard mask.style.opacity > 0, mask.style.opacity >= (requiredSolidOpacity ?? 0) else { return nil }
+            } else if requiredSolidOpacity != nil {
+                return (PixelateObject.normalizedCropRect(mask.rect, imageBounds: bounds), true)
+            }
+            return (mask.rect, false)
+        }
+        guard !layers.isEmpty else { return rects }
         return rects.filter { rect in
-            !redacted.contains { AnnotationGeometry.intersectionOverUnion($0, rect) >= threshold }
+            var matches = false
+            let covered = CGMutablePath()
+            for layer in layers {
+                let overlap = rect.intersection(layer.rect)
+                if layer.samplesSource {
+                    // Blur and pixelation draw from the original image. Only
+                    // solid layers above them can cover the sampled pixels.
+                    if !overlap.isEmpty, !CGPath(rect: overlap, transform: nil).subtracting(covered).isEmpty {
+                        return true
+                    }
+                } else {
+                    if layer.rect.contains(rect) { return false }
+                    if AnnotationGeometry.intersectionOverUnion(layer.rect, rect) >= threshold { matches = true }
+                    if requiredSolidOpacity != nil, !overlap.isEmpty { covered.addRect(overlap) }
+                }
+            }
+            return !matches
         }
     }
 

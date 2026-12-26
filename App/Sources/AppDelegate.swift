@@ -1,7 +1,6 @@
 // App/Sources/AppDelegate.swift
 import AppKit
 import SharedKit
-import OCRKit
 import KeyboardShortcuts
 import Sparkle
 
@@ -173,15 +172,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self?.permissionManager.checkScreenRecordingPermission()
             }
         }
-        // Load Vision's OCR models off the critical path so the first
-        // "Capture Text" of a session doesn't stall on one-time model setup.
-        if !OCRProcessFallback.shouldSkipPrewarm {
-            Task.detached(priority: .utility) {
-                await PerformanceSignpost.withAsyncInterval(.coldStart, name: "Launch.DeferredOCRPrewarm") {
-                    await TextRecognizer.prewarm()
-                }
-            }
-        }
+        OCRPrewarmer.shared.start(settings: settings)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        OCRPrewarmer.shared.stop()
     }
 
     private func registerGlobalShortcuts() {

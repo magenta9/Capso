@@ -727,6 +727,7 @@ public final class AppSettings: @unchecked Sendable {
     // MARK: OCR
     @Setting("ocrKeepLineBreaks", default: true) public var ocrKeepLineBreaks: Bool
     @Setting("ocrDetectLinks", default: true) public var ocrDetectLinks: Bool
+    @Setting("ocrPrewarmSystemBuild") public var ocrPrewarmSystemBuild: String?
     @Setting("ocrOnboardingShown", default: false) public var ocrOnboardingShown: Bool
 
     // MARK: Translation
