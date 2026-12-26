@@ -25,7 +25,7 @@ final class PreferencesWindow {
 
     func show(tab: PreferencesTab? = nil) {
         if let presentation {
-            if let tab { presentation.navigation.show(tab) }
+            presentation.navigation.show(tab ?? presentation.navigation.selectedTab)
             presentation.window.makeKeyAndOrderFront(nil)
         } else {
             let content = PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab)

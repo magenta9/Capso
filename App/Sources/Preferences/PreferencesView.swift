@@ -48,7 +48,9 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
         }
     }
 
-    var title: LocalizedStringKey {
+    var title: LocalizedStringKey { LocalizedStringKey(titleKey) }
+
+    var titleKey: String {
         switch self {
         case .general: "General"
         case .permissions: "Permissions"
@@ -121,7 +123,7 @@ struct PreferencesView: View {
     private var splitLayout: some View {
         NavigationSplitView(columnVisibility: .constant(.all)) {
             List(selection: Binding<PreferencesTab?>(
-                get: { navigation.selectedTab },
+                get: { navigation.isSearching ? nil : navigation.selectedTab },
                 set: { if let tab = $0 { navigation.show(tab) } }
             )) {
                 ForEach(PreferencesTab.allCases, id: \.self) { tab in
@@ -132,6 +134,11 @@ struct PreferencesView: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                searchField
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+            }
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(180)
         } detail: {
@@ -155,7 +162,15 @@ struct PreferencesView: View {
 #endif
 
     var legacyLayout: some View {
-        LegacySettingsLayout(navigation: navigation, detail: content)
+        LegacySettingsLayout(navigation: navigation, searchField: searchField) { content }
+    }
+
+    private var searchField: SettingsSearchField {
+        SettingsSearchField(navigation: navigation, results: searchResults)
+    }
+
+    private func searchResults() -> [SettingsSearch.Entry] {
+        SettingsSearch.matches(navigation.query, viewModel: viewModel, updateManager: updateManager)
     }
 
     @ViewBuilder
@@ -174,51 +189,59 @@ struct PreferencesView: View {
     }
 
     private var scrollContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                switch navigation.selectedTab {
-                case .general:
-                    GeneralSettingsView(viewModel: viewModel, updateManager: updateManager)
-                case .permissions:
-                    PermissionSettingsView(viewModel: viewModel)
-                case .screenshots:
-                    ScreenshotSettingsView(viewModel: viewModel)
-                case .recording:
-                    RecordingSettingsView(viewModel: viewModel)
-                case .delivery:
-                    DeliverySettingsView(viewModel: viewModel)
-                case .ocr:
-                    TextAndTranslationSettingsView(viewModel: viewModel)
-                case .shortcuts:
-                    ShortcutSettingsView(viewModel: viewModel)
-                }
+        let searching = navigation.isSearching
+        return SettingsContent(navigation: navigation) {
+            switch navigation.selectedTab {
+            case .general:
+                GeneralSettingsView(viewModel: viewModel, updateManager: updateManager)
+            case .permissions:
+                PermissionSettingsView(viewModel: viewModel)
+            case .screenshots:
+                ScreenshotSettingsView(viewModel: viewModel)
+            case .recording:
+                RecordingSettingsView(viewModel: viewModel)
+            case .delivery:
+                DeliverySettingsView(viewModel: viewModel)
+            case .ocr:
+                TextAndTranslationSettingsView(viewModel: viewModel)
+            case .shortcuts:
+                ShortcutSettingsView(viewModel: viewModel)
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .id(navigation.selectedTab)
+        // Keep the current page mounted so clearing a search preserves in-progress edits.
+        .opacity(searching ? 0 : 1)
+        .disabled(searching)
+        .allowsHitTesting(!searching)
+        .accessibilityHidden(searching)
+        .overlay {
+            if searching {
+                SettingsSearchResults(navigation: navigation, entries: searchResults())
+            }
+        }
     }
 }
 
 private struct LegacySettingsLayout<Detail: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let navigation: PreferencesNavigation
-    let detail: Detail
+    let searchField: SettingsSearchField
+    @ViewBuilder let detail: () -> Detail
 
     var body: some View {
         HStack(spacing: 0) {
             sidebarContent
             Divider()
                 .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
-            detail
+            detail()
         }
     }
 
     private var sidebarContent: some View {
         VStack(spacing: 2) {
+            searchField
+                .padding(.bottom, 6)
             ForEach(PreferencesTab.allCases, id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: navigation.selectedTab == tab) {
+                SidebarButton(tab: tab, isSelected: !navigation.isSearching && navigation.selectedTab == tab) {
                     navigation.show(tab)
                 }
             }

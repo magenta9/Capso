@@ -35,7 +35,7 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Startup") {
                 SettingCard {
-                    SettingRow(label: "Launch at Login", sublabel: "Start Capso when you log in") {
+                    SettingRow(.launchAtLogin) {
                         LaunchAtLogin.Toggle { Text("") }
                             .toggleStyle(.switch)
                             .controlSize(.small)
@@ -43,8 +43,7 @@ struct GeneralSettingsView: View {
                             .accessibilityLabel(Text("Launch at Login"))
                     }
                     SettingToggleRow(
-                        label: "Show Menu Bar Icon",
-                        sublabel: "Hide for a minimalist menu bar — shortcuts still work",
+                        .showMenuBarIcon,
                         showDivider: true,
                         isOn: menuBarToggleBinding
                     )
@@ -53,17 +52,13 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Menu Bar Icon Click") {
                 SettingCard {
-                    SettingRow(label: "Left Click", sublabel: "What a click on the menu bar icon does") {
+                    SettingRow(.menuBarLeftClickAction) {
                         MenuBarClickActionPicker(selection: $viewModel.menuBarLeftClickAction)
                     }
-                    SettingRow(
-                        label: "Right Click",
-                        sublabel: "Also applies to Control-click. Option-click always shows the menu.",
-                        showDivider: true
-                    ) {
+                    SettingRow(.menuBarRightClickAction, showDivider: true) {
                         MenuBarClickActionPicker(selection: $viewModel.menuBarRightClickAction)
                     }
-                    SettingRow(label: "Menu Bar Items", showDivider: true) {
+                    SettingRow(.menuBarItems, showDivider: true) {
                         Button("Customize…") {
                             showingMenuBarItems = true
                         }
@@ -76,15 +71,10 @@ struct GeneralSettingsView: View {
             SettingGroup(title: "Automation") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Automation URLs",
-                        sublabel: "Allow Alfred, Raycast, Shortcuts, and other apps to trigger captures",
+                        .automationURLsEnabled,
                         isOn: $viewModel.automationURLsEnabled
                     )
-                    SettingRow(
-                        label: "Supported URLs",
-                        sublabel: "View all commands for Raycast, Alfred, and Shortcuts",
-                        showDivider: true
-                    ) {
+                    SettingRow(.supportedURLs, showDivider: true) {
                         Button("View Commands…") {
                             showingAutomationURLs = true
                         }
@@ -96,8 +86,7 @@ struct GeneralSettingsView: View {
             SettingGroup(title: "Sound") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Shutter Sound",
-                        sublabel: "Play sound after capture",
+                        .playShutterSound,
                         isOn: $viewModel.playShutterSound
                     )
                 }
@@ -106,10 +95,10 @@ struct GeneralSettingsView: View {
             SettingGroup(title: "Privacy") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Offline Mode",
+                        .offlineMode,
                         sublabel: viewModel.isOfflineModeManaged
                             ? "Managed by your organization"
-                            : "Disable update checks and online translation",
+                            : nil,
                         isOn: $viewModel.offlineMode,
                         isDisabled: viewModel.isOfflineModeManaged
                     )
@@ -131,6 +120,7 @@ struct GeneralSettingsView: View {
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
+                        .settingsTarget(.item(.offlineRelaunch))
                     }
                 }
             }
@@ -142,16 +132,15 @@ struct GeneralSettingsView: View {
             SettingGroup(title: "Diagnostics") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Diagnostic Logging",
-                        sublabel: "Write local troubleshooting logs when enabled",
+                        .diagnosticLoggingEnabled,
                         isOn: $viewModel.diagnosticLoggingEnabled
                     )
-                    SettingRow(label: "Diagnostic Logs", sublabel: "Open Capso's local log folder", showDivider: true) {
+                    SettingRow(.diagnosticLogs, showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "folder") {
                             openDiagnosticLogs()
                         }
                     }
-                    SettingRow(label: "Crash Reports", sublabel: "Open macOS DiagnosticReports", showDivider: true) {
+                    SettingRow(.crashReports, showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "doc.text.magnifyingglass") {
                             openCrashReports()
                         }
@@ -161,28 +150,28 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "About") {
                 SettingCard {
-                    SettingRow(label: "Version") {
+                    SettingRow(.version) {
                         Text(viewModel.appVersion)
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                             .fontDesign(.monospaced)
                     }
-                    SettingRow(label: "Report a Bug", sublabel: "Found something broken?", showDivider: true) {
+                    SettingRow(.reportBug, showDivider: true) {
                         ExternalLinkButton(title: "Report", icon: "ladybug") {
                             openURL("https://github.com/lzhgus/Capso/issues/new?template=bug_report.yml&labels=bug")
                         }
                     }
-                    SettingRow(label: "Request a Feature", sublabel: "Have an idea?", showDivider: true) {
+                    SettingRow(.requestFeature, showDivider: true) {
                         ExternalLinkButton(title: "Request", icon: "lightbulb") {
                             openURL("https://github.com/lzhgus/Capso/issues/new?template=feature_request.yml&labels=enhancement")
                         }
                     }
-                    SettingRow(label: "Source Code", sublabel: "View on GitHub", showDivider: true) {
+                    SettingRow(.sourceCode, showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "chevron.left.forwardslash.chevron.right") {
                             openURL("https://github.com/lzhgus/Capso")
                         }
                     }
-                    SettingRow(label: "Follow on X", sublabel: "Updates from @lzhgus", showDivider: true) {
+                    SettingRow(.followOnX, showDivider: true) {
                         ExternalLinkButton(title: "Follow", icon: "at") {
                             openURL("https://x.com/lzhgus")
                         }
@@ -212,7 +201,7 @@ struct GeneralSettingsView: View {
         let language = viewModel.interfaceLanguage
         return SettingGroup(title: "Language") {
             SettingCard {
-                SettingRow(label: "Interface Language") {
+                SettingRow(.interfaceLanguage) {
                     Picker("Interface Language", selection: Binding(
                         get: { language.selection },
                         set: { language.select($0) }

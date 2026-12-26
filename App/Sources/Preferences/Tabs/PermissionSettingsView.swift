@@ -23,6 +23,7 @@ struct PermissionSettingsView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .controlSize(.small)
+                .settingsTarget(.item(.refreshPermissions))
             }
 
             SettingGroup(title: "Privacy & Security") {
@@ -42,8 +43,8 @@ struct PermissionSettingsView: View {
             ForEach(Array(Self.canonicalOrder.enumerated()), id: \.element) { index, kind in
                 permissionRow(
                     kind: kind,
-                    title: Self.rowTitle(for: kind),
-                    subtitle: Self.rowSubtitle(for: kind),
+                    title: LocalizedStringKey(Self.rowTitle(for: kind)),
+                    subtitle: LocalizedStringKey(Self.rowSubtitle(for: kind)),
                     status: viewModel.permissionStatus(for: kind),
                     showDivider: index > 0
                 )
@@ -60,7 +61,7 @@ struct PermissionSettingsView: View {
     ) -> some View {
         let isGranted = status.isGranted
         let action = kind.primaryAction(for: status)
-        return SettingRow(label: title, sublabel: subtitle, showDivider: showDivider) {
+        return SettingRow(label: title, sublabel: subtitle, showDivider: showDivider, searchTarget: .permission(kind)) {
             HStack(spacing: 10) {
                 statusBadge(isGranted)
                 Button(action: {
@@ -98,7 +99,7 @@ struct PermissionSettingsView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
-    private static func rowTitle(for kind: PermissionKind) -> LocalizedStringKey {
+    static func rowTitle(for kind: PermissionKind) -> String {
         switch kind {
         case .screenRecording: "Screen Recording"
         case .accessibility: "Accessibility"
@@ -108,7 +109,7 @@ struct PermissionSettingsView: View {
         }
     }
 
-    private static func rowSubtitle(for kind: PermissionKind) -> LocalizedStringKey {
+    static func rowSubtitle(for kind: PermissionKind) -> String {
         switch kind {
         case .screenRecording: "Required for screenshots and recording"
         case .accessibility: "Required for selected text translation"

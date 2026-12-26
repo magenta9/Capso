@@ -38,8 +38,9 @@ struct DeliverySettingsView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+                    .settingsTarget(.item(.quickAccessPosition))
 
-                    SettingRow(label: "Card size", showDivider: true) {
+                    SettingRow(.quickAccessCardSize, showDivider: true) {
                         Picker("Card size", selection: $viewModel.quickAccessCardSize) {
                             Text("Small").tag(QuickAccessCardSize.small)
                             Text("Default").tag(QuickAccessCardSize.default)
@@ -50,26 +51,24 @@ struct DeliverySettingsView: View {
                     }
 
                     SettingToggleRow(
-                        label: "Follow Pointer Across Displays",
+                        .quickAccessFollowsPointer,
                         showDivider: true,
                         isOn: $viewModel.quickAccessFollowsPointer
                     )
 
                     SettingToggleRow(
-                        label: "Swipe Gestures",
-                        sublabel: "Swipe a preview toward the screen edge to close it, or down to tuck it away",
+                        .quickAccessSwipeGestures,
                         showDivider: true,
                         isOn: $viewModel.quickAccessSwipeGestures
                     )
 
                     SettingToggleRow(
-                        label: "Auto-Close Preview",
-                        sublabel: "Unsaved recordings stay open",
+                        .quickAccessAutoClose,
                         showDivider: true,
                         isOn: $viewModel.quickAccessAutoClose
                     )
 
-                    SettingRow(label: "Close After", showDivider: true) {
+                    SettingRow(.quickAccessAutoCloseInterval, showDivider: true) {
                         Picker("", selection: $viewModel.quickAccessAutoCloseInterval) {
                             Text("5s").tag(5)
                             Text("10s").tag(10)
@@ -82,8 +81,7 @@ struct DeliverySettingsView: View {
                     }
 
                     SettingToggleRow(
-                        label: "Close After Dragging",
-                        sublabel: "Close the preview once it's dropped into another app",
+                        .quickAccessCloseAfterDrag,
                         showDivider: true,
                         isOn: $viewModel.quickAccessCloseAfterDrag
                     )
@@ -94,7 +92,7 @@ struct DeliverySettingsView: View {
 
             SettingGroup(title: "Save Location") {
                 SettingCard {
-                    SettingRow(label: "Export To") {
+                    SettingRow(.exportLocation) {
                         HStack(spacing: 8) {
                             Text(displayedPath)
                                 .font(.system(size: 12))
@@ -109,8 +107,7 @@ struct DeliverySettingsView: View {
                         }
                     }
                     SettingToggleRow(
-                        label: "Monthly Screenshot Folders",
-                        sublabel: "Save screenshots into yyyy-MM subfolders",
+                        .screenshotMonthlyFolders,
                         showDivider: true,
                         isOn: $viewModel.screenshotMonthlyFolders
                     )

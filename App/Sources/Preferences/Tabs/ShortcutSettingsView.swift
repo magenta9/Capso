@@ -83,6 +83,7 @@ struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var confirmReset = false
     @State private var showAdvanced = false
+    @Environment(\.settingsDestination) private var destination
     @State private var canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
 
     static func canSwapSmartScreenshotWithCaptureArea(
@@ -98,17 +99,17 @@ struct ShortcutSettingsView: View {
         KeyboardShortcuts.setShortcut(firstShortcut, for: second)
         KeyboardShortcuts.setShortcut(secondShortcut, for: first)
     }
-    private struct ContextualShortcut: Identifiable {
+    struct ContextualShortcut: Identifiable {
         let id: String
-        let scope: LocalizedStringKey
-        let action: LocalizedStringKey
+        let scope: String
+        let action: String
         /// One or more keycaps to render for this action. `.copy` in
         /// All-in-One lists all three bindings (⌘C, Return, ⌘⇧C) so users
         /// discover Return and ⌘⇧C alongside ⌘C — see issue #237.
         let shortcuts: [String]
     }
 
-    private let contextualShortcuts: [ContextualShortcut] = [
+    static let contextualShortcuts: [ContextualShortcut] = [
         ContextualShortcut(id: "select-full-screen", scope: "Selection", action: "Select Full Screen", shortcuts: ["F"]),
         ContextualShortcut(id: "all-in-one-copy", scope: "Smart Screenshot", action: "Copy selected area", shortcuts: ["⌘C", "⏎", "⌘⇧C"]),
         ContextualShortcut(id: "all-in-one-save", scope: "Smart Screenshot", action: "Save selected area", shortcuts: ["⌘S"]),
@@ -151,6 +152,7 @@ struct ShortcutSettingsView: View {
                 }
                 Button("Use Two Shortcuts…") { confirmReset = true }
                     .controlSize(.small)
+                    .settingsTarget(.item(.useTwoShortcuts))
                     .alert("Use Two Shortcuts?", isPresented: $confirmReset) {
                         Button("Replace Shortcuts", role: .destructive) {
                             CaptureShortcuts.applyTwoShortcuts()
@@ -203,10 +205,15 @@ struct ShortcutSettingsView: View {
             SettingGroup(title: "Contextual Shortcuts") {
                 SettingCard {
                     centerLockRow
-                    ForEach(Array(contextualShortcuts.enumerated()), id: \.element.id) { _, item in
+                    ForEach(Array(Self.contextualShortcuts.enumerated()), id: \.element.id) { _, item in
                         contextualShortcutRow(item, showDivider: true)
                     }
                 }
+            }
+        }
+        .onChange(of: destination, initial: true) {
+            if destination?.target.requiresAdvancedShortcuts == true {
+                showAdvanced = true
             }
         }
         .onAppear {
@@ -219,8 +226,7 @@ struct ShortcutSettingsView: View {
 
     private var centerLockRow: some View {
         SettingRow(
-            label: "Center 1:1 from click",
-            sublabel: "Selection",
+            .squareCenterLockShortcut,
             showDivider: false
         ) {
             HStack(spacing: 6) {
@@ -241,7 +247,7 @@ struct ShortcutSettingsView: View {
         showDivider: Bool = false,
         help: LocalizedStringKey? = nil
     ) -> some View {
-        let row = SettingRow(label: label, showDivider: showDivider) {
+        let row = SettingRow(label: label, showDivider: showDivider, searchTarget: .shortcut(name.rawValue)) {
             if name == .captureAllInOne {
                 Button {
                     guard Self.canSwapSmartScreenshotWithCaptureArea() else {
@@ -274,7 +280,12 @@ struct ShortcutSettingsView: View {
     }
 
     private func contextualShortcutRow(_ item: ContextualShortcut, showDivider: Bool = false) -> some View {
-        SettingRow(label: item.action, sublabel: item.scope, showDivider: showDivider) {
+        SettingRow(
+            label: LocalizedStringKey(item.action),
+            sublabel: LocalizedStringKey(item.scope),
+            showDivider: showDivider,
+            searchTarget: .contextual(item.id)
+        ) {
             HStack(spacing: 6) {
                 ForEach(Array(item.shortcuts.enumerated()), id: \.offset) { _, shortcut in
                     ShortcutKeycap(text: shortcut)
@@ -504,7 +515,7 @@ private struct ShortcutKeycap: View {
 }
 
 /// Helps hand ⇧⌘3 / ⇧⌘4 / ⇧⌘5 over from the macOS screenshot tool to Capso.
-private struct SystemScreenshotShortcutsCard: View {
+struct SystemScreenshotShortcutsCard: View {
     @State private var systemShortcutsOn = SystemScreenshotShortcuts.areEnabled
     @State private var capsoUsesAny = Self.capsoUsesAnySystemKey
 
@@ -514,8 +525,12 @@ private struct SystemScreenshotShortcutsCard: View {
 
     /// Once any Capso action uses one of these keys, the user has set them up themselves.
     private static var capsoUsesAnySystemKey: Bool {
+        usesAnySystemKey(KeyboardShortcuts.Name.allCapso)
+    }
+
+    static func usesAnySystemKey(_ names: [KeyboardShortcuts.Name]) -> Bool {
         let systemKeys = assignments.map { KeyboardShortcuts.Shortcut($0.1, modifiers: [.command, .shift]) }
-        return KeyboardShortcuts.Name.allCapso.contains { name in
+        return names.contains { name in
             KeyboardShortcuts.getShortcut(for: name).map(systemKeys.contains) ?? false
         }
     }
@@ -567,5 +582,6 @@ private struct SystemScreenshotShortcutsCard: View {
         .background(tint.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.2), lineWidth: 0.5))
+        .settingsTarget(.systemShortcuts)
     }
 }
