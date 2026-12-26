@@ -236,6 +236,35 @@ struct OCRKitTests {
         #expect(levels.value == [.accurate])
     }
 
+    @Test("A late engine failure after cancellation cannot start fast fallback")
+    func lateEngineFailureAfterCancellation() async throws {
+        let image = try blankImage()
+        let limiter = VisionConcurrencyLimiter(maxConcurrent: 1)
+        let entered = AsyncSignal()
+        let finish = DispatchSemaphore(value: 0)
+        defer { finish.signal() }
+        let levels = Locked<[VNRequestTextRecognitionLevel]>([])
+        let task = Task {
+            try await recognizeWithVision(image: image, limiter: limiter) { _, request in
+                let level = request.recognitionLevel
+                levels.withLock { $0.append(level) }
+                if level == .accurate {
+                    entered.signal()
+                    #expect(finish.wait(timeout: .now() + 5) == .success)
+                }
+                throw Self.accurateEngineError
+            }
+        }
+        try #require(try await entered.wait(timeout: .seconds(5)))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        finish.signal()
+        // The caller resumes before Vision drains. Wait for the worker before checking retries.
+        let permit = try await limiter.acquire()
+        permit.release()
+        #expect(levels.value == [.accurate])
+    }
+
     @Test("Pre-cancelled recognize throws CancellationError without running Vision")
     func preCancelledRecognizeThrowsCancellationError() async throws {
         let image = try blankImage()

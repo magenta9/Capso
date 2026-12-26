@@ -79,15 +79,20 @@ public struct VisionImagePartialAnalysisResult: Sendable {
     public let result: VisionImageAnalysisResult
     public let textError: (any Error)?
     public let barcodeError: (any Error)?
+    /// A successful first read when a later tile failed. Keep it separate from
+    /// the requested result so callers can still retry the failed analysis.
+    public let textBeforeTileFailure: [TextRegion]
 
     public init(
         result: VisionImageAnalysisResult,
         textError: (any Error)? = nil,
-        barcodeError: (any Error)? = nil
+        barcodeError: (any Error)? = nil,
+        textBeforeTileFailure: [TextRegion] = []
     ) {
         self.result = result
         self.textError = textError
         self.barcodeError = barcodeError
+        self.textBeforeTileFailure = textBeforeTileFailure
     }
 }
 
@@ -193,6 +198,7 @@ public enum VisionImageAnalyzer {
             let size = CGSize(width: image.width, height: image.height)
             var batch = try autoreleasepool { try read(image, includeBarcodes: options.includeBarcodes) }
             var lines: [RecognizedLine] = []
+            var textBeforeTileFailure: [TextRegion] = []
             if batch.textError == nil, options.includeText || options.includeSensitiveData {
                 do {
                     lines = try TiledTextRequest.refine(
@@ -206,6 +212,13 @@ public enum VisionImageAnalyzer {
                 } catch {
                     if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
                     batch.textError = error
+                    if options.includeText {
+                        let bounds = CGRect(origin: .zero, size: size)
+                        textBeforeTileFailure = TextRecognizer.regions(
+                            from: batch.text.map { RecognizedLine(observation: $0, tile: bounds) },
+                            detectURLs: options.detectURLs, originalBoxes: []
+                        )
+                    }
                 }
             }
 
@@ -229,7 +242,8 @@ public enum VisionImageAnalyzer {
                 sensitiveRegions: sensitive
             )
             return VisionImagePartialAnalysisResult(
-                result: result, textError: batch.textError, barcodeError: batch.barcodeError
+                result: result, textError: batch.textError, barcodeError: batch.barcodeError,
+                textBeforeTileFailure: textBeforeTileFailure
             )
         }
 

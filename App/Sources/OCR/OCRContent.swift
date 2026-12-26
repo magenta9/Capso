@@ -7,6 +7,7 @@ enum OCRContent {
     /// Text and QR codes share the initial image upload. Extra text tiles do not rescan codes.
     /// A failure on one side is only reported when the other found nothing.
     static func recognize(image: CGImage, detectURLs: Bool) async throws -> [TextRegion] {
+        try await OCRPrewarmer.shared.waitForHelper()
         if await OCRProcessFallback.isUsingFreshProcessFallback() {
             async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
             let text: [TextRegion]
@@ -20,7 +21,6 @@ enum OCRContent {
             return merge(text: text, codes: await detectedCodes ?? [])
         }
 
-        try await OCRPrewarmer.shared.waitForHelper()
         let partial = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
             options: VisionImageAnalysisOptions(

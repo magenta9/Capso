@@ -259,6 +259,8 @@ struct VisionImageAnalyzerTests {
         #expect(result.barcodeError == nil)
         #expect(result.result.barcodeRegions.map(\.text) == ["https://capso.app/qr"])
         #expect(result.result.textRegions.isEmpty)
+        #expect(result.textBeforeTileFailure.contains { $0.text.contains("Capso") })
+        #expect(result.textBeforeTileFailure.contains { $0.isURL && $0.text.contains("https://capso.app/docs") })
         let expected: [VNRequestTextRecognitionLevel] = language == "en-US"
             ? [.accurate, .accurate, .fast] : [.accurate, .accurate]
         #expect(attempts.withLock { $0 } == expected)

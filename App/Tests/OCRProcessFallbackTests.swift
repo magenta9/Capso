@@ -14,6 +14,24 @@ final class OCRProcessFallbackTests: XCTestCase {
         try await OCRProcessFallback.prewarmInFreshProcess(.otherScripts)
     }
 
+    func testFreshProcessUsesItsFirstReadOnlyForATileEngineFailure() throws {
+        let line = TextRegion(text: "渡口", boundingBox: CGRect(x: 72, y: 310, width: 120, height: 60), confidence: 1)
+        let partial = VisionImagePartialAnalysisResult(
+            result: .empty, textError: Self.engineError, textBeforeTileFailure: [line]
+        )
+        let recovered = try OCRFallbackRouter.textInFreshProcess(partial)
+        XCTAssertEqual(recovered.map(\.text), [line.text])
+        XCTAssertEqual(recovered.map(\.boundingBox), [line.boundingBox])
+
+        let unrelated = NSError(domain: "OtherOCRFailure", code: 42)
+        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
+            result: .empty, textError: unrelated, textBeforeTileFailure: [line]
+        ))) { XCTAssertEqual($0 as NSError, unrelated) }
+        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
+            result: .empty, textError: Self.engineError
+        ))) { XCTAssertEqual($0 as NSError, Self.engineError) }
+    }
+
     func testMalformedHelperCommandDoesNotFallThroughToNormalLaunch() async throws {
         let executable = try XCTUnwrap(Bundle.main.executableURL)
         for arguments in [["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"]] {

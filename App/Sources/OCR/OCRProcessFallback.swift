@@ -75,12 +75,10 @@ enum OCRProcessFallback {
         router: OCRFallbackRouter = OCRFallbackRouter(),
         waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
-        try await router.recognize(
+        if level == .accurate { try await waitForHelper() }
+        return try await router.recognize(
             automaticLanguages: languages == nil,
-            primary: {
-                if level == .accurate { try await waitForHelper() }
-                return try await run(image, languages, level, detectURLs)
-            },
+            primary: { try await run(image, languages, level, detectURLs) },
             fallback: { try await retry(image, languages, level, detectURLs) }
         )
     }
@@ -282,12 +280,11 @@ enum OCRProcessFallback {
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw OCRProcessFallbackError.invalidInputImage
         }
-        return try await TextRecognizer.recognize(
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
-            languages: languages,
-            level: level,
-            detectURLs: detectURLs
+            options: .init(includeBarcodes: false, detectURLs: detectURLs, languages: languages, level: level)
         )
+        return try OCRFallbackRouter.textInFreshProcess(partial)
     }
 
     /// Writes lossless uncompressed TIFF for local temporary IPC with the helper
@@ -599,16 +596,26 @@ actor OCRFallbackRouter {
         prefersFreshProcess
     }
 
+    /// On affected systems even a fresh process can read only its first image.
+    static func textInFreshProcess(_ partial: VisionImagePartialAnalysisResult) throws -> [TextRegion] {
+        try Task.checkCancellation()
+        guard let error = partial.textError else { return partial.result.textRegions }
+        guard isEngineFailure(error), !partial.textBeforeTileFailure.isEmpty else { throw error }
+        return partial.textBeforeTileFailure
+    }
+
+    private static func isEngineFailure(_ error: any Error) -> Bool {
+        error.localizedDescription.contains("TextRecognition.CRImageReaderError")
+            || String(describing: error).contains("CRImageReaderError")
+    }
+
     func recover(
         automaticLanguages: Bool,
         primaryError: any Error,
         fallback: @Sendable () async throws -> [TextRegion]
     ) async throws -> [TextRegion] {
         try Task.checkCancellation()
-        guard primaryError.localizedDescription.contains("TextRecognition.CRImageReaderError")
-                || String(describing: primaryError).contains("CRImageReaderError") else {
-            throw primaryError
-        }
+        guard Self.isEngineFailure(primaryError) else { throw primaryError }
         let regions = try await fallback()
         try Task.checkCancellation()
         if automaticLanguages {

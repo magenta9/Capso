@@ -104,6 +104,22 @@ final class OCRPrewarmerTests: XCTestCase {
     }
 
     func testOnlyAccurateRequestsWaitAndOneCancellationLeavesOtherRequestsRunning() async throws {
+        try await checkPreparationWait(usingFreshProcess: false)
+    }
+
+    func testAccurateRequestsStillWaitAndCancelIndependentlyAfterRecovery() async throws {
+        try await checkPreparationWait(usingFreshProcess: true)
+    }
+
+    private func checkPreparationWait(usingFreshProcess: Bool) async throws {
+        let router = OCRFallbackRouter()
+        if usingFreshProcess {
+            _ = try await router.recover(
+                automaticLanguages: true,
+                primaryError: NSError(domain: "TextRecognition.CRImageReaderError", code: 1),
+                fallback: { [] }
+            )
+        }
         let (primary, releasePrimary) = AsyncStream<Void>.makeStream()
         let (background, releaseBackground) = AsyncStream<Void>.makeStream()
         defer {
@@ -128,19 +144,28 @@ final class OCRPrewarmerTests: XCTestCase {
         let fast = expectation(description: "Fast recognition ran before preparation")
         let cancelled = expectation(description: "Cancelled before preparation")
         let ready = expectation(description: "Accurate recognition ran before the other scripts finished")
+        @Sendable func execute(_ level: RecognitionLevel) -> [TextRegion] {
+            if level == .accurate {
+                XCTAssertEqual(settings.ocrPrewarmSystemBuild, "current")
+                ready.fulfill()
+            } else {
+                XCTAssertNil(settings.ocrPrewarmSystemBuild)
+                fast.fulfill()
+            }
+            return []
+        }
         @Sendable func read(_ level: RecognitionLevel) async throws {
             _ = try await OCRProcessFallback.recognize(
                 image: image, languages: nil, level: level, detectURLs: false,
                 run: { _, _, level, _ in
-                    if level == .accurate {
-                        XCTAssertEqual(settings.ocrPrewarmSystemBuild, "current")
-                        ready.fulfill()
-                    } else {
-                        XCTAssertNil(settings.ocrPrewarmSystemBuild)
-                        fast.fulfill()
-                    }
-                    return []
+                    XCTAssertFalse(usingFreshProcess)
+                    return execute(level)
                 },
+                retry: { _, _, level, _ in
+                    XCTAssertTrue(usingFreshProcess)
+                    return execute(level)
+                },
+                router: router,
                 waitForHelper: {
                     waiting.fulfill()
                     try await warmer.waitForHelper()
