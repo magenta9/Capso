@@ -84,6 +84,7 @@ struct CaptureIconButton: View {
 /// The live selection cannot handle Return while the frozen canvas can.
 struct SelectionResultActions: View {
     let hasCanvas: Bool
+    var returnCopiesImage = true
     let onPin: () -> Void
     let onSave: () -> Void
     let onCancel: () -> Void
@@ -97,7 +98,7 @@ struct SelectionResultActions: View {
     }
 
     var copyHelp: String {
-        let shortcuts = hasCanvas ? "⌘C · ⏎ · ⌘⇧C" : "⌘C · ⌘⇧C"
+        let shortcuts = hasCanvas && returnCopiesImage ? "⌘C · ⏎ · ⌘⇧C" : "⌘C · ⌘⇧C"
         return hasCanvas ? String(localized: "Copy selected area (\(shortcuts))") : "\(copyTitle) (\(shortcuts))"
     }
 

@@ -79,7 +79,7 @@ enum AnnotationToolbarChrome {
     ) -> Bool {
         if isFontSizeMode { return true }
         let effectiveTool = (tool == .select ? selectedObject.map(AnnotationStyleState.tool(for:)) : tool) ?? tool
-        if effectiveTool == .spotlight { return false }
+        if effectiveTool == .spotlight || effectiveTool == .ruler { return false }
         if effectiveTool == .pixelate && redactionMode == .solid { return false }
         return true
     }
@@ -92,7 +92,7 @@ enum AnnotationToolbarChrome {
     ) -> Bool {
         if isFontSizeMode { return true }
         let effectiveTool = (tool == .select ? selectedObject.map(AnnotationStyleState.tool(for:)) : tool) ?? tool
-        return effectiveTool != .spotlight
+        return effectiveTool != .spotlight && effectiveTool != .ruler
     }
 
     /// Also offered for a loupe picked with the Select tool.
@@ -107,6 +107,7 @@ extension AnnotationTool {
         case .select: return "cursorarrow"
         case .arrow: return "arrow.up.right"
         case .line: return "line.diagonal"
+        case .ruler: return "ruler"
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
         case .text: return "textformat"

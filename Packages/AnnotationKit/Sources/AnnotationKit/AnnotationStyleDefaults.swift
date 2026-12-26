@@ -301,6 +301,7 @@ public struct AnnotationStyleState: Equatable, Sendable {
         case is EllipseObject: .ellipse
         case is ArrowObject: .arrow
         case is LineObject: .line
+        case is RulerObject: .ruler
         case is TextObject: .text
         case is PixelateObject: .pixelate
         case is CounterObject: .counter

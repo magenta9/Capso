@@ -15,3 +15,8 @@ _Avoid_: OCR Overlay, Instant OCR Toast
 **Recognized Region**:
 A single block of printed text or QR code payload detected within an image, together with its location on the source image.
 _Avoid_: Text block, OCR item
+
+## Smart Screenshot
+
+**Pixel Ruler**:
+An axis-aligned distance on a frozen screenshot, measured in source pixels or display points. A preview is temporary. A fixed measurement is an editable annotation that appears in the output.

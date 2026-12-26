@@ -293,6 +293,7 @@ final class HighlighterTextRegionLoader {
 struct AnnotationCanvasView: NSViewRepresentable {
     let document: AnnotationDocument
     let sourceImage: CGImage
+    var imagePixelScale: CGFloat?
     let currentTool: AnnotationTool
     let currentStyle: AnnotationKit.StrokeStyle
     let redactionMode: RedactionMode
@@ -316,6 +317,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// Keeps the canvas backdrop clear and suppresses the gray/checkerboard layers
     /// when embedded over a frozen capture screenshot.
     var usesTransparentBackdrop: Bool = false
+    var rulerSession: PixelRulerSession?
     var onDocumentChanged: (() -> Void)?
     var onSwitchToSelect: (() -> Void)?
     /// Called when the inline text editor appears. Passes the effective
@@ -347,13 +349,15 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// All drawing tools — including text — stay active until the user picks
     /// another tool or presses Esc.
     static let stickyTools: Set<AnnotationTool> = [
-        .arrow, .line, .rectangle, .ellipse, .text, .pixelate,
+        .arrow, .line, .ruler, .rectangle, .ellipse, .text, .pixelate,
         .counter, .freehand, .highlighter, .spotlight, .loupe
     ]
 
     func makeNSView(context: Context) -> AnnotationCanvasNSView {
         let view = AnnotationCanvasNSView()
         view.document = document
+        view.imagePixelScale = imagePixelScale
+        view.rulerSession = rulerSession
         view.syncGeometry(sourceImage: sourceImage, zoomScale: zoomScale, canvasOrigin: canvasOrigin)
         view.currentTool = currentTool
         view.currentStyle = currentStyle
@@ -400,6 +404,10 @@ struct AnnotationCanvasView: NSViewRepresentable {
     func updateNSView(_ nsView: AnnotationCanvasNSView, context: Context) {
         if nsView.document !== document {
             nsView.document = document
+        }
+        nsView.imagePixelScale = imagePixelScale
+        if nsView.rulerSession !== rulerSession {
+            nsView.rulerSession = rulerSession
         }
 
         let geometryInvalidated = nsView.syncGeometry(
@@ -547,6 +555,7 @@ extension AnnotationCanvasView {
     init(
         session: AnnotationToolSession,
         sourceImage: CGImage,
+        imagePixelScale: CGFloat,
         zoomScale: CGFloat,
         canvasOrigin: CGPoint = .zero,
         isInteractionDisabled: Bool = false,
@@ -557,6 +566,7 @@ extension AnnotationCanvasView {
         self.init(
             document: session.document,
             sourceImage: sourceImage,
+            imagePixelScale: imagePixelScale,
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.style.redactionMode,

@@ -6,6 +6,40 @@ import Testing
 @Suite("AnnotationClipboard")
 @MainActor
 struct AnnotationClipboardTests {
+    @Test("Ruler duplication and cross-document paste keep the full reading on a visible segment")
+    func rulerInsertion() throws {
+        let source = AnnotationDocument(imageSize: CGSize(width: 240, height: 160))
+        let mark = RulerObject(
+            start: CGPoint(x: 218, y: 150), end: CGPoint(x: 138, y: 150),
+            pixelsPerPoint: 2, unit: .points, imageSize: source.imageSize
+        )
+        source.addObject(mark)
+        let clipboard = AnnotationClipboard()
+        #expect(clipboard.copySelection(from: source))
+        let offset = CGSize(width: 24, height: 24)
+        #expect(source.duplicateSelected(by: offset))
+        let duplicate = try #require(source.selectedObject as? RulerObject)
+        #expect(duplicate.start == CGPoint(x: 240, y: 160))
+        #expect(duplicate.end == CGPoint(x: 160, y: 160))
+        #expect(!duplicate.bounds.isNull)
+        #expect(mark.start == CGPoint(x: 218, y: 150))
+
+        for width in [100, 40] {
+            let destination = AnnotationDocument(imageSize: CGSize(width: width, height: 60))
+            #expect(clipboard.paste(into: destination, offset: offset))
+            destination.undo()
+            #expect(destination.objects.isEmpty)
+            destination.redo()
+            let pasted = try #require(destination.objects.first as? RulerObject)
+            #expect(pasted.reading == "40 pt")
+            #expect(!pasted.bounds.isNull)
+            let visible = min(pasted.start.x, CGFloat(width)) - max(0, pasted.end.x)
+            #expect(visible == min(80, CGFloat(width)))
+            #expect(pasted.end.y == 60)
+            #expect(pasted.hitTest(point: .init(x: width - 5, y: 60), threshold: 1))
+        }
+    }
+
     @Test("Copied selection pastes as a detached offset object and can be undone")
     func copyAndPaste() throws {
         let clipboard = AnnotationClipboard()

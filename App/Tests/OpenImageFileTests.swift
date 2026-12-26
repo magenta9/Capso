@@ -69,7 +69,7 @@ final class OpenImageFileTests: XCTestCase {
         XCTAssertTrue(MenuBarClickActionPicker.configurableActions.contains(.preferences))
     }
 
-    func testMixedBatchOpensImageAndRespectsAutomationConsent() throws {
+    func testMixedBatchOpensImageAndRespectsAutomationConsent() async throws {
         let suiteName = "OpenMixedMediaTests.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
@@ -96,6 +96,7 @@ final class OpenImageFileTests: XCTestCase {
 
         let automationURL = try XCTUnwrap(URL(string: "capso://grab/open-image"))
         appDelegate.application(NSApp, open: [pngURL, videoURL, automationURL])
+        _ = await capture.imageFileOpenTask?.value
         XCTAssertNotNil(capture.annotationWindow)
         XCTAssertEqual(panelTriggeredCount, 0)
 
@@ -223,7 +224,7 @@ final class OpenImageFileTests: XCTestCase {
 
     // MARK: - openImageFiles
 
-    func testOpenImageFilesShowsAnnotationEditorForValidPNG() throws {
+    func testOpenImageFilesShowsAnnotationEditorForValidPNG() async throws {
         let coordinator = makeCoordinator()
         let url = try writePNG(width: 4, height: 4)
         defer {
@@ -231,33 +232,33 @@ final class OpenImageFileTests: XCTestCase {
             coordinator.annotationWindow?.close()
         }
 
-        let result = coordinator.openImageFiles([url])
+        let result = await coordinator.openImageFiles([url]).value
 
         XCTAssertTrue(result)
         XCTAssertNotNil(coordinator.annotationWindow)
     }
 
-    func testOpenImageFilesReturnsFalseForCorruptFile() throws {
+    func testOpenImageFilesReturnsFalseForCorruptFile() async throws {
         let coordinator = makeCoordinator()
         let url = try writeCorruptFile(extension: "png")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let result = coordinator.openImageFiles([url])
+        let result = await coordinator.openImageFiles([url]).value
 
         XCTAssertFalse(result)
         XCTAssertNil(coordinator.annotationWindow)
     }
 
-    func testOpenImageFilesReturnsFalseForEmptyList() {
+    func testOpenImageFilesReturnsFalseForEmptyList() async {
         let coordinator = makeCoordinator()
 
-        let result = coordinator.openImageFiles([])
+        let result = await coordinator.openImageFiles([]).value
 
         XCTAssertFalse(result)
         XCTAssertNil(coordinator.annotationWindow)
     }
 
-    func testOpenImageFilesOpensFirstLoadableAndSkipsRest() throws {
+    func testOpenImageFilesOpensFirstLoadableAndSkipsRest() async throws {
         let coordinator = makeCoordinator()
         let corrupt = try writeCorruptFile(extension: "png")
         let goodA = try writePNG(width: 7, height: 5)
@@ -269,14 +270,68 @@ final class OpenImageFileTests: XCTestCase {
             coordinator.annotationWindow?.close()
         }
 
-        let result = coordinator.openImageFiles([corrupt, goodA, goodB])
+        let result = await coordinator.openImageFiles([corrupt, goodA, goodB]).value
 
         XCTAssertTrue(result)
         let window = try XCTUnwrap(coordinator.annotationWindow)
         XCTAssertEqual(window.document.imageSize, CGSize(width: 7, height: 5))
     }
 
-    func testOpenImageFilesWithPanelUsesInjectedProvider() throws {
+    func testColdLaunchOpensSeparateBatchesInOrderWithoutBlockingTheMainThread() async throws {
+        let suite = "OpenImageFileTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let delegate = AppDelegate(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings)
+        let bad = try writeCorruptFile(extension: "png")
+        let first = try writePNG(width: 7, height: 5)
+        let second = try writePNG(width: 3, height: 4)
+        defer {
+            coordinator.annotationWindow?.close()
+            for url in [bad, first, second] { try? FileManager.default.removeItem(at: url) }
+        }
+
+        let readingFirst = expectation(description: "First background read")
+        let readingSecond = expectation(description: "Second batch after first presentation")
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let releaseSecond = DispatchSemaphore(value: 0)
+        defer {
+            releaseFirst.signal()
+            releaseSecond.signal()
+        }
+        coordinator.readImageFile = { url in
+            guard !Thread.isMainThread else {
+                XCTFail("File reads must not block the main thread")
+                return nil
+            }
+            if url == first {
+                readingFirst.fulfill()
+                XCTAssertEqual(releaseFirst.wait(timeout: .now() + 5), .success)
+            } else if url == second {
+                readingSecond.fulfill()
+                XCTAssertEqual(releaseSecond.wait(timeout: .now() + 5), .success)
+            }
+            return ImageFileReader.imageForEditing(at: url)
+        }
+
+        delegate.application(NSApp, open: [bad, first])
+        delegate.application(NSApp, open: [second])
+        delegate.setCoordinatorsForTesting(capture: coordinator, recording: nil)
+        await fulfillment(of: [readingFirst], timeout: 5)
+        XCTAssertNil(coordinator.annotationWindow)
+        releaseFirst.signal()
+
+        await fulfillment(of: [readingSecond], timeout: 5)
+        let editor = try XCTUnwrap(coordinator.annotationWindow)
+        defer { editor.close() }
+        XCTAssertEqual(editor.document.imageSize, CGSize(width: 7, height: 5))
+        releaseSecond.signal()
+        _ = await coordinator.imageFileOpenTask?.value
+        XCTAssertEqual(coordinator.annotationWindow?.document.imageSize, CGSize(width: 3, height: 4))
+    }
+
+    func testOpenImageFilesWithPanelUsesInjectedProvider() async throws {
         let coordinator = makeCoordinator()
         let url = try writePNG(width: 6, height: 6)
         defer {
@@ -286,6 +341,7 @@ final class OpenImageFileTests: XCTestCase {
         coordinator.openPanelURLsProvider = { [url] }
 
         coordinator.openImageFilesWithPanel()
+        _ = await coordinator.imageFileOpenTask?.value
 
         XCTAssertNotNil(coordinator.annotationWindow)
     }

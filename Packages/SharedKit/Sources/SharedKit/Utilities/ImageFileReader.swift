@@ -148,7 +148,38 @@ public enum ImageFileReader {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
             return nil
         }
+        return image(from: source)
+    }
 
+    /// ImageIO can defer pixel reads until the first draw. Keep the encoded
+    /// bytes independent of later changes to the file throughout editing.
+    public static func imageForEditing(at url: URL) -> (image: CGImage, pixelScale: CGFloat)? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard url.isFileURL else { return nil }
+        let fileURL = url.resolvingSymlinksInPath()
+        guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
+              values.isRegularFile == true, values.isReadable == true,
+              let file = try? FileHandle(forReadingFrom: fileURL) else { return nil }
+        defer { try? file.close() }
+        guard let data = try? editingImageData(from: file),
+              let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+              let image = image(from: source) else { return nil }
+        return (image, ImagePixelScale.ofImageSource(source))
+    }
+
+    /// A pasteboard URL may be a movie or archive, or an image without a suffix.
+    /// Probe a bounded prefix and snapshot the same open file only for image containers.
+    static func editingImageData(from file: FileHandle) throws -> Data? {
+        guard let header = try file.read(upToCount: 4096) else { return nil }
+        let probe = CGImageSourceCreateIncremental(nil)
+        CGImageSourceUpdateData(probe, header as CFData, false)
+        guard let type = CGImageSourceGetType(probe),
+              UTType(type as String)?.conforms(to: .image) == true else { return nil }
+        try file.seek(toOffset: 0)
+        return try file.readToEnd()
+    }
+
+    private static func image(from source: CGImageSource) -> CGImage? {
         let orientation = orientation(from: source)
         let decodeOptions: CFDictionary
         if orientation == .up {

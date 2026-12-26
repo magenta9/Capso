@@ -392,10 +392,10 @@ final class CaptureCoordinator {
         nonisolated(unsafe) let targetPasteboard = pasteboard
 
         clipboardEditTask = Task { @MainActor [weak self] in
-            let image = await ClipboardImageReader.imageAsync(from: targetPasteboard)
+            let decoded = await ClipboardImageReader.imageForEditing(from: targetPasteboard)
             guard !Task.isCancelled, let self, self.clipboardEditGeneration == generation else { return }
             self.clipboardEditTask = nil
-            guard let image else {
+            guard let (image, pixelScale) = decoded else {
                 self.showToast(
                     String(localized: "No image found on clipboard"),
                     icon: "photo.on.rectangle.angled",
@@ -410,7 +410,7 @@ final class CaptureCoordinator {
                 captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                 appName: String(localized: "Clipboard"),
                 displayID: screen?.displayID ?? CGMainDisplayID(),
-                pixelScale: 1
+                pixelScale: pixelScale
             )
             self.openAnnotationEditor(result, anchorScreen: screen)
         }
@@ -428,44 +428,67 @@ final class CaptureCoordinator {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    @ObservationIgnored var readImageFile: @Sendable (URL) -> (image: CGImage, pixelScale: CGFloat)? = {
+        ImageFileReader.imageForEditing(at: $0)
+    }
+    @ObservationIgnored private(set) var imageFileOpenTask: Task<Bool, Never>?
+
+    /// Wait for the previous editor to open before starting the next batch.
     @discardableResult
-    func openImageFiles(_ urls: [URL]) -> Bool {
-        let candidates = urls.filter(ImageFileReader.isSupported)
-        guard let (url, image) = candidates.lazy
-            .compactMap({ candidateURL in ImageFileReader.image(at: candidateURL).map { (candidateURL, $0) } })
-            .first
-        else {
-            if !urls.isEmpty {
-                showToast(
+    func openImageFiles(_ urls: [URL]) -> Task<Bool, Never> {
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? NSScreen.main
+        let task = Task { [weak self, previous = imageFileOpenTask, readImageFile] in
+            _ = await previous?.value
+            guard !urls.isEmpty, self != nil, !Task.isCancelled else { return false }
+            let (count, opened) = await Task.detached(priority: .userInitiated) {
+                let candidates = urls.filter(ImageFileReader.isSupported)
+                var opened: (URL, CGImage, CGFloat)?
+                for url in candidates {
+                    if let (image, scale) = readImageFile(url) {
+                        opened = (url, image, scale)
+                        break
+                    }
+                }
+                return (candidates.count, opened)
+            }.value
+            guard let self, !Task.isCancelled else { return false }
+            guard let (url, image, pixelScale) = opened else {
+                self.showToast(
                     String(localized: "Couldn't open image"),
                     icon: "photo.on.rectangle.angled",
                     iconColor: .systemYellow
                 )
+                return false
             }
-            return false
+            self.presentOpenedImage(image, pixelScale: pixelScale, url: url, screen: screen, candidateCount: count)
+            return true
         }
+        imageFileOpenTask = task
+        return task
+    }
 
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-            ?? NSScreen.main
+    private func presentOpenedImage(
+        _ image: CGImage, pixelScale: CGFloat, url: URL, screen: NSScreen?, candidateCount: Int
+    ) {
         let result = CaptureResult(
             image: image,
             mode: .area,
             captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
             appName: url.deletingPathExtension().lastPathComponent,
             displayID: screen?.displayID ?? CGMainDisplayID(),
-            pixelScale: ImagePixelScale.ofImageFile(at: url)
+            pixelScale: pixelScale
         )
 
-        if candidates.count > 1 {
+        if candidateCount > 1 {
             showToast(
-                String(localized: "Opened 1 of \(candidates.count) images"),
+                String(localized: "Opened 1 of \(candidateCount) images"),
                 icon: "photo.on.rectangle.angled",
                 iconColor: .systemYellow
             )
         }
 
         openAnnotationEditor(result, anchorScreen: screen, openedFileURL: url)
-        return true
     }
 
     func openImageFilesWithPanel() {
