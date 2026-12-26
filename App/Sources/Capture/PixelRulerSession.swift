@@ -149,9 +149,11 @@ final class PixelRulerSession: ObservableObject {
         return true
     }
 
+    var pixelsPerPoint: CGFloat { 1 / geometry.displayScale }
+
     private func measurement(from start: CGPoint, to end: CGPoint) -> RulerObject {
         RulerObject(
-            start: start, end: end, pixelsPerPoint: 1 / geometry.displayScale,
+            start: start, end: end, pixelsPerPoint: pixelsPerPoint,
             unit: unit, imageSize: document.imageSize
         )
     }

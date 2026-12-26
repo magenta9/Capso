@@ -176,8 +176,10 @@ struct RulerObjectTests {
     }
 
     @MainActor
-    @Test("A pasted ruler lays its label out for the destination before and after redo")
-    func crossDocumentPaste() throws {
+    @Test("A paste with unknown density keeps its reading and uses the new canvas", arguments: [
+        CGFloat?.none, 0, -1, .nan, .infinity,
+    ])
+    func crossDocumentPaste(density: CGFloat?) throws {
         let original = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
         let destination = AnnotationDocument(imageSize: CGSize(width: 140, height: 120))
         let ruler = RulerObject(
@@ -187,7 +189,7 @@ struct RulerObjectTests {
         original.addObject(ruler)
         let clipboard = AnnotationClipboard()
         #expect(clipboard.copySelection(from: original))
-        #expect(clipboard.paste(into: destination, offset: .zero))
+        #expect(clipboard.paste(into: destination, offset: .zero, pixelsPerPoint: density))
         let pasted = try #require(destination.selectedObject as? RulerObject)
         #expect(pasted.imageSize == destination.imageSize)
         #expect(pasted.reading == "24 pt")
@@ -196,6 +198,49 @@ struct RulerObjectTests {
         destination.undo()
         destination.redo()
         #expect(destination.objects.first?.bounds == pasted.bounds)
+    }
+
+    @MainActor
+    @Test("Pasted pixel lengths use destination points through edits, undo and export", arguments: [(2, 1), (1, 2)])
+    func pastedRulerDensity(from: Int, to: Int) throws {
+        let source = AnnotationDocument(imageSize: CGSize(width: 400, height: 300))
+        let destination = AnnotationDocument(imageSize: CGSize(width: 240, height: 180))
+        let ruler = RulerObject(
+            start: CGPoint(x: 80, y: 120), end: CGPoint(x: 128, y: 120),
+            pixelsPerPoint: CGFloat(from), unit: .pixels, imageSize: source.imageSize
+        )
+        source.addObject(ruler)
+        let clipboard = AnnotationClipboard()
+        #expect(clipboard.copySelection(from: source))
+        #expect(clipboard.paste(into: destination, offset: .zero, pixelsPerPoint: CGFloat(to)))
+        let pasted = try #require(destination.selectedObject as? RulerObject)
+        #expect(pasted.reading == "48 px")
+        destination.beginDrag()
+        pasted.unit = .points
+        pasted.setEndpoints(start: pasted.start, end: CGPoint(x: 152, y: 120))
+        destination.endDrag()
+        #expect(pasted.reading == "\(72 / to) pt")
+        destination.undo()
+        destination.undo()
+        #expect(destination.objects.isEmpty)
+        destination.redo()
+        let restored = try #require(destination.objects.first as? RulerObject)
+        #expect(restored.pixelsPerPoint == CGFloat(to))
+        #expect(restored.reading == "48 px")
+        destination.redo()
+        let edited = try #require(destination.objects.first as? RulerObject)
+        #expect(edited.reading == "\(72 / to) pt")
+        #expect(ruler.reading == "48 px")
+        #expect(ruler.pixelsPerPoint == CGFloat(from))
+
+        let fresh = RulerObject(
+            start: ruler.start, end: CGPoint(x: 152, y: 120),
+            pixelsPerPoint: CGFloat(to), unit: .points, imageSize: destination.imageSize
+        )
+        let image = try makeSolidImage(width: 240, height: 180, rgba: .white)
+        let expected = try #require(AnnotationRenderer.render(sourceImage: image, objects: [fresh]))
+        let exported = try #require(AnnotationRenderer.render(sourceImage: image, objects: [edited.copyForRendering()]))
+        #expect(maxChannelDifference(exported, expected) == 0)
     }
 
     @Test("The same 48 source pixels read as 24 points on a 2× screenshot")
@@ -450,6 +495,69 @@ struct RulerObjectTests {
         #expect(samplePixel(image, x: 120, y: 130).g > 235)
         let digits = meanBrightness(image, in: CGRect(x: 82, y: 69, width: 31, height: 22))
         #expect(digits < 220)
+    }
+
+    @Test("A crop must retain a positive length on the measured axis", arguments: [true, false], [true, false])
+    @MainActor
+    func croppedToEndpoint(horizontal: Bool, leading: Bool) throws {
+        func point(_ position: CGFloat) -> CGPoint {
+            horizontal ? CGPoint(x: position, y: 80) : CGPoint(x: 80, y: position)
+        }
+        func offset(_ distance: CGFloat) -> CGSize {
+            horizontal ? CGSize(width: distance, height: 0) : CGSize(width: 0, height: distance)
+        }
+        let full = CGSize(width: 320, height: 320)
+        let crop = CGSize(width: 160, height: 160)
+        let document = AnnotationDocument(imageSize: full)
+        let ruler = RulerObject(
+            start: point(160), end: point(leading ? 80 : 240),
+            pixelsPerPoint: 1, unit: .pixels, imageSize: full
+        )
+        document.addObject(ruler)
+        document.updateImageSizePreservingObjects(size: crop, objectOffset: offset(leading ? -160 : 0))
+        let source = try makeSolidImage(width: 160, height: 160, rgba: .clear)
+        let image = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        #expect(maxChannelDifference(image, source) == 0)
+        #expect(ruler.bounds.isNull)
+        #expect(document.objectAt(point: ruler.start) == nil)
+
+        document.updateImageSizePreservingObjects(size: crop, objectOffset: offset(leading ? 1 : -1))
+        let visible = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        #expect(maxChannelDifference(visible, source) > 0)
+        #expect(document.objectAt(point: ruler.start, threshold: 0)?.id == ruler.id)
+        #expect(!ruler.reachesImageEdge)
+        document.updateImageSizePreservingObjects(size: full, objectOffset: offset(leading ? 159 : 1))
+        #expect(ruler.start == point(160))
+        #expect(ruler.reading == "80 px")
+    }
+
+    @Test("A clipped shaft cannot be selected on transparent canvas with or without the index", arguments: [15, 16])
+    @MainActor
+    func expandedCanvasHitTesting(count: Int) throws {
+        let document = AnnotationDocument(imageSize: CGSize(width: 300, height: 200))
+        let ruler = RulerObject(
+            start: CGPoint(x: 440, y: 100), end: CGPoint(x: 0, y: 100),
+            pixelsPerPoint: 1, unit: .pixels, imageSize: document.imageSize
+        )
+        document.addObject(ruler)
+        document.addObjects((1..<count).map { y in
+            RectangleObject(rect: CGRect(x: 260, y: 20 + y, width: 120, height: 10))
+        })
+        let canvas = AnnotationRenderer.canvasRect(imageSize: document.imageSize, objects: document.objects)
+        let hidden = CGPoint(x: 345, y: 100)
+        let source = try makeSolidImage(width: 300, height: 200, rgba: .white)
+        let image = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects, expandsCanvas: true))
+        try #require(image.width > 345)
+        #expect(samplePixel(image, x: 345, y: 100).a == 0)
+        #expect(!ruler.hitTest(point: hidden, threshold: 8))
+        #expect(!ruler.presentation(in: canvas, zoomScale: 2).hitTest(point: hidden, threshold: 8))
+        #expect(document.objectAt(point: hidden) == nil)
+        #expect(document.objectAt(point: CGPoint(x: 235, y: 100))?.id == ruler.id)
+        #expect(document.objectAt(point: CGPoint(x: 300, y: 100))?.id == ruler.id)
+        #expect(document.objectAt(point: CGPoint(x: 220, y: 75))?.id == ruler.id)
+
+        document.updateImageSizePreservingObjects(size: CGSize(width: 360, height: 200))
+        #expect(document.objectAt(point: hidden)?.id == ruler.id)
     }
 
     @Test("A ruler outside a resized selection leaves no floating label and returns on expansion")

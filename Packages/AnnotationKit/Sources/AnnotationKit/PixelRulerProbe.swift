@@ -46,12 +46,15 @@ public final class PixelRulerProbe {
             var vertical = axis == .horizontal ? nil : scan(
                 bytes, base: x * 4, step: rowBytes, position: y, limit: height
             )
-            // Filter both candidates before ranking them. The two contrasting
-            // pixels used to detect the edges must also be visible.
-            if let span = horizontal, !isVisible(CGRect(x: span.lowerBound - 1, y: y, width: span.count + 2, height: 1)) {
+            // Include each sampled contrast pixel, except at an image edge where there is none.
+            let image = CGRect(x: 0, y: 0, width: width, height: height)
+            func isObscured(_ samples: CGRect) -> Bool {
+                !isVisible(samples.intersection(image))
+            }
+            if let span = horizontal, isObscured(CGRect(x: span.lowerBound - 1, y: y, width: span.count + 2, height: 1)) {
                 horizontal = nil
             }
-            if let span = vertical, !isVisible(CGRect(x: x, y: span.lowerBound - 1, width: 1, height: span.count + 2)) {
+            if let span = vertical, isObscured(CGRect(x: x, y: span.lowerBound - 1, width: 1, height: span.count + 2)) {
                 vertical = nil
             }
             if let horizontal, prefersHorizontal(horizontal, over: vertical) {

@@ -257,6 +257,7 @@ final class AnnotationCanvasNSView: NSView {
 
     var document: AnnotationDocument?
     var annotationClipboard = AnnotationClipboard.shared
+    var imagePixelScale: CGFloat?
     var sourceImage: CGImage? {
         didSet {
             guard !isBatchSyncingGeometry else { return }
@@ -3047,7 +3048,8 @@ final class AnnotationCanvasNSView: NSView {
         case 8: // C — only consume when a selection was copied; otherwise let callers fall back
             return annotationClipboard.copySelection(from: document)
         case 9: // V
-            changed = annotationClipboard.paste(into: document, offset: offset)
+            let density = rulerSession?.pixelsPerPoint ?? imagePixelScale
+            changed = annotationClipboard.paste(into: document, offset: offset, pixelsPerPoint: density)
         case 2: // D
             changed = document.duplicateSelected(by: offset)
         default:

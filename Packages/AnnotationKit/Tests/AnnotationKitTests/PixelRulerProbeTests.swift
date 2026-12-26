@@ -107,6 +107,31 @@ struct PixelRulerProbeTests {
         #expect(right.end == CGPoint(x: 4, y: 0))
     }
 
+    @Test("Visibility covers only the run and its real contrast pixels", arguments: [true, false])
+    func edgeVisibility(horizontal: Bool) throws {
+        func pixel(_ index: Int) -> CGRect {
+            CGRect(x: horizontal ? index : 0, y: horizontal ? 0 : index, width: 1, height: 1)
+        }
+        let canvas = try makeFlippedWhiteCanvas(width: horizontal ? 8 : 1, height: horizontal ? 1 : 8)
+        canvas.setFillColor(TestRGBA.black.cgColor)
+        canvas.fill(pixel(0).union(pixel(3)))
+        let image = try #require(canvas.makeImage())
+        let probe = try #require(PixelRulerProbe(image: image))
+        let axis: PixelRulerProbe.Axis = horizontal ? .horizontal : .vertical
+        for direction in [axis, .automatic] {
+            for (sample, outside, edge, contrast) in [(1, -1, 0, 4), (6, 8, 7, 3)] {
+                func canMeasure(mask: Int) -> Bool {
+                    probe.measure(at: pixel(sample).origin, axis: direction) { pixels in
+                        !pixels.intersects(pixel(mask))
+                    } != nil
+                }
+                #expect(canMeasure(mask: outside))
+                #expect(!canMeasure(mask: edge))
+                #expect(!canMeasure(mask: contrast))
+            }
+        }
+    }
+
     @Test("Automatic uses the only measurable axis and compares unpremultiplied colors")
     func translucentRun() throws {
         let dark = TestRGBA(r: 0, g: 0, b: 0, a: 64)
