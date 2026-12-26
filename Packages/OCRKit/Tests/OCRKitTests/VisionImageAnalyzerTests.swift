@@ -266,6 +266,94 @@ struct VisionImageAnalyzerTests {
         #expect(attempts.withLock { $0 } == expected)
     }
 
+    @Test("A failed tile keeps the exact whole-image masks with or without OCR text", arguments: [false, true])
+    func sensitiveTileFailure(includeText: Bool) async throws {
+        let image = try Self.makeCompositeImage(width: 2560, height: 1440)
+        let first = OSAllocatedUnfairLock(initialState: [SensitiveRegion]())
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(
+                includeText: includeText, includeBarcodes: false, includeSensitiveData: true,
+                languages: ["en-US"], usesLanguageCorrection: false
+            ),
+            allowsFastFallback: { false },
+            performRequests: { input, batch in
+                guard input.width == image.width else { throw Self.crImageReaderError }
+                try VNImageRequestHandler(cgImage: input, options: [:]).perform(batch)
+                let request = try #require(batch.last as? VNRecognizeTextRequest)
+                let masks = SensitiveDataDetector.detectRegions(
+                    from: request.results ?? [], imageSize: CGSize(width: input.width, height: input.height)
+                )
+                first.withLock { $0 = masks }
+            }
+        )
+        #expect((partial.textError as NSError?) == Self.crImageReaderError)
+        #expect(partial.textBeforeTileFailure.isEmpty == !includeText)
+        let expected = first.withLock { $0 }
+        #expect(expected.contains { $0.matchedText.contains("jane.doe@example.com") })
+        #expect(partial.result.sensitiveRegions == expected)
+    }
+
+    @Test("Sensitive recovery can add matches but cannot shrink a known mask", arguments: [false, true])
+    func sensitiveRecovery(hasFirstMatch: Bool) async throws {
+        let original = SensitiveRegion(
+            kind: .email, matchedText: "sender42@example.org",
+            boundingBox: CGRect(x: 20, y: 30, width: 220, height: 26)
+        )
+        let shortened = SensitiveRegion(
+            kind: .email, matchedText: "42@example.org",
+            boundingBox: CGRect(x: 76, y: 30, width: 164, height: 26)
+        )
+        let another = SensitiveRegion(
+            kind: .email, matchedText: original.matchedText,
+            boundingBox: original.boundingBox.offsetBy(dx: 0, dy: 100)
+        )
+        let first = hasFirstMatch ? [original] : []
+        let result = VisionImageAnalysisResult(textRegions: [], barcodeRegions: [], sensitiveRegions: first)
+        let complete = try await SensitiveDataDetector.resolveRegions(from: .init(result: result)) { _ in
+            Issue.record("A complete scan must not retry, even when no matches were found")
+            return []
+        }
+        #expect(complete == first)
+
+        let partial = VisionImagePartialAnalysisResult(result: result, textError: Self.crImageReaderError)
+        let recovered = try await SensitiveDataDetector.resolveRegions(from: partial) { error in
+            #expect(error as NSError == Self.crImageReaderError)
+            return [shortened, another]
+        }
+        #expect(recovered == [hasFirstMatch ? original : shortened, another])
+        let emptyRetry = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in [] }
+        #expect(emptyRetry == first)
+        do {
+            let preserved = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
+                throw URLError(.cannotDecodeContentData)
+            }
+            #expect(hasFirstMatch)
+            #expect(preserved == [original])
+        } catch let error as URLError {
+            #expect(!hasFirstMatch)
+            #expect(error.code == .cannotDecodeContentData)
+        }
+
+        let interrupted = VisionImagePartialAnalysisResult(result: result, textError: CancellationError())
+        await #expect(throws: CancellationError.self) {
+            try await SensitiveDataDetector.resolveRegions(from: interrupted) { _ in
+                Issue.record("A cancelled scan must not attempt recovery")
+                return []
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await SensitiveDataDetector.resolveRegions(from: partial) { _ in throw CancellationError() }
+        }
+        let cancelled = Task {
+            try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw Self.crImageReaderError
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
     @Test("Requests and cancellation state deallocate cleanly without retain cycles")
     func noRetainCyclesAfterAnalyze() async throws {
         let image = try Self.makeCompositeImage(width: 128, height: 128)

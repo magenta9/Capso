@@ -115,7 +115,7 @@ public enum VisionImageAnalyzer {
         return partial.result
     }
 
-    /// Returns partial results alongside per-branch errors to preserve successful QR reads.
+    /// Preserves QR reads and whole-image sensitive matches even when a later tile fails.
     public static func analyzeBestEffort(
         image: CGImage,
         options: VisionImageAnalysisOptions = .default
@@ -223,7 +223,9 @@ public enum VisionImageAnalyzer {
                 text = TextRecognizer.regions(from: whole, tiles: tiles, detectURLs: options.detectURLs)
             }
             var sensitive: [SensitiveRegion] = []
-            if batch.textError == nil, options.includeSensitiveData {
+            if options.includeSensitiveData {
+                // A failed tile leaves tiles nil. The whole-image observations still
+                // have exact substring bounds that a new OCR pass may not reproduce.
                 sensitive = SensitiveDataDetector.detectRegions(from: whole, tiles: tiles, imageSize: size)
                 if !options.usesLanguageCorrection, tiles != nil {
                     sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in

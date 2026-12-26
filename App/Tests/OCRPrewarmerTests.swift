@@ -117,7 +117,7 @@ final class OCRPrewarmerTests: XCTestCase {
             _ = try await router.recover(
                 automaticLanguages: true,
                 primaryError: NSError(domain: "TextRecognition.CRImageReaderError", code: 1),
-                fallback: { [] }
+                fallback: { [TextRegion]() }
             )
         }
         let (primary, releasePrimary) = AsyncStream<Void>.makeStream()

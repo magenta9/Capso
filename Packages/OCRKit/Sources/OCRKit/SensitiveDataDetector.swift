@@ -29,7 +29,7 @@ public struct SensitiveMatch: Equatable, Sendable {
 }
 
 /// A piece of sensitive text within an image.
-public struct SensitiveRegion: Equatable, Sendable {
+public struct SensitiveRegion: Codable, Equatable, Sendable {
     public let kind: SensitiveDataKind
     public let matchedText: String
     /// Bounding box in image coordinates (top-left origin, pixel dimensions).
@@ -515,20 +515,42 @@ public enum SensitiveDataDetector {
         return widths
     }()
 
-    /// Recognizes text in `image` and returns a box around each sensitive substring.
+    /// A retry can add matches after a recognition failure without replacing
+    /// the exact substring boxes already found in the whole image.
     public static func detectRegions(
         in image: CGImage,
         languages: [String]? = nil,
-        level: RecognitionLevel = .accurate
+        level: RecognitionLevel = .accurate,
+        recover: @Sendable (any Error) async throws -> [SensitiveRegion] = { throw $0 }
     ) async throws -> [SensitiveRegion] {
         // Language correction would "fix" keys and addresses into words.
-        try await VisionImageAnalyzer.analyze(
+        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
             options: .init(
                 includeText: false, includeBarcodes: false, includeSensitiveData: true, detectURLs: false,
                 languages: languages, level: level, usesLanguageCorrection: false
             )
-        ).sensitiveRegions
+        )
+        return try await resolveRegions(from: partial, recover: recover)
+    }
+
+    static func resolveRegions(
+        from partial: VisionImagePartialAnalysisResult,
+        recover: @Sendable (any Error) async throws -> [SensitiveRegion]
+    ) async throws -> [SensitiveRegion] {
+        try Task.checkCancellation()
+        let original = partial.result.sensitiveRegions
+        guard let failure = partial.textError else { return original }
+        if failure is CancellationError { throw failure }
+        do {
+            let additional = try await recover(failure)
+            try Task.checkCancellation()
+            return mergeDuplicates(original + additional)
+        } catch {
+            try Task.checkCancellation()
+            guard !original.isEmpty, !(error is CancellationError) else { throw error }
+            return original
+        }
     }
 
     /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s

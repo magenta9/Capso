@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import OCRKit
 import XCTest
 @testable import Capso
@@ -34,10 +35,35 @@ final class OCRProcessFallbackTests: XCTestCase {
 
     func testMalformedHelperCommandDoesNotFallThroughToNormalLaunch() async throws {
         let executable = try XCTUnwrap(Bundle.main.executableURL)
-        for arguments in [["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"]] {
+        for arguments in [
+            ["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"],
+            ["--capso-ocr-helper", "file:///input", "file:///output", "fast", "sensitive"]
+        ] {
             let status = try await OCRProcessFallback.runProcess(executableURL: executable, arguments: arguments)
             XCTAssertEqual(status, EX_USAGE)
         }
+    }
+
+    func testLatchedRetryReturnsExactSensitiveRegionsFromTheHelper() async throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 1000, height: 140, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1000, height: 140))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: "Contact jane.doe@example.com for details",
+            attributes: [.init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 42, nil)]
+        ))
+        context.textPosition = CGPoint(x: 40, y: 48)
+        CTLineDraw(line, context)
+        let image = try XCTUnwrap(context.makeImage())
+        let expected = try await SensitiveDataDetector.detectRegions(in: image)
+        XCTAssertEqual(expected.map(\.matchedText), ["jane.doe@example.com"])
+        let router = OCRFallbackRouter()
+        _ = try await router.recover(automaticLanguages: true, primaryError: Self.engineError) { [TextRegion]() }
+        let recovered = try await OCRProcessFallback.retrySensitiveRegions(in: image, router: router)
+        XCTAssertEqual(recovered, expected)
     }
 
     func testSuccessfulRecognitionDoesNotLaunchHelper() async throws {
