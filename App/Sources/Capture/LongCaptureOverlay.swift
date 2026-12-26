@@ -300,6 +300,7 @@ final class LongCaptureOverlay {
         hidePanels()
         stageFrameWindow?.close()
         stageFrameWindow = nil
+        controlsWindow?.contentView = nil
         controlsWindow = nil
         targetControlsFrame = nil
         previewWindow = nil
