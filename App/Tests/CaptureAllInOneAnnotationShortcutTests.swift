@@ -962,17 +962,45 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
     }
 
+    func testSelectionReleasesTheCenterKeyHeldAtPressWhenItsKeyboardWindowResigns() throws {
+        let shortcut = SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")
+        try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { toolbar, canvas in
+            let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+            XCTAssertEqual(selection.squareCenterLockShortcut, shortcut)
+            selection.centerLockForPress = heldCenterKey
+            var preview: CGRect?
+            selection.onSelectionPreviewChanged = { preview = $0 }
+            let end = NSPoint(x: 90, y: 70)
+            selection.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 50, y: 50), in: selection))
+            selection.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: selection))
+            let centered = CGRect(x: 10, y: 10, width: 80, height: 80)
+            XCTAssertEqual(preview, centered)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: try XCTUnwrap(selection.window))
+            XCTAssertEqual(preview, centered)
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: try XCTUnwrap(canvas.window))
+            XCTAssertEqual(preview, CGRect(x: 50, y: 50, width: 40, height: 40))
+            selection.mouseUp(with: try mouse(.leftMouseUp, at: end, in: selection))
+            try sendLockKey(.keyDown, shortcut, in: canvas, modifiers: [])
+            XCTAssertEqual(toolbar.annotationOverlay?.session?.activeTool, .arrow)
+            try sendLockKey(.keyUp, shortcut, in: canvas, modifiers: [])
+        }
+    }
+
+    private func heldCenterKey(
+        _ flags: NSEvent.ModifierFlags, _ shortcut: SquareCenterLockShortcut
+    ) -> CenterLockKeyTracker {
+        var state = CenterLockKeyTracker()
+        _ = state.handle(
+            keyCode: shortcut.keyCode, isKeyUp: false, isRepeat: false,
+            modifiers: flags, shortcut: shortcut
+        )
+        return state
+    }
+
     func testCenterLockAlreadyHeldAtMouseDown() throws {
         let shortcut = SquareCenterLockShortcut(keyCode: 0, displayCharacter: "A")
         try withCenterLockToolbar(tool: .rectangle, shortcut: shortcut) { _, canvas in
-            canvas.centerLockForPress = { modifiers, configuredKey in
-                var state = CenterLockKeyTracker()
-                _ = state.handle(
-                    keyCode: shortcut.keyCode, isKeyUp: false, isRepeat: false,
-                    modifiers: modifiers, shortcut: configuredKey
-                )
-                return state
-            }
+            canvas.centerLockForPress = heldCenterKey
             let end = NSPoint(x: 140, y: 60)
             canvas.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 100, y: 80), in: canvas))
             let origin = try XCTUnwrap(canvas.previewDragStart)
@@ -1029,6 +1057,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(canvas.currentTool, tool)
         XCTAssertEqual(canvas.squareCenterLockShortcut, shortcut)
         canvas.centerLockForPress = { _, _ in CenterLockKeyTracker() }
+        toolbar.selectionOverlayView?.centerLockForPress = canvas.centerLockForPress
         try perform(toolbar, canvas)
     }
 
