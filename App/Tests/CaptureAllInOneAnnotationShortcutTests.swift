@@ -1426,6 +1426,10 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         toolbar.hasActiveMarkedText = { markedText }
         toolbar.hasUnrelatedCapsoTextInput = { unrelatedTextInput }
 
+        toolbar.selectionOverlayView?.squareCenterLockShortcut = .default
+        let centerKey = try commandEvent(
+            character: "C", keyCode: 8, modifiers: .shift, windowNumber: canvasWindow.windowNumber
+        )
         let returnEvent = try commandEvent(
             character: "\r",
             keyCode: 36,
@@ -1439,7 +1443,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             windowNumber: canvasWindow.windowNumber
         )
 
-        // Active IME marked text must block both Return and global Escape.
+        // Active composition owns character keys as well as Return and Escape.
+        XCTAssertNotNil(toolbar.handleKeyboardEvent(centerKey))
         XCTAssertNotNil(toolbar.handleKeyboardEvent(returnEvent))
         toolbar.handleGlobalEscapeEvent(escapeEvent)
         XCTAssertEqual(copied, 0)
@@ -1448,6 +1453,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         // Unrelated Capso text input must also block Return and global Escape.
         markedText = false
         unrelatedTextInput = true
+        XCTAssertNotNil(toolbar.handleKeyboardEvent(centerKey))
         XCTAssertNotNil(toolbar.handleKeyboardEvent(returnEvent))
         toolbar.handleGlobalEscapeEvent(escapeEvent)
         XCTAssertEqual(copied, 0)
@@ -1455,6 +1461,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
 
         // Clearing guards restores global Escape, while stale session tokens stay ignored.
         unrelatedTextInput = false
+        XCTAssertNil(toolbar.handleKeyboardEvent(centerKey))
         toolbar.handleGlobalEscapeEvent(escapeEvent, sessionToken: 999_999)
         XCTAssertEqual(cancelled, 0)
         toolbar.handleGlobalEscapeEvent(escapeEvent)

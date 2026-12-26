@@ -166,6 +166,7 @@ final class CaptureAllInOneAnnotationOverlay {
     internal private(set) var fullToolbarLayoutPassCountForTesting = 0
     internal var allowsToolbarMorphAnimationForTesting = false
     internal var animatedToolbarTargetFrameForTesting: CGRect? { animatedToolbarTargetFrame }
+    var orderFront: (NSPanel) -> Void = { $0.orderFrontRegardless() }
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
     var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
@@ -186,6 +187,15 @@ final class CaptureAllInOneAnnotationOverlay {
     var isAnnotationActive: Bool {
         session?.activeTool != nil
     }
+
+    private var canvasView: AnnotationCanvasNSView? {
+        if let cachedCanvasNSView { return cachedCanvasNSView }
+        let canvas = canvasWindow?.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
+        cachedCanvasNSView = canvas
+        return canvas
+    }
+
+    var canSwitchTool: Bool { canvasView?.canSwitchTool == true }
 
     private func makeSession(
         sourceImage: CGImage,
@@ -288,14 +298,7 @@ final class CaptureAllInOneAnnotationOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        let canvasView: AnnotationCanvasNSView?
-        if let canvasWindow {
-            canvasView = cachedCanvasNSView ?? canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
-            cachedCanvasNSView = canvasView
-        } else {
-            canvasView = nil
-        }
-
+        let canvasView = self.canvasView
         session.replaceSourceImage(
             sourceImage,
             displayScale: newScale,
@@ -476,7 +479,7 @@ final class CaptureAllInOneAnnotationOverlay {
         panel.displayIfNeeded()
 
         canvasWindow = panel
-        panel.orderFrontRegardless()
+        orderFront(panel)
         panel.makeKey()
     }
 
@@ -534,7 +537,7 @@ final class CaptureAllInOneAnnotationOverlay {
         hostingView.frame = CGRect(origin: .zero, size: initialPlacement.panelFrame.size)
         hostingView.layoutSubtreeIfNeeded()
         panel.displayIfNeeded()
-        panel.orderFrontRegardless()
+        orderFront(panel)
         if measuredWidth == nil, let resolvedWidth = measureInnerWidth(hostingView: hostingView) {
             session.measuredMainBarWidth = resolvedWidth
             repositionToolbar(selectionRect: selectionRect, lockEdge: true)
@@ -1691,7 +1694,7 @@ private struct AllInOneAnnotationCanvasView: View {
                 if session.activeTool == .ruler { canvasGeometry.magnifyRuler(by: delta, at: point) }
             },
             onScroll: { event in
-                if session.activeTool == .ruler { canvasGeometry.scrollRuler(event) }
+                if session.activeTool == .ruler { session.ruler.scroll(event) }
             }
         )
         .background(Color.clear)

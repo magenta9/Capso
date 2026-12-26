@@ -88,7 +88,9 @@ final class CaptureAllInOneToolbarWindow {
     private var isMonitorSessionActive = false
     private var consumedPhaseKeys: Set<UInt16> = []
     var eventMonitorRegistrar = EventMonitorRegistrar.live
+    var orderFront: (NSPanel) -> Void = { $0.orderFrontRegardless() }
     var keyWindowProvider: () -> NSWindow? = { NSApp.keyWindow }
+    var copyRulerReading: @MainActor (PixelRulerSession) -> Void = PixelRulerControls.copyReading
     /// Checks Capso-local IME composition (`NSTextInputClient.hasMarkedText()`).
     /// Injectable for deterministic tests.
     var hasActiveMarkedText: () -> Bool = {
@@ -207,7 +209,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private var screenLocalBounds: CGRect {
-        CGRect(origin: .zero, size: screen.frame.size)
+        CGRect(origin: .zero, size: snapSource?.bounds.size ?? screen.frame.size)
     }
 
     private var globalSelectionRect: CGRect {
@@ -273,7 +275,7 @@ final class CaptureAllInOneToolbarWindow {
 
         selectionOverlayView = overlayView
         selectionOverlayWindow = panel
-        panel.orderFrontRegardless()
+        orderFront(panel)
         panel.makeKey()
     }
 
@@ -443,6 +445,7 @@ final class CaptureAllInOneToolbarWindow {
 
     private func makeAnnotationOverlay() -> CaptureAllInOneAnnotationOverlay {
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        overlay.orderFront = orderFront
         overlay.additionalShortcutWindowCheck = { [weak self] window in
             guard let self else { return false }
             return window === self.selectionOverlayWindow
@@ -523,7 +526,7 @@ final class CaptureAllInOneToolbarWindow {
         guard let frozenImage else { return nil }
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: selectionRect,
-            screenSize: screen.frame.size,
+            screenSize: screenLocalBounds.size,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
         guard !cropRect.isEmpty,
@@ -639,6 +642,8 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func removeKeyboardMonitor() {
+        selectionOverlayView?.isSpaceHeld = false
+        annotationOverlay?.session?.ruler.isPanKeyHeld = false
         consumedPhaseKeys.removeAll()
         globalEscMonitor?.invalidate()
         globalEscMonitor = nil
@@ -737,6 +742,12 @@ final class CaptureAllInOneToolbarWindow {
             && annotationOverlay?.isEditingText != true && annotationOverlay?.isTextViewFocused != true
     }
 
+    private func handleSelectionCenterLock(_ event: NSEvent) -> Bool {
+        guard let selectionOverlayView, event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode,
+              canUseCanvasShortcut(event) else { return false }
+        return selectionOverlayView.handleCenterLockKeyEvent(event)
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 {
             if event.type == .keyUp {
@@ -757,20 +768,17 @@ final class CaptureAllInOneToolbarWindow {
         }
         if event.type == .keyUp, event.keyCode == 49, consumedPhaseKeys.remove(49) != nil {
             annotationOverlay?.session?.ruler.isPanKeyHeld = false
+            if selectionOverlayView?.isSpaceHeld == true {
+                selectionOverlayView?.isSpaceHeld = false
+                updateSelectionMouseHandling()
+            }
             return nil
         }
         // Typing in another Capso window, e.g. a HEX value in the color panel or Settings search.
         if isUnrelatedCapsoTextInputActive(for: event) { return event }
         guard owns(window: event.window) else { return event }
         if event.type == .keyUp {
-            if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
-                return nil
-            }
-            if event.keyCode == 49, let selectionOverlayView, selectionOverlayView.isSpaceHeld {
-                selectionOverlayView.isSpaceHeld = false
-                updateSelectionMouseHandling()
-                return nil
-            }
+            if handleSelectionCenterLock(event) { return nil }
             return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
         }
         guard event.type == .keyDown else { return event }
@@ -781,31 +789,36 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         }
 
-        if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
-            return nil
-        }
+        if handleSelectionCenterLock(event) { return nil }
         if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) { return nil }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 49, let selectionOverlayView {
+            guard modifiers.isEmpty, !event.isARepeat, canUseCanvasShortcut(event) else { return event }
+            // A zoom change while Space is down must not transfer the press between the two panels.
             if let session = annotationOverlay?.session, session.activeTool == .ruler, session.ruler.isZoomed {
-                guard modifiers.isEmpty, canUseCanvasShortcut(event), !session.isExporting else { return event }
+                guard !session.isExporting else { return event }
                 session.ruler.isPanKeyHeld = true
-                consumedPhaseKeys.insert(49)
-                return nil
+            } else {
+                selectionOverlayView.isSpaceHeld = true
+                updateSelectionMouseHandling()
             }
-            let held = annotationOverlay?.isEditingText != true && modifiers.isEmpty
-            guard held || selectionOverlayView.isSpaceHeld else { return event }
-            selectionOverlayView.isSpaceHeld = held
-            updateSelectionMouseHandling()
+            consumedPhaseKeys.insert(49)
             return nil
         }
 
-        if let session = annotationOverlay?.session, !session.isExporting {
+        if let annotationOverlay, let session = annotationOverlay.session, !session.isExporting {
             let key = event.charactersIgnoringModifiers?.lowercased()
             if modifiers.isEmpty, key == "u", canUseCanvasShortcut(event) {
-                guard !event.isARepeat, !session.ruler.isInteracting else { return nil }
+                guard !event.isARepeat else { return nil }
                 consumedPhaseKeys.insert(event.keyCode)
-                session.switchTool(.ruler)
+                if annotationOverlay.canSwitchTool { session.switchTool(.ruler) }
+                return nil
+            }
+            if modifiers == [.option, .command], event.keyCode == 8, session.subbarTool == .ruler,
+               session.ruler.reading != nil, canUseCanvasShortcut(event) {
+                guard !event.isARepeat else { return nil }
+                consumedPhaseKeys.insert(event.keyCode)
+                copyRulerReading(session.ruler)
                 return nil
             }
             if session.activeTool == .ruler, modifiers == .command || (modifiers == [.command, .shift] && key == "+"),
@@ -1559,7 +1572,7 @@ final class AllInOneSelectionOverlayView: NSView {
             guard let field = snapSource?.field else { return }
             snapDrag = SelectionSnapDrag(
                 field: field, operation: operation, start: point, timestamp: event.timestamp,
-                minimumSize: minSelectionSize.width
+                minimumSize: minSelectionSize.width, initialRect: selectionRect
             )
         }
 
@@ -1643,6 +1656,7 @@ final class AllInOneSelectionOverlayView: NSView {
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
         let result = centerLockTracker.handle(
             event,
+            modifiers: dragModifiers(event),
             shortcut: squareCenterLockShortcut,
             requireShiftOrDrag: true,
             isActiveDrag: isCreateDrag
@@ -1724,7 +1738,8 @@ final class AllInOneSelectionOverlayView: NSView {
         if case .move = dragOperation { isMoving = true } else { isMoving = false }
         let result = snapDrag?.update(
             rawRect: rawRect, pointer: point, timestamp: timestamp,
-            bypassed: optionHeld || !bounds.contains(point) || (!isMoving && ratio != nil), align: align
+            bypassed: optionHeld || (!isMoving && ratio != nil) || snapSource?.ownsDragPoint(point, in: bounds) != true,
+            align: align
         )
         let alignedRect = align(result?.rect ?? rawRect)
         if let result {

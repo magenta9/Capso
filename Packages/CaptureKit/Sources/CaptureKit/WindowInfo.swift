@@ -342,7 +342,8 @@ public enum ContentEnumerator {
 
             let windowLayer = (entry[keyWindowLayer] as? NSNumber)?.intValue ?? 0
             func recordBlocker(bundleIdentifier: String? = nil) {
-                guard let recordSurface, windowLayer >= 0, windowLayer < screenSaverWindowLevel else { return }
+                // Windows above the hover candidate limit can still obscure lower edges.
+                guard let recordSurface, windowLayer >= 0 else { return }
                 let overlay = isSystemOverlay(
                     bundleIdentifier: bundleIdentifier, owner: trimmed(entry[keyWindowOwnerName] as? String)
                 )

@@ -38,8 +38,10 @@ public struct SelectionSnapPixels: Sendable {
         let low = vertical ? rect.minY : rect.minX
         let high = vertical ? rect.maxY : rect.maxX
         let length = vertical ? rect.height : rect.width
-        guard length >= 24, low >= 0, high <= (vertical ? screenSize.height : screenSize.width),
-              position >= 0, position <= (vertical ? screenSize.width : screenSize.height) else { return [] }
+        let tangentLimit = vertical ? screenSize.height : screenSize.width
+        let normalLimit = vertical ? screenSize.width : screenSize.height
+        guard length >= 24, low >= 0, high <= tangentLimit.nextUp,
+              position >= 0, position <= normalLimit.nextUp else { return [] }
 
         let radius: CGFloat = 6
         let limit = vertical ? width : height

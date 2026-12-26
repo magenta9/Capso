@@ -609,9 +609,10 @@ public final class AnnotationDocument {
         return true
     }
 
-    func insertCopy(of object: any AnnotationObject, offset: CGSize) {
-        let duplicate = object.copy()
-        let delta = (duplicate as? RulerObject)?.constrainedTranslation(offset, within: imageSize) ?? offset
+    func insertCopy(of object: any AnnotationObject, offset: CGSize, pixelsPerPoint: CGFloat? = nil) {
+        let ruler = object as? RulerObject
+        let duplicate = ruler?.copy(for: imageSize, pixelsPerPoint: pixelsPerPoint) ?? object.copy()
+        let delta = ruler?.constrainedTranslation(offset, within: imageSize) ?? offset
         duplicate.move(by: delta)
         addObject(duplicate)
     }

@@ -98,6 +98,32 @@ final class OwnedEventMonitor: @unchecked Sendable {
     }
 }
 
+/// The opaque desktop behind a selection, never a window on the captured desktop.
+@MainActor
+final class CaptureFreezeWindow: NSWindow {
+    init(screen: NSScreen, image: CGImage) {
+        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        level = OverlayWindowLevel.freezeBackdrop
+        isOpaque = true
+        backgroundColor = .clear
+        hasShadow = false
+        animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hidesOnDeactivate = false
+        setFrame(screen.frame, display: false)
+
+        let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        view.layer?.actions = [
+            "contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull(),
+        ]
+        view.layer?.contentsScale = screen.backingScaleFactor
+        view.layer?.contents = image
+        view.layer?.contentsGravity = .resize
+        contentView = view
+    }
+}
+
 @MainActor
 final class CaptureOverlayWindow: NSPanel {
     var onAreaSelected: ((CGRect, NSScreen) -> Void)?
@@ -175,8 +201,18 @@ final class CaptureOverlayWindow: NSPanel {
         }
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
-            guard let self, let screen = self.screen else { return }
-            self.onAreaSelected?(rect, screen)
+            guard let self else { return }
+            if let source = self.overlayView.snapSource {
+                // AppKit may have moved the window to another screen before the change notification.
+                guard let screen = NSScreen.screens.first(where: { $0.displayID == self.displayID }),
+                      source.matches(screen) else {
+                    self.onCancelled?()
+                    return
+                }
+                self.onAreaSelected?(rect, screen)
+            } else if let screen = self.screen {
+                self.onAreaSelected?(rect, screen)
+            }
         }
         overlayView.onWindowSelected = { [weak self] windowID in
             guard let self, let window = self.overlayView.windowInfo(for: windowID) else { return }
@@ -316,6 +352,7 @@ final class CaptureOverlayWindow: NSPanel {
     func deactivate() {
         isMonitorSessionActive = false
         monitorSessionToken &+= 1
+        if overlayView.snapSource != nil && overlayView.isDragging { overlayView.resetSelection() }
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
         orderOut(nil)

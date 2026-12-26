@@ -844,6 +844,7 @@ struct AnnotationEditorView: View {
         return AnnotationCanvasView(
             session: session,
             sourceImage: sourceImage,
+            imagePixelScale: pixelScale,
             zoomScale: zoomScale,
             canvasOrigin: resolvedCanvasRect.origin,
             isInteractionDisabled: exportController.isInteractionLocked

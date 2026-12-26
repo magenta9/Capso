@@ -27,6 +27,7 @@ struct CenterLockKeyTracker: Equatable {
 
     mutating func handle(
         _ event: NSEvent,
+        modifiers: NSEvent.ModifierFlags? = nil,
         shortcut: SquareCenterLockShortcut,
         requireShiftOrDrag: Bool = false,
         isActiveDrag: Bool = false
@@ -35,7 +36,7 @@ struct CenterLockKeyTracker: Equatable {
             keyCode: event.keyCode,
             isKeyUp: event.type == .keyUp,
             isRepeat: event.isARepeat,
-            modifiers: event.modifierFlags,
+            modifiers: modifiers ?? event.modifierFlags,
             shortcut: shortcut,
             requireShiftOrDrag: requireShiftOrDrag,
             isActiveDrag: isActiveDrag
