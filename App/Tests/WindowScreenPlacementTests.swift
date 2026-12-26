@@ -112,6 +112,203 @@ final class WindowScreenPlacementTests: XCTestCase {
         XCTAssertTrue(short.visibleFrame.contains(pin.frame), "\(pin.frame)")
     }
 
+    func testFineScrollOnTallPinKeepsItsDirectionAtOpenAndAfterRecovery() throws {
+        let short = pinDisplay(height: 949)
+        let tall = pinDisplay(height: 1100, left: true)
+        for initial in [short, tall] {
+            var current = initial
+            let pin = try makeZoomPin { [current] }
+            let chrome = PinnedScreenshotChromeWindow(frame: pin.frame, activatesApp: false)
+            defer {
+                chrome.close()
+                pin.close()
+            }
+            pin.onFrameChanged = { chrome.sync(to: $0) }
+            pin.onScaleChanged = { chrome.chromeView.showZoom($0) }
+            if initial === tall {
+                current = short
+                NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+            }
+            let fitted = pin.frame
+            let baseHeight = initial.visibleFrame.height
+            XCTAssertEqual(fitted.height, 949)
+            XCTAssertEqual(pin.baseDisplayWidth, baseHeight / 32)
+            let scroll = FineScrollEvent()
+            func step(_ delta: CGFloat, expectedSteps: Int) {
+                let previous = pin.frame.height
+                scroll.vertical = delta
+                pin.scrollWheel(with: scroll)
+                // Evaluate the net gesture against the source, independent of AppKit's intermediate frames.
+                let height = 949 * exp(0.006 * CGFloat(expectedSteps))
+                let percent = Int((height / baseHeight * 100).rounded())
+                XCTAssertEqual(pin.frame.height, height, accuracy: 1)
+                XCTAssertEqual(chrome.chromeView.zoomBadge.stringValue, "\(percent)%")
+                XCTAssertEqual(chrome.frame.height, pin.frame.height)
+                if expectedSteps == 0 {
+                    XCTAssertEqual(pin.frame, fitted)
+                    XCTAssertTrue(short.visibleFrame.contains(pin.frame))
+                }
+                if delta < 0 {
+                    XCTAssertLessThanOrEqual(pin.frame.height, previous)
+                } else {
+                    XCTAssertGreaterThan(pin.frame.height, previous)
+                }
+            }
+            for _ in 0..<3 { step(-0.5, expectedSteps: 0) }
+            for index in 1...8 { step(0.5, expectedSteps: index) }
+            for index in (0...7).reversed() { step(-0.5, expectedSteps: index) }
+            pin.adjustScale(by: 1.5, animate: false)
+            XCTAssertEqual(pin.frame.height, 949 * 1.5, accuracy: 1)
+            XCTAssertEqual(chrome.frame.height, pin.frame.height)
+            XCTAssertEqual(chrome.chromeView.zoomBadge.stringValue, initial === tall ? "129%" : "150%")
+            pin.resetScale(animate: false)
+            XCTAssertEqual(pin.frame, fitted)
+            XCTAssertEqual(chrome.chromeView.zoomBadge.stringValue, initial === tall ? "86%" : "100%")
+        }
+    }
+
+    func testPinResetFitsAtANoncentralOriginAfterFractionalRecovery() throws {
+        let tall = pinDisplay(height: 1100, left: true)
+        let short = pinDisplay(height: 768)
+        var current = tall
+        let pin = try makeZoomPin(width: 255, height: 4516) { [current] }
+        defer { pin.close() }
+        current = short
+        NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+        XCTAssertEqual(pin.frame.height, 768)
+        pin.setFrame(NSRect(x: 400, y: -376, width: 65, height: 1152), display: false)
+        XCTAssertEqual(pin.frame.width, 65)
+        XCTAssertEqual(pin.frame.midY, 200)
+        pin.resetScale(animate: false)
+        XCTAssertTrue(short.visibleFrame.contains(pin.frame), "\(pin.frame)")
+        XCTAssertEqual(pin.frame.height, 768)
+        XCTAssertEqual(pin.frame.minY, 0)
+    }
+
+    func testPinResetOnAShorterDisplayWithoutDisconnectingTheSource() throws {
+        let tall = pinDisplay(height: 1100, left: true)
+        let short = pinDisplay(height: 800)
+        let pin = try makeZoomPin(width: 200, height: 2000) { [tall, short] }
+        defer { pin.close() }
+        XCTAssertEqual(pin.frame.height, 1000)
+        pin.setFrameOrigin(NSPoint(x: 450, y: -100))
+        var target: NSRect?
+        pin.onAnimateFrame = { target = $0 }
+        try sendZoomKey("0", to: pin)
+        XCTAssertEqual(try XCTUnwrap(target), NSRect(x: 460, y: 0, width: 80, height: 800))
+        pin.resetScale(animate: false)
+        XCTAssertTrue(short.visibleFrame.contains(pin.frame), "\(pin.frame)")
+        XCTAssertEqual(pin.frame.height, 800)
+        XCTAssertEqual(pin.minSize, NSSize(width: 80, height: 800))
+        XCTAssertEqual(pin.baseDisplayWidth, 100)
+        pin.setFrameOrigin(NSPoint(x: -500, y: 120))
+        pin.resetScale(animate: false)
+        XCTAssertEqual(pin.frame.size, NSSize(width: 100, height: 1000))
+        XCTAssertTrue(tall.visibleFrame.contains(pin.frame))
+    }
+
+    func testAnimatedPinZoomComposesKeyTargetsAndResetsTheChrome() async throws {
+        let short = pinDisplay(height: 949)
+        let pin = try makeZoomPin { [short] }
+        let chrome = PinnedScreenshotChromeWindow(frame: pin.frame, activatesApp: false)
+        defer {
+            chrome.close()
+            pin.close()
+        }
+        let fitted = pin.frame
+        let settled = expectation(description: "Latest zoom completed")
+        var targets: [NSRect] = []
+        var percentages: [Int] = []
+        pin.onAnimateFrame = { target in
+            targets.append(target)
+            chrome.sync(to: target, animated: true)
+        }
+        pin.onScaleChanged = { percentages.append($0) }
+        pin.onFrameChanged = { frame in
+            chrome.sync(to: frame)
+            settled.fulfill()
+        }
+
+        for key in ["=", "=", "-", "0"] { try sendZoomKey(key, to: pin) }
+        XCTAssertEqual(percentages, [110, 121, 110, 100])
+        XCTAssertEqual(targets.count, 4)
+        for (target, height) in zip(targets, [CGFloat(1043.9), 1148.29, 1043.9, 949]) {
+            XCTAssertEqual(target.height, height, accuracy: 0.0001)
+            XCTAssertEqual(target.width * 32, target.height, accuracy: 0.0001)
+        }
+        await fulfillment(of: [settled], timeout: 3)
+        XCTAssertEqual(pin.frame, fitted)
+        XCTAssertEqual(chrome.frame.height, fitted.height)
+        XCTAssertEqual(chrome.frame.midX, fitted.midX, accuracy: 1)
+    }
+
+    func testManualPinResizeKeepsTheImageScaleForTheNextFineScroll() throws {
+        let short = pinDisplay(height: 949)
+        let pin = try makeZoomPin { [short] }
+        defer { pin.close() }
+        var percent: Int?
+        pin.onScaleChanged = { percent = $0 }
+        let corner = pin.convertPoint(toScreen: NSPoint(x: pin.frame.width - 10, y: 10))
+        func resize(_ type: NSEvent.EventType, dx: CGFloat) throws -> NSEvent {
+            let point = pin.convertPoint(fromScreen: NSPoint(x: corner.x + dx, y: corner.y))
+            return try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point,
+                modifierFlags: [], timestamp: 0, windowNumber: pin.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+        }
+        pin.mouseDown(with: try resize(.leftMouseDown, dx: 0))
+        pin.mouseDragged(with: try resize(.leftMouseDragged, dx: 1))
+        XCTAssertEqual(pin.frame.height, 981)
+        pin.mouseDragged(with: try resize(.leftMouseDragged, dx: 2))
+        pin.mouseUp(with: try resize(.leftMouseUp, dx: 2))
+        XCTAssertEqual(pin.frame.height, 1013)
+        XCTAssertEqual(pin.frame.maxY, 949)
+        XCTAssertEqual(percent, 107)
+        let scroll = FineScrollEvent()
+        scroll.vertical = -0.5
+        pin.scrollWheel(with: scroll)
+        XCTAssertEqual(pin.frame.height, 1007, accuracy: 1)
+        XCTAssertEqual(percent, 106)
+        pin.setFrame(NSRect(x: 400, y: 0, width: 30, height: 949), display: false)
+        pin.scrollWheel(with: scroll)
+        XCTAssertEqual(pin.frame.height, 949)
+        XCTAssertEqual(percent, 100)
+        pin.resetScale(animate: false)
+        XCTAssertEqual(pin.frame.height, 949)
+        XCTAssertEqual(percent, 100)
+    }
+
+    private func pinDisplay(height: CGFloat, left: Bool = false) -> ScreenSnapshot {
+        let visible = NSRect(x: left ? -1480 : 0, y: 0, width: 1440, height: height)
+        return ScreenSnapshot(
+            id: left ? .max : kCGNullDirectDisplay,
+            frame: visible.insetBy(dx: -20, dy: -32), scale: left ? 1 : 2
+        )
+    }
+
+    private func makeZoomPin(
+        width: Int = 80, height: Int = 2560, screens: @escaping () -> [NSScreen]
+    ) throws -> PinnedScreenshotWindow {
+        PinnedScreenshotWindow(
+            image: try makeImage(width: width, height: height), anchorRect: nil, sourcePixelScale: 2,
+            activatesApp: false, screenLayout: {
+                let displays = screens()
+                return WindowScreenPlacement(screens: displays, main: displays.first)
+            },
+            onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+    }
+
+    private func sendZoomKey(_ key: String, to pin: PinnedScreenshotWindow) throws {
+        let code = try XCTUnwrap(["0": UInt16(29), "-": 27, "=": 24][key])
+        pin.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: pin.windowNumber, context: nil, characters: key, charactersIgnoringModifiers: key,
+            isARepeat: false, keyCode: code
+        )))
+    }
+
     func testPairingAcrossOffsetDisplaysKeepsTheCompanionWhereTheUserMovedIt() throws {
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let originX = screen.frame.minX
@@ -447,6 +644,15 @@ final class WindowScreenPlacementTests: XCTestCase {
         ))
         return try XCTUnwrap(context.makeImage())
     }
+}
+
+// Core Graphics' pixel scroll constructor only accepts whole points.
+private final class FineScrollEvent: NSEvent {
+    var vertical: CGFloat = 0
+    override var scrollingDeltaY: CGFloat { vertical }
+    override var scrollingDeltaX: CGFloat { 0 }
+    override var hasPreciseScrollingDeltas: Bool { true }
+    override var momentumPhase: NSEvent.Phase { [] }
 }
 
 // Supplies display geometry without changing the host's NSScreen list.

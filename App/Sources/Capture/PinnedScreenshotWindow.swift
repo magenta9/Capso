@@ -31,7 +31,9 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     private let maxDisplayWidth: CGFloat
     let baseDisplayWidth: CGFloat
     private var imageHeightPerWidth: CGFloat { CGFloat(image.height) / CGFloat(image.width) }
-    private var pendingAnimatedFrame: NSRect?
+    // AppKit rounds the displayed frame to points. Chain zooms from the exact target instead.
+    private var zoomFrame: NSRect
+    private var displayedFrame: NSRect? // nil while an animation is moving toward zoomFrame
     private var animationGeneration: UInt64 = 0
     private var screenChanges: AnyCancellable?
     private let screenLayout: () -> WindowScreenPlacement
@@ -136,6 +138,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
 
         self.maxDisplayWidth = layout.maxWidth
         self.baseDisplayWidth = layout.baseDisplayWidth
+        zoomFrame = layout.frame
 
         super.init(
             contentRect: layout.frame,
@@ -167,13 +170,15 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         contentView?.menu = makeContextMenu()
         refreshMenuStates()
         setFrame(layout.frame, display: false)
+        displayedFrame = frame
         screenChanges = WindowScreenPlacement.keepVisible(
             self, screens: screenLayout, imageHeightPerWidth: imageHeightPerWidth
-        ) { [weak self] _ in
+        ) { [weak self] screen in
             guard let self else { return }
-            pendingAnimatedFrame = nil
             animationGeneration &+= 1
-            onFrameChanged?(frame)
+            let size = zoomSize(width: zoomFrame.width, on: screen, fit: true)
+            zoomFrame = WindowScreenPlacement.centered(size: size, in: screen.visibleFrame)
+            finishZoom()
         }
     }
 
@@ -354,33 +359,59 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     }
 
     func resetScale(animate: Bool = true) {
-        let current = pendingAnimatedFrame ?? frame
-        guard current.width > 0 else { return }
-        let display = screenLayout().screen(for: screen?.displayID, near: current)
-        let width = display.map {
-            min(baseDisplayWidth, $0.visibleFrame.width, $0.visibleFrame.height / imageHeightPerWidth)
-        } ?? baseDisplayWidth
-        adjustScale(by: width / current.width, animate: animate)
+        applyZoom(width: baseDisplayWidth, fit: true, animate: animate)
     }
 
     func adjustScale(by factor: CGFloat, animate: Bool = true) {
-        let oldFrame = pendingAnimatedFrame ?? frame
-        let newWidth = min(max(minSize.width, oldFrame.width * factor), maxDisplayWidth)
-        let newHeight = newWidth * imageHeightPerWidth
+        applyZoom(width: currentZoomFrame.width * factor, animate: animate)
+    }
 
-        let newOrigin = NSPoint(
-            x: oldFrame.midX - newWidth / 2,
-            y: oldFrame.midY - newHeight / 2
-        )
-        let proposed = NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight))
+    private func imageSize(fitting bounds: NSSize) -> NSSize {
+        let width = min(bounds.width, bounds.height / imageHeightPerWidth)
+        return NSSize(width: width, height: min(bounds.height, width * imageHeightPerWidth))
+    }
+
+    private var displayedImageFrame: NSRect {
+        let bounds = frame
+        return WindowScreenPlacement.centered(size: imageSize(fitting: bounds.size), in: bounds)
+    }
+
+    private var currentZoomFrame: NSRect {
+        guard let displayedFrame else { return zoomFrame }
+        let current = frame
+        guard displayedFrame.size == current.size else { return displayedImageFrame }
+        return zoomFrame.offsetBy(dx: current.minX - displayedFrame.minX, dy: current.minY - displayedFrame.minY)
+    }
+
+    private func zoomSize(width requested: CGFloat, on display: NSScreen?, fit: Bool = false) -> NSSize {
+        let fitted = imageSize(fitting: display?.visibleFrame.size ?? maxSize)
+        // Moving between connected displays does not trigger screen-loss recovery.
+        if minSize.width > fitted.width || minSize.height > fitted.height {
+            minSize = fitted
+        }
+        let width = min(max(minSize.width, requested), maxDisplayWidth)
+        // Inverse wheel steps can leave a few ULPs above fit. AppKit rounds that up a full point.
+        let atLimit = width - fitted.width <= fitted.width * CGFloat.ulpOfOne.squareRoot()
+        if width >= fitted.width && (fit || atLimit) { return fitted }
+        return NSSize(width: width, height: width * imageHeightPerWidth)
+    }
+
+    private func applyZoom(width: CGFloat, fit: Bool = false, animate: Bool) {
+        let oldFrame = currentZoomFrame
         let display = screenLayout().screen(for: screen?.displayID, near: oldFrame)
+        let size = zoomSize(width: width, on: display, fit: fit)
+        let proposed = NSRect(
+            x: oldFrame.midX - size.width / 2, y: oldFrame.midY - size.height / 2,
+            width: size.width, height: size.height
+        )
         let targetFrame = display.map { WindowScreenPlacement.constrained(proposed, to: $0.visibleFrame) } ?? proposed
 
         animationGeneration &+= 1
         let generation = animationGeneration
+        zoomFrame = targetFrame
 
         if animate {
-            pendingAnimatedFrame = targetFrame
+            displayedFrame = nil
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -393,17 +424,20 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
             }, completionHandler: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.animationGeneration == generation else { return }
-                    self.pendingAnimatedFrame = nil
-                    self.onFrameChanged?(self.frame)
+                    self.finishZoom()
                 }
             })
         } else {
-            pendingAnimatedFrame = nil
             setFrame(targetFrame, display: true)
-            onFrameChanged?(frame)
+            finishZoom()
         }
 
-        onScaleChanged?(Int((newWidth / baseDisplayWidth * 100).rounded()))
+        onScaleChanged?(Int((size.width / baseDisplayWidth * 100).rounded()))
+    }
+
+    private func finishZoom() {
+        displayedFrame = frame
+        onFrameChanged?(frame)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -421,15 +455,18 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        pendingAnimatedFrame = nil
+        if displayedFrame == nil {
+            zoomFrame = displayedImageFrame
+            displayedFrame = frame
+        }
         animationGeneration &+= 1
         let localInWindow = event.locationInWindow
         let localInScreenshot = screenshotView.convert(localInWindow, from: nil)
 
         if screenshotView.isPointInResizeHandle(localInScreenshot) {
             isResizing = true
-            resizeStartFrame = frame
-            resizeStartMouse = NSEvent.mouseLocation
+            resizeStartFrame = currentZoomFrame
+            resizeStartMouse = convertPoint(toScreen: localInWindow)
             return
         }
 
@@ -441,22 +478,20 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         if isResizing,
            let startFrame = resizeStartFrame,
            let startMouse = resizeStartMouse {
-            let currentMouse = NSEvent.mouseLocation
+            let currentMouse = convertPoint(toScreen: event.locationInWindow)
             let dx = currentMouse.x - startMouse.x
             let dy = startMouse.y - currentMouse.y
             let delta = max(dx, dy)
 
-            let newWidth = min(max(minSize.width, startFrame.width + delta), maxDisplayWidth)
-            let newHeight = newWidth * imageHeightPerWidth
-            let newFrame = NSRect(
-                x: startFrame.minX,
-                y: startFrame.maxY - newHeight,
-                width: newWidth,
-                height: newHeight
+            let display = screenLayout().screen(for: screen?.displayID, near: startFrame)
+            let size = zoomSize(width: startFrame.width + delta, on: display)
+            zoomFrame = NSRect(
+                x: startFrame.minX, y: startFrame.maxY - size.height,
+                width: size.width, height: size.height
             )
-            setFrame(newFrame, display: true)
-            onFrameChanged?(frame)
-            onScaleChanged?(Int((newWidth / baseDisplayWidth * 100).rounded()))
+            setFrame(zoomFrame, display: true)
+            finishZoom()
+            onScaleChanged?(Int((size.width / baseDisplayWidth * 100).rounded()))
             return
         }
 
