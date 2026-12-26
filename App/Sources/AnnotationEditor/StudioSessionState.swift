@@ -350,7 +350,8 @@ final class StudioCropDraft {
             }
         }
     }
-    var didTransformImage: Bool = false
+    private var imageTransform = CGAffineTransform.identity
+    var didTransformImage: Bool { !imageTransform.isIdentity }
     let transformCoordinator: CropTransformCoordinator
 
     @ObservationIgnored private var undoStack: [(CGRect, CropPreset)] = []
@@ -421,7 +422,7 @@ final class StudioCropDraft {
         self.canTransformImage = canTransformImage
         self.displayImage = sourceImage
         self.cropRect = resolvedCrop
-        self.didTransformImage = false
+        self.imageTransform = .identity
         self.selectedCustom = nil
         self.resizeOutputEnabled = initialOutputSize != nil
         self.setCommittedOutputDrafts(
@@ -523,12 +524,17 @@ final class StudioCropDraft {
         return false
     }
 
-    func commitPayload() -> (image: CGImage?, cropRect: CGRect?, outputSize: CGSize?) {
-        (
-            didTransformImage ? displayImage : nil,
-            isIdentityCrop ? nil : cropRect,
-            committedOutputSize
-        )
+    func commit(to session: AnnotationToolSession) {
+        let document = session.document
+        let newRect = isIdentityCrop ? nil : cropRect
+        if didTransformImage {
+            document.replaceImage(size: imageSize, transform: imageTransform)
+            session.updateSourceImage(displayImage)
+            document.setCropRect(newRect)
+        } else if document.cropRect != newRect {
+            document.setCropRect(newRect)
+        }
+        session.handleDocumentChanged()
     }
 
     func pushHistory(rect: CGRect, preset: CropPreset) {
@@ -722,6 +728,7 @@ final class StudioCropDraft {
     }
 
     private func performImageTransform(_ transform: CropImageTransform) {
+        let mapping = transform.mapping(in: imageSize)
         transformCoordinator.startTransform(
             transform,
             canTransformImage: canTransformImage,
@@ -733,7 +740,7 @@ final class StudioCropDraft {
             self.isApplyingTransform = true
             self.displayImage = newImage
             self.cropRect = newCropRect
-            self.didTransformImage = true
+            self.imageTransform = self.imageTransform.concatenating(mapping)
             self.selectedCustom = nil
             self.undoStack.removeAll()
             self.redoStack.removeAll()

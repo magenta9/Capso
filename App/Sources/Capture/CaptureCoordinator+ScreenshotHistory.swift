@@ -77,15 +77,17 @@ extension CaptureCoordinator {
             let current = self.screenshotHistory[id]
             let matchesOriginal = self.screenshotHistory.generation == generation && current?.exportID == exportID
             if case .delivered = destination, !matchesOriginal { return }
-            if case .quickAccess = destination, matchesOriginal, current?.result.image === output.image {
-                self.restoreScreenshot(id)
-                return
-            }
-            let updated = Self.replacingImage(result, with: output.image)
             let savedFile: SavedScreenshotFile? = switch destination {
             case .delivered(let file): file
             case .quickAccess: nil
             }
+            if matchesOriginal, savedFile == nil, var current, current.result.image === output.image {
+                current.edits = output.edits
+                self.screenshotHistory.record(current)
+                if case .quickAccess = destination { self.restoreScreenshot(id) }
+                return
+            }
+            let updated = Self.replacingImage(result, with: output.image)
             let revision = ScreenshotHistory.Entry(
                 id: matchesOriginal ? id : UUID(), result: updated,
                 thumbnail: Self.historyThumbnail(for: updated),

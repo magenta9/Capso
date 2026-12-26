@@ -24,11 +24,13 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
 
     private func makeWindow(
         initialDocument: AnnotationDocument? = nil,
+        history: ScreenshotHistoryEditing? = nil,
         onClose: @escaping () -> Void
     ) throws -> AnnotationEditorWindow {
         AnnotationEditorWindow(
-            image: try makeTestImage(),
+            image: try history?.original?.image ?? makeTestImage(),
             initialDocument: initialDocument,
+            history: history,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
             onSave: { _, didSave in didSave(nil) },
@@ -155,6 +157,83 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         XCTAssertFalse(window.exportController.isInteractionLocked)
         XCTAssertFalse(closed)
         XCTAssertTrue(window.document.hasUnsavedChanges)
+    }
+
+    func testCopyAndPinDeliverAnUneditedHistoryImageWithoutRendering() throws {
+        let original = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        for (key, code) in [("c", UInt16(8)), ("p", UInt16(35))] {
+            var delivered: AnnotationEditorOutput?
+            let history = ScreenshotHistoryEditing(original: original) { output, destination in
+                if case .delivered(nil) = destination { delivered = output }
+            }
+            let window = try makeWindow(history: history, onClose: {})
+            defer { window.close() }
+            let event = try makeKeyEvent(
+                character: key, keyCode: code, modifiers: .command, windowNumber: window.windowNumber
+            )
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            let result = try XCTUnwrap(delivered)
+            XCTAssertTrue(result.image === original.image)
+            XCTAssertNil(result.edits)
+        }
+    }
+
+    func testOutputSettingsAndDocumentShareTheCloseAndReuseDecision() throws {
+        let window = try makeWindow(onClose: {})
+        defer { window.close() }
+        let state = window.outputState
+        let initial = state.beautify
+        state.beautify.isEnabled.toggle()
+        XCTAssertFalse(window.windowShouldClose(window))
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        state.beautify = initial
+        XCTAssertTrue(window.windowShouldClose(window))
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+
+        state.outputSize = CGSize(width: 3, height: 3)
+        window.requestClose()
+        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
+        state.outputSize = nil
+        XCTAssertTrue(window.windowShouldClose(window))
+    }
+
+    func testReusingCheckpointPixelsPreservesTheNewRedoBranch() throws {
+        let image = try makeTestImage(width: 160, height: 80)
+        let source = AnnotationDocument(imageSize: CGSize(width: 160, height: 80))
+        func rectangle(_ x: Int) -> RectangleObject {
+            RectangleObject(rect: CGRect(x: x, y: 20, width: 14, height: 20))
+        }
+        source.addObject(rectangle(10))
+        source.addObject(rectangle(50))
+        source.undo()
+        let edits = ScreenshotEdits(
+            sourceImage: image, document: source, beautify: .init(), outputSize: CGSize(width: 80, height: 40)
+        )
+        let original = AnnotationEditorOutput(image: try makeTestImage(width: 80, height: 40), edits: edits)
+        let history = ScreenshotHistoryEditing(original: original) { _, _ in XCTFail() }
+        let window = try makeWindow(history: history, onClose: {})
+        defer { window.close() }
+        let state = window.outputState
+        let document = window.document
+        document.addObject(rectangle(100))
+        XCTAssertNil(state.reusableOutput(for: document))
+        document.undo()
+        XCTAssertFalse(document.hasUnsavedChanges)
+
+        let output = try XCTUnwrap(state.reusableOutput(for: document))
+        XCTAssertTrue(output.image === original.image)
+        XCTAssertTrue(output.edits?.sourceImage === image)
+        let reopened = try XCTUnwrap(output.edits?.makeDocument())
+        reopened.redo()
+        XCTAssertEqual((reopened.objects.last as? RectangleObject)?.rect.minX, 100)
+        state.outputSize = nil
+        XCTAssertNil(state.reusableOutput(for: document))
+        XCTAssertFalse(window.windowShouldClose(window))
+        state.outputSize = edits.outputSize
+        XCTAssertTrue(window.windowShouldClose(window))
+        state.beautify.isEnabled.toggle()
+        XCTAssertNil(state.reusableOutput(for: document))
+        XCTAssertFalse(window.windowShouldClose(window))
     }
 
     func testRequestCloseClosesCleanEditorWithoutPrompt() throws {

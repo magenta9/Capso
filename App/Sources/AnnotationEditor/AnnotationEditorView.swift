@@ -21,8 +21,7 @@ struct AnnotationEditorView: View {
     let onCopy: (AnnotationEditorOutput) -> Void
     let onPin: (AnnotationEditorOutput) -> Void
     let onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)?
-    private let originalOutput: AnnotationEditorOutput?
-    private let initialBeautify: BeautifySettings
+    private let outputState: AnnotationEditorOutputState
     let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
@@ -37,10 +36,7 @@ struct AnnotationEditorView: View {
     /// Internal test seam exposing the live crop draft state without retaining it.
     var onCropDraftCreated: ((StudioCropDraft) -> Void)? = nil
 
-    /// The working image shown in the canvas. Starts equal to the incoming
-    /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
-    /// Annotations live in this image's coordinate space.
-    @State private var sourceImage: CGImage
+    private var sourceImage: CGImage { session.sourceImage }
     @State private var cachedDragFallbackImage: NSImage
     @State private var session: AnnotationToolSession
     @State private var cropDraft: StudioCropDraft
@@ -59,7 +55,7 @@ struct AnnotationEditorView: View {
         closePromptState: AnnotationEditorClosePromptState = AnnotationEditorClosePromptState(),
         studioState: StudioSessionState = StudioSessionState(),
         initialZoomScale: CGFloat? = nil,
-        originalOutput: AnnotationEditorOutput? = nil,
+        outputState: AnnotationEditorOutputState = .init(),
         onSave: @escaping SaveAction,
         onSaveAs: @escaping SaveAction,
         onCopy: @escaping (AnnotationEditorOutput) -> Void,
@@ -97,19 +93,14 @@ struct AnnotationEditorView: View {
         self.onRegisterPresetApplier = onRegisterPresetApplier
         self.onSessionCreated = onSessionCreated
         self.onCropDraftCreated = onCropDraftCreated
-        self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
             initialValue: NSImage(size: NSSize(width: 1, height: 1))
         )
-        self.originalOutput = originalOutput
-        let initialEdits = originalOutput?.edits
-        let initialBeautify = initialEdits?.beautify ?? BeautifySettings.saved()
-        self.initialBeautify = initialBeautify
-        self._outputSize = State(initialValue: initialEdits?.outputSize)
+        self.outputState = outputState
         let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
             imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
             cropRect: document.cropRect,
-            beautifySettings: initialBeautify,
+            beautifySettings: outputState.beautify,
             isInspectorVisible: studioState.isInspectorVisible
         )
         let toolSession = AnnotationToolSession(document: document, sourceImage: sourceImage)
@@ -118,12 +109,10 @@ struct AnnotationEditorView: View {
         self._cropDraft = State(initialValue: StudioCropDraft(
             sourceImage: sourceImage,
             initialCropRect: document.cropRect,
-            initialOutputSize: initialEdits?.outputSize,
+            initialOutputSize: outputState.outputSize,
             canTransformImage: document.objects.isEmpty
         ))
-        self._activeCropRect = State(initialValue: document.cropRect)
         self._exportController = State(initialValue: exportController ?? AnnotationExportController())
-        self._beautifySettings = State(initialValue: initialBeautify)
         self._zoomScale = State(initialValue: seededZoom)
         self._cropZoomScale = State(initialValue: seededZoom)
     }
@@ -160,17 +149,18 @@ struct AnnotationEditorView: View {
         )
     }
 
-    @State private var beautifySettings: BeautifySettings
+    private var beautifySettings: BeautifySettings { outputState.beautify }
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var zoomScale: CGFloat
     @State private var cropZoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
     @State private var cropViewportSize: CGSize = .zero
-    @State private var outputSize: CGSize?
+    private var outputSize: CGSize? {
+        get { outputState.outputSize }
+        nonmutating set { outputState.outputSize = newValue }
+    }
     @State private var dragController = AnnotationDragController()
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
-    @State private var liquidGlassSourceVersion = 0
-    @State private var activeCropRect: CGRect?
     @State private var exportController: AnnotationExportController
 
     @State private var autoBalanceCache = AutoBalanceCache()
@@ -202,7 +192,7 @@ struct AnnotationEditorView: View {
 
     private struct LiquidGlassPreviewTaskID: Equatable {
         let isNeeded: Bool
-        let sourceVersion: Int
+        let sourceImageID: ObjectIdentifier
         let cropRect: CGRect?
     }
 
@@ -269,13 +259,13 @@ struct AnnotationEditorView: View {
         let resolvedCanvasRect = canvasRect
         let resolvedVisible = visibleRect(for: resolvedCanvasRect)
         let fullImageRect = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
-        return resolvedVisible == fullImageRect ? activeCropRect : resolvedVisible
+        return resolvedVisible == fullImageRect ? document.cropRect : resolvedVisible
     }
 
     private var liquidGlassPreviewTaskID: LiquidGlassPreviewTaskID {
         LiquidGlassPreviewTaskID(
             isNeeded: beautifySettings.isEnabled && beautifySettings.backgroundStyle == .liquidGlass,
-            sourceVersion: liquidGlassSourceVersion,
+            sourceImageID: ObjectIdentifier(sourceImage),
             cropRect: liquidGlassCropRect
         )
     }
@@ -411,6 +401,12 @@ struct AnnotationEditorView: View {
             await refreshLiquidGlassBackdropIfNeeded()
         }
         .task(id: ObjectIdentifier(sourceImage)) {
+            if !studioState.isCropMode, cropDraft.sourceImage !== sourceImage {
+                resetCropDraft()
+            }
+            if let backdrop = liquidGlassBackdropCache, backdrop.sourceImage !== sourceImage {
+                liquidGlassBackdropCache = nil
+            }
             await refreshDragFallbackThumbnail(for: sourceImage)
         }
         .onAppear {
@@ -439,9 +435,6 @@ struct AnnotationEditorView: View {
             session.zoomScale = newZoom
         }
         .onChange(of: session.editRevision) { _, _ in
-            if activeCropRect != document.cropRect {
-                activeCropRect = document.cropRect
-            }
             cropDraft.canTransformImage = document.objects.isEmpty
             invalidateDragCache()
         }
@@ -943,12 +936,7 @@ struct AnnotationEditorView: View {
         if target == .crop {
             autoRedactor.cancel()
             session.commitEditingTrigger += 1
-            cropDraft.reset(
-                sourceImage: sourceImage,
-                initialCropRect: document.cropRect,
-                initialOutputSize: outputSize,
-                canTransformImage: document.objects.isEmpty
-            )
+            resetCropDraft()
             studioState.syncCropDraftState(
                 hasUncommittedChanges: cropDraft.hasUncommittedChanges,
                 isTransformingImage: cropDraft.isTransformingImage
@@ -967,8 +955,7 @@ struct AnnotationEditorView: View {
     private func applyCropFromInspector() {
         guard !cropDraft.isTransformingImage else { return }
         cropDraft.commitPendingDimensionDrafts()
-        let payload = cropDraft.commitPayload()
-        commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+        commitCrop()
         studioState.clearCropDraftFlags()
         studioState.mode = .annotate
     }
@@ -977,15 +964,9 @@ struct AnnotationEditorView: View {
         guard !cropDraft.isTransformingImage else { return }
         guard let pendingAction = studioState.consumePendingCropGuardAction() else { return }
         if apply {
-            let payload = cropDraft.commitPayload()
-            commitCrop(newImage: payload.image, newRect: payload.cropRect, newOutputSize: payload.outputSize)
+            commitCrop()
         } else {
-            cropDraft.reset(
-                sourceImage: sourceImage,
-                initialCropRect: document.cropRect,
-                initialOutputSize: outputSize,
-                canTransformImage: document.objects.isEmpty
-            )
+            resetCropDraft()
         }
         studioState.clearCropDraftFlags()
 
@@ -994,10 +975,10 @@ struct AnnotationEditorView: View {
             transitionToMode(target)
         case .copy:
             studioState.mode = .annotate
-            performExportAction(onCopy)
+            copy()
         case .pin:
             studioState.mode = .annotate
-            performExportAction(onPin)
+            pin()
         case .save:
             studioState.mode = .annotate
             performSave()
@@ -1027,7 +1008,7 @@ struct AnnotationEditorView: View {
             set: { newValue in
                 guard newValue != beautifySettings else { return }
                 let aspectRatioChanged = newValue.aspectRatio != beautifySettings.aspectRatio
-                beautifySettings = newValue
+                outputState.beautify = newValue
                 // Bump drag revision immediately so persistence debouncing
                 // never delays invalidating a stale drag cache.
                 invalidateDragCache()
@@ -1079,20 +1060,18 @@ struct AnnotationEditorView: View {
         )
     }
 
-    private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
-        if let newImage {
-            sourceImage = newImage
-            liquidGlassBackdropCache = nil
-            liquidGlassSourceVersion += 1
-            document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
-            document.setCropRect(newRect)
-            session.updateSourceImage(newImage)
-        } else {
-            document.setCropRect(newRect)
-        }
-        activeCropRect = document.cropRect
-        outputSize = newOutputSize
-        session.handleDocumentChanged()
+    private func resetCropDraft() {
+        cropDraft.reset(
+            sourceImage: sourceImage,
+            initialCropRect: document.cropRect,
+            initialOutputSize: outputSize,
+            canTransformImage: document.objects.isEmpty
+        )
+    }
+
+    private func commitCrop() {
+        cropDraft.commit(to: session)
+        outputSize = cropDraft.committedOutputSize
     }
 
     private func autoRedact() {
@@ -1256,22 +1235,23 @@ struct AnnotationEditorView: View {
     }
 
     private func returnToQuickAccess() {
-        guard let onReturnToQuickAccess, !autoRedactor.isRunning else { return }
-        flushPendingBeautifyChanges()
-        if let originalOutput, !session.isEditingText, !document.hasUnsavedChanges,
-           beautifySettings == initialBeautify, outputSize == originalOutput.edits?.outputSize {
-            onReturnToQuickAccess(originalOutput)
+        guard let onReturnToQuickAccess else { return }
+        deliverCurrentOutput(onReturnToQuickAccess)
+    }
+
+    private func deliverCurrentOutput(_ completion: @escaping (AnnotationEditorOutput) -> Void) {
+        guard !isEditorLocked, !exportController.isClosed, !autoRedactor.isRunning else { return }
+        if !session.isEditingText, let output = outputState.reusableOutput(for: document) {
+            flushPendingBeautifyChanges()
+            completion(output)
         } else {
-            performExportAction(onReturnToQuickAccess)
+            performExportAction(completion)
         }
     }
 
     private func performExportAction(_ completion: @escaping (AnnotationEditorOutput) -> Void) {
         renderForExport { image in
-            let edits = onReturnToQuickAccess == nil ? nil : ScreenshotEdits(
-                sourceImage: sourceImage, document: document, beautify: beautifySettings, outputSize: outputSize
-            )
-            completion(AnnotationEditorOutput(image: image, edits: edits))
+            completion(outputState.makeOutput(image: image, sourceImage: sourceImage, document: document))
         }
     }
 
@@ -1331,12 +1311,12 @@ struct AnnotationEditorView: View {
 
     private func copy() {
         guard studioState.requestAction(.copy) == .proceedNow else { return }
-        performExportAction(onCopy)
+        deliverCurrentOutput(onCopy)
     }
 
     private func pin() {
         guard studioState.requestAction(.pin) == .proceedNow else { return }
-        performExportAction(onPin)
+        deliverCurrentOutput(onPin)
     }
 }
 

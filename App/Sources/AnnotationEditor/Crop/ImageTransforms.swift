@@ -36,170 +36,95 @@ enum ImageTransforms {
         return (cfData, srcPtr, packedRowBytes)
     }
 
-    /// Rotate the image 90° counter-clockwise. Output dimensions are swapped.
-    static func rotate90CCW(_ image: CGImage) -> CGImage? {
-        let w = image.width
-        let h = image.height
-        guard w > 0, h > 0 else { return nil }
+    /// A crop transaction can combine any number of quarter turns and flips.
+    /// Its integer matrix maps top-left image coordinates, including the origin.
+    static func apply(_ transform: CGAffineTransform, to image: CGImage) -> CGImage? {
+        if transform.isIdentity { return image }
+        let input = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let output = input.applying(transform)
+        guard output.origin == .zero,
+              output.size == input.size || output.size == CGSize(width: input.height, height: input.width) else {
+            return nil
+        }
+        let width = Int(output.width)
+        let height = Int(output.height)
+        if let operation = PackedOperation(transform),
+           let packed = packedRawPixelData(for: image),
+           let result = operation.apply(to: image, packed: packed, width: width, height: height) {
+            return result
+        }
 
-        // Fast SIMD path via vImage for standard 8-bit 32bpp tightly-packed images.
-        // In top-left bitmap row order, the CGContext fallback (`translate(0, w)` +
-        // `rotate(-pi/2)`) maps memory pixel `(x, y)` -> `(h - 1 - y, x)`, which matches
-        // `vImageRotate90_ARGB8888` with `kRotate90DegreesClockwise` pixel-for-pixel.
-        if let packed = packedRawPixelData(for: image) {
-            let dstWidth = h
-            let dstHeight = w
-            let dstRowBytes = dstWidth * 4
-            var dstData = Data(count: dstRowBytes * dstHeight)
-            let err: vImage_Error = withExtendedLifetime(packed.cfData) {
-                dstData.withUnsafeMutableBytes { dstRaw in
-                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
-                    var srcBuf = vImage_Buffer(
-                        data: UnsafeMutableRawPointer(mutating: packed.ptr),
-                        height: vImagePixelCount(h),
-                        width: vImagePixelCount(w),
-                        rowBytes: packed.rowBytes
-                    )
-                    var dstBuf = vImage_Buffer(
-                        data: dstPtr,
-                        height: vImagePixelCount(dstHeight),
-                        width: vImagePixelCount(dstWidth),
-                        rowBytes: dstRowBytes
-                    )
-                    var bg: [UInt8] = [0, 0, 0, 0]
-                    return vImageRotate90_ARGB8888(
-                        &srcBuf,
-                        &dstBuf,
-                        UInt8(kRotate90DegreesClockwise),
-                        &bg,
-                        vImage_Flags(kvImageNoFlags)
-                    )
-                }
-            }
-            if err == kvImageNoError,
-               let provider = CGDataProvider(data: dstData as CFData),
-               let out = CGImage(
-                   width: dstWidth,
-                   height: dstHeight,
-                   bitsPerComponent: 8,
-                   bitsPerPixel: 32,
-                   bytesPerRow: dstRowBytes,
-                   space: image.colorSpace ?? deviceRGBColorSpace,
-                   bitmapInfo: image.bitmapInfo,
-                   provider: provider,
-                   decode: nil,
-                   shouldInterpolate: true,
-                   intent: image.renderingIntent
-               ) {
-                return out
+        // Draw the visible image, not its provider's parent bitmap. Convert both
+        // ends of the mapping between top-left image and bottom-left Quartz axes.
+        let rgb = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: rgb ?? deviceRGBColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.setBlendMode(.copy)
+        context.interpolationQuality = .none
+        context.translateBy(x: 0, y: output.height)
+        context.scaleBy(x: 1, y: -1)
+        context.concatenate(transform)
+        context.translateBy(x: 0, y: input.height)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: input)
+        return context.makeImage()
+    }
+
+    private enum PackedOperation {
+        case horizontal, vertical, rotate(UInt8)
+
+        init?(_ transform: CGAffineTransform) {
+            switch (transform.a, transform.b, transform.c, transform.d) {
+            case (-1, 0, 0, 1): self = .horizontal
+            case (1, 0, 0, -1): self = .vertical
+            case (0, -1, 1, 0): self = .rotate(UInt8(kRotate90DegreesCounterClockwise))
+            case (0, 1, -1, 0): self = .rotate(UInt8(kRotate90DegreesClockwise))
+            case (-1, 0, 0, -1): self = .rotate(UInt8(kRotate180DegreesClockwise))
+            default: return nil // Diagonal reflections use the single-pass Quartz path.
             }
         }
 
-        guard let ctx = CGContext(
-            data: nil,
-            width: h, height: w,  // dimensions swap
-            bitsPerComponent: 8,
-            bytesPerRow: h * 4,
-            space: deviceRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
-
-        // CCW rotation: translate to new-origin, rotate +90° (CGContext is
-        // counter-clockwise positive), draw at original size.
-        ctx.translateBy(x: 0, y: CGFloat(w))
-        ctx.rotate(by: -.pi / 2)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage()
-    }
-
-    /// Mirror the image horizontally. Output dimensions are unchanged.
-    static func flipHorizontal(_ image: CGImage) -> CGImage? {
-        let w = image.width
-        let h = image.height
-        guard w > 0, h > 0 else { return nil }
-
-        if let packed = packedRawPixelData(for: image) {
-            let dstRowBytes = w * 4
-            var dstData = Data(count: dstRowBytes * h)
-            let err: vImage_Error = withExtendedLifetime(packed.cfData) {
-                dstData.withUnsafeMutableBytes { dstRaw in
-                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
-                    var srcBuf = vImage_Buffer(
+        func apply(
+            to image: CGImage,
+            packed: (cfData: CFData, ptr: UnsafePointer<UInt8>, rowBytes: Int),
+            width: Int, height: Int
+        ) -> CGImage? {
+            let rowBytes = width * 4
+            var data = Data(count: rowBytes * height)
+            let error: vImage_Error = withExtendedLifetime(packed.cfData) {
+                data.withUnsafeMutableBytes { bytes in
+                    guard let destination = bytes.baseAddress else { return kvImageMemoryAllocationError }
+                    var source = vImage_Buffer(
                         data: UnsafeMutableRawPointer(mutating: packed.ptr),
-                        height: vImagePixelCount(h),
-                        width: vImagePixelCount(w),
+                        height: vImagePixelCount(image.height), width: vImagePixelCount(image.width),
                         rowBytes: packed.rowBytes
                     )
-                    var dstBuf = vImage_Buffer(
-                        data: dstPtr,
-                        height: vImagePixelCount(h),
-                        width: vImagePixelCount(w),
-                        rowBytes: dstRowBytes
+                    var target = vImage_Buffer(
+                        data: destination, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                        rowBytes: rowBytes
                     )
-                    return vImageHorizontalReflect_ARGB8888(
-                        &srcBuf,
-                        &dstBuf,
-                        vImage_Flags(kvImageNoFlags)
-                    )
+                    let flags = vImage_Flags(kvImageNoFlags)
+                    switch self {
+                    case .horizontal:
+                        return vImageHorizontalReflect_ARGB8888(&source, &target, flags)
+                    case .vertical:
+                        return vImageVerticalReflect_ARGB8888(&source, &target, flags)
+                    case let .rotate(angle):
+                        var background: [UInt8] = [0, 0, 0, 0]
+                        return vImageRotate90_ARGB8888(&source, &target, angle, &background, flags)
+                    }
                 }
             }
-            if err == kvImageNoError,
-               let provider = CGDataProvider(data: dstData as CFData),
-               let out = CGImage(
-                   width: w,
-                   height: h,
-                   bitsPerComponent: 8,
-                   bitsPerPixel: 32,
-                   bytesPerRow: dstRowBytes,
-                   space: image.colorSpace ?? deviceRGBColorSpace,
-                   bitmapInfo: image.bitmapInfo,
-                   provider: provider,
-                   decode: nil,
-                   shouldInterpolate: true,
-                   intent: image.renderingIntent
-               ) {
-                return out
-            }
+            guard error == kvImageNoError, let provider = CGDataProvider(data: data as CFData) else { return nil }
+            return CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: rowBytes, space: image.colorSpace ?? deviceRGBColorSpace,
+                bitmapInfo: image.bitmapInfo, provider: provider, decode: nil,
+                shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent
+            )
         }
-
-        guard let ctx = CGContext(
-            data: nil,
-            width: w, height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: deviceRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
-
-        ctx.translateBy(x: CGFloat(w), y: 0)
-        ctx.scaleBy(x: -1, y: 1)
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        return ctx.makeImage()
-    }
-}
-
-/// Rect-math helpers for remapping the in-editor crop rect whenever the
-/// backing image is rotated or flipped. Coordinate conventions match
-/// AnnotationCanvasNSView: top-left origin, y grows down.
-enum RectTransforms {
-    /// Remap a rect living in `oldSize` through a 90° CCW image rotation.
-    /// The output's coordinate space is the rotated image's (swapped dims).
-    static func rotate90CCW(_ rect: CGRect, in oldSize: CGSize) -> CGRect {
-        return CGRect(
-            x: rect.minY,
-            y: oldSize.width - rect.maxX,
-            width: rect.height,
-            height: rect.width
-        )
-    }
-
-    /// Mirror a rect horizontally within an image of the given size.
-    static func flipHorizontal(_ rect: CGRect, in size: CGSize) -> CGRect {
-        CGRect(
-            x: size.width - rect.maxX,
-            y: rect.minY,
-            width: rect.width,
-            height: rect.height
-        )
     }
 }

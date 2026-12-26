@@ -313,6 +313,31 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         XCTAssertTrue(capture.canReopenQuickAccess)
     }
 
+    func testSameImageDeliveryReplacesRedoHistoryWithoutReplacingTheExport() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite + ".png")
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let entry = capture.rememberScreenshot(try result(.area, at: 10), savedFile: SavedScreenshotFile(url))
+        let editing = capture.historyEditing(for: entry.result, id: entry.id)
+        let document = AnnotationDocument(imageSize: entry.result.captureRect.size)
+        let rect = CGRect(x: 100, y: 20, width: 30, height: 40)
+        document.addObject(RectangleObject(rect: rect))
+        document.undo()
+        let edits = ScreenshotEdits(
+            sourceImage: entry.result.image, document: document, beautify: .saved(), outputSize: nil
+        )
+        editing.commit(.init(image: entry.result.image, edits: edits), .delivered(nil))
+
+        let updated = try XCTUnwrap(capture.screenshotHistory[entry.id])
+        XCTAssertEqual(updated.exportID, entry.exportID)
+        XCTAssertEqual(updated.preferredFileURL, url)
+        XCTAssertTrue(updated.thumbnail === entry.thumbnail)
+        XCTAssertTrue(updated.result.image === entry.result.image)
+        let reopened = try XCTUnwrap(updated.edits?.makeDocument())
+        reopened.redo()
+        XCTAssertEqual((reopened.objects.first as? RectangleObject)?.rect, rect)
+    }
+
     func testCompletedEditsRetainObjectsWithoutChangingTheCaptureOrderOrReusingAnOldFile() async throws {
         let id = UUID(), latest = UUID()
         let source = try result(.window, at: 3)

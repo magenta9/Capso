@@ -148,6 +148,7 @@ struct AnnotationInspectorView: View {
                                     onEditingChanged: { session.handleSizeSliderEditingChanged($0) }
                                 )
                                 .tint(CapsoPalette.darkAccent)
+                                .onDisappear { session.finishSizeSliderEditing() }
                             }
                         }
 

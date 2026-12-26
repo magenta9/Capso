@@ -184,6 +184,97 @@ final class AnnotationEditorJitterTests: XCTestCase {
         )
     }
 
+    private func selectedRectangleSession() throws -> AnnotationToolSession {
+        let suite = "InterruptedSizeSlider.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let image = try Self.makeSolidCGImage(width: 100, height: 60)
+        let original = AnnotationDocument(imageSize: CGSize(width: 100, height: 60))
+        original.addObject(RectangleObject(
+            rect: CGRect(x: 10, y: 10, width: 60, height: 30),
+            style: AnnotationKit.StrokeStyle(color: .red, lineWidth: 3)
+        ))
+        let document = original.copyForReopening()
+        let session = AnnotationToolSession(document: document, sourceImage: image, defaults: defaults)
+        session.currentTool = .select
+        session.style.color = .red
+        document.selectObject(id: document.objects.first?.id)
+        return session
+    }
+
+    func testInterruptedSizeSliderDoesNotSwallowTheNextStyleChange() throws {
+        let session = try selectedRectangleSession()
+        defer { session.handleDisappear() }
+        let document = session.document
+        let inspector = AnnotationInspectorView(
+            mode: .annotate, session: session,
+            cropDraft: StudioCropDraft(
+                sourceImage: session.sourceImage, initialCropRect: nil, initialOutputSize: nil, canTransformImage: false
+            ),
+            beautifySettings: .constant(.init()), isAutoRedacting: false,
+            onAutoRedact: {}, onApplyCrop: {}, onRevertCrop: {}, isDisabled: false
+        )
+        let host = NSHostingView(rootView: Optional(inspector))
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 320, height: 600),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let slider = try XCTUnwrap(host.firstSubview(of: NSSlider.self))
+        session.handleSizeSliderEditingChanged(true)
+        session.sliderValue = 9
+        session.sliderValue = 15
+        host.rootView = nil
+        host.layoutSubtreeIfNeeded()
+        XCTAssertNil(slider.window)
+        XCTAssertFalse(session.isAdjustingSizeSlider)
+
+        session.style.color = .blue
+        session.undo()
+        XCTAssertEqual(document.objects.first?.style.color, .red)
+        XCTAssertEqual(document.objects.first?.style.lineWidth, 15)
+        session.undo()
+        XCTAssertEqual(document.objects.first?.style.lineWidth, 3)
+        XCTAssertFalse(document.hasUnsavedChanges)
+    }
+
+    func testUndoDuringSliderAdjustmentAllowsANewStyleBranch() throws {
+        let session = try selectedRectangleSession()
+        defer { session.handleDisappear() }
+        let document = session.document
+        session.handleSizeSliderEditingChanged(true)
+        session.sliderValue = 12
+        session.undo()
+        XCTAssertFalse(session.isAdjustingSizeSlider)
+        document.selectObject(id: document.objects.first?.id)
+        session.style.color = .green
+        XCTAssertTrue(document.hasUnsavedChanges)
+        XCTAssertFalse(document.canRedo)
+        session.undo()
+        XCTAssertEqual(document.objects.first?.style.color, .red)
+        XCTAssertFalse(document.hasUnsavedChanges)
+    }
+
+    func testLateSliderReleaseCannotEndANewerCanvasDrag() throws {
+        let session = try selectedRectangleSession()
+        defer { session.handleDisappear() }
+        let document = session.document
+        let shape = try XCTUnwrap(document.selectedObject as? RectangleObject)
+        let initialRect = shape.rect
+        session.handleSizeSliderEditingChanged(true)
+        session.sliderValue = 12
+        document.beginDrag()
+        session.handleSizeSliderEditingChanged(false)
+        shape.move(by: CGSize(width: 8, height: 10))
+        document.endDrag()
+        document.undo()
+        XCTAssertEqual((document.objects.first as? RectangleObject)?.rect, initialRect)
+        XCTAssertEqual(document.objects.first?.style.lineWidth, 12)
+    }
+
     func testExternalToolSwitchDuringActiveSliderDragDefersUntilDragEndsWithoutClobberingWidths() throws {
         let suite = "AnnotationToolSessionSliderToolSwitch.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1484,8 +1575,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
 
         // Crop out the bottom-right 5x5 red quadrant only (parent-backed sub-image, non-zero origin).
         let cropped = try XCTUnwrap(parent.cropping(to: CGRect(x: 5, y: 5, width: 5, height: 5)))
-        let rotated = try XCTUnwrap(ImageTransforms.rotate90CCW(cropped))
-        let flipped = try XCTUnwrap(ImageTransforms.flipHorizontal(cropped))
+        let rotated = try XCTUnwrap(CropImageTransform.rotate90CCW.apply(to: cropped))
+        let flipped = try XCTUnwrap(CropImageTransform.flipHorizontal.apply(to: cropped))
 
         for (label, result) in [("rotate90CCW", rotated), ("flipHorizontal", flipped)] {
             XCTAssertEqual(result.width, 5)

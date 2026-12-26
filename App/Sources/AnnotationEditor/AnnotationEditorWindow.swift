@@ -42,6 +42,7 @@ final class AnnotationEditorClosePromptState {
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// Internal (not private) so tests can assert on document state.
     let document: AnnotationDocument
+    let outputState: AnnotationEditorOutputState
     /// Shared Container 3 (`3B`) studio session state owned jointly with `AnnotationEditorView`.
     let studioState: StudioSessionState
     private(set) lazy var autoRedactor = AutoRedactor(screen: { [weak self] in self?.screen })
@@ -100,6 +101,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
+        self.outputState = AnnotationEditorOutputState(original: history?.original)
         let initialEdits = history?.original?.edits
         let image = initialEdits?.sourceImage ?? image
         let imgW = CGFloat(image.width)
@@ -163,7 +165,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         self.delegate = self
 
-        let initialBeautify = initialEdits?.beautify ?? BeautifySettings.saved()
+        let initialBeautify = outputState.beautify
         let previewContentPixelSize = initialBeautify.isEnabled
             ? CGSize(width: imgW + initialBeautify.outerInset * 2, height: imgH + initialBeautify.outerInset * 2)
             : CGSize(width: imgW, height: imgH)
@@ -201,7 +203,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             closePromptState: closePromptState,
             studioState: studioState,
             initialZoomScale: initialZoomScale,
-            originalOutput: history?.original,
+            outputState: outputState,
             onSave: { [weak self] rendered, isCurrent in
                 guard let self, self.canDeliver else { return }
                 onSave(rendered.image) { [weak self] file in
@@ -337,7 +339,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             guard !hasActiveMarkedText() else { return false }
             canvas.commitTextEditingIfNeeded()
         }
-        guard document.hasUnsavedChanges else {
+        guard outputState.hasUnsavedChanges(in: document) else {
             closePromptState.isShowingDiscardConfirmation = false
             return true
         }

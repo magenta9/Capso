@@ -8,7 +8,7 @@ final class ScreenshotHistory {
         let id: UUID
         let result: CaptureResult
         let thumbnail: CGImage
-        let edits: ScreenshotEdits?
+        var edits: ScreenshotEdits?
         var savedFile: SavedScreenshotFile?
         var preferredFileURL: URL? { savedFile?.currentURL }
         let pasteboard: NSPasteboard
