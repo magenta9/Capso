@@ -346,7 +346,7 @@ final class AnnotationCanvasNSView: NSView {
         didSet {
             guard oldValue != currentTool else { return }
             sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
-            if rulerEdit != nil || oldValue == .ruler { cancelRulerGesture() }
+            cancelStudioRulerEdit()
         }
     }
     private var rulerEdit: RulerEdit?
@@ -407,9 +407,7 @@ final class AnnotationCanvasNSView: NSView {
     var onDocumentChanged: (() -> Void)?
     var isInteractionDisabled: Bool = false {
         didSet {
-            if isInteractionDisabled && (rulerEdit != nil || currentTool == .ruler) {
-                cancelRulerGesture()
-            }
+            if isInteractionDisabled { cancelStudioRulerEdit() }
         }
     }
     /// Reflects both the SwiftUI-bridged flag and the hosting editor window's
@@ -417,6 +415,11 @@ final class AnnotationCanvasNSView: NSView {
     /// SwiftUI finishes its next update pass.
     private var isEffectivelyInteractionDisabled: Bool {
         isInteractionDisabled || (window as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true
+    }
+
+    /// AppKit can deliver input before SwiftUI bridges a tool change, export or discard prompt.
+    private var acceptsPointerInput: Bool {
+        !isEffectivelyInteractionDisabled && rulerSession?.acceptsCanvasInput(currentTool) != false
     }
     var onObjectCreated: (() -> Void)?
     /// Fired when an inline text edit begins. Passes the effective fontSize
@@ -652,7 +655,7 @@ final class AnnotationCanvasNSView: NSView {
     /// Hold the image-to-window transform steady from a ruler press through release.
     private var isRulerViewportLocked: Bool {
         if rulerEdit != nil { return true }
-        return currentTool == .ruler && (isDragging || isEffectivelyInteractionDisabled || rulerSession?.isPanning == true)
+        return currentTool == .ruler && (isDragging || !acceptsPointerInput || rulerSession?.isPanning == true)
     }
 
     override func magnify(with event: NSEvent) {
@@ -1106,7 +1109,7 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         if currentTool == .ruler {
-            guard !isDragging, !isEffectivelyInteractionDisabled else { return }
+            guard !isDragging, acceptsPointerInput else { return }
             if rulerSession?.isPanKeyHeld == true {
                 applyCursorIfNeeded(.openHand)
                 return
@@ -2219,16 +2222,17 @@ final class AnnotationCanvasNSView: NSView {
 
     func cancelRulerEditIfNeeded() -> Bool {
         guard !isEffectivelyInteractionDisabled, rulerEdit != nil else { return false }
-        cancelRulerGesture()
-        return true
-    }
-
-    private func cancelRulerGesture() {
         if let rulerSession {
             rulerSession.cancelGesture()
         } else {
             resetRulerDrag()
         }
+        return true
+    }
+
+    /// Capture cancels in its session before updateNSView. Only Studio owns a local draft here.
+    private func cancelStudioRulerEdit() {
+        if rulerSession == nil, let rulerEdit { finishRulerEdit(rulerEdit, commit: false) }
     }
 
     private func resetRulerDrag() {
@@ -2242,7 +2246,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !isEffectivelyInteractionDisabled else { return }
+        guard acceptsPointerInput else { return }
         if isDeferringZoomRasterization {
             commitPendingZoomRasterization(forceRedraw: true)
         }

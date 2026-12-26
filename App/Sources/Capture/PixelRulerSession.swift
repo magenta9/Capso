@@ -44,6 +44,7 @@ final class PixelRulerSession: ObservableObject {
     var onPreviewChanged: ((RulerObject?, RulerObject?) -> Void)?
     var onEdit: (() -> Void)?
     var onCancelGesture: (() -> Void)?
+    var acceptsCanvasInput: (AnnotationTool) -> Bool = { _ in true }
     var isInteracting: Bool { drawing != nil || isPanning || isEditingMark }
 
     @Published private(set) var axis: PixelRulerProbe.Axis = .horizontal
@@ -117,6 +118,7 @@ final class PixelRulerSession: ObservableObject {
 
     func beginPan(at point: CGPoint) -> Bool {
         guard isPanKeyHeld, isZoomed else { return false }
+        lastPoint = nil
         cancelPreview()
         panLocation = point
         return true
@@ -134,20 +136,41 @@ final class PixelRulerSession: ObservableObject {
 
     func endPan() { panLocation = nil }
 
-    func scroll(_ event: CanvasScrollEvent) {
-        guard !isInteracting else { return }
-        let origin = geometry.canvasOrigin
-        let zoom = geometry.rulerZoom
-        geometry.scrollRuler(event)
-        guard geometry.canvasOrigin != origin || geometry.rulerZoom != zoom else { return }
-        // AppKit can scroll without a mouseMoved. Axis changes and U must not revive the old sample.
-        lastPoint = nil
+    private struct Viewport {
+        let origin: CGPoint
+        let scale: CGFloat
+
+        /// Map the same window location back into the source after zoom and origin clamping.
+        func preserves(_ sample: CGPoint, from previous: Self) -> Bool {
+            let ratio = previous.scale / scale
+            let x = origin.x + (sample.x - previous.origin.x) * ratio
+            let y = origin.y + (sample.y - previous.origin.y) * ratio
+            return abs(x - sample.x) < 1e-6 && abs(y - sample.y) < 1e-6
+        }
+    }
+
+    private var viewport: Viewport { Viewport(origin: geometry.canvasOrigin, scale: geometry.canvasZoom) }
+
+    private func updateViewport(_ change: () -> Void) {
+        guard !isInteracting, acceptsCanvasInput(.ruler) else { return }
+        let previous = viewport
+        change()
+        guard let lastPoint, !viewport.preserves(lastPoint, from: previous) else { return }
+        // AppKit need not send a mouseMoved. Neither axis changes nor U may revive the old sample.
+        self.lastPoint = nil
         show(nil)
     }
 
+    func scroll(_ event: CanvasScrollEvent) {
+        updateViewport { geometry.scrollRuler(event) }
+    }
+
+    func magnify(by delta: CGFloat, at point: CGPoint) {
+        updateViewport { geometry.magnifyRuler(by: delta, at: point) }
+    }
+
     func zoom(to factor: CGFloat) {
-        guard !isInteracting else { return }
-        geometry.zoomRuler(to: factor, around: focus)
+        updateViewport { geometry.zoomRuler(to: factor, around: focus) }
     }
 
     func handleZoomShortcut(_ key: String?) -> Bool {
@@ -224,6 +247,12 @@ final class PixelRulerSession: ObservableObject {
         if isInteracting { onCancelGesture?() }
         endPan()
         cancelPreview()
+    }
+
+    /// Keep Editing can remeasure an idle hover, never a cancelled press or draft.
+    func suspend() {
+        if isInteracting || preview == nil { lastPoint = nil }
+        cancelGesture()
     }
 
     func reset() {
