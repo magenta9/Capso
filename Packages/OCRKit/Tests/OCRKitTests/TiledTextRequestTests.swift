@@ -279,7 +279,7 @@ struct TiledTextRequestTests {
     }
 
     @Test("Email padding stops at neighboring ink only with both empty columns and confirmed spaces")
-    func emailPadding() throws {
+    func emailPadding() async throws {
         let context = try makeBitmapContext(width: 800, height: 268)
         context.setFillColor(.white)
         context.fill(CGRect(x: 0, y: 0, width: 800, height: 268))
@@ -307,6 +307,14 @@ struct TiledTextRequestTests {
             }
             let expected = spaced ? region.boundingBox.insetBy(dx: 2, dy: 0) : region.boundingBox
             #expect(result.map(\.boundingBox) == [expected])
+            let partial = VisionImagePartialAnalysisResult(
+                result: .init(textRegions: [], barcodeRegions: [], sensitiveRegions: [region]),
+                textError: NSError(domain: "TileFailure", code: 1)
+            )
+            let recovered = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
+                try JSONDecoder().decode([SensitiveRegion].self, from: JSONEncoder().encode(result))
+            }
+            #expect(recovered.map(\.boundingBox) == [expected])
         }
 
         context.fill(CGRect(x: 200, y: 134, width: 400, height: 1))
@@ -368,10 +376,103 @@ struct TiledTextRequestTests {
         }
     }
 
-    @Test("Cancelling in the first tile stops further reads and returns the only permit")
-    func cancelInTile() async throws {
+    @Test("A failed tile preserves each earlier match even when the whole image found none", arguments: 1...4)
+    func interruptedTiles(failingTile: Int) async throws {
+        let lines = (0..<4).map { Line(text: "harbor@example.org", x: 100, y: 180 + 1100 * $0, size: 36) }
+        let image = try screenshot(width: 1000, height: 4500, lines: lines)
+        let partial = try await failTile(failingTile, in: image)
+        let masks = partial.result.sensitiveRegions
+        #expect(masks.count == failingTile - 1)
+        for line in lines.prefix(failingTile - 1) {
+            let ink = CGPoint(x: line.x + 20, y: line.y - 12)
+            #expect(masks.contains { $0.matchedText == line.text && $0.boundingBox.contains(ink) })
+        }
+    }
+
+    @Test("A complete email deferred at the right edge survives a failed reread")
+    func deferredTileMatch() async throws {
+        let image = try screenshot(width: 2100, height: 520, lines: [
+            Line(text: "harbor@example.org", x: 853, y: 160, size: 36),
+            Line(text: "Last", x: 1700, y: 260)
+        ])
+        // The deferred line moves the next tile left. Without it only 1000 px would remain.
+        let partial = try await failTile(2, in: image, expectedWidth: 1200)
+        let match = try #require(partial.result.sensitiveRegions.first)
+        #expect(match.matchedText == "harbor@example.org")
+        #expect(match.boundingBox.contains(CGPoint(x: 865, y: 145)))
+        #expect(match.boundingBox.maxX > 1180)
+    }
+
+    @Test("Only an unambiguous exact tile refines the same whole-image occurrence on retry")
+    func recoveredPrecision() async throws {
+        let image = try screenshot(width: 600, height: 180, lines: [
+            Line(text: "harbor@example.org", x: 100, y: 105, size: 36)
+        ])
+        let request = VNRecognizeTextRequest()
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        let observation = try #require(request.results?.first)
+        // Project one real observation onto a coarse and a fine grid with the same midpoint.
+        let coarse = RecognizedLine(observation: observation, tile: CGRect(x: 0, y: 0, width: 600, height: 360))
+        let fine = RecognizedLine(
+            observation: observation, tile: CGRect(x: 0, y: coarse.box.midY / 2, width: 600, height: 180)
+        )
+        let size = CGSize(width: 600, height: 720)
+        let first = try #require(SensitiveDataDetector.detectRegions(from: [coarse], imageSize: size).first)
+        let precise = try #require(SensitiveDataDetector.detectRegions(from: [fine], imageSize: size).first)
+        let elsewhere = SensitiveRegion(
+            kind: first.kind, matchedText: first.matchedText, boundingBox: first.boundingBox.offsetBy(dx: 0, dy: 360)
+        )
+        try #require(first.boundingBox.contains(precise.boundingBox) && first != precise)
+        let partial = VisionImagePartialAnalysisResult(
+            result: .init(textRegions: [], barcodeRegions: [], sensitiveRegions: [first, elsewhere]),
+            textError: NSError(domain: "TileFailure", code: 2)
+        )
+        for (tiles, accurate) in [([fine], true), ([fine], false), ([fine, fine], true)] {
+            let retry = SensitiveDataDetector.detectRegions(
+                from: [coarse], tiles: tiles, imageSize: size, recordRefinements: accurate
+            )
+            let result = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
+                try JSONDecoder().decode([SensitiveRegion].self, from: JSONEncoder().encode(retry))
+            }
+            let expected = accurate && tiles.count == 1 ? precise : first
+            #expect(result.sorted { $0.boundingBox.minY < $1.boundingBox.minY } == [expected, elsewhere])
+        }
+    }
+
+    private func failTile(
+        _ index: Int, in image: CGImage, expectedWidth: Int? = nil
+    ) async throws -> VisionImagePartialAnalysisResult {
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let error = NSError(domain: "TileFailure", code: index)
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image, options: .init(
+                includeText: false, includeBarcodes: false, includeSensitiveData: true,
+                languages: ["en-US"], usesLanguageCorrection: false
+            ),
+            allowsFastFallback: { false },
+            performRequests: { input, requests in
+                guard input !== image else { return }
+                let tile = reads.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if tile == index {
+                    if let expectedWidth { #expect(input.width == expectedWidth) }
+                    throw error
+                }
+                try VNImageRequestHandler(cgImage: input, options: [:]).perform(requests)
+            }
+        )
+        #expect((result.textError as NSError?) == error)
+        #expect(reads.withLock { $0 } == index)
+        return result
+    }
+
+    @Test("Cancelling in a tile discards earlier matches and returns the only permit", arguments: [1, 2])
+    func cancelInTile(tile: Int) async throws {
         let image = try screenshot(width: 3300, height: 800, lines: [
-            Line(text: "First", x: 40, y: 60), Line(text: "Last", x: 3100, y: 120)
+            Line(text: "harbor@example.org", x: 40, y: 100, size: 36),
+            Line(text: "Middle", x: 1450, y: 120), Line(text: "Last", x: 3100, y: 120)
         ])
         let limiter = VisionConcurrencyLimiter(maxConcurrent: 1)
         let inTile = AsyncSignal()
@@ -380,12 +481,18 @@ struct TiledTextRequestTests {
         let calls = OSAllocatedUnfairLock(initialState: 0)
         let task = Task {
             try await VisionImageAnalyzer.analyzeBestEffort(
-                image: image, options: .init(includeBarcodes: false), limiter: limiter,
-                performRequests: { input, _ in
-                    calls.withLock { $0 += 1 }
-                    if input.width < image.width {
+                image: image, options: .init(includeBarcodes: false, includeSensitiveData: true), limiter: limiter,
+                performRequests: { input, requests in
+                    let count = calls.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    if count == tile + 1 {
                         inTile.signal()
                         _ = resumeRead.wait(timeout: .now() + 5)
+                        if tile > 1 { throw NSError(domain: "LateFailure", code: 1) }
+                    } else if input !== image {
+                        try VNImageRequestHandler(cgImage: input, options: [:]).perform(requests)
                     }
                 }
             )
@@ -398,7 +505,7 @@ struct TiledTextRequestTests {
             image: image, options: .init(includeBarcodes: false, level: .fast), limiter: limiter, performRequests: { _, _ in }
         )
         #expect(next.textError == nil)
-        #expect(calls.withLock { $0 } == 2)
+        #expect(calls.withLock { $0 } == tile + 1)
     }
 
     @Test("When a tile misses a line, keep the original read without duplicating the other lines")

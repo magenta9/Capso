@@ -40,6 +40,25 @@ public struct SensitiveRegion: Codable, Equatable, Sendable {
         self.matchedText = matchedText
         self.boundingBox = boundingBox
     }
+
+    // A complete retry can independently refine an earlier observation. Keep
+    // its exact identity across the helper's Codable boundary, never just a suffix.
+    fileprivate struct Source: Codable, Hashable, Sendable {
+        let kind: SensitiveDataKind
+        let text: String
+        let box: CGRect
+    }
+
+    fileprivate var source: Source { Source(kind: kind, text: matchedText, box: boundingBox) }
+    fileprivate var refinedFrom: [Source]?
+
+    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
+
+    fileprivate func refining(_ original: Self) -> Self {
+        var result = self
+        result.refinedFrom = (original.refinedFrom ?? []) + [original.source]
+        return result
+    }
 }
 
 /// Finds personal data and credentials in text and images, entirely on device.
@@ -515,8 +534,7 @@ public enum SensitiveDataDetector {
         return widths
     }()
 
-    /// A retry can add matches after a recognition failure without replacing
-    /// the exact substring boxes already found in the whole image.
+    /// A retry can add matches or reproduce and refine a known observation.
     public static func detectRegions(
         in image: CGImage,
         languages: [String]? = nil,
@@ -545,12 +563,18 @@ public enum SensitiveDataDetector {
         do {
             let additional = try await recover(failure)
             try Task.checkCancellation()
-            return mergeDuplicates(original + additional)
+            let confirmed = Set(additional.flatMap { [$0.source] + ($0.refinedFrom ?? []) })
+            return mergeDuplicates(original.filter { !confirmed.contains($0.source) } + additional)
         } catch {
             try Task.checkCancellation()
             guard !original.isEmpty, !(error is CancellationError) else { throw error }
-            return original
+            return mergeDuplicates(original)
         }
+    }
+
+    /// Keep individual matches until recovery can reconcile each source box.
+    static func unmergedRegions(from lines: [RecognizedLine], imageSize: CGSize) -> [SensitiveRegion] {
+        matches(in: lines, imageSize: imageSize).map(\.region)
     }
 
     /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s
@@ -565,20 +589,30 @@ public enum SensitiveDataDetector {
     }
 
     static func detectRegions(
-        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, imageSize: CGSize
+        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, imageSize: CGSize, recordRefinements: Bool = false
     ) -> [SensitiveRegion] {
-        var originals = matches(in: whole, imageSize: imageSize)
-        guard let tiles else { return mergeDuplicates(originals.map(\.region)) }
+        let first = matches(in: whole, imageSize: imageSize)
+        guard let tiles else { return mergeDuplicates(first.map(\.region)) }
+        var originals = first
+        let details = matches(in: tiles, imageSize: imageSize)
         // A tile can refine just one original. Parallel slanted lines can
         // have nearly coincident boxes even when the glyphs are far apart.
-        var regions = matches(in: tiles, imageSize: imageSize).map { tile in
+        var regions = details.map { tile in
             let candidates = originals.indices.filter { tile.overlaps(originals[$0]) }
             guard let index = candidates.min(by: {
                 tile.distance(to: originals[$0]) < tile.distance(to: originals[$1])
             }) else { return tile.region }
-            let original = originals.remove(at: index).region
+            let source = originals.remove(at: index)
+            let original = source.region
             let detail = tile.region
-            guard original.matchedText != detail.matchedText else { return detail }
+            if original.matchedText == detail.matchedText {
+                // Require one exact, unambiguous pairing in both directions
+                // before a retry may replace an earlier whole-image mask.
+                guard recordRefinements, tile.hasExactBox, source.hasExactBox,
+                      first.lazy.filter({ tile.overlaps($0) }).prefix(2).count == 1,
+                      details.lazy.filter({ $0.overlaps(source) }).prefix(2).count == 1 else { return detail }
+                return detail.refining(original)
+            }
             // Different readings can omit opposite ends of the same field.
             // Preserve both extents until the spacing check confirms a boundary.
             let text = original.matchedText.count > detail.matchedText.count ? original.matchedText : detail.matchedText
@@ -593,6 +627,7 @@ public enum SensitiveDataDetector {
     private struct ObservedMatch {
         let region: SensitiveRegion
         let line: RecognizedLine
+        let hasExactBox: Bool
 
         func overlaps(_ other: Self) -> Bool {
             let a = region.boundingBox, b = other.region.boundingBox
@@ -625,7 +660,10 @@ public enum SensitiveDataDetector {
                     cachedLayout = layout
                     box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
                 }
-                result.append(ObservedMatch(region: region(for: match, box: box, imageSize: imageSize), line: line))
+                result.append(ObservedMatch(
+                    region: region(for: match, box: box, imageSize: imageSize), line: line,
+                    hasExactBox: exactBox?.isEmpty == false
+                ))
             }
         }
         return result
@@ -637,7 +675,7 @@ public enum SensitiveDataDetector {
     /// Require both a visible word gap and a second reading that only adds spaces.
     /// An uncertain boundary keeps the original, wider mask.
     static func verifyEmailBoundaries(
-        _ regions: [SensitiveRegion], in image: CGImage,
+        _ regions: [SensitiveRegion], in image: CGImage, recordRefinements: Bool = true,
         read: (CGImage) throws -> [VNRecognizedTextObservation]
     ) rethrows -> [SensitiveRegion] {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -681,7 +719,8 @@ public enum SensitiveDataDetector {
                     }
                     guard right > left else { continue }
                     let mask = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
-                    return SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
+                    let verified = SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
+                    return recordRefinements ? verified.refining(region) : verified
                 }
             }
             return region

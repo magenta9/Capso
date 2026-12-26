@@ -115,7 +115,7 @@ public enum VisionImageAnalyzer {
         return partial.result
     }
 
-    /// Preserves QR reads and whole-image sensitive matches even when a later tile fails.
+    /// Preserves QR reads and all observed sensitive matches even when a later tile fails.
     public static func analyzeBestEffort(
         image: CGImage,
         options: VisionImageAnalysisOptions = .default
@@ -199,18 +199,17 @@ public enum VisionImageAnalyzer {
             var batch = try autoreleasepool { try read(image, includeBarcodes: options.includeBarcodes) }
             let bounds = CGRect(origin: .zero, size: size)
             let whole = batch.text.map { RecognizedLine(observation: $0, tile: bounds) }
-            var tiles: [RecognizedLine]?
+            var tiles: TiledTextRequest.Reading?
             var textBeforeTileFailure: [TextRegion] = []
             if batch.textError == nil, options.includeText || options.includeSensitiveData,
                options.level == .accurate, !batch.usedFastFallback {
-                do {
-                    tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile in
-                        let result = try read(tile, includeBarcodes: false)
-                        if let error = result.textError { throw error }
-                        return result.text
-                    }
-                } catch {
-                    if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
+                tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile in
+                    let result = try read(tile, includeBarcodes: false)
+                    if let error = result.textError { throw error }
+                    if result.usedFastFallback { batch.usedFastFallback = true }
+                    return result.text
+                }
+                if let error = tiles?.error {
                     batch.textError = error
                     if options.includeText {
                         textBeforeTileFailure = TextRecognizer.regions(from: whole, detectURLs: options.detectURLs)
@@ -220,15 +219,22 @@ public enum VisionImageAnalyzer {
 
             var text: [TextRegion] = []
             if batch.textError == nil, options.includeText {
-                text = TextRecognizer.regions(from: whole, tiles: tiles, detectURLs: options.detectURLs)
+                text = TextRecognizer.regions(from: whole, tiles: tiles?.lines, detectURLs: options.detectURLs)
             }
             var sensitive: [SensitiveRegion] = []
             if options.includeSensitiveData {
-                // A failed tile leaves tiles nil. The whole-image observations still
-                // have exact substring bounds that a new OCR pass may not reproduce.
-                sensitive = SensitiveDataDetector.detectRegions(from: whole, tiles: tiles, imageSize: size)
-                if !options.usesLanguageCorrection, tiles != nil {
-                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in
+                let recordRefinements = !options.usesLanguageCorrection && !batch.usedFastFallback
+                if let tiles, tiles.error != nil {
+                    sensitive = SensitiveDataDetector.unmergedRegions(from: whole + tiles.lines, imageSize: size)
+                } else {
+                    sensitive = SensitiveDataDetector.detectRegions(
+                        from: whole, tiles: tiles?.lines, imageSize: size, recordRefinements: recordRefinements
+                    )
+                }
+                if !options.usesLanguageCorrection, tiles != nil, batch.textError == nil {
+                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(
+                        sensitive, in: image, recordRefinements: recordRefinements
+                    ) { crop in
                         try autoreleasepool { try read(crop, includeBarcodes: false, correctingSpacing: true).text }
                     }
                 }

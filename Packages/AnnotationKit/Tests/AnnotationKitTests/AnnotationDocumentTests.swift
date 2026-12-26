@@ -356,4 +356,35 @@ struct AnnotationDocumentTests {
         let underAShape = CGRect(x: 0, y: 100, width: 100, height: 20)
         #expect(doc.rectsNotYetRedacted([nearlySame, partlyCovered, underAShape]) == [partlyCovered, underAShape])
     }
+
+    @Test("Only complete containment by a redaction suppresses a smaller rescan", arguments: RedactionMode.allCases)
+    @MainActor
+    func containedRescan(mode: RedactionMode) {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let covered = CGRect(x: 20, y: 40, width: 250, height: 80)
+        doc.addObject(PixelateObject(rect: covered, mode: mode))
+        doc.addObject(RectangleObject(rect: covered.offsetBy(dx: 320, dy: 0)))
+        let small = CGRect(x: 20, y: 66, width: 206, height: 32)
+        let partial = small.offsetBy(dx: -1, dy: 0)
+        let larger = covered.insetBy(dx: -20, dy: -30)
+        let elsewhere = small.offsetBy(dx: 320, dy: 0)
+        let candidates = [small, partial, larger, elsewhere]
+        #expect(doc.rectsNotYetRedacted(candidates) == [partial, larger, elsewhere])
+        let needsSolid = doc.rectsNotYetRedacted([small, covered], requiredSolidOpacity: 1)
+        #expect(needsSolid == (mode == .solid ? [] : [small, covered]))
+    }
+
+    @Test("A translucent mask cannot suppress a stronger solid redaction")
+    @MainActor
+    func translucentRescan() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let mask = PixelateObject(rect: CGRect(x: 20, y: 40, width: 250, height: 80), mode: .solid)
+        mask.style.opacity = 0.5
+        doc.addObject(mask)
+        let small = mask.rect.insetBy(dx: 20, dy: 20)
+        #expect(doc.rectsNotYetRedacted([small], requiredSolidOpacity: 1) == [small])
+        #expect(doc.rectsNotYetRedacted([small], requiredSolidOpacity: 0.5).isEmpty)
+        mask.style.opacity = 0
+        #expect(doc.rectsNotYetRedacted([small]) == [small])
+    }
 }

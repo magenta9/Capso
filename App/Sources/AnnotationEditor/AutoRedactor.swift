@@ -83,7 +83,9 @@ final class AutoRedactor {
     ) -> Outcome {
         guard case .success(let regions) = result else { return .failed }
         guard !regions.isEmpty else { return .nothingFound }
-        let rects = document.rectsNotYetRedacted(regions.map(\.boundingBox))
+        let rects = document.rectsNotYetRedacted(
+            regions.map(\.boundingBox), requiredSolidOpacity: mode == .solid ? style.opacity : nil
+        )
         guard !rects.isEmpty else { return .alreadyRedacted }
         document.addObjects(rects.map { rect in
             let redaction = PixelateObject(rect: rect, blockSize: style.lineWidth, mode: mode)

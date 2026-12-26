@@ -69,6 +69,11 @@ struct RecognizedLine {
 }
 
 enum TiledTextRequest {
+    struct Reading {
+        let lines: [RecognizedLine]
+        let error: (any Error)?
+    }
+
     /// 13 px text is still found in an image this size, but not in one of 1400 px.
     private static let minimumTileSize = 1200
     /// Larger images may hold smaller text than the lines found so far.
@@ -83,7 +88,7 @@ enum TiledTextRequest {
         in image: CGImage,
         cancellation: VisionRequestCancellationState,
         read: (CGImage) throws -> [VNRecognizedTextObservation]
-    ) throws -> [RecognizedLine]? {
+    ) throws -> Reading? {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let smallestLine = whole.lazy.map(\.textHeight).min() ?? 0
         let tileSize = min(max(minimumTileSize, Int(smallestLine * readableLineHeights)), maximumTileSize)
@@ -92,6 +97,9 @@ enum TiledTextRequest {
         // A line longer than the next tile's usable width must survive from the first pass.
         var lines = whole.filter { $0.box.width > CGFloat(tileSize) * 2 / 3 }
         let preserved = lines.count
+        // Don't paint over a cut line before its reread. It may already
+        // contain a complete sensitive field if a later tile fails.
+        var deferred: [RecognizedLine] = []
         var y = 0
         while true {
             var nextY = y + tileSize - overlap
@@ -100,22 +108,31 @@ enum TiledTextRequest {
                 if cancellation.isCancelled { throw CancellationError() }
                 var nextX = x + tileSize - overlap
                 let tile = CGRect(x: x, y: y, width: tileSize, height: tileSize).intersection(bounds)
-                try autoreleasepool {
-                    guard let unread = painting(over: lines, in: image, tile: tile) else { return }
-                    for observation in try read(unread) {
-                        let line = RecognizedLine(observation: observation, tile: tile)
-                        let box = line.box
-                        // A line cut between two words ends a space before the edge.
-                        let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - line.textHeight
-                        let isCutAtBottom = tile.maxY < bounds.maxY && box.maxY > tile.maxY - 3
-                        // Start the next tile at a line this one cuts, unless that hardly moves it.
-                        if isCutAtRight, box.minX > tile.minX + tile.width / 3 {
-                            nextX = min(nextX, Int(box.minX) - 4)
-                        } else if isCutAtBottom, box.minY > tile.minY + tile.height / 3 {
-                            nextY = min(nextY, Int(box.minY) - 4)
-                        } else {
-                            lines.append(line)
-                        }
+                let observations: [VNRecognizedTextObservation]
+                do {
+                    observations = try autoreleasepool {
+                        guard let unread = painting(over: lines, in: image, tile: tile) else { return [] }
+                        return try read(unread)
+                    }
+                } catch {
+                    if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
+                    return Reading(lines: lines.dropFirst(preserved) + deferred, error: error)
+                }
+                for observation in observations {
+                    let line = RecognizedLine(observation: observation, tile: tile)
+                    let box = line.box
+                    // A line cut between two words ends a space before the edge.
+                    let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - line.textHeight
+                    let isCutAtBottom = tile.maxY < bounds.maxY && box.maxY > tile.maxY - 3
+                    // Start the next tile at a line this one cuts, unless that hardly moves it.
+                    if isCutAtRight, box.minX > tile.minX + tile.width / 3 {
+                        nextX = min(nextX, Int(box.minX) - 4)
+                        deferred.append(line)
+                    } else if isCutAtBottom, box.minY > tile.minY + tile.height / 3 {
+                        nextY = min(nextY, Int(box.minY) - 4)
+                        deferred.append(line)
+                    } else {
+                        lines.append(line)
                     }
                 }
                 if tile.maxX == bounds.maxX { break }
@@ -124,7 +141,7 @@ enum TiledTextRequest {
             if y + tileSize >= image.height { break }
             y = nextY
         }
-        return Array(lines.dropFirst(preserved))
+        return Reading(lines: Array(lines.dropFirst(preserved)), error: nil)
     }
 
     /// Restore missed or truncated lines by position. A fragment may even have

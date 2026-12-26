@@ -145,6 +145,30 @@ final class AutoRedactTests: XCTestCase {
 
     // MARK: - Scan lifecycle
 
+    func testContainedRescanOnlyAddsMissingSolidMasks() async throws {
+        let session = try makeSession()
+        let outcomes = record(session.autoRedactor)
+        let doc = session.document
+        let large = CGRect(x: 2, y: 2, width: 110, height: 96)
+        let weak = PixelateObject(rect: large, mode: .blur)
+        doc.addObject(weak)
+        session.autoRedactor.detect = { _ in
+            [SensitiveRegion(kind: .email, matchedText: "a@b.com", boundingBox: large)]
+        }
+        session.autoRedact()
+        try await wait { outcomes.values.count == 1 }
+        XCTAssertEqual(outcomes.values, [.redacted(1)])
+        let solid = try XCTUnwrap(doc.objects.last as? PixelateObject)
+        XCTAssertEqual(solid.mode, .solid)
+        session.autoRedactor.detect = { _ in Self.regions }
+        session.autoRedact()
+        try await wait { outcomes.values.count == 2 }
+        XCTAssertEqual(outcomes.values.last, .alreadyRedacted)
+        XCTAssertEqual(doc.objects.map(\.id), [weak.id, solid.id])
+        doc.undo()
+        XCTAssertEqual(doc.objects.map(\.id), [weak.id])
+    }
+
     func testFindingNothingOrFailingLeavesTheHistoryAlone() async throws {
         let session = try makeSession()
         let outcomes = record(session.autoRedactor)

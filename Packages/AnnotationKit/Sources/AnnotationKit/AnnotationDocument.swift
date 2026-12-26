@@ -503,13 +503,22 @@ public final class AnnotationDocument {
         }
     }
 
-    /// Drops the rects an existing redaction already covers almost exactly
-    /// (intersection over union of at least `threshold`).
-    public func rectsNotYetRedacted(_ rects: [CGRect], threshold: CGFloat = 0.8) -> [CGRect] {
-        let redacted = objects.compactMap { ($0 as? PixelateObject)?.rect }
+    /// Drops fully contained or nearly identical redactions. A solid scan
+    /// requires an existing solid mask at least as opaque as the requested one.
+    public func rectsNotYetRedacted(
+        _ rects: [CGRect], threshold: CGFloat = 0.8, requiredSolidOpacity: CGFloat? = nil
+    ) -> [CGRect] {
+        let redacted = objects.compactMap { object -> CGRect? in
+            guard let mask = object as? PixelateObject else { return nil }
+            if mask.mode == .solid, mask.style.opacity <= 0 { return nil }
+            if let requiredSolidOpacity {
+                guard mask.mode == .solid, mask.style.opacity >= requiredSolidOpacity else { return nil }
+            }
+            return mask.rect
+        }
         guard !redacted.isEmpty else { return rects }
         return rects.filter { rect in
-            !redacted.contains { AnnotationGeometry.intersectionOverUnion($0, rect) >= threshold }
+            !redacted.contains { $0.contains(rect) || AnnotationGeometry.intersectionOverUnion($0, rect) >= threshold }
         }
     }
 
