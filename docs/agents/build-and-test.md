@@ -13,14 +13,22 @@ Prefer the repo scripts over hand-rolling `DEVELOPER_DIR` / signing flags:
 # Full run (guardrails + packages + xcodegen + CapsoTests)
 .github/scripts/verify.sh --app
 
-# Fast app iteration (guardrails + specific CapsoTests suite(s), skipping packages)
-.github/scripts/verify.sh --app-only --only W2RecordingUXTests
+# Fast app iteration: build once, then re-run suites without recompiling
+.github/scripts/verify.sh --app-only --build-only
+.github/scripts/verify.sh --app-only --no-build --only W2RecordingUXTests
 
 # Multi-locale layout & localization audit (build-for-testing once + test-without-building)
 .github/scripts/l10n_audit.sh
 ```
 
-`verify.sh` also accepts `--skip <Suite>` (repeatable) and auto-prefixes bare suite names with `CapsoTests/`.
+`verify.sh` accepts repeatable `--only <Suite>` / `--skip <Suite>` filters (auto-prefixed with `CapsoTests/`); re-run `--build-only` after code or test edits.
+
+## Host test caveats
+
+`CapsoTests` runs inside the live macOS AppKit session:
+
+- **Focus-sensitive shortcut tests** (e.g., `CaptureAllInOneAnnotationShortcutTests`): focus shifts during a long full run can cause spurious failures. Re-run isolated with `.github/scripts/verify.sh --app-only --no-build --only CaptureAllInOneAnnotationShortcutTests`.
+- **Pre-existing `CapsoTests/LongCaptureOverlayTests` layout-loop baseline issue**: pass `--skip LongCaptureOverlayTests` during full-suite baselines so this baseline AppKit layout loop does not mask regressions.
 
 ## Direct commands & toolchain gotchas
 
