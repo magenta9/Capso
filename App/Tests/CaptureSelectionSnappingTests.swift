@@ -23,21 +23,24 @@ final class CaptureSelectionSnappingTests: XCTestCase {
     )
 
     private func makeImage(
-        size: CGSize = CGSize(width: 800, height: 600), divider: CGFloat? = nil
+        size: CGSize = CGSize(width: 800, height: 600), divider: CGFloat? = nil, scale: CGFloat = 2
     ) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
-            data: nil, width: Int(size.width * 2), height: Int(size.height * 2), bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+            bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ))
         if let divider {
             context.setFillColor(gray: 1, alpha: 1)
-            context.fill(CGRect(x: divider * 2, y: 0, width: size.width * 2, height: size.height * 2))
+            context.fill(CGRect(x: divider * scale, y: 0, width: size.width * scale, height: size.height * scale))
         }
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func source(windows: [WindowInfo]? = nil, launching: NSEvent.ModifierFlags = []) throws -> SelectionSnapSource {
-        let image = try makeImage()
+    private func source(
+        windows: [WindowInfo]? = nil, launching: NSEvent.ModifierFlags = [], scale: CGFloat = 2
+    ) throws -> SelectionSnapSource {
+        let image = try makeImage(scale: scale)
         let session = try XCTUnwrap(SelectionSnapSession(
             mode: .windows, displays: [1: (bounds, image)], modifiers: SelectionDragModifiers(launchedWith: launching)
         ))
@@ -63,9 +66,9 @@ final class CaptureSelectionSnappingTests: XCTestCase {
         ))
     }
 
-    private func initialView(_ source: SelectionSnapSource) -> CaptureOverlayView {
+    private func initialView(_ source: SelectionSnapSource, settings: AppSettings = AppSettings()) -> CaptureOverlayView {
         let view = CaptureOverlayView(
-            frame: bounds, settings: AppSettings(), safeAreaTopInset: 0,
+            frame: bounds, settings: settings, safeAreaTopInset: 0,
             presetsDisabled: true, smartSelection: .screenshot
         )
         view.snapSource = source
@@ -605,6 +608,161 @@ final class CaptureSelectionSnappingTests: XCTestCase {
         view.mouseDragged(with: try mouse(.leftMouseDragged, 297, 380.32))
         let preview = view.selectionRect
         XCTAssertEqual(view.reticleLayer.position, CGPoint(x: preview.maxX, y: preview.maxY))
+    }
+
+    func testTouchingTopOrRightEdgeKeepsBothSnapGuidesAndCommitsThePreview() throws {
+        let source = try source()
+        let cases: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [(297, 600, 300, 600), (800, 447, 800, 450)]
+        for (x, y, right, top) in cases {
+            let initial = initialView(source)
+            defer { initial.restoreCursorIfNeeded() }
+            let editor = editingView(source)
+            var captured: CGRect?
+            var edited: CGRect?
+            initial.onSelectionComplete = { captured = $0 }
+            editor.onSelectionChanged = { edited = $0 }
+            let expected = CGRect(x: 112, y: 200, width: right - 112, height: top - 200)
+            for view in [initial as NSView, editor] {
+                view.mouseDown(with: try mouse(.leftMouseDown, 112, 200))
+                view.mouseDragged(with: try mouse(.leftMouseDragged, min(x, 799), min(y, 599)))
+                view.mouseDragged(with: try mouse(.leftMouseDragged, x, y))
+            }
+            XCTAssertEqual(initial.selectionRect, expected)
+            XCTAssertEqual(editor.currentSelectionRect, expected)
+            XCTAssertEqual(initial.snapGuides.sides, [.maxXEdge, .maxYEdge])
+            XCTAssertEqual(editor.snapGuides.sides, [.maxXEdge, .maxYEdge])
+            let up = try mouse(.leftMouseUp, x, y)
+            initial.mouseUp(with: up)
+            editor.mouseUp(with: up)
+            XCTAssertEqual(captured, expected)
+            XCTAssertEqual(edited, expected)
+        }
+    }
+
+    func testASeamOwnedByTheAdjacentDisplayClearsTheLock() throws {
+        let image = try makeImage()
+        // Quartz's origin is at the top left. The screen below starts at local y = 0 in AppKit.
+        let frame = bounds.offsetBy(dx: -800, dy: -120)
+        let right = frame.offsetBy(dx: frame.width, dy: 0)
+        let below = frame.offsetBy(dx: 0, dy: frame.height)
+        let window = WindowInfo(
+            id: target.id, title: "Test", appName: "Test",
+            frame: target.frame.offsetBy(dx: frame.minX, dy: frame.minY)
+        )
+        let session = try XCTUnwrap(SelectionSnapSession(
+            mode: .windows, displays: [1: (frame, image), 2: (right, image), 3: (below, image)]
+        ))
+        session.install(SelectionSnapWindows(selectable: [window]), excluding: [], on: [1])
+        let source = try XCTUnwrap(session.source(displayID: 1, bounds: frame, image: image))
+        for end in [CGPoint(x: 800, y: 447), CGPoint(x: 297, y: 0)] {
+            let initial = initialView(source)
+            defer { initial.restoreCursorIfNeeded() }
+            let editor = editingView(source)
+            let views = [initial as NSView, editor]
+            for view in views {
+                view.mouseDown(with: try mouse(.leftMouseDown, 112, 500))
+                view.mouseDragged(with: try mouse(.leftMouseDragged, min(end.x, 799), max(end.y, 1)))
+            }
+            XCTAssertEqual(initial.snapGuides.sides.count, 2)
+            XCTAssertEqual(editor.snapGuides.sides.count, 2)
+            for view in views {
+                view.mouseDragged(with: try mouse(.leftMouseDragged, end.x, end.y))
+            }
+            XCTAssertTrue(initial.snapGuides.sides.isEmpty)
+            XCTAssertTrue(editor.snapGuides.sides.isEmpty)
+            let raw = CGRect(x: 112, y: end.y, width: end.x - 112, height: 500 - end.y)
+            XCTAssertEqual(initial.selectionRect, raw)
+            XCTAssertEqual(editor.currentSelectionRect, raw)
+        }
+    }
+
+    private final class RetinaWindow: NSWindow {
+        override var backingScaleFactor: CGFloat { 2 }
+    }
+
+    func testEasedReleaseHasTheSameSourcePixelsInPreviewQuickCaptureAndEditor() throws {
+        let host = RetinaWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        let cases: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            // Frozen image scale, raw pointer, anchored side, released edge in source pixels.
+            (2, 306, 112, 606), (2, 307, 112, 610), (2, 294, 420, 594), (2, 293, 420, 590),
+            (1.5, 306, 112, 454), (1.5, 307, 112, 458), (1.5, 294, 420, 446), (1.5, 293, 420, 442)
+        ]
+        for (scale, end, anchor, expected) in cases {
+            let imageSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+            let source = try source(scale: scale)
+            let view = initialView(source)
+            host.contentView = view
+            defer {
+                view.restoreCursorIfNeeded()
+                host.contentView = nil
+            }
+            var committed: CGRect?
+            view.onSelectionComplete = { committed = $0 }
+            let forward = end > anchor
+            let y: CGFloat = forward ? 380 : 447
+            view.mouseDown(with: try mouse(.leftMouseDown, anchor, 200))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, forward ? 297 : 303, y))
+            XCTAssertTrue(view.snapGuides.sides.contains(forward ? .maxXEdge : .minXEdge))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, end, y))
+            let preview = view.selectionRect
+            XCTAssertEqual(view.snapGuides.sides, forward ? [] : [.maxYEdge])
+            XCTAssertEqual((forward ? preview.maxX : preview.minX) * scale, expected, accuracy: 1e-6)
+            XCTAssertEqual(view.reticleLayer.position.x * scale, expected, accuracy: 1e-6)
+            XCTAssertEqual(view.selectionFrameLayer.frame.midX, preview.midX, accuracy: 1e-6)
+            view.mouseUp(with: try mouse(.leftMouseUp, end, y))
+            let quick = try XCTUnwrap(committed)
+            XCTAssertEqual(quick, preview)
+            func crop(_ rect: CGRect) -> CGRect {
+                CaptureDisplayGeometry.frozenImageCropRect(
+                    screenLocalRect: rect, screenSize: bounds.size, imageSize: imageSize
+                )
+            }
+            let pixels = crop(quick)
+            XCTAssertEqual(pixels, crop(source.alignedForEditor(quick)))
+            XCTAssertEqual(forward ? pixels.maxX : pixels.minX, expected)
+            XCTAssertEqual(forward ? pixels.minX : pixels.maxX, anchor * scale)
+        }
+    }
+
+    func testCenterLockUsesEffectiveModifiersAfterRepressingShift() throws {
+        let launch: NSEvent.ModifierFlags = [.option, .shift]
+        let suite = "SelectionCenterLock.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        func key(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                context: nil, characters: "C", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
+            ))
+        }
+
+        let initial = initialView(try source(launching: launch), settings: settings)
+        defer { initial.restoreCursorIfNeeded() }
+        let editor = editingView(try source(launching: launch))
+        for view in [initial as NSView, editor] {
+            view.flagsChanged(with: try flags(.option))
+            view.flagsChanged(with: try flags(launch))
+            view.mouseDown(with: try mouse(.leftMouseDown, 350, 280, flags: launch))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, 430, 320, flags: launch))
+        }
+        for handle in [initial.handleCenterLockKeyEvent, editor.handleCenterLockKeyEvent] {
+            XCTAssertFalse(try handle(key(.keyDown, launch.union(.command))))
+            XCTAssertFalse(try handle(key(.keyDown, launch.union(.control))))
+            XCTAssertTrue(try handle(key(.keyDown, launch)))
+        }
+        let centered = CGRect(x: 270, y: 200, width: 160, height: 160)
+        XCTAssertEqual(initial.selectionRect, centered)
+        XCTAssertEqual(editor.currentSelectionRect, centered)
+        for view in [initial as NSView, editor] {
+            view.keyUp(with: try key(.keyUp, launch))
+            view.flagsChanged(with: try flags(.shift))
+            view.flagsChanged(with: try flags(launch))
+        }
+        XCTAssertFalse(initial.handleCenterLockKeyEvent(try key(.keyDown, launch)))
+        XCTAssertFalse(editor.handleCenterLockKeyEvent(try key(.keyDown, launch)))
+        let corner = CGRect(x: 350, y: 280, width: 80, height: 80)
+        XCTAssertEqual(initial.selectionRect, corner)
+        XCTAssertEqual(editor.currentSelectionRect, corner)
     }
 
     func testLeavingTheActiveDisplayDropsTheWindowLockInBothStages() throws {

@@ -55,7 +55,7 @@ final class CaptureOverlayView: NSView {
     private(set) var mode: CaptureOverlayMode = .area
     private(set) var isDragging = false
     private var dragStart: NSPoint = .zero
-    private var dragEnd: NSPoint = .zero
+    private(set) var selectionRect: CGRect = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
     private var squareLock = false
     /// Tracks whether the configurable extra key (default C) is held. Center lock is
@@ -487,7 +487,7 @@ final class CaptureOverlayView: NSView {
         finishSnapDrag()
         isDragging = false
         dragStart = .zero
-        dragEnd = .zero
+        selectionRect = .zero
         hoveredWindowID = nil
         currentMouseLocation = nil
         selectedWindowIDs = []
@@ -1523,19 +1523,13 @@ final class CaptureOverlayView: NSView {
         cachedSelectionShadowSize = nil
     }
 
-    private func updateSelectionBox(for rect: CGRect) {
-        if rect.isNull || rect.width <= 0 || rect.height <= 0 {
+    private func updateSelectionBox(for alignedRect: CGRect) {
+        if alignedRect.isNull || alignedRect.width <= 0 || alignedRect.height <= 0 {
             hideSelectionBox()
             return
         }
 
         let scale = currentBackingScale
-        let alignedRect = Self.pixelAlignedRect(rect, scale: scale)
-        if alignedRect.width <= 0 || alignedRect.height <= 0 {
-            hideSelectionBox()
-            return
-        }
-
         if cachedSelectionRect == alignedRect, !selectionFrameLayer.isHidden {
             return
         }
@@ -2058,9 +2052,7 @@ final class CaptureOverlayView: NSView {
         )
     }
 
-    /// The live selection built from the drag anchors. Internal so interaction
-    /// tests can assert mid-drag state.
-    var selectionRect: CGRect {
+    private func constrainedSelectionRect(to dragEnd: NSPoint) -> CGRect {
         let rawRect: CGRect
         if isCenterLocked {
             rawRect = CaptureSelectionGeometry.rect(
@@ -2697,7 +2689,7 @@ final class CaptureOverlayView: NSView {
 
             isDragging = true
             dragStart = loc
-            dragEnd = dragStart
+            selectionRect = constrainedSelectionRect(to: loc)
             if smartSelection == .screenshot, let field = snapSource?.field {
                 snapDrag = SelectionSnapDrag(
                     field: field, operation: .create, start: loc,
@@ -2994,6 +2986,7 @@ final class CaptureOverlayView: NSView {
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
         let result = centerLockTracker.handle(
             event,
+            modifiers: dragModifiers(event),
             shortcut: settings.squareCenterLockShortcut,
             requireShiftOrDrag: true,
             isActiveDrag: isDragging
@@ -3007,39 +3000,34 @@ final class CaptureOverlayView: NSView {
 
     private func recomputeConstrainedSelection(timestamp: TimeInterval, allowsAcquisition: Bool = true) {
         guard case .area = mode, isDragging else { return }
-        dragEnd = constrainedDragEnd(rawEnd: lastRawEnd)
         if snapDrag != nil, let snapSource {
             let raw = CGRect(
                 x: dragStart.x, y: dragStart.y,
                 width: lastRawEnd.x - dragStart.x, height: lastRawEnd.y - dragStart.y
             ).standardized.intersection(bounds)
             let constrained = squareLock || activePreset.ratio != nil
-            let bypass = constrained || optionHeld || !snapDragExceeded || !bounds.contains(lastRawEnd)
-                || raw.width <= 5 || raw.height <= 5
-            let scale = currentBackingScale
-            let bounds = self.bounds
+            let bypass = constrained || optionHeld || !snapDragExceeded || raw.width <= 5 || raw.height <= 5
+                || !snapSource.ownsDragPoint(lastRawEnd, in: bounds)
             let result = snapDrag?.update(
                 rawRect: raw.isNull ? .zero : raw, pointer: lastRawEnd, timestamp: timestamp,
-                bypassed: bypass, allowsAcquisition: allowsAcquisition
-            ) { rect in
-                let shown = Self.pixelAlignedRect(rect, scale: scale, clampedTo: bounds)
-                return snapSource.alignedForEditor(shown)
-            }
-            if !bypass, let result {
-                dragEnd = CGPoint(
-                    x: lastRawEnd.x >= dragStart.x ? result.rect.maxX : result.rect.minX,
-                    y: lastRawEnd.y >= dragStart.y ? result.rect.maxY : result.rect.minY
-                )
-                snapGuides.show(result.guides, on: selectionRect, scale: scale)
-            } else {
-                snapGuides.clear()
+                bypassed: bypass, allowsAcquisition: allowsAcquisition, align: snapSource.alignedForEditor
+            )
+            if !bypass, let result, result.rect != raw || !result.guides.isEmpty {
+                // Easing still corrects the edge after its guide disappears. Round once on the
+                // editor's grid so the preview and the direct frozen-image crop use the same pixels.
+                selectionRect = snapSource.alignedForEditor(result.rect)
+                snapGuides.show(result.guides, on: selectionRect, scale: currentBackingScale)
+                currentMouseLocation = activeCorner
+                return
             }
         }
-        currentMouseLocation = reticlePoint
+        snapGuides.clear()
+        let end = constrainedDragEnd(rawEnd: lastRawEnd)
+        selectionRect = constrainedSelectionRect(to: end)
+        currentMouseLocation = isCenterLocked ? activeCorner : end
     }
 
-    private var reticlePoint: NSPoint {
-        guard isCenterLocked || !snapGuides.sides.isEmpty else { return dragEnd }
+    private var activeCorner: NSPoint {
         let rect = selectionRect
         return NSPoint(
             x: lastRawEnd.x >= dragStart.x ? rect.maxX : rect.minX,
@@ -3150,7 +3138,7 @@ final class CaptureOverlayView: NSView {
         snapDragExceeded = false
         let currentLocation = currentMouseLocation ?? .zero
         dragStart = currentLocation
-        dragEnd = currentLocation
+        selectionRect = CGRect(origin: currentLocation, size: .zero)
         syncLayers()
     }
 

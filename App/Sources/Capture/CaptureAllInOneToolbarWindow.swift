@@ -742,6 +742,12 @@ final class CaptureAllInOneToolbarWindow {
             && annotationOverlay?.isEditingText != true && annotationOverlay?.isTextViewFocused != true
     }
 
+    private func handleSelectionCenterLock(_ event: NSEvent) -> Bool {
+        guard let selectionOverlayView, event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode,
+              canUseCanvasShortcut(event) else { return false }
+        return selectionOverlayView.handleCenterLockKeyEvent(event)
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 {
             if event.type == .keyUp {
@@ -772,9 +778,7 @@ final class CaptureAllInOneToolbarWindow {
         if isUnrelatedCapsoTextInputActive(for: event) { return event }
         guard owns(window: event.window) else { return event }
         if event.type == .keyUp {
-            if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
-                return nil
-            }
+            if handleSelectionCenterLock(event) { return nil }
             return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
         }
         guard event.type == .keyDown else { return event }
@@ -785,9 +789,7 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         }
 
-        if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
-            return nil
-        }
+        if handleSelectionCenterLock(event) { return nil }
         if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) { return nil }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 49, let selectionOverlayView {
@@ -1654,6 +1656,7 @@ final class AllInOneSelectionOverlayView: NSView {
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
         let result = centerLockTracker.handle(
             event,
+            modifiers: dragModifiers(event),
             shortcut: squareCenterLockShortcut,
             requireShiftOrDrag: true,
             isActiveDrag: isCreateDrag
@@ -1735,7 +1738,8 @@ final class AllInOneSelectionOverlayView: NSView {
         if case .move = dragOperation { isMoving = true } else { isMoving = false }
         let result = snapDrag?.update(
             rawRect: rawRect, pointer: point, timestamp: timestamp,
-            bypassed: optionHeld || !bounds.contains(point) || (!isMoving && ratio != nil), align: align
+            bypassed: optionHeld || (!isMoving && ratio != nil) || snapSource?.ownsDragPoint(point, in: bounds) != true,
+            align: align
         )
         let alignedRect = align(result?.rect ?? rawRect)
         if let result {

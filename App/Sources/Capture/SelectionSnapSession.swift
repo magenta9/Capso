@@ -65,6 +65,20 @@ struct SelectionSnapSource {
         )
     }
 
+    func ownsDragPoint(_ point: CGPoint, in localBounds: CGRect) -> Bool {
+        // Quartz includes the top and left. Keep the other two edges only at the outer desktop boundary.
+        if NSMouseInRect(point, localBounds, false) { return true }
+        guard (localBounds.minX...localBounds.maxX).contains(point.x),
+              (localBounds.minY...localBounds.maxY).contains(point.y) else { return false }
+        let displays = session.displayBounds
+        guard let frame = displays[displayID] else { return false }
+        let quartz = CGPoint(
+            x: frame.minX + (point.x - localBounds.minX),
+            y: frame.minY + (localBounds.maxY - point.y)
+        )
+        return !displays.contains { $0.key != displayID && $0.value.contains(quartz) }
+    }
+
     var modifiers: SelectionDragModifiers { session.modifiers }
 }
 
