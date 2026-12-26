@@ -170,12 +170,14 @@ private struct PreferencesGlassCardModifier: ViewModifier {
                 .glassEffect(.regular.tint(palette.cardGlassTint.color), in: shape)
                 .overlay(
                     shape.stroke(palette.cardGlassStroke.color, lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 )
         } else {
             content
                 .background(palette.cardFill.color, in: shape)
                 .overlay(
                     shape.stroke(palette.cardStroke.color, lineWidth: 0.5)
+                        .allowsHitTesting(false)
                 )
         }
 #else
@@ -183,6 +185,7 @@ private struct PreferencesGlassCardModifier: ViewModifier {
             .background(palette.cardFill.color, in: shape)
             .overlay(
                 shape.stroke(palette.cardStroke.color, lineWidth: 0.5)
+                    .allowsHitTesting(false)
             )
 #endif
     }

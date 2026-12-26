@@ -238,6 +238,34 @@ final class SettingsAccessibilityAndSheetsTests: XCTestCase {
         XCTAssertTrue(source.contains(".fixedSize(horizontal: true, vertical: false)"))
     }
 
+    func testPermissionCardsFitTheNarrowestNativeDetailPane() throws {
+        final class Measurement {
+            var rowText = [Bool]()
+            func record(_ items: Text.LayoutKey.Value) -> Color {
+                rowText = items.map { $0.layout.isTruncated }
+                return .clear
+            }
+        }
+        let (viewModel, _, defaults, suite) = try makeViewModel("permissionLayout")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let page = PermissionSettingsView(viewModel: viewModel)
+        // 680 pt window minus the system sidebar and two 28 pt insets.
+        for language in InterfaceLanguage.options.map(\.code) {
+            let reading = Measurement()
+            let card = page.permissionRows
+                .frame(width: 436)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.locale, Locale(identifier: language))
+                .overlayPreferenceValue(Text.LayoutKey.self) { reading.record($0) }
+            let host = NSHostingView(rootView: card)
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(reading.rowText.count, 4 * PermissionSettingsView.canonicalOrder.count, language)
+            XCTAssertFalse(reading.rowText.contains(true), language)
+            XCTAssertEqual(host.fittingSize.width, 436, accuracy: 1, language)
+        }
+    }
+
     // MARK: - 4. Screenshots Preset Helper Copy & Preferences Toast Surface
 
     func testScreenshotPresetsHelperCopyReplacesObsoleteShortcutsAndPreferencesToastsStayAdaptive() throws {
