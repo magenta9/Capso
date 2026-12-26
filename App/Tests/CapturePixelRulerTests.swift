@@ -1,5 +1,6 @@
 import AnnotationKit
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -553,6 +554,48 @@ final class CapturePixelRulerTests: XCTestCase {
         XCTAssertNil(session.activeTool)
     }
 
+    func testDisablingTheCanvasClearsTransientRulerStateBeforeTheViewUpdates() throws {
+        try withCaptureCanvas { _, session, window, canvas in
+            session.replaceSourceImage(try referenceImage(), displayScale: 1)
+            session.switchTool(.ruler)
+            try settle(window) { canvas.currentTool == .ruler }
+            let ruler = session.ruler
+            for export in [false, true] {
+                for point in [CGPoint(x: 36, y: 70), CGPoint(x: 95, y: 100)] {
+                    try mouse(.mouseMoved, at: point, on: canvas)
+                    XCTAssertEqual(ruler.reachesImageEdge, point.y == 70)
+                    XCTAssertEqual(ruler.needsManualMeasurement, point.y == 100)
+                    var delivered = false
+                    if export {
+                        session.renderImage(for: .pin) { image in
+                            XCTAssertEqual(image?.width, 240)
+                            delivered = true
+                        }
+                    } else {
+                        session.requestDiscardConfirmation()
+                    }
+                    XCTAssertNil(ruler.preview)
+                    XCTAssertNil(ruler.reading)
+                    XCTAssertFalse(ruler.needsManualMeasurement)
+                    XCTAssertFalse(ruler.reachesImageEdge)
+                    let changes = ruler.objectWillChange.sink { XCTFail("The canvas must not publish ruler state") }
+                    try mouse(.mouseMoved, at: CGPoint(x: 95, y: 70), on: canvas)
+                    try settle(window) { export ? delivered && !session.isExporting : canvas.isInteractionDisabled }
+                    changes.cancel()
+                    XCTAssertNil(ruler.reading)
+                    XCTAssertTrue(session.document.objects.isEmpty)
+                    XCTAssertFalse(session.document.canUndo)
+                    if !export {
+                        session.dismissDiscardConfirmation()
+                        try settle(window) { !canvas.isInteractionDisabled }
+                        XCTAssertEqual(ruler.reading, point.y == 70 ? "72 px" : nil)
+                        XCTAssertEqual(ruler.reachesImageEdge, point.y == 70)
+                    }
+                }
+            }
+        }
+    }
+
     func testOwnedEscapeDuringExportCannotDeselectOrInvalidateTheDelivery() throws {
         let toolbar = try makeToolbar()
         defer { toolbar.close() }
@@ -654,6 +697,7 @@ final class CapturePixelRulerTests: XCTestCase {
         for point in [center, center, CGPoint(x: 120, y: 70)] {
             try mouse(.leftMouseDown, at: point, on: canvas)
             canvas.scrollWheel(with: event)
+            try XCTUnwrap(canvas.onMagnify)(-0.5, point)
             session.ruler.zoom(to: 4)
             XCTAssertEqual(session.canvasGeometry.canvasOrigin, origin)
             XCTAssertEqual(session.canvasGeometry.rulerZoom, 2)
@@ -666,6 +710,8 @@ final class CapturePixelRulerTests: XCTestCase {
         try mouse(.leftMouseDown, at: center, on: canvas)
         try mouse(.leftMouseDragged, at: CGPoint(x: 96, y: 84), on: canvas)
         session.switchTool(.line)
+        try mouse(.mouseMoved, at: center, on: canvas)
+        XCTAssertNil(session.ruler.preview)
         try settle(window) { canvas.currentTool == .line && canvas.zoomScale == 0.5 }
         try mouse(.leftMouseUp, at: CGPoint(x: 120, y: 124), on: canvas)
         XCTAssertEqual(canvas.sourceImageBackingLayer.magnificationFilter, .linear)
@@ -824,10 +870,134 @@ final class CapturePixelRulerTests: XCTestCase {
                 var copiedImage = false
                 toolbar.onCopyRendered = { _, _ in copiedImage = true }
                 XCTAssertNil(toolbar.handleKeyboardEvent(try key("c", code: 8, in: window, modifiers: modifiers)))
+                XCTAssertNil(session.ruler.preview)
+                XCTAssertNil(session.ruler.reading)
                 try settle(window) { copiedImage && !session.isExporting }
                 XCTAssertNil(board.string(forType: .string))
             }
         }
+    }
+
+    func testClampedZoomCannotCopyOrCommitThePreviousHover() throws {
+        enum Input: CaseIterable { case pinch, fitKey, minusKey, fitButton }
+
+        for input in Input.allCases {
+            try withCaptureCanvas { toolbar, session, window, canvas in
+                session.replaceSourceImage(try referenceImage(), displayScale: 1)
+                session.switchTool(.ruler)
+                let ruler = session.ruler
+                let geometry = session.canvasGeometry
+                geometry.zoomRuler(to: 2, around: CGPoint(x: 30, y: 70))
+                try settle(window) { canvas.currentTool == .ruler && canvas.zoomScale == 2 }
+                let sample = CGPoint(x: 95, y: 70)
+                try mouse(.mouseMoved, at: sample, on: canvas)
+                XCTAssertEqual(ruler.reading, "48 px")
+                let location = CGPoint(x: sample.x * canvas.zoomScale, y: sample.y * canvas.zoomScale)
+                let cursor = canvas.convert(location, to: nil)
+
+                switch input {
+                case .pinch: try XCTUnwrap(canvas.onMagnify)(-0.5, location)
+                case .fitKey, .minusKey:
+                    let event = try key(
+                        input == .fitKey ? "0" : "-", code: input == .fitKey ? 29 : 27, in: window, modifiers: .command
+                    )
+                    XCTAssertNil(toolbar.handleKeyboardEvent(event))
+                case .fitButton: ruler.zoom(to: 1)
+                }
+                XCTAssertEqual(geometry.rulerZoom, 1)
+                XCTAssertNil(ruler.preview, "\(input)")
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                XCTAssertFalse(ruler.copyReading(to: board), "\(input)")
+                ruler.setAxis(.automatic)
+                XCTAssertNil(ruler.reading, "\(input)")
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("u", code: 32, in: window)))
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("u", code: 32, in: window, type: .keyUp)))
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("\r", code: 36, in: window)))
+                let up = try key("\r", code: 36, in: window, type: .keyUp)
+                XCTAssertNil(toolbar.handleKeyboardEvent(up))
+                XCTAssertNil(EscapeKeyPressSwallower.shared.handle(up))
+                XCTAssertTrue(session.document.objects.isEmpty, "\(input)")
+                XCTAssertFalse(session.document.canUndo)
+
+                try settle(window) { canvas.zoomScale == 1 }
+                let current = canvas.convert(cursor, from: nil)
+                XCTAssertEqual(current, CGPoint(x: 160, y: 70))
+                try mouse(.mouseMoved, at: current, on: canvas)
+                XCTAssertEqual(ruler.reading, "120 px")
+            }
+        }
+    }
+
+    func testFocalZoomPreservesTheSampleOnlyWhenItStaysUnderThePointer() throws {
+        let source = try referenceImage()
+        let cases: [(sample: CGPoint, origin: CGPoint, after: CGPoint, stationary: Bool)] = [
+            (.init(x: 95, y: 70), .init(x: 40, y: 50), .init(x: 0, y: 30), false),
+            (.init(x: 160, y: 70), .init(x: 150, y: 50), .init(x: 120, y: 30), false),
+            (.init(x: 95, y: 70), .init(x: 65, y: 32), .init(x: 35, y: 0), false),
+            (.init(x: 95, y: 86), .init(x: 65, y: 85), .init(x: 35, y: 80), false),
+            (.init(x: 95, y: 70), .init(x: 65, y: 50), .init(x: 35, y: 30), true)
+        ]
+        for test in cases {
+            let session = AllInOneAnnotationSession(sourceImage: source, displayScale: 0.5, initialTool: .ruler)
+            let geometry = session.canvasGeometry, ruler = session.ruler
+            geometry.zoomRuler(to: 4, around: .zero)
+            geometry.panRuler(by: CGSize(width: test.origin.x, height: test.origin.y))
+            ruler.hover(at: test.sample)
+            let preview = try XCTUnwrap(ruler.preview)
+            for delta: CGFloat in [-50, 100] {
+                let location = CGPoint(x: test.sample.x * geometry.canvasZoom, y: test.sample.y * geometry.canvasZoom)
+                ruler.scroll(CanvasScrollEvent(
+                    deltaX: 0, deltaY: delta, locationInView: location,
+                    commandHeld: true, isMomentum: false, hasPreciseDeltas: true
+                ))
+                XCTAssertEqual(geometry.rulerZoom, delta < 0 ? 2 : 4)
+                if delta < 0 { XCTAssertEqual(geometry.canvasOrigin, test.after) }
+                if test.stationary {
+                    XCTAssertTrue(ruler.preview === preview, "\(test)")
+                } else {
+                    XCTAssertNil(ruler.preview, "\(test)")
+                }
+                XCTAssertEqual(ruler.reading, test.stationary ? preview.reading : nil)
+            }
+        }
+    }
+
+    func testInvalidZoomAndSelectionDoNotLoseValidReadings() throws {
+        let session = AllInOneAnnotationSession(sourceImage: try referenceImage(), displayScale: 1, initialTool: .ruler)
+        let geometry = session.canvasGeometry, ruler = session.ruler
+        ruler.hover(at: CGPoint(x: 78, y: 70))
+        ruler.zoom(to: 2)
+        XCTAssertNil(ruler.preview, "A zoom about the gap midpoint can move an off-center sample without clamping")
+        ruler.zoom(to: 1)
+        ruler.resume()
+        XCTAssertNil(ruler.preview)
+
+        ruler.hover(at: CGPoint(x: 96, y: 70))
+        let preview = try XCTUnwrap(ruler.preview)
+        ruler.zoom(to: 2)
+        for factor: CGFloat in [2, 0, -1, .nan, .infinity, -.infinity] {
+            ruler.zoom(to: factor)
+            XCTAssertEqual(geometry.rulerZoom, 2)
+            XCTAssertEqual(geometry.canvasOrigin, CGPoint(x: 48, y: 35))
+            XCTAssertTrue(ruler.preview === preview)
+        }
+        for factor: CGFloat in [2.3, 8, 16, 1, 0.5, 2] {
+            ruler.zoom(to: factor)
+            XCTAssertEqual(geometry.rulerZoom, min(8, max(1, factor)))
+            XCTAssertTrue(ruler.preview === preview)
+        }
+        session.confirmRuler()
+        ruler.scroll(CanvasScrollEvent(
+            deltaX: 96, deltaY: 70, locationInView: .zero,
+            commandHeld: false, isMomentum: false, hasPreciseDeltas: true
+        ))
+        ruler.zoom(to: 1)
+        XCTAssertTrue(ruler.selected === preview)
+        XCTAssertEqual(ruler.reading, "48 px")
+        session.confirmRuler()
+        XCTAssertNil(ruler.preview)
+        XCTAssertEqual(session.document.objects.count, 1)
     }
 
     func testScrollInvalidatesOnlyTheHoverUnderAStationaryPointer() throws {

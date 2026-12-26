@@ -16,12 +16,17 @@ public enum ImagePixelScale {
 
     /// The scale an image file declares through its DPI, or 1 when it declares none.
     public static func ofImageFile(at url: URL) -> CGFloat {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return 1 }
+        return ofImageSource(source)
+    }
+
+    static func ofImageSource(_ source: CGImageSource) -> CGFloat {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let dpi = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue else {
             return 1
         }
-        return normalized(CGFloat(dpi) / standardDPI)
+        let scale = normalized(CGFloat(dpi) / standardDPI)
+        return scale.isFinite && scale > 0 ? scale : 1
     }
 
     /// Rounds away float noise and falls back to 1 for anything unusable.

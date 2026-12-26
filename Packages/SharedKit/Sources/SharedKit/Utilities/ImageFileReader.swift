@@ -148,7 +148,21 @@ public enum ImageFileReader {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else {
             return nil
         }
+        return image(from: source)
+    }
 
+    /// ImageIO can defer pixel reads until the first draw. Keep the encoded
+    /// bytes independent of later changes to the file throughout editing.
+    public static func imageForEditing(at url: URL) -> (image: CGImage, pixelScale: CGFloat)? {
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard url.isFileURL,
+              let data = try? Data(contentsOf: url),
+              let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
+              let image = image(from: source) else { return nil }
+        return (image, ImagePixelScale.ofImageSource(source))
+    }
+
+    private static func image(from source: CGImageSource) -> CGImage? {
         let orientation = orientation(from: source)
         let decodeOptions: CFDictionary
         if orientation == .up {

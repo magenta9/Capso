@@ -393,10 +393,10 @@ final class CaptureCoordinator {
         nonisolated(unsafe) let targetPasteboard = pasteboard
 
         clipboardEditTask = Task { @MainActor [weak self] in
-            let image = await ClipboardImageReader.imageAsync(from: targetPasteboard)
+            let decoded = await ClipboardImageReader.imageForEditing(from: targetPasteboard)
             guard !Task.isCancelled, let self, self.clipboardEditGeneration == generation else { return }
             self.clipboardEditTask = nil
-            guard let image else {
+            guard let (image, pixelScale) = decoded else {
                 self.showToast(
                     String(localized: "No image found on clipboard"),
                     icon: "photo.on.rectangle.angled",
@@ -411,7 +411,7 @@ final class CaptureCoordinator {
                 captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                 appName: String(localized: "Clipboard"),
                 displayID: screen?.displayID ?? CGMainDisplayID(),
-                pixelScale: 1
+                pixelScale: pixelScale
             )
             self.openAnnotationEditor(result, anchorScreen: screen)
         }
@@ -432,10 +432,14 @@ final class CaptureCoordinator {
     @discardableResult
     func openImageFiles(_ urls: [URL]) -> Bool {
         let candidates = urls.filter(ImageFileReader.isSupported)
-        guard let (url, image) = candidates.lazy
-            .compactMap({ candidateURL in ImageFileReader.image(at: candidateURL).map { (candidateURL, $0) } })
-            .first
-        else {
+        var opened: (URL, CGImage, CGFloat)?
+        for url in candidates {
+            if let (image, pixelScale) = ImageFileReader.imageForEditing(at: url) {
+                opened = (url, image, pixelScale)
+                break
+            }
+        }
+        guard let (url, image, pixelScale) = opened else {
             if !urls.isEmpty {
                 showToast(
                     String(localized: "Couldn't open image"),
@@ -454,7 +458,7 @@ final class CaptureCoordinator {
             captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
             appName: url.deletingPathExtension().lastPathComponent,
             displayID: screen?.displayID ?? CGMainDisplayID(),
-            pixelScale: ImagePixelScale.ofImageFile(at: url)
+            pixelScale: pixelScale
         )
 
         if candidates.count > 1 {
