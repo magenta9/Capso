@@ -397,7 +397,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         let model = LongCaptureModel(subtitles: window)
         try await window.session.append()
         var output: CGImage?
-        window.onOutput = { image, _ in output = image }
+        window.onOutput = { export, _ in output = export.image }
         model.setMode(.automatic)
         model.start()
         XCTAssertEqual(window.activity, .scanning)

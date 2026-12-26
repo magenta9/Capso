@@ -30,13 +30,15 @@ final class ScreenshotHistoryTests: XCTestCase {
         XCTAssertEqual(history.entries.map(\.id), [tied.id, original.id])
 
         let edit = try entry(at: 10)
+        let file = try savedFile()
+        let url = try XCTUnwrap(file.currentURL)
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
         let revision = ScreenshotHistory.Entry(
             id: original.id,
             result: edit.result,
             thumbnail: edit.thumbnail,
-            preferredFileURL: URL(fileURLWithPath: "/edited.png"),
+            savedFile: file,
             pasteboard: pasteboard,
             dragFileStore: QuickAccessDragFileStore(),
             exportID: UUID()
@@ -47,10 +49,17 @@ final class ScreenshotHistoryTests: XCTestCase {
         let stored = try XCTUnwrap(history[original.id])
         XCTAssertTrue(stored.result.image === edit.result.image)
         XCTAssertTrue(stored.thumbnail === edit.thumbnail)
-        XCTAssertEqual(stored.preferredFileURL, revision.preferredFileURL)
+        XCTAssertEqual(stored.preferredFileURL, url)
         XCTAssertEqual(stored.exportID, revision.exportID)
         XCTAssertTrue(stored.pasteboard === pasteboard)
         XCTAssertTrue(stored.dragFileStore === revision.dragFileStore)
+
+        try Data([2]).write(to: url, options: .atomic)
+        XCTAssertNil(history[original.id]?.preferredFileURL)
+        history.updateSavedFile(try XCTUnwrap(SavedScreenshotFile(url)), for: original.id, exportID: revision.exportID)
+        XCTAssertEqual(history[original.id]?.preferredFileURL, url)
+        try FileManager.default.removeItem(at: url)
+        XCTAssertNil(history[original.id]?.preferredFileURL)
     }
 
     func testSaveCompletionOnlyUpdatesTheMatchingExportOfTheCapture() throws {
@@ -62,15 +71,14 @@ final class ScreenshotHistoryTests: XCTestCase {
         )
         history.record(revision)
 
-        let saved = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data([1]).write(to: saved)
-        defer { try? FileManager.default.removeItem(at: saved) }
-        history.updatePreferredFileURL(saved, for: revision.id, exportID: revision.exportID)
-        history.updatePreferredFileURL(nil, for: original.id, exportID: original.exportID)
-        history.updatePreferredFileURL(nil, for: UUID(), exportID: revision.exportID)
-        XCTAssertEqual(history[original.id]?.preferredFileURL, saved)
+        let saved = try savedFile()
+        let url = try XCTUnwrap(saved.currentURL)
+        history.updateSavedFile(saved, for: revision.id, exportID: revision.exportID)
+        history.updateSavedFile(nil, for: original.id, exportID: original.exportID)
+        history.updateSavedFile(nil, for: UUID(), exportID: revision.exportID)
+        XCTAssertEqual(history[original.id]?.preferredFileURL, url)
 
-        history.updatePreferredFileURL(nil, for: revision.id, exportID: revision.exportID)
+        history.updateSavedFile(nil, for: revision.id, exportID: revision.exportID)
         XCTAssertNil(history[revision.id]?.preferredFileURL)
     }
 
@@ -103,7 +111,7 @@ final class ScreenshotHistoryTests: XCTestCase {
 
         XCTAssertNil(history.lastClosedID)
         history.markClosed(oldest.id)
-        history.updatePreferredFileURL(URL(fileURLWithPath: "/late.png"), for: oldest.id, exportID: oldest.exportID)
+        history.updateSavedFile(try savedFile(), for: oldest.id, exportID: oldest.exportID)
         XCTAssertNil(history.lastClosedID)
         XCTAssertNil(history[oldest.id])
         XCTAssertEqual(history.entries.map(\.id), [newest.id, delayed.id])
@@ -173,12 +181,19 @@ final class ScreenshotHistoryTests: XCTestCase {
         history.record(try entry(at: 20))
         history.markClosed(closed.id)
         history.clear()
-        history.updatePreferredFileURL(URL(fileURLWithPath: "/late.png"), for: closed.id, exportID: closed.exportID)
+        history.updateSavedFile(try savedFile(), for: closed.id, exportID: closed.exportID)
         history.markClosed(closed.id)
 
         XCTAssertTrue(history.entries.isEmpty)
         XCTAssertNil(history[closed.id])
         XCTAssertNil(history.lastClosedID)
+    }
+
+    private func savedFile() throws -> SavedScreenshotFile {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url, options: .withoutOverwriting)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return try XCTUnwrap(SavedScreenshotFile(url))
     }
 
     private func entry(at time: TimeInterval, id: UUID = UUID(), height: Int = 4) throws -> ScreenshotHistory.Entry {

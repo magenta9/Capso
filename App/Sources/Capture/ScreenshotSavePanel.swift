@@ -20,7 +20,7 @@ enum ScreenshotSavePanel {
         presentation: SavePanelPresentation = .live,
         retrying destination: URL? = nil,
         onFailure: (@MainActor (Error, URL) -> Void)? = nil,
-        completion: @escaping @MainActor (URL?) -> Void
+        completion: @escaping @MainActor (SavedScreenshotFile?) -> Void
     ) {
         let fileFormat = output.format.fileFormat
         let panel = NSSavePanel()
@@ -41,10 +41,11 @@ enum ScreenshotSavePanel {
                 return
             }
 
+            let destination = ScreenshotFileDestination(chosen: url)
             Task { @MainActor in
                 do {
                     let written = try await Task.detached(priority: .userInitiated) {
-                        try encodeAndWrite(image, output: output, pixelScale: pixelScale, to: url)
+                        try encodeAndWrite(image, output: output, pixelScale: pixelScale, to: destination)
                     }.value
                     completion(written)
                 } catch {
@@ -69,14 +70,13 @@ enum ScreenshotSavePanel {
         _ image: CGImage,
         output: ScreenshotOutputOptions,
         pixelScale: CGFloat,
-        to url: URL
-    ) throws -> URL {
+        to destination: ScreenshotFileDestination
+    ) throws -> SavedScreenshotFile {
         guard let data = ImageEncoders.default.encode(
             image, format: output.format, quality: output.quality, pixelScale: pixelScale
         ) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        try data.write(to: url, options: .atomic)
-        return url
+        return try destination.write(data)
     }
 }

@@ -76,7 +76,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.9),
                 screenshotFilenameTemplate: "Screenshot",
                 initialZoomScale: 1.0,
-                onSave: { _ in },
+                onSave: { _, _ in },
                 onSaveAs: { _, _ in },
                 onCopy: { _ in },
                 onPin: { _ in },

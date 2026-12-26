@@ -361,7 +361,7 @@ final class AutoRedactTests: XCTestCase {
             anchorScreen: try XCTUnwrap(NSScreen.main),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
         )
     }
 

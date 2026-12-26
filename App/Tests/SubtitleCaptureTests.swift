@@ -112,7 +112,10 @@ final class SubtitleCaptureTests: XCTestCase {
             schedule: { completions.append($0) }, chooseURL: { _ in chosen }
         )
         var outputs: [Int] = []
-        window.onOutput = { image, _ in outputs.append(image.height) }
+        window.onOutput = { export, _ in
+            XCTAssertEqual(export.savedFile?.currentURL, file)
+            outputs.append(export.image.height)
+        }
         window.savePNG()
         window.capture()
         try XCTUnwrap(completions.first)()

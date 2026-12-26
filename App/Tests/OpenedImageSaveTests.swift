@@ -604,7 +604,7 @@ final class OpenedImageSaveTests: XCTestCase {
             image: image,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
-            onSave: { _ in false },
+            onSave: { _, _ in },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}

@@ -33,10 +33,9 @@ struct AnnotationEditorOutput {
 struct ScreenshotHistoryEditing {
     enum Destination {
         case quickAccess
-        case delivered(URL?)
+        case delivered(SavedScreenshotFile?)
     }
 
     let original: AnnotationEditorOutput?
-    let revisionID: UUID
     let commit: @MainActor (AnnotationEditorOutput, Destination) -> Void
 }

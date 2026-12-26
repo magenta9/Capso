@@ -70,10 +70,8 @@ extension CaptureCoordinator {
         let entry = screenshotHistory[id]
         let exportID = entry?.exportID
         let generation = screenshotHistory.generation
-        let revisionID = UUID()
         return ScreenshotHistoryEditing(
-            original: entry.map { AnnotationEditorOutput(image: $0.result.image, edits: $0.edits) },
-            revisionID: revisionID
+            original: entry.map { AnnotationEditorOutput(image: $0.result.image, edits: $0.edits) }
         ) { [weak self] output, destination in
             guard let self else { return }
             let current = self.screenshotHistory[id]
@@ -84,18 +82,17 @@ extension CaptureCoordinator {
                 return
             }
             let updated = Self.replacingImage(result, with: output.image)
-            let fileURL: URL?
-            switch destination {
-            case .delivered(let url): fileURL = url
-            case .quickAccess: fileURL = nil
+            let savedFile: SavedScreenshotFile? = switch destination {
+            case .delivered(let file): file
+            case .quickAccess: nil
             }
             let revision = ScreenshotHistory.Entry(
                 id: matchesOriginal ? id : UUID(), result: updated,
                 thumbnail: Self.historyThumbnail(for: updated),
-                preferredFileURL: fileURL,
+                savedFile: savedFile,
                 pasteboard: current?.pasteboard ?? self.capturePasteboard,
                 dragFileStore: current?.dragFileStore ?? .shared,
-                exportID: revisionID, edits: output.edits
+                exportID: UUID(), edits: output.edits
             )
             // A cleared or evicted entry stays gone. An explicit Done still
             // delivers the work to its own temporary card.
@@ -123,7 +120,7 @@ extension CaptureCoordinator {
 
     @discardableResult
     func rememberScreenshot(
-        _ result: CaptureResult, id: UUID = UUID(), preferredFileURL: URL? = nil,
+        _ result: CaptureResult, id: UUID = UUID(), savedFile: SavedScreenshotFile? = nil,
         pasteboard: NSPasteboard? = nil, thumbnail: CGImage? = nil,
         dragFileStore: QuickAccessDragFileStore = .shared,
         generation: UInt64? = nil
@@ -131,7 +128,7 @@ extension CaptureCoordinator {
         let entry = ScreenshotHistory.Entry(
             id: id, result: result,
             thumbnail: thumbnail ?? Self.historyThumbnail(for: result),
-            preferredFileURL: preferredFileURL, pasteboard: pasteboard ?? capturePasteboard,
+            savedFile: savedFile, pasteboard: pasteboard ?? capturePasteboard,
             dragFileStore: dragFileStore
         )
         guard generation == nil || generation == screenshotHistory.generation else { return entry }
@@ -150,11 +147,8 @@ extension CaptureCoordinator {
             guard let self, let latest = self.screenshotHistory.entries.first else { return }
             self.restoreScreenshot(latest.id)
         }
-        window.onDismissedUnused = { [weak self, weak window] in
+        window.onDismissedUnused = { [weak self] in
             guard let self, let current = self.screenshotHistory[id], current.exportID == exportID else { return }
-            if let url = window?.preferredFileURL {
-                self.screenshotHistory.updatePreferredFileURL(url, for: id, exportID: exportID)
-            }
             self.screenshotHistory.markClosed(id)
         }
     }

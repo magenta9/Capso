@@ -15,8 +15,9 @@ struct AnnotationEditorView: View {
     let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
-    let onSave: (AnnotationEditorOutput) -> Void
-    let onSaveAs: (AnnotationEditorOutput, @escaping () -> Bool) -> Void
+    typealias SaveAction = @MainActor (_ output: AnnotationEditorOutput, _ isCurrent: @escaping () -> Bool) -> Void
+    let onSave: SaveAction
+    let onSaveAs: SaveAction
     let onCopy: (AnnotationEditorOutput) -> Void
     let onPin: (AnnotationEditorOutput) -> Void
     let onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)?
@@ -59,8 +60,8 @@ struct AnnotationEditorView: View {
         studioState: StudioSessionState = StudioSessionState(),
         initialZoomScale: CGFloat? = nil,
         originalOutput: AnnotationEditorOutput? = nil,
-        onSave: @escaping (AnnotationEditorOutput) -> Void,
-        onSaveAs: @escaping (AnnotationEditorOutput, @escaping () -> Bool) -> Void,
+        onSave: @escaping SaveAction,
+        onSaveAs: @escaping SaveAction,
         onCopy: @escaping (AnnotationEditorOutput) -> Void,
         onPin: @escaping (AnnotationEditorOutput) -> Void,
         onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)? = nil,
@@ -387,9 +388,7 @@ struct AnnotationEditorView: View {
                 && !isEditorLocked
         )
         .background {
-            if !closePromptState.isShowingDiscardConfirmation
-                && !studioState.isShowingCropGuard
-                && !studioState.isInspectorTextInputFocused {
+            if !isEditorLocked && !studioState.isInspectorTextInputFocused {
                 AnnotationEscapeKeyHandler {
                     guard !StudioTextInputFocus.isInspectorTextInputFocused(),
                           !StudioTextInputFocus.hasActiveMarkedText() else { return }
@@ -685,11 +684,7 @@ struct AnnotationEditorView: View {
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: session.isEditingText
-                || autoRedactor.isRunning
-                || closePromptState.isShowingDiscardConfirmation
-                || studioState.isCropMode
-                || studioState.isShowingCropGuard,
+            isDragDisabled: session.isEditingText || autoRedactor.isRunning || studioState.isCropMode || isEditorLocked,
             isTransformingImage: studioState.isTransformingImage,
             areActionShortcutsEnabled: areActionShortcutsEnabled
         )
@@ -1008,7 +1003,7 @@ struct AnnotationEditorView: View {
             performSave()
         case .saveAs:
             studioState.mode = .annotate
-            performSaveAs()
+            performSave(asNewFile: true)
         case .returnToQuickAccess:
             studioState.mode = .annotate
             returnToQuickAccess()
@@ -1210,7 +1205,7 @@ struct AnnotationEditorView: View {
     }
 
     private func prepareDragIfNeeded() {
-        guard !session.isEditingText, !studioState.isCropMode, !autoRedactor.isRunning else { return }
+        guard !isEditorLocked, !session.isEditingText, !studioState.isCropMode, !autoRedactor.isRunning else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
             makeSnapshot: { makeRenderSnapshot() },
@@ -1281,8 +1276,7 @@ struct AnnotationEditorView: View {
     }
 
     private func renderForExport(_ completion: @escaping (CGImage) -> Void) {
-        guard !autoRedactor.isRunning, !closePromptState.isShowingDiscardConfirmation,
-              !studioState.isShowingCropGuard else { return }
+        guard !autoRedactor.isRunning, !isEditorLocked else { return }
         exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
@@ -1318,27 +1312,20 @@ struct AnnotationEditorView: View {
         let wantsSaveAs = eventMods.contains(.option) || eventMods.contains(.shift)
         let action: StudioSessionState.PendingAction = wantsSaveAs ? .saveAs : .save
         guard studioState.requestAction(action) == .proceedNow else { return }
-        if action == .saveAs {
-            performSaveAs()
-        } else {
-            performSave()
-        }
-    }
-
-    private func performSave() {
-        performExportAction(onSave)
+        performSave(asNewFile: wantsSaveAs)
     }
 
     private func saveAs() {
         guard studioState.requestAction(.saveAs) == .proceedNow else { return }
-        performSaveAs()
+        performSave(asNewFile: true)
     }
 
-    private func performSaveAs() {
-        guard !SavePanelPresentation.isPresenting else { return }
+    private func performSave(asNewFile: Bool = false) {
+        guard !asNewFile || !SavePanelPresentation.isPresenting else { return }
+        let submit = asNewFile ? onSaveAs : onSave
         performExportAction { rendered in
             let submitted = currentExportEditRevision()
-            onSaveAs(rendered) { !autoRedactor.isRunning && currentExportEditRevision() == submitted }
+            submit(rendered) { !autoRedactor.isRunning && currentExportEditRevision() == submitted }
         }
     }
 
@@ -1405,10 +1392,8 @@ final class AnnotationExportController {
     }
 
     func attachWindow(_ window: NSWindow?) {
-        guard let window else { return }
-        if hostWindow === window && !isClosed {
-            return
-        }
+        // SwiftUI can update its window accessor after the panel has closed.
+        guard let window, hostWindow !== window else { return }
         hostWindow = window
         isClosed = false
     }
@@ -1708,6 +1693,7 @@ final class AnnotationDragController {
     @ObservationIgnored private let dragFileStore: QuickAccessDragFileStore
     private(set) var revision: Int = 0
     private(set) var preparedDrag: PreparedDrag?
+    @ObservationIgnored private var preparedOutput: ScreenshotOutputOptions?
 
     @ObservationIgnored private var preparationTask: Task<Void, Never>?
     @ObservationIgnored private var preparingRevision: Int?
@@ -1729,12 +1715,13 @@ final class AnnotationDragController {
     }
 
     /// Returns the cached drag payload only when it matches the current revision
-    /// and its backing file is still readable on disk.
+    /// and still refers to the file produced for that revision.
     func readyDragForCurrentRevision() -> PreparedDrag? {
         guard !isClosed,
               let preparedDrag,
               preparedDrag.revision == revision,
-              FileManager.default.isReadableFile(atPath: preparedDrag.fileURL.path) else {
+              let preparedOutput,
+              dragFileStore.cachedFileURL(for: preparedDrag.fileID, output: preparedOutput) == preparedDrag.fileURL else {
             return nil
         }
         return preparedDrag
@@ -1819,7 +1806,8 @@ final class AnnotationDragController {
             guard !Task.isCancelled,
                   !self.isClosed,
                   self.revision == targetRevision,
-                  let (fileURL, thumbnailCG) = result else {
+                  let (fileURL, thumbnailCG) = result,
+                  store.cachedFileURL(for: fileID, output: output) == fileURL else {
                 if self.activeDragFileID != fileID,
                    !self.deliveredFileIDs.contains(fileID) {
                     Task.detached(priority: .utility) {
@@ -1839,6 +1827,7 @@ final class AnnotationDragController {
                 fileURL: fileURL,
                 thumbnail: thumbnail
             )
+            self.preparedOutput = output
             self.preparedDrag = prepared
             self.onPreparedReady?(prepared)
         }

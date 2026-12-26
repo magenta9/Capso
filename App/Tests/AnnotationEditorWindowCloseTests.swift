@@ -31,7 +31,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             initialDocument: initialDocument,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: onClose
@@ -51,6 +51,52 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         window.endExternalSave()
         window.requestClose()
         XCTAssertTrue(closed)
+    }
+
+    func testExternalSaveBlocksDiscardCloseAndDuplicateDeliveryUntilUnlocked() throws {
+        var closes = 0
+        var deliveries = 0
+        let image = try makeTestImage()
+        let history = ScreenshotHistoryEditing(
+            original: .init(image: image, edits: nil),
+            commit: { _, _ in deliveries += 1 }
+        )
+        let window = AnnotationEditorWindow(
+            image: image, history: history,
+            screenshotOutput: .init(format: .png, quality: 1), screenshotFilenameTemplate: "Screenshot",
+            onSave: { _, _ in XCTFail("Duplicate save") },
+            onCopy: { _ in XCTFail("Copy during save") },
+            onPin: { _, _ in XCTFail("Pin during save") },
+            onClose: { closes += 1 }
+        )
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<AnnotationEditorView>)
+        let output = AnnotationEditorOutput(image: image, edits: nil)
+        window.savePanelPresentation = .init(schedule: { present in
+            XCTFail("Save As during save")
+            present()
+        }, chooseURL: { _ in nil })
+        window.exportController.attachWindow(window)
+        window.beginExternalSave()
+        host.rootView.onSaveAs(output, { true })
+        host.rootView.onSave(output, { true })
+        host.rootView.onCopy(output)
+        host.rootView.onPin(output)
+        try XCTUnwrap(host.rootView.onReturnToQuickAccess)(output)
+        window.requestClose()
+        window.discardAndClose()
+        window.close()
+        XCTAssertEqual(closes, 0)
+        XCTAssertEqual(deliveries, 0)
+        XCTAssertTrue(window.exportController.isExternalSaveInProgress)
+        window.endExternalSave()
+        window.requestClose()
+        window.close()
+        window.discardAndClose()
+        XCTAssertEqual(closes, 1)
+
+        // SwiftUI may update the window accessor while AppKit still retains the closed panel.
+        window.exportController.attachWindow(window)
+        XCTAssertTrue(window.exportController.isClosed)
     }
 
     func testConcurrentSaveAsAndPendingRedactionCannotLeaveAnEditorLocked() throws {
@@ -205,9 +251,9 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             image: try makeTestImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in
+            onSave: { _, didSave in
                 saveCount += 1
-                return true
+                didSave(nil)
             },
             onCopy: { _ in copyCount += 1 },
             onPin: { _, _ in pinCount += 1 },
@@ -708,9 +754,9 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             image: try makeTestImage(width: 200, height: 150),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in
+            onSave: { _, didSave in
                 saveCount += 1
-                return true
+                didSave(nil)
             },
             onCopy: { _ in copyCount += 1 },
             onPin: { _, _ in },

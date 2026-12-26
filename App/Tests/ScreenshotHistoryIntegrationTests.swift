@@ -33,7 +33,8 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         let existingData = Data("untouched".utf8)
         try existingData.write(to: destination)
         let first = capture.showQuickAccess(
-            for: try result(.window, at: 10), captureID: old, preferredFileURL: destination, pasteboard: board
+            for: try result(.window, at: 10), captureID: old,
+            savedFile: SavedScreenshotFile(destination), pasteboard: board
         )
         first.requestClose()
         let second = capture.showQuickAccess(for: try result(.area, at: 20), captureID: latest, pasteboard: board)
@@ -85,7 +86,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         try Data("first".utf8).write(to: url)
         let id = UUID()
         let original = capture.showQuickAccess(
-            for: try result(.area, at: 1), captureID: id, preferredFileURL: url, pasteboard: board
+            for: try result(.area, at: 1), captureID: id, savedFile: SavedScreenshotFile(url), pasteboard: board
         )
         XCTAssertTrue(original.canShowInFinder())
         original.requestClose()
@@ -96,7 +97,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         XCTAssertFalse(restored.canShowInFinder())
 
         let live = capture.showQuickAccess(
-            for: try result(.window, at: 2), captureID: UUID(), preferredFileURL: url, pasteboard: board
+            for: try result(.window, at: 2), captureID: UUID(), savedFile: SavedScreenshotFile(url), pasteboard: board
         )
         XCTAssertTrue(live.canShowInFinder())
         let handle = try FileHandle(forWritingTo: url)
@@ -209,7 +210,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         )
         capture.annotateScreenshot(id, on: nil)
         XCTAssertNil(capture.annotationWindow)
-        pending.finishAutoSave(url: nil, failureReason: "disk")
+        pending.finishAutoSave(file: nil, failureReason: "disk")
         capture.restoreScreenshot(id)
         capture.annotateScreenshot(id, on: nil)
         XCTAssertTrue(pending.isProtectedFromEviction)
@@ -248,7 +249,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
             try result(.area, at: 2), action: .default, captureID: id, prepareDelivery: { _, _, _ in
                 started.signal()
                 _ = resume.wait(timeout: .now() + 5)
-                return .init(savedFileURL: saved, clipboardPayload: nil)
+                return .init(savedFile: SavedScreenshotFile(saved), clipboardPayload: nil)
             }
         )
         let waitForSave: @Sendable () -> Bool = { started.wait(timeout: .now() + 5) == .success }
@@ -300,7 +301,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(suite + ".png")
         try Data([2]).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
-        let entry = capture.rememberScreenshot(try result(.window, at: 11), preferredFileURL: url)
+        let entry = capture.rememberScreenshot(try result(.window, at: 11), savedFile: SavedScreenshotFile(url))
         capture.annotateScreenshot(entry.id, on: nil)
         try escapeToCard(from: XCTUnwrap(capture.annotationWindow))
         XCTAssertNil(capture.annotationWindow)
@@ -319,7 +320,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         try Data([1]).write(to: originalURL)
         defer { try? FileManager.default.removeItem(at: originalURL) }
         let card = capture.showQuickAccess(
-            for: source, captureID: id, preferredFileURL: originalURL, pasteboard: board
+            for: source, captureID: id, savedFile: SavedScreenshotFile(originalURL), pasteboard: board
         )
         card.requestClose()
         let newest = capture.showQuickAccess(for: try result(.area, at: 10), captureID: latest, pasteboard: board)

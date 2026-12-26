@@ -8,17 +8,13 @@ import SharedKit
 @MainActor
 @Observable
 final class QuickAccessPreferredFileState {
-    private var file: SavedScreenshotFile?
-    var url: URL? {
-        get { file?.currentURL }
-        set { file = SavedScreenshotFile(newValue) }
-    }
+    var file: SavedScreenshotFile?
     var isAutoSavePending: Bool
     var canShowInFinder: Bool = false
     var dragPreparationRequestCount: UInt64 = 0
 
-    init(url: URL?, isAutoSavePending: Bool) {
-        self.file = SavedScreenshotFile(url)
+    init(file: SavedScreenshotFile?, isAutoSavePending: Bool) {
+        self.file = file
         self.isAutoSavePending = isAutoSavePending
     }
 }
@@ -115,19 +111,21 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         requestClose()
     }
 
-    var preferredFileURL: URL? {
-        get { preferredFileState.url }
+    var preferredFileURL: URL? { savedFile?.currentURL }
+
+    var savedFile: SavedScreenshotFile? {
+        get { preferredFileState.file }
         set {
-            preferredFileState.url = newValue
+            preferredFileState.file = newValue
             syncShowInFinderAvailability()
         }
     }
 
-    func finishAutoSave(url: URL?, failureReason: String?) {
+    func finishAutoSave(file: SavedScreenshotFile?, failureReason: String?) {
         preferredFileState.isAutoSavePending = false
         guard !isClosing else { return }
-        if let url {
-            preferredFileURL = url
+        if let file {
+            savedFile = file
             delivery.finish(showSuccess: false)
             resumeAutoDismiss()
         } else {
@@ -178,14 +176,14 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
         precomputedThumbnail: CGImage? = nil,
-        preferredFileURL: URL? = nil,
+        savedFile: SavedScreenshotFile? = nil,
         isAutoSavePending: Bool = false,
         dragFileStore: QuickAccessDragFileStore = .shared
     ) {
         let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
         self.targetLanguageDisplay = Self.targetLanguageDisplay(settings: settings)
         self.preferredFileState = QuickAccessPreferredFileState(
-            url: preferredFileURL,
+            file: savedFile,
             isAutoSavePending: isAutoSavePending
         )
         super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
@@ -230,8 +228,6 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             onClose:     { [weak self] in self?.requestClose() },
             dragFileStore: dragFileStore,
             preferredFileState: preferredFileState,
-            preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
-            isAutoSavePendingProvider: { [preferredFileState] in preferredFileState.isAutoSavePending },
             delivery: delivery,
             page: page,
             onFailureDismissed: { [weak self] in self?.resumeAutoDismiss() }

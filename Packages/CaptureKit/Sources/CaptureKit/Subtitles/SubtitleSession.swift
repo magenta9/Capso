@@ -225,18 +225,29 @@ public final class SubtitleSession {
         }
     }
 
-    @discardableResult
-    public func render(savingPNGTo url: URL? = nil) async throws -> CGImage {
-        try await Self.export(stack, to: url)
+    public struct Export: Sendable {
+        public let image: CGImage
+        public let savedFile: SavedScreenshotFile?
     }
 
-    nonisolated private static func export(_ stack: SubtitleStack, to url: URL?) async throws -> CGImage {
+    @discardableResult
+    public func render(savingPNGTo url: URL? = nil) async throws -> CGImage {
+        try await export(savingPNGTo: url.map(ScreenshotFileDestination.init(chosen:))).image
+    }
+
+    public func export(savingPNGTo destination: ScreenshotFileDestination?) async throws -> Export {
+        try await Self.export(stack, to: destination)
+    }
+
+    nonisolated private static func export(
+        _ stack: SubtitleStack, to destination: ScreenshotFileDestination?
+    ) async throws -> Export {
         let image = try stack.render()
-        guard let url else { return image }
+        guard let destination else { return Export(image: image, savedFile: nil) }
         guard let data = ImageEncoders.default.encode(image, format: .png, quality: 1) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        try data.write(to: url, options: .atomic)
-        return image
+        let file = try destination.write(data)
+        return Export(image: image, savedFile: file)
     }
 }

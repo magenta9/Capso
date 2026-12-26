@@ -22,7 +22,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertFalse(coordinator.handleQuickAccessTranslation(keyWindow: nil))
         XCTAssertTrue(coordinator.handleQuickAccessTranslation(keyWindow: window))
         XCTAssertEqual(translated, 0)
-        window.finishAutoSave(url: nil, failureReason: "Unavailable")
+        window.finishAutoSave(file: nil, failureReason: "Unavailable")
         XCTAssertTrue(coordinator.handleQuickAccessTranslation(keyWindow: window))
         XCTAssertEqual(translated, 1)
         coordinator.closeAllQuickAccess()
@@ -153,7 +153,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertTrue(coordinator.copyScreenshotToClipboard(
             try makeCaptureResult(),
             captureID: UUID(),
-            preferredFileURL: savedURL,
+            savedFile: SavedScreenshotFile(savedURL),
             pasteboard: pasteboard
         ))
 
@@ -174,7 +174,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         )
 
         XCTAssertTrue(outcome.copied)
-        XCTAssertNil(outcome.savedFileURL)
+        XCTAssertNil(outcome.savedFile)
         XCTAssertNotNil(pasteboard.data(forType: .png))
     }
 
@@ -253,14 +253,14 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             try makeCaptureResult(pixelScale: 2),
             captureID: UUID(),
             pasteboard: makePasteboard()
-        ).savedFileURL)
+        ).savedFile?.currentURL)
         XCTAssertEqual(ImagePixelScale.ofImageFile(at: retinaURL), 2)
 
         let standardURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             try makeCaptureResult(pixelScale: 1),
             captureID: UUID(),
             pasteboard: makePasteboard()
-        ).savedFileURL)
+        ).savedFile?.currentURL)
         XCTAssertEqual(ImagePixelScale.ofImageFile(at: standardURL), 1)
     }
 
@@ -279,15 +279,16 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let result = try makeCaptureResult()
         let captureID = UUID()
 
-        let savedFileURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
+        let savedFile = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             result,
             captureID: captureID,
             pasteboard: pasteboard
-        ).savedFileURL)
+        ).savedFile)
+        let savedFileURL = try XCTUnwrap(savedFile.currentURL)
         let window = coordinator.showQuickAccess(
             for: result,
             captureID: captureID,
-            preferredFileURL: savedFileURL,
+            savedFile: savedFile,
             pasteboard: pasteboard
         )
         pasteboard.clearContents()
@@ -396,7 +397,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
             XCTAssertEqual(outputEncodeCount, 1)
             XCTAssertEqual(clipboardEncodeCount, 0, "Matching clipboard format must reuse the Auto-Save encoded bytes")
-            let savedURL = try XCTUnwrap(payload.savedFileURL)
+            let savedURL = try XCTUnwrap(payload.savedFile?.currentURL)
             let savedData = try Data(contentsOf: savedURL)
             guard case let .image(clipboardPayload)? = payload.clipboardPayload else {
                 XCTFail("Expected image clipboard payload")
@@ -440,7 +441,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertEqual(outputEncodeCount, 1)
         XCTAssertEqual(clipboardEncodeCount, 1)
-        XCTAssertNotNil(payload.savedFileURL)
+        XCTAssertNotNil(payload.savedFile?.currentURL)
         guard case let .image(clipboardPayload)? = payload.clipboardPayload else {
             XCTFail("Expected image clipboard payload")
             return
@@ -781,7 +782,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             anchorScreen: screen,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
-            onSave: { _ in false },
+            onSave: { _, _ in },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}

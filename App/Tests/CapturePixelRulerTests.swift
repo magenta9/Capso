@@ -928,7 +928,7 @@ final class CapturePixelRulerTests: XCTestCase {
         let window = AnnotationEditorWindow(
             image: source, initialDocument: document,
             screenshotOutput: .init(format: .png, quality: 0.85), screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in false }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            onSave: { _, _ in }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
         )
         defer { window.close() }
         try settle(window) { window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }

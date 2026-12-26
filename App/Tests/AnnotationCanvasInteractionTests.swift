@@ -300,7 +300,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         let window = AnnotationEditorWindow(
             image: try makeImage(width: 600, height: 400), initialDocument: document.copyForReopening(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            screenshotFilenameTemplate: "Screenshot", onSave: { _ in true },
+            screenshotFilenameTemplate: "Screenshot", onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
         )
         defer { window.close() }
@@ -334,7 +334,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -411,7 +411,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             image: image,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true },
+            onSave: { _, didSave in didSave(nil) },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -896,7 +896,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
             initialZoomScale: 1.0,
-            onSave: { _ in },
+            onSave: { _, _ in },
             onSaveAs: { _, _ in },
             onCopy: { _ in },
             onPin: { _ in },
@@ -1555,7 +1555,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             anchorScreen: try XCTUnwrap(NSScreen.main),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
         )
     }
 

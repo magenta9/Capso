@@ -253,12 +253,8 @@ struct QuickAccessDragFileStoreTests {
             #expect(removedWhileFresh.isEmpty)
             #expect(FileManager.default.isReadableFile(atPath: url.path))
 
-            // Once aged past staleFileAge, it is no longer pinned and is pruned.
-            try FileManager.default.setAttributes(
-                [.modificationDate: now.addingTimeInterval(-120)],
-                ofItemAtPath: url.path
-            )
-            let removedWhenStale = try store.pruneStaleFiles(referenceDate: now)
+            // Advance the clock without modifying the released file's identity.
+            let removedWhenStale = try store.pruneStaleFiles(referenceDate: now.addingTimeInterval(120))
             #expect(removedWhenStale.map(\.lastPathComponent) == [url.lastPathComponent])
             #expect(!FileManager.default.fileExists(atPath: url.path))
         }
@@ -317,6 +313,53 @@ struct QuickAccessDragFileStoreTests {
             try #require(FileManager.default.fileExists(atPath: original.path))
             #expect(try Data(contentsOf: original) == externalData)
             #expect(store.cachedFileURL(for: id) == nil)
+        }
+    }
+
+    @Test("pruning leaves changed files alone even after cache invalidation", arguments: [false, true], [false, true])
+    func pruningPreservesReplacedFile(invalidateFirst: Bool, atomic: Bool) throws {
+        try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url, staleFileAge: 60)
+            let id = UUID()
+            let original = try store.fileURL(for: try makeSampleImage(), id: id)
+            _ = try store.pruneStaleFiles()
+            let replacement = Data(repeating: 0xA5, count: try Data(contentsOf: original).count)
+            try replacement.write(to: original, options: atomic ? .atomic : [])
+            if !atomic {
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date().addingTimeInterval(-120)], ofItemAtPath: original.path
+                )
+            }
+            if invalidateFirst { #expect(store.cachedFileURL(for: id) == nil) }
+
+            let removed = try store.pruneStaleFiles(referenceDate: Date().addingTimeInterval(120))
+
+            #expect(removed.isEmpty)
+            #expect(try Data(contentsOf: original) == replacement)
+        }
+    }
+
+    @Test("a borrowed path is never treated as a managed file", arguments: [false, true])
+    func borrowedFileRetainsItsWritersIdentity(asynchronously: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: try dir.makeSubdirectory(named: "Drag"))
+            let id = UUID()
+            let image = try makeSampleImage()
+            let original = Data([1])
+            let url = dir.url(named: "Saved.png")
+            let file = try ScreenshotFileDestination(suggested: url).write(original)
+            #expect(try store.fileURL(for: image, id: id, preferredFile: file) == url)
+            #expect(store.cachedFileURL(for: id) == nil)
+            try Data([2]).write(to: url, options: .atomic)
+            let fresh = if asynchronously {
+                try await store.prepareFileURL(for: image, id: id, preferredFile: file, preEncodedData: original)
+            } else {
+                try store.fileURL(for: image, id: id, preferredFile: file, preEncodedData: original)
+            }
+            #expect(fresh != url)
+            #expect(try Data(contentsOf: fresh) == original)
+            try await store.removeFileAsync(for: id)
+            #expect(try Data(contentsOf: url) == Data([2]))
         }
     }
 

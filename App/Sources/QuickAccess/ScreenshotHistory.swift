@@ -2,20 +2,6 @@ import AppKit
 import CaptureKit
 import SharedKit
 
-/// A filename can be reused by a later export while the first card is still open.
-struct SavedScreenshotFile {
-    private let url: URL
-    private let identity: DeliveryFileIdentity
-
-    init?(_ url: URL?) {
-        guard let url, let identity = DeliveryFileIdentity.of(url) else { return nil }
-        self.url = url
-        self.identity = identity
-    }
-
-    var currentURL: URL? { DeliveryFileIdentity.of(url) == identity ? url : nil }
-}
-
 @MainActor
 final class ScreenshotHistory {
     struct Entry: Identifiable {
@@ -23,11 +9,8 @@ final class ScreenshotHistory {
         let result: CaptureResult
         let thumbnail: CGImage
         let edits: ScreenshotEdits?
-        private var file: SavedScreenshotFile?
-        var preferredFileURL: URL? {
-            get { file?.currentURL }
-            set { file = SavedScreenshotFile(newValue) }
-        }
+        var savedFile: SavedScreenshotFile?
+        var preferredFileURL: URL? { savedFile?.currentURL }
         let pasteboard: NSPasteboard
         let dragFileStore: QuickAccessDragFileStore
         /// Changes with the exported image while the capture's id stays fixed.
@@ -38,7 +21,7 @@ final class ScreenshotHistory {
             id: UUID,
             result: CaptureResult,
             thumbnail: CGImage,
-            preferredFileURL: URL? = nil,
+            savedFile: SavedScreenshotFile? = nil,
             pasteboard: NSPasteboard = .general,
             dragFileStore: QuickAccessDragFileStore = .shared,
             exportID: UUID? = nil,
@@ -47,7 +30,7 @@ final class ScreenshotHistory {
             self.id = id
             self.result = result
             self.thumbnail = thumbnail
-            self.file = SavedScreenshotFile(preferredFileURL)
+            self.savedFile = savedFile
             self.pasteboard = pasteboard
             self.dragFileStore = dragFileStore
             self.exportID = exportID ?? id
@@ -102,9 +85,9 @@ final class ScreenshotHistory {
         }
     }
 
-    func updatePreferredFileURL(_ url: URL?, for id: UUID, exportID: UUID) {
+    func updateSavedFile(_ file: SavedScreenshotFile?, for id: UUID, exportID: UUID) {
         guard let index = entries.firstIndex(where: { $0.id == id && $0.exportID == exportID }) else { return }
-        entries[index].preferredFileURL = url
+        entries[index].savedFile = file
     }
 
     func markClosed(_ id: UUID) {
