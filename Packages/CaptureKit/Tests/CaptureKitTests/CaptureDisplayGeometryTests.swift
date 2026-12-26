@@ -4,6 +4,18 @@ import CoreGraphics
 
 @Suite("CaptureDisplayGeometry")
 struct CaptureDisplayGeometryTests {
+    @Test("A Retina editor cannot retain the initial selection's half-point boundary")
+    func editingGridMatchesNativeWindowPlacements() {
+        let screen = CGSize(width: 400, height: 300)
+        let image = CGSize(width: 800, height: 600)
+        let raw = CGRect(x: 50.5, y: 30, width: 80, height: 90)
+        let shown = CaptureDisplayGeometry.editorAlignedRect(raw, screenSize: screen, imageSize: image)
+        #expect(shown == CGRect(x: 51, y: 30, width: 80, height: 90))
+        #expect(CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: shown, screenSize: screen, imageSize: image
+        ) == CGRect(x: 102, y: 360, width: 160, height: 180))
+    }
+
     @Test("Converts top-left capture rect to bottom-left screen-local rect")
     func screenLocalRectFromCaptureRect() {
         let captureRect = CGRect(x: 120, y: 80, width: 400, height: 240)

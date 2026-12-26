@@ -189,7 +189,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureArea()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAllInOne) { [weak self] in
-            self?.captureCoordinator?.captureAllInOne()
+            let launch = KeyboardShortcuts.getShortcut(for: .captureAllInOne)?.modifiers ?? []
+            self?.captureCoordinator?.captureAllInOne(launchedWith: launch.intersection(NSEvent.modifierFlags))
         }
         KeyboardShortcuts.onKeyDown(for: .captureFullscreen) { [weak self] in
             self?.captureCoordinator?.captureFullscreen()

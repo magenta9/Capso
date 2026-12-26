@@ -7,6 +7,7 @@ import os
 public enum ScreenshotFormat: String, CaseIterable, Sendable { case png, jpeg }
 public enum ScreenshotClipboardFormat: String, CaseIterable, Sendable { case png, jpeg, tiff }
 public enum ScreenshotClipboardContent: String, CaseIterable, Sendable { case image, filePath }
+public enum SelectionSnappingMode: String, CaseIterable, Sendable { case off, windows, windowsAndContent }
 
 /// The still-image format screenshots are written in.
 public enum ScreenshotOutputFormat: String, CaseIterable, Sendable {
@@ -590,6 +591,7 @@ public final class AppSettings: @unchecked Sendable {
     // MARK: Screenshots
     @Setting(coerced: "quickScreenshot") public var quickScreenshot: Bool
     @Setting("dimScreenWhileSelecting", default: true) public var dimScreenWhileSelecting: Bool
+    @Setting("selectionSnapping", default: .windowsAndContent) public var selectionSnapping: SelectionSnappingMode
     @Setting("screenshotShowPreview", default: true) public var screenshotShowPreview: Bool
     @Setting("openEditorAfterCapture", default: false) public var openEditorAfterCapture: Bool
     @Setting("screenshotAutoCopy", default: false) public var screenshotAutoCopy: Bool

@@ -98,6 +98,32 @@ final class OwnedEventMonitor: @unchecked Sendable {
     }
 }
 
+/// The opaque desktop behind a selection, never a window on the captured desktop.
+@MainActor
+final class CaptureFreezeWindow: NSWindow {
+    init(screen: NSScreen, image: CGImage) {
+        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        level = OverlayWindowLevel.freezeBackdrop
+        isOpaque = true
+        backgroundColor = .clear
+        hasShadow = false
+        animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hidesOnDeactivate = false
+        setFrame(screen.frame, display: false)
+
+        let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        view.layer?.actions = [
+            "contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull(),
+        ]
+        view.layer?.contentsScale = screen.backingScaleFactor
+        view.layer?.contents = image
+        view.layer?.contentsGravity = .resize
+        contentView = view
+    }
+}
+
 @MainActor
 final class CaptureOverlayWindow: NSPanel {
     var onAreaSelected: ((CGRect, NSScreen) -> Void)?
@@ -129,6 +155,8 @@ final class CaptureOverlayWindow: NSPanel {
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
         smartSelection: SmartSelection? = nil,
+        snapSource: SelectionSnapSource? = nil,
+        launchModifiers: SelectionDragModifiers? = nil,
         displayID: CGDirectDisplayID? = nil
     ) {
         self.displayID = displayID ?? screen.displayID
@@ -167,10 +195,24 @@ final class CaptureOverlayWindow: NSPanel {
             allowsMultiWindowSelection: allowsMultiWindowSelection,
             smartSelection: smartSelection
         )
+        if smartSelection == .screenshot {
+            overlayView.snapSource = snapSource
+            overlayView.launchModifiers = launchModifiers
+        }
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
-            guard let self, let screen = self.screen else { return }
-            self.onAreaSelected?(rect, screen)
+            guard let self else { return }
+            if let source = self.overlayView.snapSource {
+                // AppKit may have moved the window to another screen before the change notification.
+                guard let screen = NSScreen.screens.first(where: { $0.displayID == self.displayID }),
+                      source.matches(screen) else {
+                    self.onCancelled?()
+                    return
+                }
+                self.onAreaSelected?(rect, screen)
+            } else if let screen = self.screen {
+                self.onAreaSelected?(rect, screen)
+            }
         }
         overlayView.onWindowSelected = { [weak self] windowID in
             guard let self, let window = self.overlayView.windowInfo(for: windowID) else { return }
@@ -270,34 +312,10 @@ final class CaptureOverlayWindow: NSPanel {
         return target
     }
 
-    /// Attach window snap candidates to overlays. When using the default
-    /// `CGWindowListCopyWindowInfo` snapshot (~1-3ms), candidates attach
-    /// immediately on the current frame with zero hover lag. Custom async
-    /// enumerators still run asynchronously without retaining overlays.
-    static func attachWindowSnapCandidates(
-        to overlays: [CaptureOverlayWindow],
-        excluding panels: [NSWindow],
-        excludingWindowIDs: Set<CGWindowID> = [],
-        enumerateWindows: (@Sendable () async throws -> [WindowInfo])? = nil
-    ) {
+    /// Recording uses the current window list. Still screenshots keep their frozen list for reselection.
+    static func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow], excluding panels: [NSWindow]) {
         guard !overlays.isEmpty else { return }
-        let excluded = excludingWindowIDs.union((panels + overlays).map { CGWindowID($0.windowNumber) })
-
-        if let enumerateWindows {
-            let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
-            overlays.forEach(targets.add)
-            let startTime = CFAbsoluteTimeGetCurrent()
-            Task {
-                guard let windows = try? await enumerateWindows() else { return }
-                let candidates = windows.filter { !excluded.contains($0.id) }
-                let shouldAnimate = (CFAbsoluteTimeGetCurrent() - startTime) >= 0.05
-                for overlay in targets.allObjects where overlay.isVisible {
-                    overlay.setWindowSnapCandidates(candidates, animated: shouldAnimate)
-                }
-            }
-            return
-        }
-
+        let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
         let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
         for overlay in overlays where overlay.isVisible {
             overlay.setWindowSnapCandidates(candidates, animated: false)
@@ -334,6 +352,7 @@ final class CaptureOverlayWindow: NSPanel {
     func deactivate() {
         isMonitorSessionActive = false
         monitorSessionToken &+= 1
+        if overlayView.snapSource != nil && overlayView.isDragging { overlayView.resetSelection() }
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
         orderOut(nil)

@@ -198,6 +198,20 @@ struct ScreenshotSettingsView: View {
                         showDivider: true,
                         isOn: $viewModel.dimScreenWhileSelecting
                     )
+                    SettingRow(
+                        label: "Selection Snapping",
+                        sublabel: "Smart Screenshot only. Hold Option (⌥) while dragging to pause snapping.",
+                        showDivider: true
+                    ) {
+                        Picker("Selection Snapping", selection: $viewModel.selectionSnapping) {
+                            Text("Off").tag(SelectionSnappingMode.off)
+                            Text("Screen & Windows").tag(SelectionSnappingMode.windows)
+                            Text("Screen, Windows & Content").tag(SelectionSnappingMode.windowsAndContent)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
                     SettingToggleRow(
                         label: "Capture Window Shadow",
                         sublabel: "Include shadow in window captures",

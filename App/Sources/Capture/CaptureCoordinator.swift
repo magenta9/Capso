@@ -47,6 +47,7 @@ final class CaptureCoordinator {
     private var freezeWindows: [NSWindow] = []
     /// Frozen full-display screenshots currently backing `freezeWindows` (keyed by display ID).
     private var activeFrozenImagesByDisplayID: [CGDirectDisplayID: CGImage] = [:]
+    @ObservationIgnored private var selectionSnapSession: SelectionSnapSession?
     /// Passive 0.38-alpha dimming overlays kept on non-active displays while All-in-One is active.
     private var secondaryDimWindows: [NSWindow] = []
     @ObservationIgnored private var needsOverlayDismissCommitWait = false
@@ -780,13 +781,15 @@ final class CaptureCoordinator {
         }
     }
 
-    func captureAllInOne() {
+    func captureAllInOne(launchedWith modifiers: NSEvent.ModifierFlags = []) {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
         pendingAction = .default
         rememberSourceApplication()
+        let launch = SelectionDragModifiers(launchedWith: modifiers)
+        launch.observeLaunch()
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenAllInOneOverlay()
+            self?.showFrozenAllInOneOverlay(launchedWith: launch)
         }
     }
 
@@ -1322,16 +1325,16 @@ final class CaptureCoordinator {
         }
     }
 
-    enum WindowEnumerationBudgetResult: Sendable {
-        case completed([WindowInfo])
+    enum WindowEnumerationBudgetResult<Snapshot: Sendable>: Sendable {
+        case completed(Snapshot)
         case failed
         case timedOut
     }
 
-    private final class WindowEnumerationBudgetRace: Sendable {
+    private final class WindowEnumerationBudgetRace<Snapshot: Sendable>: Sendable {
         private struct State: Sendable {
-            var continuation: CheckedContinuation<WindowEnumerationBudgetResult, Never>?
-            var pendingResult: WindowEnumerationBudgetResult?
+            var continuation: CheckedContinuation<WindowEnumerationBudgetResult<Snapshot>, Never>?
+            var pendingResult: WindowEnumerationBudgetResult<Snapshot>?
             var isFinished = false
             var timeoutTask: Task<Void, Never>?
         }
@@ -1339,9 +1342,9 @@ final class CaptureCoordinator {
         private let lock = OSAllocatedUnfairLock(initialState: State())
 
         func attachContinuation(
-            _ continuation: CheckedContinuation<WindowEnumerationBudgetResult, Never>
+            _ continuation: CheckedContinuation<WindowEnumerationBudgetResult<Snapshot>, Never>
         ) -> Bool {
-            let immediate: WindowEnumerationBudgetResult? = lock.withLock { state in
+            let immediate: WindowEnumerationBudgetResult<Snapshot>? = lock.withLock { state in
                 if state.isFinished {
                     let result = state.pendingResult ?? .timedOut
                     state.pendingResult = nil
@@ -1370,9 +1373,9 @@ final class CaptureCoordinator {
             }
         }
 
-        func finish(with result: WindowEnumerationBudgetResult) {
+        func finish(with result: WindowEnumerationBudgetResult<Snapshot>) {
             let (continuation, timeoutTask): (
-                CheckedContinuation<WindowEnumerationBudgetResult, Never>?,
+                CheckedContinuation<WindowEnumerationBudgetResult<Snapshot>, Never>?,
                 Task<Void, Never>?
             ) = lock.withLock { state in
                 guard !state.isFinished else { return (nil, nil) }
@@ -1391,14 +1394,14 @@ final class CaptureCoordinator {
         }
     }
 
-    nonisolated static func awaitWindowEnumeration(
-        _ task: Task<[WindowInfo], Error>,
+    nonisolated static func awaitWindowEnumeration<Snapshot: Sendable>(
+        _ task: Task<Snapshot, Error>,
         budgetMilliseconds: Int = 120
-    ) async -> WindowEnumerationBudgetResult {
+    ) async -> WindowEnumerationBudgetResult<Snapshot> {
         if Task.isCancelled {
             return .timedOut
         }
-        let race = WindowEnumerationBudgetRace()
+        let race = WindowEnumerationBudgetRace<Snapshot>()
         let budget = max(budgetMilliseconds, 0)
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -1622,7 +1625,6 @@ final class CaptureCoordinator {
         mode: CaptureOverlayMode = .area,
         isScrollingCapture: Bool = false,
         selfTimerSeconds: Int? = nil,
-        isAllInOne: Bool = false,
         resettingSelectionFlow: Bool = true,
         areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
@@ -1633,9 +1635,6 @@ final class CaptureCoordinator {
             dismissFreezeWindows()
         }
         dismissAllInOneToolbar()
-        let preloadedSnapCandidates: [WindowInfo]? = isAllInOne
-            ? ContentEnumerator.windowsSnapshot()
-            : nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         var newOverlays: [CaptureOverlayWindow] = []
@@ -1645,8 +1644,7 @@ final class CaptureCoordinator {
                 screen: screen,
                 settings: settings,
                 handlesGlobalKeyEvents: newOverlays.isEmpty,
-                dimAreaSelection: settings.dimScreenWhileSelecting,
-                smartSelection: isAllInOne ? .screenshot : nil
+                dimAreaSelection: settings.dimScreenWhileSelecting
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 guard let self else { return }
@@ -1656,8 +1654,6 @@ final class CaptureCoordinator {
                         areaSelected(rect, screen, nil)
                         self.dismissOverlay(flush: false)
                     }
-                } else if isAllInOne {
-                    self.finishSmartSelection(rect: rect, screen: screen, frozenImage: nil, modifiers: NSEvent.modifierFlags)
                 } else if isScrollingCapture {
                     self.withAtomicWindowSwap {
                         self.startScrollingCapture(rect: rect, screen: screen)
@@ -1690,15 +1686,6 @@ final class CaptureCoordinator {
             }
             newOverlays.append(overlay)
         }
-        if let preloadedSnapCandidates {
-            let excludedIDs = Set(
-                (freezeWindows + quickAccessExclusionWindows + newOverlays).map { CGWindowID($0.windowNumber) }
-            )
-            let filtered = preloadedSnapCandidates.filter { !excludedIDs.contains($0.id) }
-            for overlay in newOverlays {
-                overlay.setWindowSnapCandidates(filtered, animated: false)
-            }
-        }
         for overlay in newOverlays {
             overlay.activate(mode: mode, makeKey: false, flush: false)
             overlayWindows.append(overlay)
@@ -1707,95 +1694,104 @@ final class CaptureCoordinator {
         CATransaction.commit()
         CATransaction.flush()
 
-        if !isAllInOne, areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
+        if areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
             enableSpaceToggle()
         }
     }
 
-    private func showFrozenAllInOneOverlay() {
+    private func showFrozenAllInOneOverlay(launchedWith modifiers: SelectionDragModifiers) {
         let generation = beginSelectionFlow()
-        let initialQuickAccessIDs = Set(quickAccessExclusionWindows.map { CGWindowID($0.windowNumber) })
-        let enumerationTask = Task.detached(priority: .userInitiated) {
-            try await ContentEnumerator.windows()
-        }
+        let preparation = SmartSelectionPreparation(mode: settings.selectionSnapping, excluding: quickAccessExclusionWindows)
         pendingSelectionTask = Task { @MainActor [weak self] in
+            defer { modifiers.finishLaunch(with: NSEvent.modifierFlags) }
             guard let self else {
-                enumerationTask.cancel()
+                preparation.enumeration.cancel()
                 return
             }
-            var attachLateCandidates = false
             await self.captureAndPresentFrozenScreens(generation: generation) { frozenScreens in
-                let budgetResult = await Self.awaitWindowEnumeration(enumerationTask)
-                guard !Task.isCancelled, self.selectionGeneration == generation else {
-                    enumerationTask.cancel()
-                    return
-                }
-                let preloadedCandidates: [WindowInfo]?
+                let budgetResult = await Self.awaitWindowEnumeration(preparation.enumeration)
+                guard !Task.isCancelled, self.selectionGeneration == generation else { return }
+                let preloadedCandidates: SelectionSnapWindows?
                 switch budgetResult {
                 case .completed(let windows):
                     preloadedCandidates = windows
                 case .failed:
-                    preloadedCandidates = []
+                    preloadedCandidates = SelectionSnapWindows(selectable: [])
                 case .timedOut:
                     preloadedCandidates = nil
-                    attachLateCandidates = true
                 }
                 self.presentFrozenAllInOneOverlay(
-                    frozenScreens: frozenScreens,
-                    preloadedWindowSnapCandidates: preloadedCandidates,
-                    initialExcludedWindowIDs: initialQuickAccessIDs
+                    frozenScreens: frozenScreens, preparation: preparation, modifiers: modifiers,
+                    preloadedWindowSnapCandidates: preloadedCandidates
                 )
                 self.isSelectionFlowStarting = false
             }
-
-            if attachLateCandidates,
-               !Task.isCancelled,
-               self.selectionGeneration == generation,
-               !self.overlayWindows.isEmpty {
-                CaptureOverlayWindow.attachWindowSnapCandidates(
-                    to: self.overlayWindows,
-                    excluding: self.freezeWindows + self.quickAccessExclusionWindows,
-                    excludingWindowIDs: initialQuickAccessIDs,
-                    enumerateWindows: { try await enumerationTask.value }
-                )
-            } else {
-                enumerationTask.cancel()
+            if Task.isCancelled || self.selectionGeneration != generation {
+                preparation.enumeration.cancel()
             }
         }
     }
 
     private func presentFrozenAllInOneOverlay(
         frozenScreens: [(NSScreen, CGImage)],
-        preloadedWindowSnapCandidates: [WindowInfo]? = nil,
-        initialExcludedWindowIDs: Set<CGWindowID> = []
+        preparation: SmartSelectionPreparation,
+        modifiers: SelectionDragModifiers,
+        preloadedWindowSnapCandidates: SelectionSnapWindows?
     ) {
-        guard !frozenScreens.isEmpty else {
-            showOverlay(mode: .area, isAllInOne: true, resettingSelectionFlow: false)
+        let session = preparation.session(for: frozenScreens, modifiers: modifiers)
+        guard frozenScreens.isEmpty || session != nil else {
+            preparation.enumeration.cancel()
+            pendingSourceApplication = nil
+            dismissOverlay()
             return
         }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-
         showFreezeWindows(frozenScreens, flush: false)
-        let frozenImagesByDisplayID = Dictionary(
-            uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) }
+        bindSelectionSnapSession(session)
+        let overlays = makeSmartSelectionOverlays(
+            screens: frozenScreens.isEmpty ? NSScreen.screens : frozenScreens.map(\.0),
+            images: activeFrozenImagesByDisplayID, launchModifiers: modifiers
         )
+        preparation.deliverWindows(
+            to: selectionSnapSession, for: frozenScreens, preloaded: preloadedWindowSnapCandidates,
+            excluding: freezeWindows + overlays + quickAccessExclusionWindows
+        )
+        activateSmartSelectionOverlays(overlays, fallbackCandidates: preloadedWindowSnapCandidates?.selectable)
+        CATransaction.commit()
+        CATransaction.flush()
+    }
 
-        var newOverlays: [CaptureOverlayWindow] = []
-        newOverlays.reserveCapacity(frozenScreens.count)
-        for (screen, frozenImage) in frozenScreens {
+    private func bindSelectionSnapSession(_ session: SelectionSnapSession?) {
+        selectionSnapSession = session
+        session?.onInvalidation = { [weak self, weak session] in
+            guard let self, let session, self.selectionSnapSession === session else { return }
+            if let toolbar = self.allInOneToolbarWindow {
+                // Keep edits on the original image, but retire the in-progress drag and its guides.
+                toolbar.selectionOverlayView?.endSelectionDrag()
+            } else if !self.overlayWindows.isEmpty {
+                self.pendingSourceApplication = nil
+                self.dismissOverlay()
+            }
+        }
+    }
+
+    private func makeSmartSelectionOverlays(
+        screens: [NSScreen], images: [CGDirectDisplayID: CGImage],
+        launchModifiers: SelectionDragModifiers?
+    ) -> [CaptureOverlayWindow] {
+        screens.enumerated().map { index, screen in
+            let frozenImage = images[screen.displayID]
             let overlay = CaptureOverlayWindow(
-                screen: screen,
-                settings: settings,
-                handlesGlobalKeyEvents: newOverlays.isEmpty,
-                dimAreaSelection: settings.dimScreenWhileSelecting,
-                smartSelection: .screenshot
+                screen: screen, settings: settings, handlesGlobalKeyEvents: index == 0,
+                dimAreaSelection: settings.dimScreenWhileSelecting, smartSelection: .screenshot,
+                snapSource: frozenImage.flatMap { selectionSnapSession?.source(for: screen, image: $0) },
+                launchModifiers: launchModifiers
             )
-            overlay.onAreaSelected = { [weak self] rect, screen in
-                self?.finishSmartSelection(
-                    rect: rect, screen: screen,
-                    frozenImage: frozenImagesByDisplayID[screen.displayID],
+            overlay.onAreaSelected = { [weak self, weak overlay] rect, selectedScreen in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }) else { return }
+                self.finishSmartSelection(
+                    rect: rect, screen: selectedScreen, frozenImage: images[selectedScreen.displayID],
                     modifiers: NSEvent.modifierFlags
                 )
             }
@@ -1807,33 +1803,31 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 self?.performMultiWindowCapture(windowIDs: windowIDs)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.pendingSourceApplication = nil
-                self?.dismissOverlay()
+            overlay.onCancelled = { [weak self, weak overlay] in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }) else { return }
+                self.pendingSourceApplication = nil
+                self.dismissOverlay()
             }
-            enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
-            newOverlays.append(overlay)
+            if let frozenImage { enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage) }
+            return overlay
         }
+    }
 
-        if let preloadedWindowSnapCandidates {
-            let excludedIDs = initialExcludedWindowIDs
-                .union(freezeWindows.map { CGWindowID($0.windowNumber) })
-                .union(newOverlays.map { CGWindowID($0.windowNumber) })
-                .union(quickAccessExclusionWindows.map { CGWindowID($0.windowNumber) })
-            let filtered = preloadedWindowSnapCandidates.filter { !excludedIDs.contains($0.id) }
-            for overlay in newOverlays {
-                overlay.setWindowSnapCandidates(filtered, animated: false)
-            }
+    private func activateSmartSelectionOverlays(
+        _ overlays: [CaptureOverlayWindow], fallbackCandidates: [WindowInfo]? = nil
+    ) {
+        if let selectionSnapSession {
+            selectionSnapSession.attach(to: overlays)
+        } else {
+            let excluded = SmartSelectionPreparation.excludedWindowIDs(including: quickAccessExclusionWindows)
+            let candidates = (fallbackCandidates ?? snapshotWindowSnapCandidates()).filter { !excluded.contains($0.id) }
+            for overlay in overlays { overlay.setWindowSnapCandidates(candidates) }
         }
-
-        for overlay in newOverlays {
+        for overlay in overlays {
             overlay.activate(mode: .area, makeKey: false, flush: false)
             overlayWindows.append(overlay)
         }
         CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
-
-        CATransaction.commit()
-        CATransaction.flush()
     }
 
     private func takeAllInOneMetadata(for action: PostCaptureAction = .default) -> CaptureMetadataSnapshot {
@@ -1847,6 +1841,12 @@ final class CaptureCoordinator {
     func finishSmartSelection(
         rect: CGRect, screen: NSScreen, frozenImage: CGImage?, modifiers: NSEvent.ModifierFlags
     ) {
+        if let selectionSnapSession, let frozenImage,
+           selectionSnapSession.source(for: screen, image: frozenImage) == nil {
+            pendingSourceApplication = nil
+            dismissOverlay()
+            return
+        }
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         if settings.quickScreenshot && !modifiers.contains(.command) {
             dismissSelectionOverlays()
@@ -1905,12 +1905,15 @@ final class CaptureCoordinator {
         let stage = ensureCaptureStage(mode: .still, selectionRect: selectionRect, screen: screen)
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
+        let snapSource = frozenImage.flatMap { selectionSnapSession?.source(for: screen, image: $0) }
+        snapSource?.prepareForDrag()
         let toolbar = CaptureAllInOneToolbarWindow(
             selectionRect: selectionRect,
             screen: screen,
             presets: visiblePresets,
             activePreset: activePreset,
             frozenImage: frozenImage,
+            snapSource: snapSource,
             transitionFromMode: effectivePreviousMode
         )
         toolbar.onSelectionRectDidChange = { [weak self, weak stage] updatedRect in
@@ -1938,10 +1941,12 @@ final class CaptureCoordinator {
                 self.isAllInOneActionInFlight = true
                 self.allInOneToolbarWindow?.setInteractionEnabled(false)
                 let dismissOutgoing = self.makeOutgoingAllInOneDismissHandler()
-                let topDown = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
+                let height = snapSource?.bounds.height ?? screen.frame.height
+                let topDown = CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
                 self.handleCaptureResult(
                     CaptureResult(
-                        image: image, mode: .area, captureRect: topDown, displayID: screen.displayID
+                        image: image, mode: .area, captureRect: topDown, displayID: screen.displayID,
+                        pixelScale: self.selectionSnapSession?.frozenScale(on: screen.displayID)
                     ),
                     metadataSnapshot: delivery,
                     onDestinationPresented: dismissOutgoing
@@ -2069,12 +2074,13 @@ final class CaptureCoordinator {
                 self.dismissAllInOneSession(flush: false)
             }
         }
+        let frozenScale = selectionSnapSession?.frozenScale(on: screen.displayID)
         toolbar.onCopy = areaAction(.clipboard)
         toolbar.onCopyRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
             self.dismissAllInOneSession()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.copyRenderedImageAsync(image, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
+            self.copyRenderedImageAsync(image, pixelScale: frozenScale ?? ImagePixelScale.ofDisplay(screen.displayID))
         }
         toolbar.onSave = areaAction(.save)
         toolbar.onSaveRendered = { [weak self] image, rect in
@@ -2084,19 +2090,20 @@ final class CaptureCoordinator {
             self.saveRenderedImageAsync(
                 image,
                 sourceAppName: metadata.sourceApplication?.name,
-                pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
+                pixelScale: frozenScale ?? ImagePixelScale.ofDisplay(screen.displayID)
             )
         }
         toolbar.onPin = areaAction(.pin)
         toolbar.onPinRendered = { [weak self] image, rect in
             guard let self, !self.isAllInOneActionInFlight else { return }
-            let pixelScale = ImagePixelScale.ofDisplay(screen.displayID)
+            let pixelScale = frozenScale ?? ImagePixelScale.ofDisplay(screen.displayID)
             self.withAtomicWindowSwap {
                 self.pinRenderedImage(
                     image,
                     anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
                     sourceAppName: metadata.sourceApplication?.name,
-                    pixelScale: pixelScale
+                    pixelScale: pixelScale,
+                    preserveSourceSize: frozenScale != nil
                 )
                 self.dismissAllInOneSession(flush: false)
             }
@@ -2228,10 +2235,8 @@ final class CaptureCoordinator {
                     self.releaseCaptureOverlayArbiterIfInactive()
                 }
             }
-            let capturedScreens = await self.withQuickAccessHidden {
-                self.captureAllDisplaySnapshots(primaryScreen: screen)
-            }
-            guard !Task.isCancelled,
+            guard let (capturedScreens, session) = await self.captureFreshStill(primaryScreen: screen),
+                  !Task.isCancelled,
                   self.selfTimerReturnToken == returnToken,
                   self.selectionGeneration == expectedGeneration,
                   !self.isSelectionFlowStarting,
@@ -2240,18 +2245,19 @@ final class CaptureCoordinator {
                   self.longCaptureOverlay == nil,
                   self.overlayWindows.isEmpty,
                   self.selfTimerHUD == nil else { return }
-            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else { return }
+            guard let (freshScreen, freshSnapshot) = capturedScreens.first(where: { $0.0.displayID == screen.displayID }) else { return }
             guard self.acquireCaptureOverlayArbiterSlot() else { return }
             self.withAtomicWindowSwap {
                 self.showFreezeWindows(capturedScreens, flush: false)
+                self.bindSelectionSnapSession(session)
                 self.showAllInOneToolbar(
                     selectionRect: rect,
-                    screen: screen,
+                    screen: freshScreen,
                     frozenImage: freshSnapshot,
                     flush: false,
                     metadataOverride: metadataSnapshot
                 )
-                self.showSecondaryDimOverlays(excluding: screen)
+                self.showSecondaryDimOverlays(excluding: freshScreen)
             }
         }
     }
@@ -2560,33 +2566,7 @@ final class CaptureCoordinator {
         CATransaction.setDisableActions(true)
         for (screen, frozenImage) in frozenScreens {
             activeFrozenImagesByDisplayID[screen.displayID] = frozenImage
-            let freezeWin = NSWindow(
-                contentRect: screen.frame,
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
-            )
-            freezeWin.level = OverlayWindowLevel.freezeBackdrop
-            freezeWin.isOpaque = true
-            freezeWin.backgroundColor = .clear
-            freezeWin.hasShadow = false
-            freezeWin.animationBehavior = .none
-            freezeWin.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-            freezeWin.hidesOnDeactivate = false
-            freezeWin.setFrame(screen.frame, display: false)
-
-            let contentView = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-            contentView.wantsLayer = true
-            contentView.layer?.actions = [
-                "contents": NSNull(),
-                "bounds": NSNull(),
-                "position": NSNull(),
-                "contentsScale": NSNull()
-            ]
-            contentView.layer?.contentsScale = screen.backingScaleFactor
-            contentView.layer?.contents = frozenImage
-            contentView.layer?.contentsGravity = .resize
-            freezeWin.contentView = contentView
+            let freezeWin = CaptureFreezeWindow(screen: screen, image: frozenImage)
             freezeWin.orderFrontRegardless()
             freezeWindows.append(freezeWin)
         }
@@ -2847,6 +2827,7 @@ final class CaptureCoordinator {
         freezeWindows.forEach { $0.orderOut(nil) }
         freezeWindows.removeAll()
         activeFrozenImagesByDisplayID.removeAll()
+        selectionSnapSession = nil
         if hadVisible {
             needsOverlayDismissCommitWait = true
         }
@@ -2900,6 +2881,7 @@ final class CaptureCoordinator {
             }
             if freezeWindows.isEmpty {
                 activeFrozenImagesByDisplayID.removeAll()
+                selectionSnapSession = nil
             }
             if hadVisible {
                 needsOverlayDismissCommitWait = true
@@ -2979,17 +2961,24 @@ final class CaptureCoordinator {
         closeLongCaptureOverlay(clearStage: false)
     }
 
-    /// Captures live snapshots for all connected displays (starting with `primaryScreen`)
-    /// so returning to Still staging keeps every display frozen for multi-monitor Change Area.
-    private func captureAllDisplaySnapshots(primaryScreen: NSScreen) -> [(NSScreen, CGImage)] {
-        var orderedScreens: [NSScreen] = [primaryScreen]
-        for candidate in NSScreen.screens where candidate.displayID != primaryScreen.displayID {
-            orderedScreens.append(candidate)
+    /// After a timer or live capture mode, both the image and its window coordinates are new.
+    private func captureFreshStill(
+        primaryScreen: NSScreen
+    ) async -> ([(NSScreen, CGImage)], SelectionSnapSession?)? {
+        let connected = NSScreen.screens
+        guard let primary = connected.first(where: { $0.displayID == primaryScreen.displayID }) else { return nil }
+        let preparation = SmartSelectionPreparation(mode: settings.selectionSnapping, excluding: quickAccessExclusionWindows)
+        let ordered = [primary] + connected.filter { $0.displayID != primary.displayID }
+        let screens = await withQuickAccessHidden {
+            ordered.compactMap { screen -> (NSScreen, CGImage)? in
+                guard let image = captureLiveDisplaySnapshot(screen) else { return nil }
+                return (screen, image)
+            }
         }
-        return orderedScreens.compactMap { candidate in
-            guard let snapshot = captureLiveDisplaySnapshot(candidate) else { return nil }
-            return (candidate, snapshot)
-        }
+        let session = preparation.session(for: screens)
+        preparation.deliverWindows(to: session, for: screens, excluding: quickAccessExclusionWindows)
+        guard screens.isEmpty || session != nil else { return nil }
+        return (screens, session)
     }
 
     /// Re-enters area selection on top of the existing frozen desktop frame(s) so
@@ -3001,6 +2990,10 @@ final class CaptureCoordinator {
         frozenImage: CGImage,
         metadata: CaptureMetadataSnapshot
     ) {
+        if selectionSnapSession?.prepareForReselection() == false {
+            dismissAllInOneSession()
+            return
+        }
         let outgoingToolbar = allInOneToolbarWindow
         let outgoingSecondaryDims = secondaryDimWindows
         var targetScreens = NSScreen.screens
@@ -3010,8 +3003,12 @@ final class CaptureCoordinator {
         var frozenByDisplay = activeFrozenImagesByDisplayID
         frozenByDisplay[screen.displayID] = frozenImage
 
+        let missing = targetScreens.filter { frozenByDisplay[$0.displayID] == nil }
+        let supplement = missing.isEmpty ? nil : selectionSnapSession.map {
+            SmartSelectionPreparation(mode: $0.mode, excluding: freezeWindows + quickAccessExclusionWindows)
+        }
         var missingFrozenScreens: [(NSScreen, CGImage)] = []
-        for candidate in targetScreens where frozenByDisplay[candidate.displayID] == nil {
+        for candidate in missing {
             if let snapshot = captureLiveDisplaySnapshot(candidate) {
                 frozenByDisplay[candidate.displayID] = snapshot
                 missingFrozenScreens.append((candidate, snapshot))
@@ -3030,55 +3027,18 @@ final class CaptureCoordinator {
             if !missingFrozenScreens.isEmpty {
                 showFreezeWindows(missingFrozenScreens, flush: false)
             }
-            var newOverlays: [CaptureOverlayWindow] = []
-            newOverlays.reserveCapacity(targetScreens.count)
-            for targetScreen in targetScreens {
-                let overlay = CaptureOverlayWindow(
-                    screen: targetScreen,
-                    settings: settings,
-                    handlesGlobalKeyEvents: newOverlays.isEmpty,
-                    dimAreaSelection: settings.dimScreenWhileSelecting,
-                    smartSelection: .screenshot
-                )
-                overlay.onAreaSelected = { [weak self] rect, selectedScreen in
-                    let targetImage = resolvedFrozenByDisplay[selectedScreen.displayID]
-                    self?.finishSmartSelection(
-                        rect: rect,
-                        screen: selectedScreen,
-                        frozenImage: targetImage,
-                        modifiers: NSEvent.modifierFlags
-                    )
-                }
-                overlay.onWindowSelected = { [weak self] window in
-                    self?.dismissOverlay()
-                    self?.performWindowCapture(windowID: window.id)
-                }
-                overlay.onWindowsSelected = { [weak self] windowIDs in
-                    self?.dismissOverlay()
-                    self?.performMultiWindowCapture(windowIDs: windowIDs)
-                }
-                overlay.onCancelled = { [weak self] in
-                    self?.pendingSourceApplication = nil
-                    self?.dismissOverlay()
-                }
-                if let screenImage = resolvedFrozenByDisplay[targetScreen.displayID] {
-                    enableMagnifier(on: overlay, screen: targetScreen, frozenImage: screenImage)
-                }
-                newOverlays.append(overlay)
+            if let supplement {
+                selectionSnapSession?.addDisplays(supplement.displays(for: missingFrozenScreens))
             }
-
-            let excludedIDs = Set(
-                (freezeWindows + newOverlays + quickAccessExclusionWindows)
-                    .map { CGWindowID($0.windowNumber) }
+            let overlays = makeSmartSelectionOverlays(
+                screens: targetScreens, images: resolvedFrozenByDisplay, launchModifiers: selectionSnapSession?.modifiers
             )
-            let snapCandidates = snapshotWindowSnapCandidates()
-                .filter { !excludedIDs.contains($0.id) }
-            for overlay in newOverlays {
-                overlay.setWindowSnapCandidates(snapCandidates, animated: false)
-                overlay.activate(mode: .area, makeKey: false, flush: false)
-                overlayWindows.append(overlay)
-            }
-            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
+            supplement?.deliverWindows(
+                to: selectionSnapSession, for: missingFrozenScreens,
+                liveOverlays: overlays.filter { resolvedFrozenByDisplay[$0.displayID] == nil },
+                excluding: freezeWindows + overlays + quickAccessExclusionWindows
+            )
+            activateSmartSelectionOverlays(overlays)
         }
     }
 
@@ -3105,10 +3065,8 @@ final class CaptureCoordinator {
                 }
             }
             guard let self, let stage, let replacingOverlay else { return }
-            let capturedScreens = await self.withQuickAccessHidden {
-                self.captureAllDisplaySnapshots(primaryScreen: screen)
-            }
-            guard !Task.isCancelled,
+            guard let (capturedScreens, session) = await self.captureFreshStill(primaryScreen: screen),
+                  !Task.isCancelled,
                   stage.isCurrent(token: token),
                   stage.state.phase == .staging,
                   replacingOverlay.model.phase == .ready,
@@ -3120,7 +3078,7 @@ final class CaptureCoordinator {
             didCommit = true
             self.settings.lastCaptureSelection = .area(rect: targetRect, screenID: screen.displayID)
 
-            guard let freshSnapshot = capturedScreens.first(where: { $0.0.displayID == screen.displayID })?.1 else {
+            guard let (freshScreen, freshSnapshot) = capturedScreens.first(where: { $0.0.displayID == screen.displayID }) else {
                 // Rare fallback if live display snapshot is unavailable.
                 self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
                 self.closeCaptureStageIfUnused()
@@ -3131,14 +3089,15 @@ final class CaptureCoordinator {
             self.withAtomicWindowSwap {
                 self.teardownLongCaptureForStageSwitch(replacingSubtitleController: replacingSubtitleController)
                 self.showFreezeWindows(capturedScreens, flush: false)
+                self.bindSelectionSnapSession(session)
                 self.showAllInOneToolbar(
                     selectionRect: targetRect,
-                    screen: screen,
+                    screen: freshScreen,
                     frozenImage: freshSnapshot,
                     flush: false,
                     metadataOverride: metadata
                 )
-                self.showSecondaryDimOverlays(excluding: screen)
+                self.showSecondaryDimOverlays(excluding: freshScreen)
             }
         }
         stage.trackTransitionTask(task)
@@ -3476,9 +3435,10 @@ final class CaptureCoordinator {
         screen: NSScreen,
         frozenImage: CGImage
     ) -> PreparedFrozenCapture? {
+        let screenSize = selectionSnapSession?.frozenSize(on: screen.displayID) ?? screen.frame.size
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: rect,
-            screenSize: screen.frame.size,
+            screenSize: screenSize,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
         guard !cropRect.isEmpty,
@@ -3488,7 +3448,7 @@ final class CaptureCoordinator {
 
         let captureRect = CGRect(
             x: rect.origin.x,
-            y: screen.frame.height - rect.origin.y - rect.height,
+            y: screenSize.height - rect.origin.y - rect.height,
             width: rect.width,
             height: rect.height
         )
@@ -3524,7 +3484,8 @@ final class CaptureCoordinator {
             image: cropped,
             mode: .area,
             captureRect: captureRect,
-            displayID: screen.displayID
+            displayID: screen.displayID,
+            pixelScale: selectionSnapSession?.frozenScale(on: screen.displayID)
         )
         return PreparedFrozenCapture(result: result, imagePreparation: imagePreparation)
     }
@@ -4430,11 +4391,13 @@ final class CaptureCoordinator {
         sourceWindowTitle: String? = nil,
         date: Date = Date(),
         pixelScale: CGFloat = 1,
+        preserveSourceSize: Bool = false,
         activatesApp: Bool = true
     ) {
         let controller = PinnedScreenshotController(
             image: image,
             anchorRect: anchor,
+            sourcePixelScale: preserveSourceSize ? pixelScale : nil,
             activatesApp: activatesApp,
             onCopy: { [weak self] in
                 self?.copyRenderedImageAsync(image, pixelScale: pixelScale)
@@ -4794,9 +4757,10 @@ final class CaptureCoordinator {
         screen: NSScreen,
         sourceApp: SourceApplication?
     ) -> CaptureResult {
+        let height = selectionSnapSession?.frozenSize(on: screen.displayID)?.height ?? screen.frame.height
         let captureRect = CGRect(
             x: rect.origin.x,
-            y: screen.frame.height - rect.origin.y - rect.height,
+            y: height - rect.origin.y - rect.height,
             width: rect.width,
             height: rect.height
         )
@@ -4807,7 +4771,7 @@ final class CaptureCoordinator {
             appName: sourceApp?.name,
             appBundleIdentifier: sourceApp?.bundleIdentifier,
             displayID: screen.displayID,
-            pixelScale: screen.backingScaleFactor
+            pixelScale: selectionSnapSession?.frozenScale(on: screen.displayID) ?? screen.backingScaleFactor
         )
     }
 

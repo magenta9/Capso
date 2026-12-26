@@ -175,6 +175,10 @@ final class PreferencesViewModel {
         get { read(\.dimScreenWhileSelecting, from: \.dimScreenWhileSelecting) }
         set { write(\.dimScreenWhileSelecting, to: \.dimScreenWhileSelecting, value: newValue) }
     }
+    var selectionSnapping: SelectionSnappingMode {
+        get { read(\.selectionSnapping, from: \.selectionSnapping) }
+        set { write(\.selectionSnapping, to: \.selectionSnapping, value: newValue) }
+    }
     var showMagnifier: Bool {
         get { read(\.showMagnifier, from: \.showMagnifier) }
         set { write(\.showMagnifier, to: \.showMagnifier, value: newValue) }

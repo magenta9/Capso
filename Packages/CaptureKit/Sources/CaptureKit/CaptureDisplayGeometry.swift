@@ -1,6 +1,19 @@
 import CoreGraphics
 
 public enum CaptureDisplayGeometry {
+    /// AppKit rounds window frames to points even on Retina displays. Test a snap
+    /// against the same grid the editing windows will use after the handoff.
+    public static func editorAlignedRect(_ rect: CGRect, screenSize: CGSize, imageSize: CGSize?) -> CGRect {
+        if let imageSize, screenSize.width > 0, screenSize.height > 0 {
+            let x = imageSize.width / screenSize.width
+            let y = imageSize.height / screenSize.height
+            if abs(x - x.rounded()) >= 0.001 || abs(y - y.rounded()) >= 0.001 {
+                return pixelAlignedScreenLocalRect(rect, in: screenSize, imageSize: imageSize)
+            }
+        }
+        return pixelAlignedRect(rect, backingScale: 1, in: CGRect(origin: .zero, size: screenSize))
+    }
+
     public static func screenLocalRect(
         fromTopLeftCaptureRect captureRect: CGRect,
         screenHeight: CGFloat
