@@ -49,14 +49,17 @@ struct ImageFileOpenBufferTests {
         #expect(buffer.takeIfReady(coordinatorIsReady: true) == nil)
     }
 
-    @Test("buffer appends a second batch instead of dropping it")
-    func bufferAppendsSecondBatch() {
+    @Test("buffer preserves separate cold-launch batches in arrival order")
+    func bufferPreservesBatchOrder() {
         var buffer = ImageFileOpenBuffer()
-        let first = [URL(fileURLWithPath: "/tmp/a.png")]
+        let first = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/a2.png")]
         let second = [URL(fileURLWithPath: "/tmp/b.png")]
         buffer.enqueue(first)
         buffer.enqueue(second)
 
-        #expect(buffer.takeIfReady(coordinatorIsReady: true) == first + second)
+        #expect(buffer.takeIfReady(coordinatorIsReady: false) == nil)
+        #expect(buffer.takeIfReady(coordinatorIsReady: true) == first)
+        #expect(buffer.takeIfReady(coordinatorIsReady: true) == second)
+        #expect(buffer.takeIfReady(coordinatorIsReady: true) == nil)
     }
 }

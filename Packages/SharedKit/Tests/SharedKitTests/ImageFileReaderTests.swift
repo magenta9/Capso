@@ -57,6 +57,7 @@ struct ImageFileReaderTests {
 
                 let loaded = try #require(ImageFileReader.image(at: url), "failed to load .\(ext)")
 
+                #expect(ImageFileReader.imageForEditing(at: url)?.image.width == 6)
                 #expect(loaded.width == 6, "unexpected width for .\(ext)")
                 #expect(loaded.height == 3, "unexpected height for .\(ext)")
             }
@@ -74,6 +75,7 @@ struct ImageFileReaderTests {
 
             let loaded = try #require(ImageFileReader.image(at: url))
 
+            #expect(ImageFileReader.imageForEditing(at: url)?.image.width == 5)
             #expect(loaded.width == 5)
             #expect(loaded.height == 5)
         }

@@ -41,7 +41,8 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
                     coordinator.editClipboardImage(pasteboard: board)
                     await coordinator.waitForClipboardTasksForTesting()
                 } else {
-                    XCTAssertTrue(coordinator.openImageFiles([file]))
+                    let opened = await coordinator.openImageFiles([file]).value
+                    XCTAssertTrue(opened)
                 }
                 let editor = try XCTUnwrap(coordinator.annotationWindow)
                 defer { editor.close() }
