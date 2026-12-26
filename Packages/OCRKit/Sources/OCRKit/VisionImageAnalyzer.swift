@@ -184,7 +184,11 @@ public enum VisionImageAnalyzer {
         var codes: [VNBarcodeObservation] = []
         var textError: (any Error)?
         var barcodeError: (any Error)?
-        var usedFastFallback = false
+        var textLevel: RecognitionLevel
+
+        func lines(in tile: CGRect) -> [RecognizedLine] {
+            text.map { RecognizedLine(observation: $0, tile: tile, level: textLevel) }
+        }
     }
 
     private struct Reader: Sendable {
@@ -198,16 +202,15 @@ public enum VisionImageAnalyzer {
             let size = CGSize(width: image.width, height: image.height)
             var batch = try autoreleasepool { try read(image, includeBarcodes: options.includeBarcodes) }
             let bounds = CGRect(origin: .zero, size: size)
-            let whole = batch.text.map { RecognizedLine(observation: $0, tile: bounds) }
+            let whole = batch.lines(in: bounds)
             var tiles: TiledTextRequest.Reading?
             var textBeforeTileFailure: [TextRegion] = []
             if batch.textError == nil, options.includeText || options.includeSensitiveData,
-               options.level == .accurate, !batch.usedFastFallback {
-                tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile in
+               batch.textLevel == .accurate {
+                tiles = try TiledTextRequest.readTiles(for: whole, in: image, cancellation: cancellation) { tile, rect in
                     let result = try read(tile, includeBarcodes: false)
                     if let error = result.textError { throw error }
-                    if result.usedFastFallback { batch.usedFastFallback = true }
-                    return result.text
+                    return result.lines(in: rect)
                 }
                 if let error = tiles?.error {
                     batch.textError = error
@@ -223,18 +226,11 @@ public enum VisionImageAnalyzer {
             }
             var sensitive: [SensitiveRegion] = []
             if options.includeSensitiveData {
-                let recordRefinements = !options.usesLanguageCorrection && !batch.usedFastFallback
-                if let tiles, tiles.error != nil {
-                    sensitive = SensitiveDataDetector.unmergedRegions(from: whole + tiles.lines, imageSize: size)
-                } else {
-                    sensitive = SensitiveDataDetector.detectRegions(
-                        from: whole, tiles: tiles?.lines, imageSize: size, recordRefinements: recordRefinements
-                    )
-                }
+                sensitive = SensitiveDataDetector.detectRegions(
+                    from: whole, tiles: tiles, imageSize: size, recordRefinements: !options.usesLanguageCorrection
+                )
                 if !options.usesLanguageCorrection, tiles != nil, batch.textError == nil {
-                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(
-                        sensitive, in: image, recordRefinements: recordRefinements
-                    ) { crop in
+                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in
                         try autoreleasepool { try read(crop, includeBarcodes: false, correctingSpacing: true).text }
                     }
                 }
@@ -289,7 +285,7 @@ public enum VisionImageAnalyzer {
             }
             onRequestsCreated?(requests, cancellation)
 
-            var batch = Batch()
+            var batch = Batch(textLevel: options.level)
             do {
                 try perform(requests)
             } catch {
@@ -329,7 +325,7 @@ public enum VisionImageAnalyzer {
                     if let error = failure.withLock({ $0 }) { throw error }
                     batch.text = fast.results ?? []
                     batch.textError = nil
-                    batch.usedFastFallback = true
+                    batch.textLevel = .fast
                 } catch {
                     if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
                     // Keep the accurate error for the app's process fallback.

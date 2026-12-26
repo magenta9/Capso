@@ -403,6 +403,130 @@ struct TiledTextRequestTests {
         #expect(match.boundingBox.maxX > 1180)
     }
 
+    @Test("An empty reread keeps the edge field out of ordinary OCR but in the mask",
+          arguments: [true, false], [true, false])
+    func emptyEdgeReread(right: Bool, fast: Bool) async throws {
+        let address = "harbor@example.org"
+        let image = try screenshot(width: right ? 2100 : 600, height: right ? 520 : 2100, lines: [
+            Line(text: address, x: right ? 853 : 100, y: right ? 160 : 1188, size: 36),
+            Line(text: "Last", x: right ? 1700 : 130, y: right ? 260 : 1650)
+        ])
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image, options: .init(
+                includeBarcodes: false, includeSensitiveData: true, languages: ["en-US"], usesLanguageCorrection: false
+            ),
+            allowsFastFallback: { true },
+            performRequests: { input, requests in
+                guard input !== image else { return }
+                let index = reads.withLock {
+                    $0 += 1
+                    return $0
+                }
+                if index == 1 {
+                    try VNImageRequestHandler(cgImage: input, options: [:]).perform(requests)
+                } else if fast && index == 2 {
+                    throw NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+                }
+            }
+        )
+        #expect(reads.withLock { $0 } == (fast ? 3 : 2))
+        #expect(result.textError == nil)
+        #expect(result.result.textRegions.isEmpty)
+        #expect(result.result.sensitiveRegions.map(\.matchedText) == [address])
+    }
+
+    @Test("A later tile failure cannot restore an edge field already replaced by an accurate reread")
+    func completedEdgeReread() async throws {
+        let image = try screenshot(width: 3300, height: 520, lines: [
+            Line(text: "harbor@example.org", x: 853, y: 160, size: 36), Line(text: "Last", x: 2900, y: 260)
+        ])
+        let partial = try await failTile(3, in: image)
+        let healthy = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image, options: .init(
+                includeBarcodes: false, includeSensitiveData: true, languages: ["en-US"], usesLanguageCorrection: false
+            ),
+            performRequests: { input, requests in
+                if input !== image { try VNImageRequestHandler(cgImage: input, options: [:]).perform(requests) }
+            }
+        )
+        #expect(healthy.result.textRegions.map(\.text) == ["harbor@example.org", "Last"])
+        #expect(healthy.result.sensitiveRegions.map(\.matchedText) == ["harbor@example.org"])
+        #expect(partial.result.sensitiveRegions == healthy.result.sensitiveRegions)
+        let recovered = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
+            healthy.result.sensitiveRegions
+        }
+        #expect(recovered == healthy.result.sensitiveRegions)
+    }
+
+    @Test("A smaller fast field cannot narrow the accurate first pass", arguments: [false, true])
+    func fastTileCoverage(projected: Bool) async throws {
+        let address = "harbor@example.org"
+        let image = try screenshot(width: 3300, height: 520, lines: [
+            Line(text: address, x: 100, y: 150, size: 36), Line(text: "Last", x: 2650, y: 290, size: 48)
+        ])
+        let smaller = try screenshot(width: 2000, height: 520, lines: [
+            Line(text: address, x: 135, y: 150, size: 28.8)
+        ])
+        let reads = OSAllocatedUnfairLock(initialState: [SensitiveRegion]())
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image, options: .init(
+                includeBarcodes: false, includeSensitiveData: true, languages: ["en-US"], usesLanguageCorrection: false
+            ),
+            allowsFastFallback: { true },
+            performRequests: { input, requests in
+                let request = try #require(requests.first as? VNRecognizeTextRequest)
+                if input.width == smaller.width, request.recognitionLevel == .accurate {
+                    throw NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+                }
+                let source = projected && request.recognitionLevel == .fast ? smaller : input
+                try VNImageRequestHandler(cgImage: source, options: [:]).perform(requests)
+                if input === image || request.recognitionLevel == .fast {
+                    let fields = SensitiveDataDetector.detectRegions(
+                        from: request.results ?? [], imageSize: CGSize(width: input.width, height: input.height)
+                    )
+                    reads.withLock { $0.append(contentsOf: fields) }
+                }
+            }
+        )
+        let observed = reads.withLock { $0 }
+        try #require(observed.map(\.matchedText) == [address, address])
+        if projected { #expect(!observed[1].boundingBox.contains(observed[0].boundingBox)) }
+        #expect(result.textError == nil)
+        #expect(result.result.sensitiveRegions.map(\.matchedText) == [address])
+        let mask = try #require(result.result.sensitiveRegions.first?.boundingBox)
+        #expect(observed.allSatisfy { mask.contains($0.boundingBox) })
+    }
+
+    @Test("A deferred field is independent of other fields on its line", arguments: [false, true])
+    func partialEdgeReread(interrupted: Bool) async throws {
+        // Hold the line geometry constant and vary just the field-level evidence.
+        let row = CGRect(x: 0, y: 0, width: 900, height: 60)
+        let observation = VNRecognizedTextObservation(boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1))
+        func field(_ x: Int, inset: CGFloat = 0, level: RecognitionLevel = .accurate, exact: Bool = true)
+            -> SensitiveDataDetector.ObservedMatch {
+            let box = CGRect(x: x, y: 0, width: 260, height: 60).insetBy(dx: inset, dy: inset)
+            return .init(
+                region: SensitiveRegion(kind: .email, matchedText: "harbor@example.org", boundingBox: box),
+                line: RecognizedLine(observation: observation, tile: row, level: level), hasExactBox: exact
+            )
+        }
+        let left = field(20), right = field(320), added = field(620, level: .fast)
+        let fine = field(20, inset: 10), fast = field(20, inset: 10, level: .fast)
+        let estimate = field(20, inset: 10, exact: false)
+        for (reads, expected) in [([], left), ([fine], fine), ([fast], left), ([estimate], left), ([fine, fine], left)] {
+            let regions = SensitiveDataDetector.reconcile(
+                [], deferred: [left, right], with: reads + [added], interrupted: interrupted, recordRefinements: true
+            )
+            let partial = VisionImagePartialAnalysisResult(
+                result: .init(textRegions: [], barcodeRegions: [], sensitiveRegions: regions),
+                textError: interrupted ? NSError(domain: "TileFailure", code: 3) : nil
+            )
+            let result = try await SensitiveDataDetector.resolveRegions(from: partial) { throw $0 }
+            #expect(result.sorted { $0.boundingBox.minX < $1.boundingBox.minX } == [expected, right, added].map(\.region))
+        }
+    }
+
     @Test("Only an unambiguous exact tile refines the same whole-image occurrence on retry")
     func recoveredPrecision() async throws {
         let image = try screenshot(width: 600, height: 180, lines: [
@@ -411,31 +535,43 @@ struct TiledTextRequestTests {
         let request = VNRecognizeTextRequest()
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         let observation = try #require(request.results?.first)
-        // Project one real observation onto a coarse and a fine grid with the same midpoint.
+        // Project a single observation onto whole, edge and reread grids with the same midpoint.
         let coarse = RecognizedLine(observation: observation, tile: CGRect(x: 0, y: 0, width: 600, height: 360))
+        let edge = RecognizedLine(
+            observation: observation, tile: CGRect(x: 0, y: coarse.box.midY / 4, width: 600, height: 270)
+        )
         let fine = RecognizedLine(
             observation: observation, tile: CGRect(x: 0, y: coarse.box.midY / 2, width: 600, height: 180)
         )
         let size = CGSize(width: 600, height: 720)
         let first = try #require(SensitiveDataDetector.detectRegions(from: [coarse], imageSize: size).first)
+        let deferred = try #require(SensitiveDataDetector.detectRegions(from: [edge], imageSize: size).first)
         let precise = try #require(SensitiveDataDetector.detectRegions(from: [fine], imageSize: size).first)
         let elsewhere = SensitiveRegion(
             kind: first.kind, matchedText: first.matchedText, boundingBox: first.boundingBox.offsetBy(dx: 0, dy: 360)
         )
-        try #require(first.boundingBox.contains(precise.boundingBox) && first != precise)
+        try #require(first.boundingBox.contains(deferred.boundingBox) && first != deferred)
+        try #require(deferred.boundingBox.contains(precise.boundingBox) && deferred != precise)
         let partial = VisionImagePartialAnalysisResult(
-            result: .init(textRegions: [], barcodeRegions: [], sensitiveRegions: [first, elsewhere]),
+            result: .init(textRegions: [], barcodeRegions: [], sensitiveRegions: [first, deferred, elsewhere]),
             textError: NSError(domain: "TileFailure", code: 2)
         )
-        for (tiles, accurate) in [([fine], true), ([fine], false), ([fine, fine], true)] {
+        let fast = RecognizedLine(observation: observation, tile: fine.tile, level: .fast)
+        let other = RecognizedLine(observation: observation, tile: coarse.tile.offsetBy(dx: 0, dy: 360), level: .fast)
+        for (tiles, record, direct, recovered) in [
+            ([fine], true, [precise], precise), ([fine], false, [precise], first),
+            ([fast], true, [first], first), ([fine, fine], true, [first], first),
+            ([fine, other], true, [precise, elsewhere], precise)
+        ] {
             let retry = SensitiveDataDetector.detectRegions(
-                from: [coarse], tiles: tiles, imageSize: size, recordRefinements: accurate
+                from: [coarse], tiles: .init(lines: tiles, deferred: [edge], error: nil),
+                imageSize: size, recordRefinements: record
             )
+            #expect(retry == direct)
             let result = try await SensitiveDataDetector.resolveRegions(from: partial) { _ in
                 try JSONDecoder().decode([SensitiveRegion].self, from: JSONEncoder().encode(retry))
             }
-            let expected = accurate && tiles.count == 1 ? precise : first
-            #expect(result.sorted { $0.boundingBox.minY < $1.boundingBox.minY } == [expected, elsewhere])
+            #expect(result.sorted { $0.boundingBox.minY < $1.boundingBox.minY } == [recovered, elsewhere])
         }
     }
 

@@ -7,10 +7,12 @@ struct RecognizedLine {
     let observation: VNRecognizedTextObservation
     let tile: CGRect
     let box: CGRect
+    let level: RecognitionLevel
 
-    init(observation: VNRecognizedTextObservation, tile: CGRect) {
+    init(observation: VNRecognizedTextObservation, tile: CGRect, level: RecognitionLevel = .accurate) {
         self.observation = observation
         self.tile = tile
+        self.level = level
         box = TextRecognizer.pixelRect(fromVision: observation.boundingBox, imageSize: tile.size)
             .offsetBy(dx: tile.minX, dy: tile.minY)
     }
@@ -71,6 +73,7 @@ struct RecognizedLine {
 enum TiledTextRequest {
     struct Reading {
         let lines: [RecognizedLine]
+        let deferred: [RecognizedLine]
         let error: (any Error)?
     }
 
@@ -87,7 +90,7 @@ enum TiledTextRequest {
         for whole: [RecognizedLine],
         in image: CGImage,
         cancellation: VisionRequestCancellationState,
-        read: (CGImage) throws -> [VNRecognizedTextObservation]
+        read: (CGImage, CGRect) throws -> [RecognizedLine]
     ) throws -> Reading? {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let smallestLine = whole.lazy.map(\.textHeight).min() ?? 0
@@ -97,9 +100,12 @@ enum TiledTextRequest {
         // A line longer than the next tile's usable width must survive from the first pass.
         var lines = whole.filter { $0.box.width > CGFloat(tileSize) * 2 / 3 }
         let preserved = lines.count
-        // Don't paint over a cut line before its reread. It may already
-        // contain a complete sensitive field if a later tile fails.
+        // A cut line can already contain complete fields. Keep it for
+        // redaction only, outside the layout and overlap painting passes.
         var deferred: [RecognizedLine] = []
+        func reading(error: (any Error)? = nil) -> Reading {
+            Reading(lines: Array(lines.dropFirst(preserved)), deferred: deferred, error: error)
+        }
         var y = 0
         while true {
             var nextY = y + tileSize - overlap
@@ -108,18 +114,17 @@ enum TiledTextRequest {
                 if cancellation.isCancelled { throw CancellationError() }
                 var nextX = x + tileSize - overlap
                 let tile = CGRect(x: x, y: y, width: tileSize, height: tileSize).intersection(bounds)
-                let observations: [VNRecognizedTextObservation]
+                let observations: [RecognizedLine]
                 do {
                     observations = try autoreleasepool {
                         guard let unread = painting(over: lines, in: image, tile: tile) else { return [] }
-                        return try read(unread)
+                        return try read(unread, tile)
                     }
                 } catch {
                     if cancellation.isCancelled || error is CancellationError { throw CancellationError() }
-                    return Reading(lines: lines.dropFirst(preserved) + deferred, error: error)
+                    return reading(error: error)
                 }
-                for observation in observations {
-                    let line = RecognizedLine(observation: observation, tile: tile)
+                for line in observations {
                     let box = line.box
                     // A line cut between two words ends a space before the edge.
                     let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - line.textHeight
@@ -141,7 +146,7 @@ enum TiledTextRequest {
             if y + tileSize >= image.height { break }
             y = nextY
         }
-        return Reading(lines: Array(lines.dropFirst(preserved)), error: nil)
+        return reading()
     }
 
     /// Restore missed or truncated lines by position. A fragment may even have

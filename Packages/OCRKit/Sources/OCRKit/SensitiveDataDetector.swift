@@ -56,7 +56,17 @@ public struct SensitiveRegion: Codable, Equatable, Sendable {
 
     fileprivate func refining(_ original: Self) -> Self {
         var result = self
-        result.refinedFrom = (original.refinedFrom ?? []) + [original.source]
+        result.refinedFrom = (refinedFrom ?? []) + (original.refinedFrom ?? []) + [original.source]
+        return result
+    }
+
+    fileprivate func covering(_ other: Self) -> Self {
+        var result = Self(
+            kind: kind,
+            matchedText: matchedText.count >= other.matchedText.count ? matchedText : other.matchedText,
+            boundingBox: boundingBox.union(other.boundingBox)
+        )
+        result.refinedFrom = refinedFrom
         return result
     }
 }
@@ -572,11 +582,6 @@ public enum SensitiveDataDetector {
         }
     }
 
-    /// Keep individual matches until recovery can reconcile each source box.
-    static func unmergedRegions(from lines: [RecognizedLine], imageSize: CGSize) -> [SensitiveRegion] {
-        matches(in: lines, imageSize: imageSize).map(\.region)
-    }
-
     /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s
     /// using `VNRecognizedText.boundingBox(for:)` (falling back to glyph-width estimation only
     /// if Vision does not return a substring box).
@@ -589,56 +594,62 @@ public enum SensitiveDataDetector {
     }
 
     static func detectRegions(
-        from whole: [RecognizedLine], tiles: [RecognizedLine]? = nil, imageSize: CGSize, recordRefinements: Bool = false
+        from whole: [RecognizedLine], tiles: TiledTextRequest.Reading? = nil,
+        imageSize: CGSize, recordRefinements: Bool = false
     ) -> [SensitiveRegion] {
         let first = matches(in: whole, imageSize: imageSize)
         guard let tiles else { return mergeDuplicates(first.map(\.region)) }
-        var originals = first
-        let details = matches(in: tiles, imageSize: imageSize)
-        // A tile can refine just one original. Parallel slanted lines can
-        // have nearly coincident boxes even when the glyphs are far apart.
-        var regions = details.map { tile in
-            let candidates = originals.indices.filter { tile.overlaps(originals[$0]) }
-            guard let index = candidates.min(by: {
-                tile.distance(to: originals[$0]) < tile.distance(to: originals[$1])
-            }) else { return tile.region }
-            let source = originals.remove(at: index)
-            let original = source.region
-            let detail = tile.region
-            if original.matchedText == detail.matchedText {
-                // Require one exact, unambiguous pairing in both directions
-                // before a retry may replace an earlier whole-image mask.
-                guard recordRefinements, tile.hasExactBox, source.hasExactBox,
-                      first.lazy.filter({ tile.overlaps($0) }).prefix(2).count == 1,
-                      details.lazy.filter({ $0.overlaps(source) }).prefix(2).count == 1 else { return detail }
-                return detail.refining(original)
-            }
-            // Different readings can omit opposite ends of the same field.
-            // Preserve both extents until the spacing check confirms a boundary.
-            let text = original.matchedText.count > detail.matchedText.count ? original.matchedText : detail.matchedText
-            return SensitiveRegion(
-                kind: detail.kind, matchedText: text, boundingBox: original.boundingBox.union(detail.boundingBox)
-            )
-        }
-        regions.append(contentsOf: originals.map(\.region))
-        return mergeDuplicates(regions)
+        return reconcile(
+            first, deferred: matches(in: tiles.deferred, imageSize: imageSize),
+            with: matches(in: tiles.lines, imageSize: imageSize),
+            interrupted: tiles.error != nil, recordRefinements: recordRefinements
+        )
     }
 
-    private struct ObservedMatch {
+    static func reconcile(
+        _ first: [ObservedMatch], deferred: [ObservedMatch], with details: [ObservedMatch],
+        interrupted: Bool, recordRefinements: Bool
+    ) -> [SensitiveRegion] {
+        var regions = details.map(\.region)
+        // A retry needs the individual whole-image boxes. An edge field can
+        // already have a reliable replacement before a later tile fails.
+        var retained = interrupted ? first.map(\.region) : []
+        for originals in interrupted ? [deferred] : [first, deferred] {
+            for source in originals {
+                // Pair fields in both directions, independently for each pass.
+                let candidates = details.indices.filter { source.overlaps(details[$0]) }
+                guard candidates.count == 1, let index = candidates.first,
+                      originals.lazy.filter({ details[index].overlaps($0) }).prefix(2).count == 1 else {
+                    retained.append(source.region)
+                    continue
+                }
+                if details[index].canRefine(source) {
+                    if recordRefinements { regions[index] = regions[index].refining(source.region) }
+                } else if interrupted {
+                    retained.append(source.region)
+                } else {
+                    // Fast reads and different spellings can miss either end.
+                    regions[index] = regions[index].covering(source.region)
+                }
+            }
+        }
+        return interrupted ? retained + regions : mergeDuplicates(regions + retained)
+    }
+
+    struct ObservedMatch {
         let region: SensitiveRegion
         let line: RecognizedLine
         let hasExactBox: Bool
+
+        func canRefine(_ other: Self) -> Bool {
+            line.level == .accurate && hasExactBox && other.hasExactBox && region.matchedText == other.region.matchedText
+        }
 
         func overlaps(_ other: Self) -> Bool {
             let a = region.boundingBox, b = other.region.boundingBox
             let overlap = a.intersection(b)
             return region.kind == other.region.kind && !overlap.isEmpty && overlap.width >= min(a.width, b.width) / 2
                 && overlap.height >= min(a.height, b.height) / 2 && line.overlaps(other.line)
-        }
-
-        func distance(to other: Self) -> CGFloat {
-            let a = region.boundingBox, b = other.region.boundingBox
-            return hypot(a.midX - b.midX, a.midY - b.midY)
         }
     }
 
@@ -675,7 +686,7 @@ public enum SensitiveDataDetector {
     /// Require both a visible word gap and a second reading that only adds spaces.
     /// An uncertain boundary keeps the original, wider mask.
     static func verifyEmailBoundaries(
-        _ regions: [SensitiveRegion], in image: CGImage, recordRefinements: Bool = true,
+        _ regions: [SensitiveRegion], in image: CGImage,
         read: (CGImage) throws -> [VNRecognizedTextObservation]
     ) rethrows -> [SensitiveRegion] {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
@@ -720,7 +731,7 @@ public enum SensitiveDataDetector {
                     guard right > left else { continue }
                     let mask = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
                     let verified = SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
-                    return recordRefinements ? verified.refining(region) : verified
+                    return verified.refining(region)
                 }
             }
             return region
