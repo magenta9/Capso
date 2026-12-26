@@ -179,6 +179,8 @@ final class CaptureStageTests: XCTestCase {
         }
 
         XCTAssertEqual(snapshotCalls, NSScreen.screens.count)
+        let selection = try XCTUnwrap(coordinator.allInOneToolbarWindowForTesting?.selectionOverlayView)
+        XCTAssertNotNil(selection.snapSource?.field)
         XCTAssertNil(coordinator.lastCaptureMetadata, "Returning to Still must enter editable staging, not save immediately")
         XCTAssertTrue(coordinator.isCaptureSelectionActive)
         XCTAssertEqual(coordinator.captureStageController?.selectionRect.width ?? 0, resized.width, accuracy: 1.0)
@@ -280,6 +282,7 @@ final class CaptureStageTests: XCTestCase {
         XCTAssertNil(coordinator.lastCaptureMetadata)
         XCTAssertTrue(coordinator.isCaptureSelectionActive)
         XCTAssertGreaterThanOrEqual(snapshotCalls, 3)
+        XCTAssertNotNil(coordinator.allInOneToolbarWindowForTesting?.selectionOverlayView?.snapSource?.field)
     }
 
     func testSubtitlesStartCaptureLocksStageAndInvalidatesPendingTransitionToken() async throws {

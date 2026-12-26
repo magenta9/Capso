@@ -12,22 +12,25 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         let (settings, suite) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let screen = try XCTUnwrap(NSScreen.main)
+        let image = try makeSolidImage()
+        let session = try XCTUnwrap(SelectionSnapSession(
+            mode: .windows, displays: [screen.displayID: (CGDisplayBounds(screen.displayID), image)]
+        ))
         weak var dismissedWindow: CaptureOverlayWindow?
         weak var dismissedView: CaptureOverlayView?
         let callback = try autoreleasepool {
             let window = CaptureOverlayWindow(
                 screen: screen, settings: settings, handlesGlobalKeyEvents: false,
-                smartSelection: .recording
+                smartSelection: .screenshot, snapSource: session.source(for: screen, image: image)
             )
             let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
             dismissedWindow = window
             dismissedView = view
-            // Stay on the main actor until after dismissal so the lookup cannot finish first.
-            CaptureOverlayWindow.attachWindowSnapCandidates(to: [window], excluding: []) { [] }
+            session.attach(to: [window])
             window.deactivate()
             return try XCTUnwrap(view.onWindowSelected)
         }
-        withExtendedLifetime(callback) {
+        withExtendedLifetime((session, callback)) {
             XCTAssertNil(dismissedWindow)
             XCTAssertNil(dismissedView)
         }

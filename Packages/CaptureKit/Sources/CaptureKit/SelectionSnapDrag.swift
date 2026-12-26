@@ -1,0 +1,297 @@
+import Foundation
+
+public struct SelectionSnapResult: Sendable, Equatable {
+    /// The corrected point-space rectangle, before the caller's usual alignment.
+    public let rect: CGRect
+    /// Only sides that will survive alignment and cropping exactly.
+    public let guides: [CGRectEdge]
+}
+
+/// A single gesture against the targets frozen at mouse-down.
+public struct SelectionSnapDrag {
+    public enum Operation {
+        case move, resize(CaptureSelectionResizeHandle), create
+    }
+
+    private static let entryDistance: CGFloat = 4
+    private static let holdDistance: CGFloat = 5
+    private static let releaseDistance: CGFloat = 8
+    private static let tolerance: CGFloat = 1e-6
+
+    private let field: SelectionSnapField
+    private let operation: Operation
+    private let start: CGPoint
+    private let minimumSize: CGFloat
+    private let previewScale: CGFloat?
+    private var last: Sample
+    private var hasDragged = false
+    private var locks: [Hit] = []
+
+    private struct Sample {
+        let pointer: CGPoint
+        let timestamp: TimeInterval
+        var rawRect: CGRect?
+        var bypassed = false
+    }
+
+    public init(
+        field: SelectionSnapField,
+        operation: Operation,
+        start: CGPoint,
+        timestamp: TimeInterval,
+        minimumSize: CGFloat,
+        previewScale: CGFloat? = nil
+    ) {
+        self.field = field
+        self.operation = operation
+        self.start = start
+        self.minimumSize = minimumSize
+        self.previewScale = previewScale
+        last = Sample(pointer: start, timestamp: timestamp)
+    }
+
+    /// Always correct the original pointer-derived rectangle. `align` projects a proposal
+    /// through all destination stages for validation only, including any editor handoff.
+    public mutating func update(
+        rawRect: CGRect,
+        pointer: CGPoint,
+        timestamp: TimeInterval,
+        bypassed: Bool,
+        allowsAcquisition: Bool = true,
+        align: (CGRect) -> CGRect
+    ) -> SelectionSnapResult {
+        if pointer != last.pointer || rawRect != last.rawRect || bypassed != last.bypassed {
+            hasDragged = hasDragged || pointer != start
+            if hasDragged, !bypassed, isAllowed(rawRect) {
+                locks = solve(
+                    in: rawRect, pointer: pointer, timestamp: timestamp,
+                    allowsAcquisition: allowsAcquisition, align: align
+                )
+            } else {
+                locks.removeAll()
+            }
+            last = Sample(pointer: pointer, timestamp: timestamp, rawRect: rawRect, bypassed: bypassed)
+        }
+        return SelectionSnapResult(
+            rect: applying(locks, to: rawRect),
+            guides: locks.compactMap { $0.exact ? $0.side : nil }
+        )
+    }
+
+    private func solve(
+        in rawRect: CGRect,
+        pointer: CGPoint,
+        timestamp: TimeInterval,
+        allowsAcquisition: Bool,
+        align: (CGRect) -> CGRect
+    ) -> [Hit] {
+        var hits: [Hit] = []
+        let sides = activeSides(at: pointer)
+        let reapply = last.bypassed && pointer == last.pointer
+        let elapsed = timestamp - last.timestamp
+        for isX in [true, false] {
+            // Releasing an existing lock consumes this axis for the current event.
+            if let prior = locks.first(where: { $0.side.isX == isX }) {
+                if sides.contains(prior.side), let held = retained(prior, in: rawRect, align: align) {
+                    hits.append(held)
+                }
+                continue
+            }
+            // A moving mouse-up can retain a previewed edge but must never introduce a new one.
+            guard allowsAcquisition else { continue }
+            let delta = isX ? pointer.x - last.pointer.x : pointer.y - last.pointer.y
+            let fast = elapsed > 0 && abs(delta) > max(8, 850 * elapsed)
+            guard reapply || (delta != 0 && !fast) else { continue }
+            if let hit = candidate(
+                in: rawRect, sides: sides.filter { $0.isX == isX }, delta: delta, reapply: reapply, align: align
+            ) {
+                hits.append(hit)
+            }
+        }
+        // Each hit already passed independently. The other correction can change its overlap.
+        if hits.count == 2 {
+            let projected = align(applying(hits, to: rawRect))
+            hits.removeAll { $0.exact ? !isExact($0, in: projected) : !$0.target.overlaps(projected) }
+        }
+        return hits
+    }
+
+    private func applying(_ hits: [Hit], to raw: CGRect) -> CGRect {
+        hits.reduce(raw) { setting($1.side, to: $1.position, in: $0) }
+    }
+
+    private struct Hit {
+        let side: CGRectEdge
+        let target: SelectionSnapEdge
+        let offset: CGFloat
+
+        var distance: CGFloat { abs(offset) }
+        var exact: Bool { distance <= holdDistance }
+
+        var position: CGFloat {
+            if exact { return target.position }
+            let travel = (releaseDistance - distance) * holdDistance / (releaseDistance - holdDistance)
+            return target.position - offset + (offset < 0 ? -travel : travel)
+        }
+    }
+
+    private func retained(_ prior: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Hit? {
+        var target = prior.target
+        let offset = target.position - prior.side.position(in: raw)
+        guard abs(offset) < Self.releaseDistance else { return nil }
+        if target.source == .content {
+            guard let match = contentTarget(near: prior.side, position: target.position, in: raw),
+                  match.side == prior.side, match.position == target.position else { return nil }
+            target = match
+        }
+        let hit = Hit(side: prior.side, target: target, offset: offset)
+        return canReach(hit, in: raw, align: align) ? hit : nil
+    }
+
+    private func candidate(
+        in raw: CGRect,
+        sides: [CGRectEdge],
+        delta: CGFloat,
+        reapply: Bool,
+        align: (CGRect) -> CGRect
+    ) -> Hit? {
+        var hits: [Hit] = []
+        for side in sides {
+            let position = side.position(in: raw)
+            let before = last.rawRect.map { side.position(in: $0) } ?? (position - delta)
+            func consider(_ target: SelectionSnapEdge) {
+                let offset = target.position - position
+                guard abs(offset) <= Self.entryDistance,
+                      reapply || abs(offset) < abs(target.position - before) else { return }
+                let hit = Hit(side: side, target: target, offset: offset)
+                if canReach(hit, in: raw, align: align) { hits.append(hit) }
+            }
+            for target in field.geometry where target.side.isX == side.isX { consider(target) }
+            if let peak = contentTarget(near: side, position: position, in: raw) { consider(peak) }
+        }
+        guard let best = hits.min(by: { a, b in
+            if abs(a.distance - b.distance) >= Self.tolerance { return a.distance < b.distance }
+            return a.target.source != .content && b.target.source == .content
+        }) else { return nil }
+        let ambiguous = hits.contains {
+            $0.distance - best.distance <= 1 && abs($0.offset - best.offset) >= Self.tolerance
+                && $0.target.source.sameKind(as: best.target.source)
+        }
+        return ambiguous ? nil : best
+    }
+
+    private func contentTarget(near side: CGRectEdge, position: CGFloat, in rect: CGRect) -> SelectionSnapEdge? {
+        guard let peaks = field.content?(side, position, rect), peaks.count < 3 else { return nil }
+        guard peaks.count == 2 else { return peaks.first }
+        let first = abs(peaks[0].position - position)
+        let second = abs(peaks[1].position - position)
+        guard abs(first - second) > 1 else { return nil }
+        return first < second ? peaks[0] : peaks[1]
+    }
+
+    private func isAllowed(_ rect: CGRect) -> Bool {
+        rect.size.width >= minimumSize && rect.size.height >= minimumSize
+            && CGRect(origin: .zero, size: field.screenSize).contains(rect)
+    }
+
+    private func canReach(_ hit: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Bool {
+        guard hit.target.overlaps(raw) else { return false }
+        let proposed = setting(hit.side, to: hit.target.position, in: raw)
+        guard isAllowed(proposed) else { return false }
+        // Quick Screenshot crops the preview directly. A later editor alignment
+        // can mask a one-pixel error introduced by the display's backing grid.
+        if let previewScale {
+            let preview = CaptureDisplayGeometry.pixelAlignedRect(
+                proposed, backingScale: previewScale, in: CGRect(origin: .zero, size: field.screenSize)
+            )
+            guard isExact(hit, in: preview) else { return false }
+        }
+        return isExact(hit, in: align(proposed))
+    }
+
+    private func isExact(_ hit: Hit, in projected: CGRect) -> Bool {
+        let position = hit.target.position
+        guard isAllowed(projected), hit.target.overlaps(projected),
+              abs(hit.side.position(in: projected) - position) < Self.tolerance else { return false }
+        let crop = CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: projected, screenSize: field.screenSize, imageSize: field.imageSize
+        )
+        guard !crop.isEmpty else { return false }
+        if hit.side.isX {
+            let pixel = position * (field.imageSize.width / field.screenSize.width)
+            return abs(hit.side.position(in: crop) - pixel) < Self.tolerance
+        }
+        // Frozen pixels have a top-left origin; the lower screen edge maps to the crop's maximum Y.
+        let pixel = (field.screenSize.height - position) * (field.imageSize.height / field.screenSize.height)
+        return abs((hit.side == .minYEdge ? crop.maxY : crop.minY) - pixel) < Self.tolerance
+    }
+
+    private func activeSides(at point: CGPoint) -> [CGRectEdge] {
+        switch operation {
+        case .move: return [.minXEdge, .maxXEdge, .minYEdge, .maxYEdge]
+        case .create:
+            return [point.x < start.x ? .minXEdge : .maxXEdge, point.y < start.y ? .minYEdge : .maxYEdge]
+        case let .resize(handle):
+            switch handle {
+            case .left: return [.minXEdge]
+            case .right: return [.maxXEdge]
+            case .bottom: return [.minYEdge]
+            case .top: return [.maxYEdge]
+            case .bottomLeft: return [.minXEdge, .minYEdge]
+            case .bottomRight: return [.maxXEdge, .minYEdge]
+            case .topLeft: return [.minXEdge, .maxYEdge]
+            case .topRight: return [.maxXEdge, .maxYEdge]
+            }
+        }
+    }
+
+    private func setting(_ side: CGRectEdge, to position: CGFloat, in rect: CGRect) -> CGRect {
+        if case .move = operation {
+            let shift = position - side.position(in: rect)
+            return rect.offsetBy(dx: side.isX ? shift : 0, dy: side.isX ? 0 : shift)
+        }
+        var result = rect
+        switch side {
+        case .minXEdge:
+            result.origin.x = position
+            result.size.width = rect.maxX - position
+        case .maxXEdge:
+            result.size.width = position - rect.minX
+        case .minYEdge:
+            result.origin.y = position
+            result.size.height = rect.maxY - position
+        case .maxYEdge:
+            result.size.height = position - rect.minY
+        @unknown default: break
+        }
+        return result
+    }
+}
+
+private extension SelectionSnapEdge {
+    func overlaps(_ rect: CGRect) -> Bool {
+        let low = side.isX ? rect.minY : rect.minX
+        let high = side.isX ? rect.maxY : rect.maxX
+        let overlap = min(high, span.upperBound) - max(low, span.lowerBound)
+        return overlap >= max(24, min(high - low, span.upperBound - span.lowerBound) / 2)
+    }
+}
+
+private extension SelectionSnapEdge.Source {
+    func sameKind(as other: Self) -> Bool {
+        if case .window = self, case .window = other { return true }
+        return self == other
+    }
+}
+
+private extension CGRectEdge {
+    func position(in rect: CGRect) -> CGFloat {
+        switch self {
+        case .minXEdge: rect.minX
+        case .maxXEdge: rect.maxX
+        case .minYEdge: rect.minY
+        case .maxYEdge: rect.maxY
+        @unknown default: .nan
+        }
+    }
+}

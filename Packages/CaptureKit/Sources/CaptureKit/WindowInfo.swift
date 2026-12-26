@@ -220,18 +220,29 @@ public enum ContentEnumerator {
     /// 150-500ms+ `SCShareableContent` XPC round-trip during hover/focus.
     /// `SCShareableContent` is reserved for actual capture after selection.
     public static func windowsSnapshot() -> [WindowInfo] {
-        guard let list = CGWindowListCopyWindowInfo(
+        windows(from: onScreenWindowList(), runningAppCache: .shared)
+    }
+
+    /// Hover candidates and snapping geometry must refer to the same WindowServer frame.
+    public static func selectionWindowsSnapshot() -> SelectionSnapWindows {
+        selectionWindowsSnapshot(from: onScreenWindowList(), runningAppCache: .shared)
+    }
+
+    private static func onScreenWindowList() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return []
-        }
-        return windows(
-            from: list,
-            runningAppCache: .shared,
-            ownBundleIdentifier: Bundle.main.bundleIdentifier,
-            ownPID: ProcessInfo.processInfo.processIdentifier
-        )
+        ) as? [[String: Any]] ?? []
+    }
+
+    static func selectionWindowsSnapshot(
+        from windowList: [[String: Any]],
+        runningAppCache: RunningApplicationMetadataCache
+    ) -> SelectionSnapWindows {
+        var surfaces: [SelectionSnapWindows.Surface] = []
+        surfaces.reserveCapacity(windowList.count)
+        let selectable = windows(from: windowList, runningAppCache: runningAppCache) { surfaces.append($0) }
+        return SelectionSnapWindows(selectable: selectable, surfaces: surfaces)
     }
 
     public static func windows() async throws -> [WindowInfo] {
@@ -267,7 +278,8 @@ public enum ContentEnumerator {
         from windowList: [[String: Any]],
         runningAppCache: RunningApplicationMetadataCache,
         ownBundleIdentifier: String? = Bundle.main.bundleIdentifier,
-        ownPID: pid_t? = ProcessInfo.processInfo.processIdentifier
+        ownPID: pid_t? = ProcessInfo.processInfo.processIdentifier,
+        recordSurface: ((SelectionSnapWindows.Surface) -> Void)? = nil
     ) -> [WindowInfo] {
         windows(
             from: windowList,
@@ -276,7 +288,8 @@ public enum ContentEnumerator {
             },
             usePerCallCache: false,
             ownBundleIdentifier: ownBundleIdentifier,
-            ownPID: ownPID
+            ownPID: ownPID,
+            recordSurface: recordSurface
         )
     }
 
@@ -300,7 +313,8 @@ public enum ContentEnumerator {
         lookupRunningApp: (pid_t, String) -> RunningApplicationMetadata?,
         usePerCallCache: Bool,
         ownBundleIdentifier: String?,
-        ownPID: pid_t?
+        ownPID: pid_t?,
+        recordSurface: ((SelectionSnapWindows.Surface) -> Void)? = nil
     ) -> [WindowInfo] {
         var runningAppCache: [pid_t: RunningApplicationMetadata?] = [:]
         if usePerCallCache {
@@ -317,12 +331,8 @@ public enum ContentEnumerator {
             let isOnScreen = (entry[keyWindowIsOnscreen] as? NSNumber)?.boolValue ?? true
             guard isOnScreen else { continue }
 
-            // Skip protected / non-shareable windows (e.g. password managers, DRM, or
-            // privacy-protected overlays) that ScreenCaptureKit refuses to capture.
-            if let sharingState = (entry[keyWindowSharingState] as? NSNumber)?.intValue,
-               sharingState == sharingStateNone {
-                continue
-            }
+            let isProtected = (entry[keyWindowSharingState] as? NSNumber)?.intValue == sharingStateNone
+            if isProtected && recordSurface == nil { continue }
 
             guard let windowID = (entry[keyWindowNumber] as? NSNumber)?.uint32Value,
                   let boundsDict = entry[keyWindowBounds] as? NSDictionary,
@@ -330,10 +340,19 @@ public enum ContentEnumerator {
                 continue
             }
 
-            // Cheap geometric reject before PID/LaunchServices lookup and string trimming.
-            guard frame.width > 100, frame.height >= 20 else { continue }
             let windowLayer = (entry[keyWindowLayer] as? NSNumber)?.intValue ?? 0
-            if frame.height <= 50 && windowLayer != mainMenuWindowLevel {
+            func recordBlocker(bundleIdentifier: String? = nil) {
+                guard let recordSurface, windowLayer >= 0, windowLayer < screenSaverWindowLevel else { return }
+                let overlay = isSystemOverlay(
+                    bundleIdentifier: bundleIdentifier, owner: trimmed(entry[keyWindowOwnerName] as? String)
+                )
+                recordSurface(.init(id: windowID, frame: frame, role: overlay ? .systemOverlay : .blocker))
+            }
+
+            // Protected and small windows can hide edges. Never resolve their PIDs or titles.
+            guard !isProtected, frame.width > 100, frame.height >= 20,
+                  frame.height > 50 || windowLayer == mainMenuWindowLevel else {
+                recordBlocker()
                 continue
             }
 
@@ -358,6 +377,7 @@ public enum ContentEnumerator {
 
             let bundleIdentifier = appMeta?.bundleIdentifier
             if let bundleIdentifier, excludedSystemOverlayBundleIDs.contains(bundleIdentifier) {
+                recordBlocker(bundleIdentifier: bundleIdentifier)
                 continue
             }
 
@@ -389,6 +409,7 @@ public enum ContentEnumerator {
                 windowLayer: windowLayer,
                 isOwnAppWindow: isOwnAppWindow
             ) else {
+                recordBlocker(bundleIdentifier: bundleIdentifier)
                 continue
             }
 
@@ -396,7 +417,7 @@ public enum ContentEnumerator {
                 ? (appName.isEmpty ? "Untitled Window" : appName)
                 : trimmedTitle
 
-            results.append(WindowInfo(
+            let candidate = WindowInfo(
                 id: windowID,
                 title: resolvedTitle,
                 appName: appName,
@@ -404,7 +425,11 @@ public enum ContentEnumerator {
                 frame: frame,
                 isOnScreen: isOnScreen,
                 windowLayer: windowLayer
-            ))
+            )
+            results.append(candidate)
+            if let recordSurface, let surface = selectionSurface(for: candidate) {
+                recordSurface(surface)
+            }
         }
 
         return results
@@ -418,6 +443,26 @@ public enum ContentEnumerator {
         "com.apple.WindowManager",
         "com.apple.wallpaper",
     ]
+
+    // Fall back to the WindowServer owner only when no bundle identifier is available.
+    private static let excludedSystemOverlayOwnerNames: Set<String> = [
+        "Dock", "NotificationCenter", "Notification Center", "WindowManager", "Window Manager", "Wallpaper",
+    ]
+
+    private static func isSystemOverlay(bundleIdentifier: String?, owner: String) -> Bool {
+        if let bundleIdentifier, !bundleIdentifier.isEmpty {
+            return excludedSystemOverlayBundleIDs.contains(bundleIdentifier)
+        }
+        return excludedSystemOverlayOwnerNames.contains(owner)
+    }
+
+    static func selectionSurface(for window: WindowInfo) -> SelectionSnapWindows.Surface? {
+        guard window.isOnScreen, window.windowLayer >= 0 else { return nil }
+        if isSystemOverlay(bundleIdentifier: window.appBundleIdentifier, owner: window.appName) {
+            return .init(id: window.id, frame: window.frame, role: .systemOverlay)
+        }
+        return .init(id: window.id, frame: window.frame, role: window.windowLayer == 0 ? .target : .blocker)
+    }
 
     static func isCaptureCandidate(
         frame: CGRect,

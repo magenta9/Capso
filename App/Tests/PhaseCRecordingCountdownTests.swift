@@ -417,6 +417,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         // If a modal opens before the cancel fade finishes, returnToStillAfterSelfTimerCancel must NOT
         // mount freeze/toolbar over the modal and must release the arbiter cleanly.
         let secondToolbar = try XCTUnwrap(capture.allInOneToolbarWindowForTesting)
+        XCTAssertNotNil(secondToolbar.selectionOverlayView?.snapSource?.field)
         secondToolbar.onTimer?(rect)
         let secondHUD = try XCTUnwrap(capture.selfTimerHUDForTesting)
         modalBlocked = true
