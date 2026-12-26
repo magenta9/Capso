@@ -732,7 +732,7 @@ public final class AppSettings: @unchecked Sendable {
 
     // MARK: Translation
     public var translationTargetLanguage: String {
-        get { defaults.string(forKey: "translationTargetLanguage") ?? Self.systemDefaultLanguage() }
+        get { defaults.string(forKey: "translationTargetLanguage") ?? Self.systemDefaultLanguage(in: defaults) }
         set { defaults.set(newValue, forKey: "translationTargetLanguage") }
     }
 
@@ -754,6 +754,17 @@ public final class AppSettings: @unchecked Sendable {
         set { setTranslationProviderField(newValue, for: "endpoint") }
     }
 
+    private static let providerMigrationKey = "translationProviderSettingsMigrated"
+
+    /// Resolve the same value as the first real read, without migrating settings for a label.
+    public var translationProviderEndpointForDisplay: String {
+        if !defaults.bool(forKey: Self.providerMigrationKey),
+           let legacy = defaults.string(forKey: "translationProviderEndpoint") {
+            return legacy
+        }
+        return defaults.string(forKey: translationProviderSettingKey("endpoint")) ?? translationProvider.defaultEndpoint
+    }
+
     private func translationProviderSettingKey(_ field: String) -> String {
         "translationProvider.\(translationProvider.rawValue).\(field)"
     }
@@ -769,15 +780,14 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     private func migrateLegacyTranslationProviderSettingsIfNeeded() {
-        let migrationKey = "translationProviderSettingsMigrated"
-        guard !defaults.bool(forKey: migrationKey) else { return }
+        guard !defaults.bool(forKey: Self.providerMigrationKey) else { return }
         if let model = defaults.string(forKey: "translationProviderModel") {
             defaults.set(model, forKey: translationProviderSettingKey("model"))
         }
         if let endpoint = defaults.string(forKey: "translationProviderEndpoint") {
             defaults.set(endpoint, forKey: translationProviderSettingKey("endpoint"))
         }
-        defaults.set(true, forKey: migrationKey)
+        defaults.set(true, forKey: Self.providerMigrationKey)
     }
 
     @Setting("translationAutoCopy", default: true) public var translationAutoCopy: Bool
@@ -831,9 +841,12 @@ public final class AppSettings: @unchecked Sendable {
         "ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl", "ru", "tr", "uk"
     ]
 
-    /// Chosen at first launch; falls back to English for unsupported locales.
-    private static func systemDefaultLanguage() -> String {
-        let locale = Locale.current
+    private static func systemDefaultLanguage(in defaults: UserDefaults) -> String {
+        // Locale.current follows the app's interface override. Keep the unset target tied to macOS.
+        let system = defaults.persistentDomain(forName: UserDefaults.globalDomain)
+        let language = (system?["AppleLanguages"] as? [String])?.first { !$0.isEmpty }
+        let identifier = language ?? system?["AppleLocale"] as? String
+        let locale = identifier.map(Locale.init(identifier:)) ?? .current
         guard let code = locale.language.languageCode?.identifier else { return "en" }
         if code == "zh" {
             let script = locale.language.script?.identifier

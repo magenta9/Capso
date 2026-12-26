@@ -2,6 +2,7 @@ import AnnotationKit
 import AppKit
 import SharedKit
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -236,6 +237,74 @@ final class SettingsAccessibilityAndSheetsTests: XCTestCase {
         )
         XCTAssertFalse(source.contains("width: 96"))
         XCTAssertTrue(source.contains(".fixedSize(horizontal: true, vertical: false)"))
+    }
+
+    func testPermissionCardsFitTheNarrowestNativeDetailPane() throws {
+        final class Measurement {
+            var rowText = [Bool]()
+            func record(_ items: Text.LayoutKey.Value) -> Color {
+                rowText = items.map { $0.layout.isTruncated }
+                return .clear
+            }
+        }
+        let (viewModel, _, defaults, suite) = try makeViewModel("permissionLayout")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let page = PermissionSettingsView(viewModel: viewModel)
+        // 680 pt window minus the system sidebar and two 28 pt insets.
+        for language in InterfaceLanguage.options.map(\.code) {
+            let reading = Measurement()
+            let card = page.permissionRows
+                .frame(width: 436)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.locale, Locale(identifier: language))
+                .overlayPreferenceValue(Text.LayoutKey.self) { reading.record($0) }
+            let host = NSHostingView(rootView: card)
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(reading.rowText.count, 4 * PermissionSettingsView.canonicalOrder.count, language)
+            XCTAssertFalse(reading.rowText.contains(true), language)
+            XCTAssertEqual(host.fittingSize.width, 436, accuracy: 1, language)
+        }
+    }
+
+    func testPermissionCardStrokeDoesNotInterceptTheMiddleButton() async throws {
+        let suite = "SettingsAccessibilityAndSheetsTests.permissionHit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let opened = Mutex<[URL]>([])
+        let manager = PermissionManager(client: PermissionSystemClient(
+            preflightScreenRecording: { true }, screenRecordingStatus: { true },
+            accessibilityStatus: { true }, inputMonitoringStatus: { true },
+            cameraStatus: { .authorized }, requestCamera: { XCTFail("Unexpected request"); return false },
+            microphoneStatus: { .authorized }, requestMicrophone: { XCTFail("Unexpected request"); return false },
+            openSettingsURL: { url in opened.withLock { $0.append(url) } }
+        ))
+        manager.preflightPermissions()
+        let model = PreferencesViewModel(settings: AppSettings(defaults: defaults), permissionManager: manager)
+        // In Simplified Chinese all five rows are the same height at the minimum width.
+        let card = PermissionSettingsView(viewModel: model).permissionRows
+            .frame(width: 436)
+            .fixedSize(horizontal: false, vertical: true)
+            .environment(\.locale, Locale(identifier: "zh-Hans"))
+        let host = NSHostingView(rootView: card)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        let point = host.convert(CGPoint(x: host.bounds.maxX - 48, y: host.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: type == .leftMouseDown ? 1 : 0
+            )))
+        }
+        for _ in 0..<100 where opened.withLock({ $0.isEmpty }) { await Task.yield() }
+        XCTAssertEqual(opened.withLock { $0 }, [PermissionKind.microphone.settingsURL])
     }
 
     // MARK: - 4. Screenshots Preset Helper Copy & Preferences Toast Surface

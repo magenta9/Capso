@@ -13,16 +13,14 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Cursor") {
                 SettingCard {
-                    SettingToggleRow(label: "Show Cursor", isOn: $viewModel.showCursor)
+                    SettingToggleRow(.showCursor, isOn: $viewModel.showCursor)
                     SettingToggleRow(
-                        label: "Highlight Clicks",
-                        sublabel: "Radial pulse on mouse click",
+                        .highlightClicks,
                         showDivider: true,
                         isOn: $viewModel.highlightClicks
                     )
                     SettingToggleRow(
-                        label: "Show Key Presses",
-                        sublabel: "KeyCastr-style overlay of keys while recording. Requires Input Monitoring. Off by default.",
+                        .showKeyPressesWhileRecording,
                         showDivider: true,
                         isOn: $viewModel.showKeyPressesWhileRecording
                     )
@@ -31,7 +29,7 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Behavior") {
                 SettingCard {
-                    SettingRow(label: "Frame Rate", sublabel: "60 fps looks smoother but makes larger files. Doesn't apply to GIFs.") {
+                    SettingRow(.recordingFPS) {
                         Picker("Frame Rate", selection: $viewModel.recordingFPS) {
                             Text("30 fps").tag(30)
                             Text("60 fps").tag(60)
@@ -41,18 +39,16 @@ struct RecordingSettingsView: View {
                         .frame(width: 140)
                     }
                     SettingToggleRow(
-                        label: "Show Countdown",
-                        sublabel: "3-second countdown before recording",
+                        .showCountdown,
                         showDivider: true,
                         isOn: $viewModel.showCountdown
                     )
                     SettingToggleRow(
-                        label: "Hide Desktop Icons",
-                        sublabel: "Cover desktop icons with the wallpaper while recording",
+                        .hideDesktopIconsWhileRecording,
                         showDivider: true,
                         isOn: $viewModel.hideDesktopIconsWhileRecording
                     )
-                    SettingRow(label: "After Recording", showDivider: true) {
+                    SettingRow(.recordingCompletion, showDivider: true) {
                         Picker("", selection: $viewModel.recordingCompletion) {
                             ForEach(RecordingCompletion.allCases, id: \.self) { action in
                                 Text(action.title).tag(action)
@@ -62,13 +58,12 @@ struct RecordingSettingsView: View {
                         .fixedSize()
                     }
                     SettingToggleRow(
-                        label: "Copy to Clipboard",
-                        sublabel: "Copy the finished recording as an MP4 or GIF file",
+                        .recordingAutoCopy,
                         showDivider: true,
                         isOn: $viewModel.recordingAutoCopy
                     )
                     SettingToggleRow(
-                        label: "Remember Last Recording Area",
+                        .rememberLastRecordingArea,
                         showDivider: true,
                         isOn: $viewModel.rememberLastRecordingArea
                     )
@@ -78,13 +73,11 @@ struct RecordingSettingsView: View {
             SettingGroup(title: "Camera PiP") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Fade on Hover",
-                        sublabel: "Solid until you hover — then nearly transparent so you can see behind it. Stays solid in fullscreen. Recorded output matches what you see.",
+                        .cameraPiPFadeOnHover,
                         isOn: $viewModel.cameraPiPFadeOnHover
                     )
                     SettingToggleRow(
-                        label: "Click Through PiP",
-                        sublabel: "While the pointer is over the small camera view, clicks pass through to whatever is behind it. Independent of Fade on Hover. Never applies in fullscreen.",
+                        .cameraPiPClickThrough,
                         showDivider: true,
                         isOn: $viewModel.cameraPiPClickThrough
                     )
@@ -93,7 +86,7 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Format & Quality") {
                 SettingCard {
-                    SettingRow(label: "Default Recording Format", sublabel: "The toolbar remembers your last choice for each format.") {
+                    SettingRow(.recordingFormat) {
                         Picker("", selection: $viewModel.recordingFormat) {
                             Text("MP4").tag(RecordingFormat.mp4)
                             Text("GIF").tag(RecordingFormat.gif)
@@ -123,11 +116,8 @@ struct RecordingSettingsView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    SettingRow(
-                        label: "Video Codec",
-                        sublabel: "HEVC creates smaller files; H.264 is most compatible",
-                        showDivider: true
-                    ) {
+                    .settingsTarget(.item(.exportQuality))
+                    SettingRow(.recordingVideoCodec, showDivider: true) {
                         Picker("", selection: $viewModel.recordingVideoCodec) {
                             ForEach(VideoCodec.availableCases, id: \.self) { codec in
                                 Text(verbatim: codec.displayName).tag(codec)

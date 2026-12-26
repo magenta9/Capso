@@ -67,8 +67,7 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "Smart Screenshot") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Quick Screenshot",
-                        sublabel: "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead.",
+                        .quickScreenshot,
                         isOn: $viewModel.quickScreenshot
                     )
                 }
@@ -77,24 +76,21 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "After Capture") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Show Preview",
-                        sublabel: "Display thumbnail with quick actions",
+                        .screenshotShowPreview,
                         isOn: $viewModel.screenshotShowPreview
                     )
                     SettingToggleRow(
-                        label: "Open Editor After Capture",
-                        sublabel: "Copy or save from the editor instead of the preview",
+                        .openEditorAfterCapture,
                         showDivider: true,
                         isOn: $viewModel.openEditorAfterCapture
                     )
                     SettingToggleRow(
-                        label: "Copy to Clipboard",
-                        sublabel: "Copy screenshot immediately",
+                        .screenshotAutoCopy,
                         showDivider: true,
                         isOn: $viewModel.screenshotAutoCopy
                     )
                     SettingRow(
-                        label: "Clipboard Content",
+                        .screenshotClipboardContent,
                         sublabel: clipboardContentDescription,
                         showDivider: true
                     ) {
@@ -107,11 +103,7 @@ struct ScreenshotSettingsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     }
                     if viewModel.screenshotClipboardContent == .image {
-                        SettingRow(
-                            label: "Clipboard Format",
-                            sublabel: "Used whenever a screenshot is copied",
-                            showDivider: true
-                        ) {
+                        SettingRow(.screenshotClipboardFormat, showDivider: true) {
                             Picker("", selection: $viewModel.screenshotClipboardFormat) {
                                 Text("PNG").tag(ScreenshotClipboardFormat.png)
                                 Text("JPEG").tag(ScreenshotClipboardFormat.jpeg)
@@ -123,8 +115,7 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                     SettingToggleRow(
-                        label: "Auto Save",
-                        sublabel: "Save to file automatically",
+                        .screenshotAutoSave,
                         showDivider: true,
                         isOn: $viewModel.screenshotAutoSave
                     )
@@ -133,10 +124,7 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Format & Naming") {
                 SettingCard {
-                    SettingRow(
-                        label: "Screenshot Format",
-                        sublabel: "HEIC produces the smallest files; PNG is lossless"
-                    ) {
+                    SettingRow(.screenshotOutputFormat) {
                         Picker("", selection: $viewModel.screenshotOutputFormat) {
                             ForEach(availableScreenshotFormats, id: \.self) { format in
                                 switch format {
@@ -150,7 +138,7 @@ struct ScreenshotSettingsView: View {
                         .frame(width: 120)
                     }
                     if viewModel.screenshotOutputFormat.isLossy {
-                        SettingRow(label: "Screenshot Quality", showDivider: true) {
+                        SettingRow(.screenshotOutputQualityPercent, showDivider: true) {
                             HStack(spacing: 8) {
                                 Text("\(viewModel.screenshotOutputQualityPercent) %")
                                     .font(.system(size: 13, weight: .medium).monospacedDigit())
@@ -166,15 +154,13 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                     filenameTemplateEditor
+                        .settingsTarget(.item(.screenshotFilename))
                 }
             }
 
             SettingGroup(title: "Opened Images") {
                 SettingCard {
-                    SettingRow(
-                        label: "When Saving an Opened Image",
-                        sublabel: "Applies to images opened from Finder or the Open Image panel"
-                    ) {
+                    SettingRow(.openedImageSaveBehavior) {
                         Picker("", selection: $viewModel.openedImageSaveBehavior) {
                             Text("Ask Every Time").tag(OpenedImageSaveBehavior.ask)
                             Text("Overwrite Original").tag(OpenedImageSaveBehavior.overwrite)
@@ -189,20 +175,15 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "Capture") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Show Cursor",
-                        sublabel: "Include the mouse pointer in screenshots",
+                        .screenshotShowsCursor,
                         isOn: $viewModel.screenshotShowsCursor
                     )
                     SettingToggleRow(
-                        label: "Dim Screen While Selecting",
+                        .dimScreenWhileSelecting,
                         showDivider: true,
                         isOn: $viewModel.dimScreenWhileSelecting
                     )
-                    SettingRow(
-                        label: "Selection Snapping",
-                        sublabel: "Smart Screenshot only. Hold Option (⌥) while dragging to pause snapping.",
-                        showDivider: true
-                    ) {
+                    SettingRow(.selectionSnapping, showDivider: true) {
                         Picker("Selection Snapping", selection: $viewModel.selectionSnapping) {
                             Text("Off").tag(SelectionSnappingMode.off)
                             Text("Screen & Windows").tag(SelectionSnappingMode.windows)
@@ -213,14 +194,12 @@ struct ScreenshotSettingsView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     }
                     SettingToggleRow(
-                        label: "Capture Window Shadow",
-                        sublabel: "Include shadow in window captures",
+                        .captureWindowShadow,
                         showDivider: true,
                         isOn: $viewModel.captureWindowShadow
                     )
                     SettingToggleRow(
-                        label: "Show Magnifier",
-                        sublabel: "Show pixel magnifier and color value while selecting",
+                        .showMagnifier,
                         showDivider: true,
                         isOn: $viewModel.showMagnifier
                     )
@@ -230,13 +209,12 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "Timestamp") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Add Timestamp",
-                        sublabel: "Draw the capture time onto screenshots",
+                        .screenshotTimestampEnabled,
                         isOn: $viewModel.screenshotTimestampEnabled
                     )
 
                     if viewModel.screenshotTimestampEnabled {
-                        SettingRow(label: "Position", showDivider: true) {
+                        SettingRow(.screenshotTimestampPosition, showDivider: true) {
                             Picker("", selection: $viewModel.screenshotTimestampPosition) {
                                 ForEach(ScreenshotTimestampPosition.allCases, id: \.self) { position in
                                     Text(position.displayName).tag(position)
@@ -246,7 +224,7 @@ struct ScreenshotSettingsView: View {
                             .frame(width: 150)
                         }
 
-                        SettingRow(label: "Format", showDivider: true) {
+                        SettingRow(.screenshotTimestampFormat, showDivider: true) {
                             Picker("", selection: $viewModel.screenshotTimestampFormat) {
                                 ForEach(ScreenshotTimestampFormat.allCases, id: \.self) { format in
                                     Text(format.displayName).tag(format)
@@ -256,14 +234,14 @@ struct ScreenshotSettingsView: View {
                             .frame(width: 150)
                         }
 
-                        SettingRow(label: "Color", showDivider: true) {
+                        SettingRow(.screenshotTimestampColorHex, showDivider: true) {
                             TextField("#FFFFFF", text: $viewModel.screenshotTimestampColorHex)
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 12, design: .monospaced))
                                 .frame(width: 88)
                         }
 
-                        SettingRow(label: "Font Size", showDivider: true) {
+                        SettingRow(.screenshotTimestampFontSize, showDivider: true) {
                             HStack(spacing: 8) {
                                 Text("\(viewModel.screenshotTimestampFontSize) pt")
                                     .font(.system(size: 13, weight: .medium).monospacedDigit())
@@ -282,10 +260,7 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Annotate Window Toolbar") {
                 SettingCard {
-                    SettingRow(
-                        label: "Toolbar Tools",
-                        sublabel: "Reorder or hide tools shown in the editor toolbar"
-                    ) {
+                    SettingRow(.toolbarTools) {
                         Button("Customize…") {
                             showingAnnotateToolbar = true
                         }
@@ -297,8 +272,7 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "Beautify") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Beautify Every Screenshot",
-                        sublabel: "Uses the background, padding, corners and shadow last set in the editor's Beautify panel",
+                        .autoBeautifyScreenshots,
                         isOn: $viewModel.autoBeautifyScreenshots
                     )
                 }
@@ -306,10 +280,7 @@ struct ScreenshotSettingsView: View {
 
             SettingGroup(title: "Self-Timer") {
                 SettingCard {
-                    SettingRow(
-                        label: "Default Duration",
-                        sublabel: "Delay before the screenshot fires"
-                    ) {
+                    SettingRow(.selfTimerDurationSeconds) {
                         HStack(spacing: 8) {
                             Text("\(viewModel.selfTimerDurationSeconds)s")
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
@@ -323,8 +294,7 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                     SettingToggleRow(
-                        label: "Tick Sound",
-                        sublabel: "Play a sound on each second of the countdown",
+                        .selfTimerPlayTickSound,
                         showDivider: true,
                         isOn: $viewModel.selfTimerPlayTickSound
                     )
@@ -339,8 +309,7 @@ struct ScreenshotSettingsView: View {
             SettingGroup(title: "Capture Presets") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Capture Presets",
-                        sublabel: "Constrain area capture to preset aspect ratios or fixed sizes",
+                        .capturePresetsEnabled,
                         isOn: $viewModel.capturePresetsEnabled
                     )
                 }
@@ -378,6 +347,7 @@ struct ScreenshotSettingsView: View {
                                     }
                                 )
                             )
+                            .settingsTarget(.builtinPreset(preset.id))
                         }
 
                         // Built-in fixed sizes
@@ -397,13 +367,17 @@ struct ScreenshotSettingsView: View {
                                     }
                                 )
                             )
+                            .settingsTarget(.builtinPreset(preset.id))
                         }
 
                         // Custom presets
                         ForEach(Array(viewModel.customCapturePresets.enumerated()), id: \.offset) { index, preset in
+                            let name = preset.localizedDisplayName(isBuiltIn: false)
                             SettingRow(
-                                label: "\(preset.localizedDisplayName(isBuiltIn: false))",
-                                showDivider: true
+                                label: LocalizedStringKey(name),
+                                verbatimLabel: name,
+                                showDivider: true,
+                                searchTarget: .customPreset(index, preset)
                             ) {
                                 Button {
                                     pendingPresetDeletion = PendingPresetDeletion(index: index, preset: preset)
@@ -426,6 +400,7 @@ struct ScreenshotSettingsView: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Color.accentColor)
                     .padding(.leading, 2)
+                    .settingsTarget(.item(.addCapturePreset))
                 } // if capturePresetsEnabled
             }
 

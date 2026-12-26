@@ -28,13 +28,12 @@ struct UpdatesSettingsSection: View {
                     .padding(.vertical, 10)
                 }
                 SettingToggleRow(
-                    label: "Automatically Check for Updates",
-                    sublabel: "Look for new versions in the background",
+                    .checkAutomatically,
                     showDivider: updateManager.isOffline,
                     isOn: $updateManager.automaticallyChecksForUpdates,
                     isDisabled: updateManager.isOffline
                 )
-                SettingRow(label: "Check Frequency", showDivider: true) {
+                SettingRow(.updateFrequency, showDivider: true) {
                     Picker("", selection: $updateManager.updateCheckFrequency) {
                         Text("Daily").tag(UpdateCheckFrequency.daily)
                         Text("Weekly").tag(UpdateCheckFrequency.weekly)
@@ -44,13 +43,12 @@ struct UpdatesSettingsSection: View {
                     .disabled(updateManager.isOffline || !updateManager.automaticallyChecksForUpdates)
                 }
                 SettingToggleRow(
-                    label: "Automatically Install Updates",
-                    sublabel: "Install updates in the background when available",
+                    .installAutomatically,
                     showDivider: true,
                     isOn: $updateManager.automaticallyDownloadsUpdates,
                     isDisabled: updateManager.isOffline || !updateManager.automaticallyChecksForUpdates
                 )
-                SettingRow(label: "Check for Updates", sublabel: "Look for a new version now", showDivider: true) {
+                SettingRow(.checkForUpdates, showDivider: true) {
                     CheckForUpdatesView(updateManager: updateManager)
                 }
             }

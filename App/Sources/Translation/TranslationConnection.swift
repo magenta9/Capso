@@ -2,10 +2,13 @@ import Foundation
 import SharedKit
 
 extension TranslationProviderKind {
+    var captureDisplayNameKey: String {
+        self == .custom ? "Custom Endpoint" : displayName
+    }
+
     var captureDisplayName: String {
         switch self {
-        case .apple: String(localized: "Apple Translation")
-        case .custom: String(localized: "Custom Endpoint")
+        case .apple, .custom: NSLocalizedString(captureDisplayNameKey, comment: "")
         default: displayName
         }
     }

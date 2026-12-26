@@ -83,7 +83,7 @@ struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var confirmReset = false
     @State private var showAdvanced = false
-    @State private var canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
+    @Environment(\.settingsDestination) private var destination
 
     static func canSwapSmartScreenshotWithCaptureArea(
         get: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
@@ -98,17 +98,17 @@ struct ShortcutSettingsView: View {
         KeyboardShortcuts.setShortcut(firstShortcut, for: second)
         KeyboardShortcuts.setShortcut(secondShortcut, for: first)
     }
-    private struct ContextualShortcut: Identifiable {
+    struct ContextualShortcut: Identifiable {
         let id: String
-        let scope: LocalizedStringKey
-        let action: LocalizedStringKey
+        let scope: String
+        let action: String
         /// One or more keycaps to render for this action. `.copy` in
         /// All-in-One lists all three bindings (⌘C, Return, ⌘⇧C) so users
         /// discover Return and ⌘⇧C alongside ⌘C — see issue #237.
         let shortcuts: [String]
     }
 
-    private let contextualShortcuts: [ContextualShortcut] = [
+    static let contextualShortcuts: [ContextualShortcut] = [
         ContextualShortcut(id: "select-full-screen", scope: "Selection", action: "Select Full Screen", shortcuts: ["F"]),
         ContextualShortcut(id: "all-in-one-copy", scope: "Smart Screenshot", action: "Copy selected area", shortcuts: ["⌘C", "⏎", "⌘⇧C"]),
         ContextualShortcut(id: "all-in-one-save", scope: "Smart Screenshot", action: "Save selected area", shortcuts: ["⌘S"]),
@@ -151,6 +151,7 @@ struct ShortcutSettingsView: View {
                 }
                 Button("Use Two Shortcuts…") { confirmReset = true }
                     .controlSize(.small)
+                    .settingsTarget(.item(.useTwoShortcuts))
                     .alert("Use Two Shortcuts?", isPresented: $confirmReset) {
                         Button("Replace Shortcuts", role: .destructive) {
                             CaptureShortcuts.applyTwoShortcuts()
@@ -197,30 +198,28 @@ struct ShortcutSettingsView: View {
                     shortcutRow("Record Full Screen", name: .recordFullscreen, showDivider: true)
                 }
                 .padding(.top, 8)
-                SystemScreenshotShortcutsCard()
+                SystemScreenshotShortcutsCard(viewModel: viewModel)
             }
 
             SettingGroup(title: "Contextual Shortcuts") {
                 SettingCard {
                     centerLockRow
-                    ForEach(Array(contextualShortcuts.enumerated()), id: \.element.id) { _, item in
+                    ForEach(Array(Self.contextualShortcuts.enumerated()), id: \.element.id) { _, item in
                         contextualShortcutRow(item, showDivider: true)
                     }
                 }
             }
         }
-        .onAppear {
-            canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
+        .onChange(of: destination, initial: true) {
+            if destination?.target.requiresAdvancedShortcuts == true {
+                showAdvanced = true
+            }
         }
     }
 
     private var centerLockRow: some View {
         SettingRow(
-            label: "Center 1:1 from click",
-            sublabel: "Selection",
+            .squareCenterLockShortcut,
             showDivider: false
         ) {
             HStack(spacing: 6) {
@@ -241,23 +240,22 @@ struct ShortcutSettingsView: View {
         showDivider: Bool = false,
         help: LocalizedStringKey? = nil
     ) -> some View {
-        let row = SettingRow(label: label, showDivider: showDivider) {
+        let row = SettingRow(label: label, showDivider: showDivider, searchTarget: .shortcut(name.rawValue)) {
             if name == .captureAllInOne {
                 Button {
                     guard Self.canSwapSmartScreenshotWithCaptureArea() else {
-                        canSwapSmartScreenshotWithCaptureArea = false
+                        viewModel.refreshShortcutAvailability()
                         return
                     }
                     Self.swapShortcuts(.captureAllInOne, .captureArea)
-                    canSwapSmartScreenshotWithCaptureArea = Self.canSwapSmartScreenshotWithCaptureArea()
                 } label: {
                     Label("Swap Smart Screenshot and Capture Area shortcuts", systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
-                .disabled(!canSwapSmartScreenshotWithCaptureArea)
+                .disabled(!viewModel.shortcutAvailability.canSwap)
                 .help(
-                    canSwapSmartScreenshotWithCaptureArea
+                    viewModel.shortcutAvailability.canSwap
                         ? LocalizedStringKey("Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)")
                         : LocalizedStringKey("Assign a Capture Area shortcut under Advanced Shortcuts before swapping")
                 )
@@ -274,7 +272,12 @@ struct ShortcutSettingsView: View {
     }
 
     private func contextualShortcutRow(_ item: ContextualShortcut, showDivider: Bool = false) -> some View {
-        SettingRow(label: item.action, sublabel: item.scope, showDivider: showDivider) {
+        SettingRow(
+            label: LocalizedStringKey(item.action),
+            sublabel: LocalizedStringKey(item.scope),
+            showDivider: showDivider,
+            searchTarget: .contextual(item.id)
+        ) {
             HStack(spacing: 6) {
                 ForEach(Array(item.shortcuts.enumerated()), id: \.offset) { _, shortcut in
                     ShortcutKeycap(text: shortcut)
@@ -503,51 +506,63 @@ private struct ShortcutKeycap: View {
     }
 }
 
-/// Helps hand ⇧⌘3 / ⇧⌘4 / ⇧⌘5 over from the macOS screenshot tool to Capso.
-private struct SystemScreenshotShortcutsCard: View {
-    @State private var systemShortcutsOn = SystemScreenshotShortcuts.areEnabled
-    @State private var capsoUsesAny = Self.capsoUsesAnySystemKey
+@MainActor
+struct ShortcutAvailability: Equatable {
+    enum SystemAction: String {
+        case openSettings = "Open Keyboard Settings"
+        case takeOver = "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"
+    }
 
-    private static let assignments: [(KeyboardShortcuts.Name, KeyboardShortcuts.Key)] = [
+    static let assignments: [(KeyboardShortcuts.Name, KeyboardShortcuts.Key)] = [
         (.captureFullscreen, .three), (.captureArea, .four), (.captureAllInOne, .five),
     ]
 
-    /// Once any Capso action uses one of these keys, the user has set them up themselves.
-    private static var capsoUsesAnySystemKey: Bool {
-        let systemKeys = assignments.map { KeyboardShortcuts.Shortcut($0.1, modifiers: [.command, .shift]) }
-        return KeyboardShortcuts.Name.allCapso.contains { name in
-            KeyboardShortcuts.getShortcut(for: name).map(systemKeys.contains) ?? false
+    let canSwap: Bool
+    let systemAction: SystemAction?
+
+    init(
+        systemShortcutsOn: Bool = SystemScreenshotShortcuts.areEnabled,
+        get: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
+    ) {
+        canSwap = ShortcutSettingsView.canSwapSmartScreenshotWithCaptureArea(get: get)
+        if systemShortcutsOn {
+            systemAction = .openSettings
+        } else {
+            let systemKeys = Self.assignments.map { KeyboardShortcuts.Shortcut($0.1, modifiers: [.command, .shift]) }
+            let occupied = SettingsSearch.shortcutNames.contains { get($0).map(systemKeys.contains) ?? false }
+            systemAction = occupied ? nil : .takeOver
         }
     }
+}
+
+/// Helps hand ⇧⌘3 / ⇧⌘4 / ⇧⌘5 over from the macOS screenshot tool to Capso.
+struct SystemScreenshotShortcutsCard: View {
+    let viewModel: PreferencesViewModel
 
     var body: some View {
-        Group {
-            if systemShortcutsOn {
+        if let action = viewModel.shortcutAvailability.systemAction {
+            switch action {
+            case .openSettings:
                 banner(
                     icon: "exclamationmark.triangle",
                     tint: Color(nsColor: .recoveryWarning),
                     text: "macOS still uses ⇧⌘3, ⇧⌘4 and ⇧⌘5 for its own screenshots. To use them for Capso, turn off the shortcuts under Keyboard Shortcuts → Screenshots."
                 ) {
-                    Button("Open Keyboard Settings") { NSWorkspace.shared.open(SystemScreenshotShortcuts.settingsURL) }
+                    Button(LocalizedStringKey(action.rawValue)) { NSWorkspace.shared.open(SystemScreenshotShortcuts.settingsURL) }
                 }
-            } else if !capsoUsesAny {
+            case .takeOver:
                 banner(
                     icon: "keyboard",
                     tint: .blue,
                     text: "The macOS screenshot shortcuts are off. Capso can take them over: ⇧⌘3 Capture Fullscreen, ⇧⌘4 Capture Area, ⇧⌘5 All-in-One."
                 ) {
-                    Button("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5") {
-                        for (name, key) in Self.assignments {
+                    Button(LocalizedStringKey(action.rawValue)) {
+                        for (name, key) in ShortcutAvailability.assignments {
                             KeyboardShortcuts.setShortcut(.init(key, modifiers: [.command, .shift]), for: name)
                         }
-                        capsoUsesAny = true
                     }
                 }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            systemShortcutsOn = SystemScreenshotShortcuts.areEnabled
-            capsoUsesAny = Self.capsoUsesAnySystemKey
         }
     }
 
@@ -567,5 +582,6 @@ private struct SystemScreenshotShortcutsCard: View {
         .background(tint.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.2), lineWidth: 0.5))
+        .settingsTarget(.systemShortcuts)
     }
 }

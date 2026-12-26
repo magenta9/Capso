@@ -9,20 +9,15 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
+    private let readShortcuts: () -> ShortcutAvailability
+    private(set) var shortcutAvailability: ShortcutAvailability
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
     @ObservationIgnored private var lastObservedRecordingFPS: Int
     let networkPolicy: NetworkPolicy
-
-    private(set) var screenRecordingGranted: Bool = false
-    private(set) var accessibilityGranted: Bool = false
-    private(set) var inputMonitoringGranted: Bool = false
-    private(set) var cameraGranted: Bool = false
-    private(set) var microphoneGranted: Bool = false
-    private(set) var cameraStatus: PermissionAuthorizationStatus = .notDetermined
-    private(set) var microphoneStatus: PermissionAuthorizationStatus = .notDetermined
+    let interfaceLanguage = InterfaceLanguage()
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -40,10 +35,13 @@ final class PreferencesViewModel {
     init(
         settings: AppSettings,
         permissionManager: PermissionManager,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        readShortcuts: @escaping () -> ShortcutAvailability = { ShortcutAvailability() }
     ) {
         self.settings = settings
         self.permissionManager = permissionManager
+        self.readShortcuts = readShortcuts
+        self.shortcutAvailability = readShortcuts()
         self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingVideoCodec = settings.recordingVideoCodec
@@ -51,7 +49,12 @@ final class PreferencesViewModel {
         self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
             self?.syncExternalRecordingSettings()
+            self?.refreshShortcutAvailability()
         }
+    }
+
+    func refreshShortcutAvailability() {
+        shortcutAvailability = readShortcuts()
     }
 
     private func syncExternalRecordingSettings() {
@@ -474,6 +477,10 @@ final class PreferencesViewModel {
         get { read(\.translationProviderEndpoint, from: \.translationProviderEndpoint) }
         set { write(\.translationProviderEndpoint, to: \.translationProviderEndpoint, value: newValue) }
     }
+    var translationConnectionSummary: String {
+        let endpoint = read(\.translationProviderEndpoint, from: \.translationProviderEndpointForDisplay)
+        return TranslationConnection(translationProvider, endpoint: endpoint).summary
+    }
     func translationAPIKey() -> String {
         settings.translationAPIKey() ?? ""
     }
@@ -548,42 +555,27 @@ final class PreferencesViewModel {
     // MARK: Permissions
 
     func permissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus {
-        switch kind {
-        case .screenRecording:
-            screenRecordingGranted ? .authorized : .denied
-        case .accessibility:
-            accessibilityGranted ? .authorized : .denied
-        case .inputMonitoring:
-            inputMonitoringGranted ? .authorized : .denied
-        case .camera:
-            cameraStatus
-        case .microphone:
-            microphoneStatus
-        }
+        permissionManager.status(for: kind)
+    }
+
+    func knownPermissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus? {
+        permissionManager.knownStatus(for: kind)
+    }
+
+    func preflightPermissions() {
+        permissionManager.preflightPermissions()
     }
 
     func refreshPermissions() async {
         await permissionManager.refreshAll()
-        updatePermissionSnapshot()
     }
 
     func requestPermission(_ kind: PermissionKind) async {
         await permissionManager.requestOrOpenSettings(for: kind)
-        updatePermissionSnapshot()
     }
 
     func openPermissionSettings(_ kind: PermissionKind) {
         permissionManager.openSettings(for: kind)
-    }
-
-    private func updatePermissionSnapshot() {
-        screenRecordingGranted = permissionManager.screenRecordingGranted
-        accessibilityGranted = permissionManager.accessibilityGranted
-        inputMonitoringGranted = permissionManager.inputMonitoringGranted
-        cameraGranted = permissionManager.cameraGranted
-        microphoneGranted = permissionManager.microphoneGranted
-        cameraStatus = permissionManager.cameraStatus
-        microphoneStatus = permissionManager.microphoneStatus
     }
 
     // MARK: Version

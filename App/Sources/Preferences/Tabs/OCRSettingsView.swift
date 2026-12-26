@@ -57,13 +57,11 @@ struct TextAndTranslationSettingsView: View {
             SettingGroup(title: "Text Recognition") {
                 SettingCard {
                     SettingToggleRow(
-                        label: "Keep Line Breaks",
-                        sublabel: "Preserve original line structure",
+                        .ocrKeepLineBreaks,
                         isOn: $viewModel.ocrKeepLineBreaks
                     )
                     SettingToggleRow(
-                        label: "Detect Links",
-                        sublabel: "Show links from text and QR codes below the editor",
+                        .ocrDetectLinks,
                         showDivider: true,
                         isOn: $viewModel.ocrDetectLinks
                     )
@@ -72,7 +70,7 @@ struct TextAndTranslationSettingsView: View {
 
             SettingGroup(title: "Translation") {
                 SettingCard {
-                    SettingRow(label: "Target Language", sublabel: "Language to translate text into") {
+                    SettingRow(.translationTargetLanguage) {
                         Picker("", selection: $viewModel.translationTargetLanguage) {
                             ForEach(translationLanguages, id: \.code) { lang in
                                 Text(lang.name).tag(lang.code)
@@ -86,12 +84,10 @@ struct TextAndTranslationSettingsView: View {
                         }
                     }
                     SettingRow(
-                        label: "Provider",
+                        .translationProvider,
                         sublabel: viewModel.isOfflineModeActive
                             ? LocalizedStringKey("On-device Apple Translation only in Offline Mode")
-                            : LocalizedStringKey(TranslationConnection(
-                                viewModel.translationProvider, endpoint: viewModel.translationProviderEndpoint
-                            ).summary),
+                            : LocalizedStringKey(viewModel.translationConnectionSummary),
                         showDivider: true
                     ) {
                         Picker(
@@ -125,7 +121,7 @@ struct TextAndTranslationSettingsView: View {
                         }
                     }
                     if !viewModel.isOfflineModeActive && viewModel.translationProvider.requiresAPIKey {
-                        SettingRow(label: "API Key", sublabel: "Stored in Keychain", showDivider: true) {
+                        SettingRow(.translationAPIKey, showDivider: true) {
                             HStack(spacing: 8) {
                                 SecureField("API Key", text: providerAPIKeyBinding)
                                     .textFieldStyle(.roundedBorder)
@@ -142,7 +138,7 @@ struct TextAndTranslationSettingsView: View {
                             }
                         }
                         if viewModel.translationProvider.supportsEndpoint {
-                            SettingRow(label: "Endpoint", sublabel: "Leave empty to use the provider default", showDivider: true) {
+                            SettingRow(.translationProviderEndpoint, showDivider: true) {
                                 TextField("", text: $viewModel.translationProviderEndpoint)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 260)
@@ -154,7 +150,7 @@ struct TextAndTranslationSettingsView: View {
                             }
                         }
                         if viewModel.translationProvider.supportsModel {
-                            SettingRow(label: "Model", sublabel: "Leave empty to use the provider default", showDivider: true) {
+                            SettingRow(.translationProviderModel, showDivider: true) {
                                 TextField("", text: $viewModel.translationProviderModel)
                                     .textFieldStyle(.roundedBorder)
                                     .frame(width: 180)
@@ -165,7 +161,7 @@ struct TextAndTranslationSettingsView: View {
                                     }
                             }
                         }
-                        SettingRow(label: "Connection", sublabel: "Verify the current provider settings", showDivider: true) {
+                        SettingRow(.testProviderConnection, showDivider: true) {
                             HStack(spacing: 8) {
                                 if isTestingProvider {
                                     ProgressView()
@@ -185,16 +181,14 @@ struct TextAndTranslationSettingsView: View {
                         }
                     }
                     SettingToggleRow(
-                        label: "Auto-Copy Translation",
-                        sublabel: "Copy result to clipboard automatically",
+                        .translationAutoCopy,
                         isOn: $viewModel.translationAutoCopy
                     )
                     SettingToggleRow(
-                        label: "Show Original Text",
-                        sublabel: "Display source text alongside translation",
+                        .translationShowOriginal,
                         isOn: $viewModel.translationShowOriginal
                     )
-                    SettingRow(label: "Auto-Dismiss", sublabel: "When to close the translation panel", showDivider: true) {
+                    SettingRow(.translationAutoDismiss, showDivider: true) {
                         Picker("", selection: $viewModel.translationAutoDismiss) {
                             Text("Manual").tag(TranslationAutoDismiss.manual)
                             Text("Click outside").tag(TranslationAutoDismiss.clickOutside)

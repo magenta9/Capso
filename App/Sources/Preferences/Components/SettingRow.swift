@@ -6,6 +6,7 @@ struct SettingRow<Control: View>: View {
     var verbatimLabel: String? = nil
     var sublabel: LocalizedStringKey? = nil
     var showDivider: Bool = false
+    var searchTarget: SettingsSearch.Target?
     @ViewBuilder let control: Control
 
     var body: some View {
@@ -38,6 +39,25 @@ struct SettingRow<Control: View>: View {
             .padding(.vertical, 10)
             .frame(minHeight: 40)
         }
+        .settingsTarget(searchTarget)
+    }
+}
+
+extension SettingRow {
+    init(
+        _ item: SettingsItem,
+        sublabel: LocalizedStringKey? = nil,
+        showDivider: Bool = false,
+        @ViewBuilder control: () -> Control
+    ) {
+        let entry = item.entry
+        self.init(
+            label: LocalizedStringKey(entry.label),
+            sublabel: sublabel ?? entry.sublabel.map { LocalizedStringKey($0) },
+            showDivider: showDivider,
+            searchTarget: entry.id,
+            control: control
+        )
     }
 }
 
@@ -50,6 +70,25 @@ struct SettingToggleRow: View {
     @Binding var isOn: Bool
     var isDisabled: Bool = false
     private let verbatimLabel: String?
+    private var searchTarget: SettingsSearch.Target?
+
+    init(
+        _ item: SettingsItem,
+        sublabel: LocalizedStringKey? = nil,
+        showDivider: Bool = false,
+        isOn: Binding<Bool>,
+        isDisabled: Bool = false
+    ) {
+        let entry = item.entry
+        self.init(
+            label: LocalizedStringKey(entry.label),
+            sublabel: sublabel ?? entry.sublabel.map { LocalizedStringKey($0) },
+            showDivider: showDivider,
+            isOn: isOn,
+            isDisabled: isDisabled
+        )
+        searchTarget = entry.id
+    }
 
     init(
         label: LocalizedStringKey,
@@ -86,7 +125,8 @@ struct SettingToggleRow: View {
             label: label,
             verbatimLabel: verbatimLabel,
             sublabel: sublabel,
-            showDivider: showDivider
+            showDivider: showDivider,
+            searchTarget: searchTarget
         ) {
             Toggle(isOn: $isOn) {
                 accessibilityLabelText

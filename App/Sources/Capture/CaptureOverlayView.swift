@@ -13,10 +13,8 @@ extension Notification.Name {
     /// Syncs multi-window selection across per-screen capture overlays.
     /// `userInfo["windowIDs"]` is `[NSNumber]` of `CGWindowID` values.
     static let multiWindowSelectionChanged = Notification.Name("multiWindowSelectionChanged")
-    /// Posted by PreferencesWindow when the window is already open and the
-    /// caller wants the visible Preferences UI to switch to a specific tab.
-    /// Only PreferencesView observes this — NOT AppDelegate (which would cause
-    /// infinite recursion through show(tab:) → post → observer → show(tab:)).
+    /// Compatibility entry point for switching tabs in an existing PreferencesView.
+    /// PreferencesWindow.show(tab:) now updates navigation directly.
     static let preferencesSwitchTab = Notification.Name("preferencesSwitchTab")
 }
 

@@ -5,11 +5,9 @@ import SharedKit
 
 @MainActor
 final class PreferencesWindow {
-    private var window: NSWindow?
-    private let settings: AppSettings
-    private let permissionManager: PermissionManager
+    private var presentation: (window: NSWindow, navigation: PreferencesNavigation)?
+    private let viewModel: PreferencesViewModel
     private let updateManager: UpdateManager?
-    private let networkPolicy: NetworkPolicy
 
     init(
         settings: AppSettings,
@@ -17,35 +15,56 @@ final class PreferencesWindow {
         updateManager: UpdateManager? = nil,
         networkPolicy: NetworkPolicy = .process
     ) {
-        self.settings = settings
-        self.permissionManager = permissionManager
+        viewModel = PreferencesViewModel(
+            settings: settings,
+            permissionManager: permissionManager,
+            networkPolicy: networkPolicy
+        )
         self.updateManager = updateManager
-        self.networkPolicy = networkPolicy
     }
 
     func show(tab: PreferencesTab? = nil) {
-        if let window {
+        if let presentation {
+            presentation.navigation.show(tab ?? presentation.navigation.selectedTab)
+            presentation.window.makeKeyAndOrderFront(nil)
+        } else {
+            let content = PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab)
+            let window = Self.makeWindow(content: content)
+            presentation = (window, content.navigation)
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            // Navigate to requested tab if window already exists.
-            // Use a dedicated notification name (NOT .openScreenshotSettings)
-            // to avoid recursing back through AppDelegate's observer.
-            if let tab {
-                NotificationCenter.default.post(name: .preferencesSwitchTab, object: tab)
-            }
-            return
+            Self.applySizeLimits(to: window)
         }
+        NSApp.activate(ignoringOtherApps: true)
+    }
 
+    private static let minimumSize = NSSize(width: 680, height: 480)
+    private static let maximumSize = NSSize(width: 780, height: 860)
+
+    static func applySizeLimits(to window: NSWindow) {
+        // AppKit includes the toolbar in both size limits once SwiftUI attaches it.
+        let extraHeight = window.minSize.height - minimumSize.height
+        guard extraHeight > 0 else { return }
+        window.minSize = NSSize(width: minimumSize.width, height: minimumSize.height - extraHeight)
+        window.maxSize = NSSize(width: maximumSize.width, height: maximumSize.height - extraHeight)
+    }
+
+    static func makeWindow(content: PreferencesView) -> NSWindow {
+        var style: NSWindow.StyleMask = [.titled, .closable, .resizable]
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            style.insert(.fullSizeContentView)
+        }
+#endif
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
-            styleMask: [.titled, .closable, .resizable],
+            styleMask: style,
             backing: .buffered,
             defer: false
         )
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Capso Settings")
-        window.minSize = NSSize(width: 680, height: 480)
-        window.maxSize = NSSize(width: 780, height: 860)
+        window.minSize = minimumSize
+        window.maxSize = maximumSize
         window.isReleasedWhenClosed = false
         window.center()
 
@@ -56,12 +75,14 @@ final class PreferencesWindow {
         visualEffect.state = .active
         window.contentView = visualEffect
 
-        let viewModel = PreferencesViewModel(
-            settings: settings,
-            permissionManager: permissionManager,
-            networkPolicy: networkPolicy
-        )
-        let hostingView = NSHostingView(rootView: PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab))
+        let hostingView = NSHostingView(rootView: content)
+        hostingView.sizingOptions = []
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            // This nested host must bridge the toolbar for the sidebar to surround the traffic lights.
+            hostingView.sceneBridgingOptions = [.toolbars, .title]
+        }
+#endif
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(hostingView)
         NSLayoutConstraint.activate([
@@ -69,10 +90,12 @@ final class PreferencesWindow {
             hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
             hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+            hostingView.widthAnchor.constraint(greaterThanOrEqualToConstant: minimumSize.width),
+            hostingView.widthAnchor.constraint(lessThanOrEqualToConstant: maximumSize.width),
+            hostingView.heightAnchor.constraint(greaterThanOrEqualToConstant: minimumSize.height),
+            hostingView.heightAnchor.constraint(lessThanOrEqualToConstant: maximumSize.height),
         ])
 
-        self.window = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        return window
     }
 }
