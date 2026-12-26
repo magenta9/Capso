@@ -87,9 +87,7 @@ struct TextAndTranslationSettingsView: View {
                         .translationProvider,
                         sublabel: viewModel.isOfflineModeActive
                             ? LocalizedStringKey("On-device Apple Translation only in Offline Mode")
-                            : LocalizedStringKey(TranslationConnection(
-                                viewModel.translationProvider, endpoint: viewModel.translationProviderEndpoint
-                            ).summary),
+                            : LocalizedStringKey(viewModel.translationConnectionSummary),
                         showDivider: true
                     ) {
                         Picker(

@@ -475,6 +475,10 @@ final class PreferencesViewModel {
         get { read(\.translationProviderEndpoint, from: \.translationProviderEndpoint) }
         set { write(\.translationProviderEndpoint, to: \.translationProviderEndpoint, value: newValue) }
     }
+    var translationConnectionSummary: String {
+        let endpoint = read(\.translationProviderEndpoint, from: \.translationProviderEndpointForDisplay)
+        return TranslationConnection(translationProvider, endpoint: endpoint).summary
+    }
     func translationAPIKey() -> String {
         settings.translationAPIKey() ?? ""
     }

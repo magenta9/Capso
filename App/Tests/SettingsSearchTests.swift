@@ -167,6 +167,56 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSearchReadsTheLegacyConnectionSummaryWithoutMigratingOrLeakingFields() throws {
+        let suite = "SettingsSearchTests.connection.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(TranslationProviderKind.openAICompatible.rawValue, forKey: "translationProvider")
+        defaults.set("https://private-host.invalid/private-path", forKey: "translationProviderEndpoint")
+        defaults.set("private-model", forKey: "translationProviderModel")
+        let vm = PreferencesViewModel(
+            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(),
+            networkPolicy: NetworkPolicy(isOffline: false)
+        )
+        let before = try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary
+        XCTAssertEqual(SettingsSearch.matches("scroll", viewModel: vm, updateManager: nil).first?.id,
+                       .shortcut("captureScrolling"))
+        for query in ["private-host", "private-path", "private-model"] {
+            XCTAssertTrue(SettingsSearch.matches(query, viewModel: vm, updateManager: nil).isEmpty)
+        }
+        let results = SettingsSearch.matches("Configured endpoint · Streaming", viewModel: vm, updateManager: nil)
+        XCTAssertEqual(results.first?.id, .item(.translationProvider))
+        XCTAssertEqual(try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary, before)
+        XCTAssertEqual(vm.translationProviderEndpoint, "https://private-host.invalid/private-path")
+        XCTAssertEqual(vm.translationProviderModel, "private-model")
+        XCTAssertTrue(defaults.bool(forKey: "translationProviderSettingsMigrated"))
+        vm.translationProviderEndpoint = ""
+        XCTAssertEqual(vm.translationConnectionSummary, "Cloud API · Streaming")
+    }
+
+    func testTranslationProviderMatchesSourceAndLocalizedPickerOptions() throws {
+        let vm = try model()
+        for code in InterfaceLanguage.options.map(\.code) {
+            let bundle = try XCTUnwrap(Bundle.main.url(forResource: code, withExtension: "lproj").flatMap(Bundle.init(url:)))
+            func localized(_ key: String) -> String { bundle.localizedString(forKey: key, value: nil, table: nil) }
+            for key in ["Apple Translation", "Custom Endpoint"] {
+                for query in [key, localized(key)] {
+                    let matches = SettingsSearch.matches(query, viewModel: vm, updateManager: nil, localize: localized)
+                    XCTAssertTrue(matches.contains { $0.id == .item(.translationProvider) }, "\(code) \(query)")
+                }
+            }
+        }
+    }
+
+    func testVideoCodecKeywordsMatchThePicker() throws {
+        let vm = try model()
+        for (name, codec) in [("H.264", VideoCodec.h264), ("H.265", .hevc)] {
+            let results = SettingsSearch.matches(name, viewModel: vm, updateManager: nil)
+            XCTAssertEqual(results.contains { $0.id == .item(.recordingVideoCodec) },
+                           VideoCodec.availableCases.contains(codec), name)
+        }
+    }
+
     func testUpdateRowsRequireAnEnabledUpdaterAndEffectiveOnlinePolicy() throws {
         let online = try model()
         let offline = try model(offline: true)

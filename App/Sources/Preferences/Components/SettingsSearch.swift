@@ -119,11 +119,11 @@ enum SettingsSearch {
                     : "Copy the saved path, or keep a temporary file for 24 hours")
             case .screenshotFilename:
                 entry.keywords += ScreenshotSettingsView.filenameTokens.map(\.token)
+            case .recordingVideoCodec:
+                entry.keywords += VideoCodec.availableCases.map(\.displayName)
             case .translationProvider:
-                entry.keywords += TranslationProviderKind.allCases.map(\.captureDisplayName)
-                entry.keywords.append(TranslationConnection(
-                    viewModel.translationProvider, endpoint: viewModel.translationProviderEndpoint
-                ).summary)
+                entry.keywords += TranslationProviderKind.allCases.map(\.captureDisplayNameKey)
+                entry.keywords.append(viewModel.translationConnectionSummary)
             default:
                 break
             }
