@@ -94,6 +94,7 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Fullscreen & window capture** — one-click full screen or click any window to capture with smart snapping
 - **Scrolling capture** — select an area and choose **Long Capture → Scrolling Capture**. Click **Start Capture** and scroll down slowly. Toggle the side preview from the toolbar. Click **Done** to keep the image or press Esc to cancel.
 - **Quick Access** — floating preview with copy, save, annotate, OCR, translate, cloud share, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
+- **Screenshot History** — open **Recent Screenshots** on a preview or choose **Screenshot History** in the menu bar. Filter by type, use the arrow keys to browse and press Return to reopen a card without copying or saving again. Double-click a thumbnail to annotate, then click ✓ to return to the card. You can undo those edits when you reopen it. Capso keeps up to 20 screenshots in memory until you quit. Right-click a thumbnail to clear history.
 
 ### Subtitle Capture
 

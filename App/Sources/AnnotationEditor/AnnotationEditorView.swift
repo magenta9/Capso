@@ -15,10 +15,13 @@ struct AnnotationEditorView: View {
     let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
-    let onSave: (CGImage) -> Void
-    let onSaveAs: (CGImage) -> Void
-    let onCopy: (CGImage) -> Void
-    let onPin: (CGImage) -> Void
+    let onSave: (AnnotationEditorOutput) -> Void
+    let onSaveAs: (AnnotationEditorOutput, @escaping () -> Bool) -> Void
+    let onCopy: (AnnotationEditorOutput) -> Void
+    let onPin: (AnnotationEditorOutput) -> Void
+    let onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)?
+    private let originalOutput: AnnotationEditorOutput?
+    private let initialBeautify: BeautifySettings
     let beginOCR: ((NSScreen?) -> (CGImage) -> Void)?
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
@@ -55,10 +58,12 @@ struct AnnotationEditorView: View {
         closePromptState: AnnotationEditorClosePromptState = AnnotationEditorClosePromptState(),
         studioState: StudioSessionState = StudioSessionState(),
         initialZoomScale: CGFloat? = nil,
-        onSave: @escaping (CGImage) -> Void,
-        onSaveAs: @escaping (CGImage) -> Void,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage) -> Void,
+        originalOutput: AnnotationEditorOutput? = nil,
+        onSave: @escaping (AnnotationEditorOutput) -> Void,
+        onSaveAs: @escaping (AnnotationEditorOutput, @escaping () -> Bool) -> Void,
+        onCopy: @escaping (AnnotationEditorOutput) -> Void,
+        onPin: @escaping (AnnotationEditorOutput) -> Void,
+        onReturnToQuickAccess: ((AnnotationEditorOutput) -> Void)? = nil,
         beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
@@ -82,6 +87,7 @@ struct AnnotationEditorView: View {
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
         self.onPin = onPin
+        self.onReturnToQuickAccess = onReturnToQuickAccess
         self.beginOCR = beginOCR
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
@@ -94,7 +100,11 @@ struct AnnotationEditorView: View {
         self._cachedDragFallbackImage = State(
             initialValue: NSImage(size: NSSize(width: 1, height: 1))
         )
-        let initialBeautify = BeautifySettings.saved()
+        self.originalOutput = originalOutput
+        let initialEdits = originalOutput?.edits
+        let initialBeautify = initialEdits?.beautify ?? BeautifySettings.saved()
+        self.initialBeautify = initialBeautify
+        self._outputSize = State(initialValue: initialEdits?.outputSize)
         let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
             imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
             cropRect: document.cropRect,
@@ -107,7 +117,7 @@ struct AnnotationEditorView: View {
         self._cropDraft = State(initialValue: StudioCropDraft(
             sourceImage: sourceImage,
             initialCropRect: document.cropRect,
-            initialOutputSize: nil,
+            initialOutputSize: initialEdits?.outputSize,
             canTransformImage: document.objects.isEmpty
         ))
         self._activeCropRect = State(initialValue: document.cropRect)
@@ -316,8 +326,8 @@ struct AnnotationEditorView: View {
     var body: some View {
         @Bindable var bindableSession = session
         return VStack(spacing: 0) {
-            toolbar(areActionShortcutsEnabled: !isEditorLocked)
-                .disabled(isEditorLocked)
+            toolbar(areActionShortcutsEnabled: !isEditorLocked && !autoRedactor.isRunning)
+                .disabled(isEditorLocked || autoRedactor.isRunning)
 
             if closePromptState.isShowingDiscardConfirmation {
                 discardConfirmationBanner
@@ -386,7 +396,7 @@ struct AnnotationEditorView: View {
                     if studioState.isCropMode {
                         selectMode(.annotate)
                     } else {
-                        session.handleEscape(isCropMode: false)
+                        session.handleEscape(isCropMode: false, onIdle: requestReturnToQuickAccess)
                     }
                 }
             }
@@ -487,7 +497,7 @@ struct AnnotationEditorView: View {
 
     private var saveAsKeyHandler: some View {
         Group {
-            if !isEditorLocked && !studioState.isTransformingImage {
+            if !isEditorLocked && !studioState.isTransformingImage && !autoRedactor.isRunning {
                 Button {
                     let mods = studioState.activeKeyEquivalentModifiers
                         ?? NSApp.currentEvent?.modifierFlags
@@ -638,6 +648,7 @@ struct AnnotationEditorView: View {
         @Bindable var bindableSession = session
         _ = session.editRevision
         let ocrAction: (() -> Void)? = beginOCR != nil ? { requestOCR() } : nil
+        let returnAction: (() -> Void)? = onReturnToQuickAccess != nil ? { requestReturnToQuickAccess() } : nil
         return AnnotationToolbar(
             mode: studioState.mode,
             onSelectMode: { selectMode($0) },
@@ -667,6 +678,7 @@ struct AnnotationEditorView: View {
             onSaveAs: { saveAs() },
             onCopy: { copy() },
             onPin: { pin() },
+            onReturnToQuickAccess: returnAction,
             onOCR: ocrAction,
             dragThumbnail: dragFallbackImage,
             dragController: dragController,
@@ -674,6 +686,7 @@ struct AnnotationEditorView: View {
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
             isDragDisabled: session.isEditingText
+                || autoRedactor.isRunning
                 || closePromptState.isShowingDiscardConfirmation
                 || studioState.isCropMode
                 || studioState.isShowingCropGuard,
@@ -994,7 +1007,10 @@ struct AnnotationEditorView: View {
             performSave()
         case .saveAs:
             studioState.mode = .annotate
-            performExportAction(onSaveAs)
+            performSaveAs()
+        case .returnToQuickAccess:
+            studioState.mode = .annotate
+            returnToQuickAccess()
         case .ocr:
             studioState.mode = .annotate
             performOCR()
@@ -1084,6 +1100,7 @@ struct AnnotationEditorView: View {
     }
 
     private func autoRedact() {
+        guard !isEditorLocked else { return }
         autoRedactor.run(
             image: { sourceImage },
             document: document,
@@ -1192,7 +1209,7 @@ struct AnnotationEditorView: View {
     }
 
     private func prepareDragIfNeeded() {
-        guard !session.isEditingText, !studioState.isCropMode else { return }
+        guard !session.isEditingText, !studioState.isCropMode, !autoRedactor.isRunning else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
             makeSnapshot: { makeRenderSnapshot() },
@@ -1233,8 +1250,37 @@ struct AnnotationEditorView: View {
         )
     }
 
-    private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        guard !closePromptState.isShowingDiscardConfirmation,
+    private func requestReturnToQuickAccess() {
+        guard onReturnToQuickAccess != nil, !isEditorLocked,
+              studioState.requestAction(.returnToQuickAccess) == .proceedNow else { return }
+        if let event = NSApp.currentEvent, event.type == .keyDown, event.keyCode == 53 {
+            EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+        }
+        returnToQuickAccess()
+    }
+
+    private func returnToQuickAccess() {
+        guard let onReturnToQuickAccess, !autoRedactor.isRunning else { return }
+        flushPendingBeautifyChanges()
+        if let originalOutput, !session.isEditingText, !document.hasUnsavedChanges,
+           beautifySettings == initialBeautify, outputSize == originalOutput.edits?.outputSize {
+            onReturnToQuickAccess(originalOutput)
+        } else {
+            performExportAction(onReturnToQuickAccess)
+        }
+    }
+
+    private func performExportAction(_ completion: @escaping (AnnotationEditorOutput) -> Void) {
+        renderForExport { image in
+            let edits = onReturnToQuickAccess == nil ? nil : ScreenshotEdits(
+                sourceImage: sourceImage, document: document, beautify: beautifySettings, outputSize: outputSize
+            )
+            completion(AnnotationEditorOutput(image: image, edits: edits))
+        }
+    }
+
+    private func renderForExport(_ completion: @escaping (CGImage) -> Void) {
+        guard !autoRedactor.isRunning, !closePromptState.isShowingDiscardConfirmation,
               !studioState.isShowingCropGuard else { return }
         exportController.export(
             beforeCommit: {
@@ -1261,7 +1307,7 @@ struct AnnotationEditorView: View {
 
     private func performOCR() {
         guard let beginOCR else { return }
-        performExportAction(beginOCR(exportController.hostWindow?.screen))
+        renderForExport(beginOCR(exportController.hostWindow?.screen))
     }
 
     private func save() {
@@ -1272,7 +1318,7 @@ struct AnnotationEditorView: View {
         let action: StudioSessionState.PendingAction = wantsSaveAs ? .saveAs : .save
         guard studioState.requestAction(action) == .proceedNow else { return }
         if action == .saveAs {
-            performExportAction(onSaveAs)
+            performSaveAs()
         } else {
             performSave()
         }
@@ -1284,7 +1330,15 @@ struct AnnotationEditorView: View {
 
     private func saveAs() {
         guard studioState.requestAction(.saveAs) == .proceedNow else { return }
-        performExportAction(onSaveAs)
+        performSaveAs()
+    }
+
+    private func performSaveAs() {
+        guard !SavePanelPresentation.isPresenting else { return }
+        performExportAction { rendered in
+            let submitted = currentExportEditRevision()
+            onSaveAs(rendered) { !autoRedactor.isRunning && currentExportEditRevision() == submitted }
+        }
     }
 
     private func copy() {

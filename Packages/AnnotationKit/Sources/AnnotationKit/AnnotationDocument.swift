@@ -14,6 +14,8 @@ public final class AnnotationDocument {
     private static let maxUndoDepth = 50
     private var undoStack: [UndoEntry] = []
     private var redoStack: [UndoEntry] = []
+    private var reopenedCheckpoint: UUID?
+    private var oldestCheckpoint: UUID?
 
     @ObservationIgnored
     private var objectsByID: [ObjectID: any AnnotationObject] = [:]
@@ -345,6 +347,7 @@ public final class AnnotationDocument {
 
     private struct UndoEntry {
         var delta: AnnotationDelta
+        var checkpoint: UUID?
         /// Deferred coordinate shift accumulated by `updateImageSizePreservingObjects`,
         /// applied lazily only if/when this delta is undone or redone.
         var pendingOffset: CGSize = .zero
@@ -386,11 +389,34 @@ public final class AnnotationDocument {
     /// destructive edits which don't leave visible objects behind — e.g. a
     /// rotate/flip via `replaceImage` — still count as unsaved work.
     public var hasUnsavedChanges: Bool {
-        !objects.isEmpty || cropRect != nil || canUndo
+        if let reopenedCheckpoint {
+            let current = undoStack.isEmpty ? oldestCheckpoint : undoStack.last?.checkpoint
+            return current != reopenedCheckpoint
+        }
+        return !objects.isEmpty || cropRect != nil || canUndo
     }
 
     public init(imageSize: CGSize) {
         self.imageSize = imageSize
+    }
+
+    /// A new editing session owns its objects. Mark the exact undo step as
+    /// clean so an undo followed by a different edit at the same depth is dirty.
+    public func copyForReopening() -> AnnotationDocument {
+        sealPendingDragIfNeeded()
+        let copy = AnnotationDocument(imageSize: imageSize)
+        copy.addObjects(objects.map { $0.copy() })
+        copy.cropRect = cropRect
+        copy.undoStack = undoStack
+        copy.redoStack = redoStack
+        let checkpoint = UUID()
+        copy.reopenedCheckpoint = checkpoint
+        if let last = copy.undoStack.indices.last {
+            copy.undoStack[last].checkpoint = checkpoint
+        } else {
+            copy.oldestCheckpoint = checkpoint
+        }
+        return copy
     }
 
     // MARK: - Copy-on-Write Mutation Capture for Direct Property Edits
@@ -722,7 +748,7 @@ public final class AnnotationDocument {
         sealPendingDragIfNeeded()
         guard let entry = undoStack.popLast() else { return }
         let redoDelta = applyReverse(entry.delta, offset: entry.pendingOffset)
-        redoStack.append(UndoEntry(delta: redoDelta, pendingOffset: .zero))
+        redoStack.append(UndoEntry(delta: redoDelta, checkpoint: entry.checkpoint))
         selectedObjectID = nil
     }
 
@@ -730,7 +756,7 @@ public final class AnnotationDocument {
         sealPendingDragIfNeeded()
         guard let entry = redoStack.popLast() else { return }
         let undoDelta = applyForward(entry.delta, offset: entry.pendingOffset)
-        undoStack.append(UndoEntry(delta: undoDelta, pendingOffset: .zero))
+        undoStack.append(UndoEntry(delta: undoDelta, checkpoint: entry.checkpoint))
         selectedObjectID = nil
     }
 
@@ -1015,7 +1041,8 @@ public final class AnnotationDocument {
     private func pushDelta(_ delta: AnnotationDelta) {
         undoStack.append(UndoEntry(delta: delta, pendingOffset: .zero))
         if undoStack.count > Self.maxUndoDepth {
-            undoStack.removeFirst(undoStack.count - Self.maxUndoDepth)
+            // Undoing every retained step now lands just after the evicted step.
+            oldestCheckpoint = undoStack.removeFirst().checkpoint
         }
         redoStack.removeAll(keepingCapacity: true)
     }

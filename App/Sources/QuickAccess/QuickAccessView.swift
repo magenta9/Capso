@@ -384,11 +384,10 @@ struct QuickAccessView: View {
             return preferredURL
         }
         if let currentPreparedURL = preparedDragFileURL {
-            if FileManager.default.isReadableFile(atPath: currentPreparedURL.path) {
+            if ownsPreparedDragFile, FileManager.default.isReadableFile(atPath: currentPreparedURL.path) {
                 return currentPreparedURL
             }
-            // Clear stale cached URL and ownership when the file disappeared (e.g. moved
-            // auto-save or removed temp file) so subsequent drag preparation regenerates it.
+            // A borrowed file that no longer matches the capture belongs to someone else.
             preparedDragFileURL = nil
             ownsPreparedDragFile = false
             dragFileStore.releaseCacheEntry(for: dragFileID)
@@ -520,6 +519,7 @@ struct QuickAccessView: View {
 
             switch result {
             case .success(let url):
+                if url == preferredURL, url != latestPreferred { return nil }
                 let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
                 if let preparedDragFileURL, preparedDragFileURL != url {
                     if !isReused {

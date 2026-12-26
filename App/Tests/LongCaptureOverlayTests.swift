@@ -562,9 +562,12 @@ final class LongCaptureOverlayTests: XCTestCase {
         }
     }
 
-    private func openScroll(on coordinator: CaptureCoordinator) throws -> LongCaptureOverlay {
+    private func openScroll(
+        on coordinator: CaptureCoordinator, sourceApplication: CaptureCoordinator.SourceApplication? = nil
+    ) throws -> LongCaptureOverlay {
         let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-            selectionRect: rect, screen: try XCTUnwrap(NSScreen.main), frozenImage: nil
+            selectionRect: rect, screen: try XCTUnwrap(NSScreen.main), frozenImage: nil,
+            sourceApplication: sourceApplication
         ))
         toolbar.startLongCapture(.scrolling)
         return try XCTUnwrap(coordinator.longCaptureOverlay)
@@ -622,6 +625,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         let replacement = try openScroll(on: coordinator)
         try await waitUntil { worker == nil }
         XCTAssertNil(coordinator.lastCaptureMetadata)
+        XCTAssertFalse(coordinator.hasScreenshotHistory)
         XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
         XCTAssertEqual(replacement.model.phase, .ready)
         XCTAssertFalse(first.handlesKey(53))
@@ -666,11 +670,14 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(replacement.model.phase, .capturing)
         XCTAssertNil(replacement.model.previewImage)
         XCTAssertNil(coordinator.lastCaptureMetadata)
+        XCTAssertFalse(coordinator.hasScreenshotHistory)
 
         try await waitUntil { callbacks.withLock { $0.count == 2 } }
         for callback in callbacks.withLock({ $0 }) { callback() }
         XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
         XCTAssertNil(coordinator.longCaptureOverlay)
+        try await waitUntil { coordinator.hasScreenshotHistory }
+        XCTAssertEqual(coordinator.screenshotHistory.entries.map(\.result.mode), [.scrolling])
     }
 
     func testMissingFirstScrollFrameEndsTheCaptureWithoutAnImage() async throws {
@@ -739,6 +746,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         scroll.model.copy()
         try await waitUntil { coordinator.longCaptureOverlay == nil }
         XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
+        XCTAssertFalse(coordinator.hasQuickAccess)
+        XCTAssertEqual(coordinator.screenshotHistory.entries.map(\.result.mode), [.scrolling])
     }
 
     func testSubtitleMoreMenuGatesExportActionsOnActualPreviewDisplayState() async throws {
@@ -818,7 +827,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         }
         cancelCoordinator.previewSavePresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in nil })
 
-        let cancelScroll = try openScroll(on: cancelCoordinator)
+        let source = CaptureCoordinator.SourceApplication(name: "Reader", bundleIdentifier: "test.history.reader")
+        let cancelScroll = try openScroll(on: cancelCoordinator, sourceApplication: source)
         cancelScroll.model.start()
         try await waitUntil { cancelScroll.model.frameCount == 1 }
         cancelScroll.model.savePNG()
@@ -831,6 +841,9 @@ final class LongCaptureOverlayTests: XCTestCase {
             cancelCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
         )
         XCTAssertNil(retainedOnCancel.delivery.failure)
+        let cancelledID = try XCTUnwrap(retainedOnCancel.historyID)
+        XCTAssertEqual(cancelCoordinator.screenshotHistory[cancelledID]?.result.mode, .scrolling)
+        XCTAssertEqual(cancelCoordinator.screenshotHistory[cancelledID]?.result.appName, source.name)
 
         // 2. Write failure retains the completed scrolling screenshot in Quick Access with retryable error state.
         let failCoordinator = try coordinator()
@@ -868,6 +881,12 @@ final class LongCaptureOverlayTests: XCTestCase {
         let retainedOnFail = try XCTUnwrap(
             failCoordinator.previewStack.panels.compactMap { $0 as? QuickAccessWindow }.first
         )
+        XCTAssertEqual(retainedOnFail.delivery.failure?.destination, unwritableDestination)
+        let failedID = try XCTUnwrap(retainedOnFail.historyID)
+        failCoordinator.restoreScreenshot(failedID)
+        XCTAssertEqual(failCoordinator.screenshotHistory[failedID]?.result.mode, .scrolling)
+        XCTAssertEqual(failCoordinator.quickAccessWindows.count, 1)
+        XCTAssertTrue(failCoordinator.quickAccessWindows.first === retainedOnFail)
         XCTAssertEqual(retainedOnFail.delivery.failure?.destination, unwritableDestination)
     }
 

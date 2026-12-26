@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 import AnnotationKit
 import SharedKit
@@ -35,6 +36,79 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             onPin: { _, _ in },
             onClose: onClose
         )
+    }
+
+    func testSavePanelWriteKeepsEditorOpenUntilTheWriteFinishes() throws {
+        var closed = false
+        let window = try makeWindow(onClose: { closed = true })
+        defer { window.close() }
+        window.show()
+        window.beginExternalSave()
+        XCTAssertFalse(window.windowShouldClose(window))
+        window.requestClose()
+        XCTAssertFalse(closed)
+        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+        window.endExternalSave()
+        window.requestClose()
+        XCTAssertTrue(closed)
+    }
+
+    func testConcurrentSaveAsAndPendingRedactionCannotLeaveAnEditorLocked() throws {
+        let first = try makeWindow(onClose: {})
+        let second = try makeWindow(onClose: {})
+        var pending: (@MainActor () -> Void)?
+        defer {
+            pending?()
+            first.close()
+            second.close()
+        }
+        let presentation = SavePanelPresentation(schedule: { pending = $0 }, chooseURL: { _ in nil })
+        first.savePanelPresentation = presentation
+        second.savePanelPresentation = presentation
+        let a = try XCTUnwrap(first.contentView as? NSHostingView<AnnotationEditorView>)
+        let b = try XCTUnwrap(second.contentView as? NSHostingView<AnnotationEditorView>)
+        let rendered = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        a.rootView.onSaveAs(rendered, { true })
+        XCTAssertTrue(first.exportController.isExternalSaveInProgress)
+        b.rootView.onSaveAs(rendered, { true })
+        XCTAssertFalse(second.exportController.isInteractionLocked)
+        try XCTUnwrap(pending)()
+        pending = nil
+        XCTAssertFalse(first.exportController.isInteractionLocked)
+
+        second.autoRedactor.detect = { _ in [] }
+        second.autoRedactor.run(
+            image: { rendered.image }, document: second.document, mode: .solid, style: .init(), onAdded: {}
+        )
+        XCTAssertTrue(second.autoRedactor.isRunning)
+        b.rootView.onSaveAs(rendered, { true })
+        XCTAssertNil(pending)
+        XCTAssertFalse(second.exportController.isInteractionLocked)
+    }
+
+    func testSuccessfulSaveAsDoesNotCloseAnEditorWhoseRevisionHasChanged() async throws {
+        var closed = false
+        let window = try makeWindow(onClose: { closed = true })
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer {
+            window.close()
+            try? FileManager.default.removeItem(at: url)
+        }
+        window.show()
+        window.savePanelPresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in url })
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<AnnotationEditorView>)
+        let output = AnnotationEditorOutput(image: try makeTestImage(), edits: nil)
+        host.rootView.onSaveAs(output, { window.document.objects.isEmpty })
+        XCTAssertTrue(window.exportController.isInteractionLocked)
+        window.document.addObject(RectangleObject(rect: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        let deadline = ContinuousClock.now + .seconds(5)
+        while window.exportController.isInteractionLocked, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(ImageFileReader.image(at: url))
+        XCTAssertFalse(window.exportController.isInteractionLocked)
+        XCTAssertFalse(closed)
+        XCTAssertTrue(window.document.hasUnsavedChanges)
     }
 
     func testRequestCloseClosesCleanEditorWithoutPrompt() throws {
@@ -473,6 +547,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
             .pin,
             .save,
             .saveAs,
+            .returnToQuickAccess,
             .ocr,
             .close,
         ] {
@@ -486,6 +561,7 @@ final class AnnotationEditorWindowCloseTests: XCTestCase {
         state.syncCropDraftState(hasUncommittedChanges: true, isTransformingImage: true)
         XCTAssertEqual(state.requestAction(.switchMode(.annotate)), .blockedTransforming)
         XCTAssertEqual(state.requestAction(.save), .blockedTransforming)
+        XCTAssertEqual(state.requestAction(.returnToQuickAccess), .blockedTransforming)
         XCTAssertEqual(state.requestAction(.close), .blockedTransforming)
         XCTAssertNil(state.pendingCropGuardAction)
     }

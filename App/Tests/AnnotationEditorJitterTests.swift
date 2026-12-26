@@ -77,7 +77,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 screenshotFilenameTemplate: "Screenshot",
                 initialZoomScale: 1.0,
                 onSave: { _ in },
-                onSaveAs: { _ in },
+                onSaveAs: { _, _ in },
                 onCopy: { _ in },
                 onPin: { _ in },
                 onDragStarted: {},
