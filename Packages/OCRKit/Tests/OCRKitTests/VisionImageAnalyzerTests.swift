@@ -66,7 +66,7 @@ struct VisionImageAnalyzerTests {
         return try #require(context.makeImage())
     }
 
-    @Test("Single-pass VisionImageAnalyzer matches TextRecognizer, BarcodeRecognizer, and SensitiveDataDetector")
+    @Test("Combined VisionImageAnalyzer matches TextRecognizer, BarcodeRecognizer, and SensitiveDataDetector")
     func singlePassParityAcrossAllThreeOutputs() async throws {
         let image = try Self.makeCompositeImage(width: 1280, height: 720)
 
@@ -200,6 +200,70 @@ struct VisionImageAnalyzerTests {
         #expect(partial.result.barcodeRegions.isEmpty)
     }
 
+    @Test("Only a failed tile retries at fast level and QR codes are scanned once")
+    func tileDegradation() async throws {
+        let image = try Self.makeCompositeImage(width: 2560, height: 1440)
+        let attempts = OSAllocatedUnfairLock(initialState: [String]())
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeSensitiveData: true, languages: ["en-US"]),
+            limiter: VisionConcurrencyLimiter(maxConcurrent: 1),
+            allowsFastFallback: { true },
+            performRequests: { input, batch in
+                let text = try #require(batch.last as? VNRecognizeTextRequest)
+                let label = "\(input.width)x\(input.height)" + (text.recognitionLevel == .fast ? " fast" : " accurate")
+                let index = attempts.withLock { list in
+                    list.append(label)
+                    return list.count
+                }
+                #expect(batch.count == (index == 1 ? 2 : 1))
+                if index == 2 {
+                    text.completionHandler?(text, Self.crImageReaderError)
+                } else {
+                    try VNImageRequestHandler(cgImage: input, options: [:]).perform(batch)
+                }
+            }
+        )
+        #expect(result.textError == nil)
+        #expect(result.result.barcodeRegions.map(\.text) == ["https://capso.app/qr"])
+        #expect(!result.result.textRegions.isEmpty)
+        let calls = attempts.withLock { $0 }
+        try #require(calls.count >= 4)
+        #expect(calls.first == "2560x1440 accurate")
+        #expect(calls[2] == calls[1].replacingOccurrences(of: " accurate", with: " fast"))
+        #expect(calls.dropFirst(3).allSatisfy { $0.hasSuffix(" accurate") })
+    }
+
+    @Test("A failed tile preserves real QR results and the initial CR error", arguments: ["en-US", "zh-Hans"])
+    func tileFailure(language: String) async throws {
+        let image = try Self.makeCompositeImage(width: 2560, height: 1440)
+        let attempts = OSAllocatedUnfairLock(initialState: [VNRequestTextRecognitionLevel]())
+        let result = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(languages: [language]),
+            allowsFastFallback: { true },
+            performRequests: { input, batch in
+                let text = try #require(batch.last as? VNRecognizeTextRequest)
+                let level = text.recognitionLevel
+                attempts.withLock { $0.append(level) }
+                if input.width == image.width {
+                    try VNImageRequestHandler(cgImage: input, options: [:]).perform(batch)
+                } else if level == .accurate {
+                    throw Self.crImageReaderError
+                } else {
+                    text.completionHandler?(text, NSError(domain: "FastFailure", code: 1))
+                }
+            }
+        )
+        #expect((result.textError as NSError?) == Self.crImageReaderError)
+        #expect(result.barcodeError == nil)
+        #expect(result.result.barcodeRegions.map(\.text) == ["https://capso.app/qr"])
+        #expect(result.result.textRegions.isEmpty)
+        let expected: [VNRequestTextRecognitionLevel] = language == "en-US"
+            ? [.accurate, .accurate, .fast] : [.accurate, .accurate]
+        #expect(attempts.withLock { $0 } == expected)
+    }
+
     @Test("Requests and cancellation state deallocate cleanly without retain cycles")
     func noRetainCyclesAfterAnalyze() async throws {
         let image = try Self.makeCompositeImage(width: 128, height: 128)
@@ -217,7 +281,7 @@ struct VisionImageAnalyzerTests {
         #expect(await probe.waitForDeallocation())
     }
 
-    @Test("Benchmark BEFORE (3 separate Vision passes on 5K image) vs AFTER (1 unified VNImageRequestHandler pass)")
+    @Test("Benchmark separate versus shared whole-image reads on a 5K capture")
     func benchmark5KMultiPassVsSinglePass() async throws {
         // Real 5K Retina canvas (5120x2880 = ~59 MB uncompressed RGBA)
         let image5K = try Self.makeCompositeImage(width: 5120, height: 2880)
@@ -236,7 +300,7 @@ struct VisionImageAnalyzerTests {
 
         let iterations = 3
 
-        // BEFORE (3-pass): TextRecognizer + BarcodeRecognizer + SensitiveDataDetector (3 separate VNImageRequestHandlers + 2 text passes)
+        // Three separate analyses, including two OCR reads.
         var before3Total = 0
         let before3Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let text = try await TextRecognizer.recognize(image: image5K, languages: ["en-US"], level: .accurate, detectURLs: true)
@@ -245,7 +309,7 @@ struct VisionImageAnalyzerTests {
             before3Total += text.count + qr.count + sensitive.count
         } / 1000.0
 
-        // AFTER (1-pass, all 3 outputs): ONE VNImageRequestHandler.perform([barcodeRequest, textRequest]) + observation reuse
+        // Share the full image and all text tiles across the three results.
         var after3Total = 0
         let after3Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let unified = try await VisionImageAnalyzer.analyze(
@@ -263,14 +327,14 @@ struct VisionImageAnalyzerTests {
             after3Total += unified.textRegions.count + unified.barcodeRegions.count + unified.sensitiveRegions.count
         } / 1000.0
 
-        // BEFORE (2-pass OCR+QR as in OCRContent): TextRecognizer + BarcodeRecognizer (2 separate 5K VNImageRequestHandlers)
+        // Separate text and barcode reads.
         let before2Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             async let qr = BarcodeRecognizer.detectQRCodes(in: image5K)
             let text = try await TextRecognizer.recognize(image: image5K, languages: ["en-US"], level: .accurate, detectURLs: true)
             blackBox(try await qr.count + text.count)
         } / 1000.0
 
-        // AFTER (1-pass OCR+QR): ONE VNImageRequestHandler.perform([barcodeRequest, textRequest])
+        // Share the 5K source image between text and barcode requests.
         let after2Ms = try await measureMedianMicroseconds(warmup: 0, iterations: iterations) {
             let unified = try await VisionImageAnalyzer.analyze(
                 image: image5K,
@@ -286,8 +350,8 @@ struct VisionImageAnalyzerTests {
             blackBox(unified.textRegions.count + unified.barcodeRegions.count)
         } / 1000.0
 
-        print(String(format: "[BENCH][OCRKit][5K Unified 3-in-1 (OCR+QR+Redact)] BEFORE(3-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", before3Ms, after3Ms, before3Ms / max(after3Ms, 0.001)))
-        print(String(format: "[BENCH][OCRKit][5K Unified 2-in-1 (OCR+QR)]        BEFORE(2-pass)=%.2f ms vs AFTER(1-pass)=%.2f ms (%.2fx speedup)", before2Ms, after2Ms, before2Ms / max(after2Ms, 0.001)))
+        print(String(format: "[BENCH][OCRKit][5K Unified 3-in-1 (OCR+QR+Redact)] separate=%.2f ms vs combined=%.2f ms (%.2fx speedup)", before3Ms, after3Ms, before3Ms / max(after3Ms, 0.001)))
+        print(String(format: "[BENCH][OCRKit][5K Unified 2-in-1 (OCR+QR)]        separate=%.2f ms vs combined=%.2f ms (%.2fx speedup)", before2Ms, after2Ms, before2Ms / max(after2Ms, 0.001)))
         #expect(before3Total > 0 && after3Total > 0)
         #expect(after3Ms < before3Ms)
     }
