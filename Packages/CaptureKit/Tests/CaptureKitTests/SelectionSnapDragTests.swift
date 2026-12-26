@@ -102,6 +102,38 @@ struct SelectionSnapDragTests {
         }
     }
 
+    @Test(
+        "A first resize clamped to the minimum width does not snap back to its starting edge",
+        arguments: [CaptureSelectionResizeHandle.left, .right]
+    )
+    func minimumWidthDeparture(handle: CaptureSelectionResizeHandle) {
+        let right = handle == .right
+        let initial = CGRect(x: 100, y: 65, width: 27, height: 90)
+        let edge = right ? initial.maxX : initial.minX
+        let field = SelectionSnapField(screenSize: screen, imageSize: screen, geometry: [
+            .init(source: .window(1), side: right ? .maxXEdge : .minXEdge, position: edge, span: 0...200),
+        ])
+        let direction: CGFloat = right ? -1 : 1
+        for (slop, distances) in [(0, [8]), (0, [1, 8]), (4, [8])] {
+            let start = CGPoint(x: edge - direction * CGFloat(slop), y: initial.midY)
+            var drag = SelectionSnapDrag(
+                field: field, operation: .resize(handle), start: start, timestamp: 0,
+                minimumSize: 24, initialRect: initial
+            )
+            for distance in distances {
+                let point = CGPoint(x: edge + direction * CGFloat(distance), y: start.y)
+                let raw = CaptureSelectionGeometry.resize(
+                    initial, handle: handle, to: point, in: CGRect(origin: .zero, size: screen),
+                    minSize: CGSize(width: 24, height: 24)
+                )
+                let result = drag.update(rawRect: raw, pointer: point, timestamp: 0, bypassed: false, align: wholePoints)
+                #expect(result.rect == raw)
+                #expect(result.guides.isEmpty)
+                #expect(result.rect.width == max(24, initial.width - CGFloat(distance)))
+            }
+        }
+    }
+
     @Test("Only an approaching side can acquire a target, including on the first drag event")
     func approach() {
         let raw = CGRect(x: 53, y: 70, width: 60, height: 40)
@@ -410,6 +442,40 @@ struct SelectionSnapDragTests {
         #expect(result.rect == CGRect(x: 320, y: 0, width: 80, height: 70))
         #expect(result.guides == [.maxXEdge, .minYEdge])
         #expect(crop == CGRect(x: 640, y: 460, width: 160, height: 140))
+    }
+
+    @Test("Fractional display endpoints survive a one-ULP round trip, never a full pixel beyond the display")
+    func fractionalDisplayBoundaries() {
+        let size = CGSize(width: 1680, height: 1050)
+        let image = CGSize(width: 2880, height: 1800)
+        let field = SelectionSnapField(
+            displayBounds: CGRect(origin: .zero, size: size), imageSize: image, windows: .init(selectable: [])
+        )
+        let anchor = CGPoint(x: 2779 / (image.width / size.width), y: 2 / (image.height / size.height))
+        func aligned(_ rect: CGRect) -> CGRect {
+            CaptureDisplayGeometry.editorAlignedRect(rect, screenSize: size, imageSize: image)
+        }
+        func resize(to point: CGPoint) -> SelectionSnapResult {
+            let raw = CGRect(x: anchor.x, y: anchor.y, width: point.x - anchor.x, height: point.y - anchor.y)
+            var drag = SelectionSnapDrag(
+                field: field, operation: .resize(.topRight), start: CGPoint(x: point.x - 2, y: point.y - 2),
+                timestamp: 0, minimumSize: 24, previewScale: 2
+            )
+            return drag.update(rawRect: raw, pointer: point, timestamp: 0, bypassed: false, align: aligned)
+        }
+        let point = CGPoint(x: size.width - 3, y: size.height - 3)
+        let result = resize(to: point)
+        #expect(result.guides == [.maxXEdge, .maxYEdge])
+        let crop = CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: aligned(result.rect), screenSize: size, imageSize: image
+        )
+        #expect(crop.maxX == image.width)
+        #expect(crop.minY == 0)
+
+        let beyondRight = CGPoint(x: size.width + size.width / image.width, y: point.y)
+        let beyondTop = CGPoint(x: point.x, y: size.height + size.height / image.height)
+        #expect(resize(to: beyondRight).guides.isEmpty)
+        #expect(resize(to: beyondTop).guides.isEmpty)
     }
 
     @Test("Crossing the draw anchor releases the old side without disturbing the orthogonal lock")

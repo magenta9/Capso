@@ -1570,7 +1570,7 @@ final class AllInOneSelectionOverlayView: NSView {
             guard let field = snapSource?.field else { return }
             snapDrag = SelectionSnapDrag(
                 field: field, operation: operation, start: point, timestamp: event.timestamp,
-                minimumSize: minSelectionSize.width
+                minimumSize: minSelectionSize.width, initialRect: selectionRect
             )
         }
 

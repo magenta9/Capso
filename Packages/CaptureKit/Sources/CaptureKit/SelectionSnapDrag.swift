@@ -40,6 +40,7 @@ public struct SelectionSnapDrag {
         start: CGPoint,
         timestamp: TimeInterval,
         minimumSize: CGFloat,
+        initialRect: CGRect? = nil,
         previewScale: CGFloat? = nil
     ) {
         self.field = field
@@ -47,7 +48,15 @@ public struct SelectionSnapDrag {
         self.start = start
         self.minimumSize = minimumSize
         self.previewScale = previewScale
-        last = Sample(pointer: start, timestamp: timestamp)
+        // Clamping a drag to the minimum size or display can consume pointer travel.
+        // Start edits at the actual edges and redraws at the new anchor.
+        let anchor = CGRect(origin: start, size: .zero)
+        let rawRect: CGRect? = switch operation {
+        case .create: anchor
+        case .resize: initialRect ?? anchor
+        case .move: initialRect
+        }
+        last = Sample(pointer: start, timestamp: timestamp, rawRect: rawRect)
     }
 
     /// Always correct the original pointer-derived rectangle. `align` projects a proposal
@@ -92,7 +101,8 @@ public struct SelectionSnapDrag {
         for isX in [true, false] {
             // Releasing an existing lock consumes this axis for the current event.
             if let prior = locks.first(where: { $0.side.isX == isX }) {
-                if sides.contains(prior.side), let held = retained(prior, in: rawRect, align: align) {
+                if sides.contains(prior.side),
+                   let held = validatedHit(on: prior.side, targeting: prior.target, in: rawRect, align: align) {
                     hits.append(held)
                 }
                 continue
@@ -135,16 +145,20 @@ public struct SelectionSnapDrag {
         }
     }
 
-    private func retained(_ prior: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Hit? {
-        var target = prior.target
-        let offset = target.position - prior.side.position(in: raw)
+    private func validatedHit(
+        on side: CGRectEdge, targeting edge: SelectionSnapEdge, in raw: CGRect, align: (CGRect) -> CGRect
+    ) -> Hit? {
+        let offset = edge.position - side.position(in: raw)
         guard abs(offset) < Self.releaseDistance else { return nil }
-        if target.source == .content {
-            guard let match = contentTarget(near: prior.side, position: target.position, in: raw),
-                  match.side == prior.side, match.position == target.position else { return nil }
+        var target = edge
+        if edge.source == .content {
+            // The raw search can miss neighbors just beyond its radius. Require the same
+            // unambiguous target-centered peak on acquisition and on every held frame.
+            guard let match = contentTarget(near: side, position: edge.position, in: raw),
+                  match.side == side, match.position == edge.position else { return nil }
             target = match
         }
-        let hit = Hit(side: prior.side, target: target, offset: offset)
+        let hit = Hit(side: side, target: target, offset: offset)
         return canReach(hit, in: raw, align: align) ? hit : nil
     }
 
@@ -163,8 +177,7 @@ public struct SelectionSnapDrag {
                 let offset = target.position - position
                 guard abs(offset) <= Self.entryDistance,
                       reapply || abs(offset) < abs(target.position - before) else { return }
-                let hit = Hit(side: side, target: target, offset: offset)
-                if canReach(hit, in: raw, align: align) { hits.append(hit) }
+                if let hit = validatedHit(on: side, targeting: target, in: raw, align: align) { hits.append(hit) }
             }
             for target in field.geometry where target.side.isX == side.isX { consider(target) }
             if let peak = contentTarget(near: side, position: position, in: raw) { consider(peak) }
@@ -190,8 +203,10 @@ public struct SelectionSnapDrag {
     }
 
     private func isAllowed(_ rect: CGRect) -> Bool {
+        // Converting a pixel origin and extent separately can put their sum one ULP past the display.
         rect.size.width >= minimumSize && rect.size.height >= minimumSize
-            && CGRect(origin: .zero, size: field.screenSize).contains(rect)
+            && rect.minX >= 0 && rect.minY >= 0
+            && rect.maxX <= field.screenSize.width.nextUp && rect.maxY <= field.screenSize.height.nextUp
     }
 
     private func canReach(_ hit: Hit, in raw: CGRect, align: (CGRect) -> CGRect) -> Bool {

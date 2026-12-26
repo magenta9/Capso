@@ -92,6 +92,20 @@ struct SelectionSnapPixelsTests {
         #expect(positions(y: 65, height: 24).isEmpty)
     }
 
+    @Test("One ULP at the far display edge keeps a tangent vote, a whole source pixel outside does not")
+    func tangentBoundaryRoundoff() throws {
+        let source = try image(width: 144, height: 120) { _, y in
+            y < 60 ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        func peaks(_ end: CGFloat) -> [CGFloat] {
+            let rect = CGRect(x: 0, y: 10, width: end, height: 30)
+            return pixels.edges(near: .maxYEdge, position: 40, in: rect).map(\.position)
+        }
+        #expect(peaks(display.width.nextUp) == [40])
+        #expect(peaks(display.width + display.width / CGFloat(source.width)).isEmpty)
+    }
+
     @Test("Cropped, padded P3 rows preserve clipped greens and ignore changes in alpha or padding")
     func pixelFormats() throws {
         for (alpha, order) in [
@@ -214,6 +228,53 @@ struct SelectionSnapPixelsTests {
         #expect(positions(38).isEmpty)
         #expect(positions(40).isEmpty)
         #expect(positions(43) == [38, 44])
+    }
+
+    @Test(
+        "Approaching or sliding along a content edge never alternates between raw and locked",
+        arguments: [1, 2, 3], [false, true]
+    )
+    func continuousDrag(peakCount: Int, reversed: Bool) throws {
+        let boundaries = [48, 52, 54].prefix(peakCount)
+        let source = try image(width: 192, height: 160) { x, _ in
+            let column = (reversed ? 191 - x : x) / 2
+            let bands = boundaries.prefix { $0 <= column }.count
+            return bands.isMultiple(of: 2) ? [0, 0, 0, 255] : [255, 255, 255, 255]
+        }
+        let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+        let field = SelectionSnapField(
+            displayBounds: display, imageSize: CGSize(width: 192, height: 160),
+            windows: .init(selectable: []), pixels: pixels
+        )
+        let initial = CGRect(x: reversed ? 53 : 11, y: 16, width: 32, height: 40)
+        let handle: CaptureSelectionResizeHandle = reversed ? .left : .right
+        let side: CGRectEdge = reversed ? .minXEdge : .maxXEdge
+        let edge = reversed ? initial.minX : initial.maxX
+        for move in [true, false] {
+            let start = CGPoint(x: move ? initial.midX : edge, y: initial.midY)
+            var drag = SelectionSnapDrag(
+                field: field, operation: move ? .move : .resize(handle), start: start, timestamp: 0,
+                minimumSize: 24, initialRect: initial
+            )
+            for (step, distance) in [1, 2, 2, 3, 4].enumerated() {
+                let delta = CGVector(dx: reversed ? -distance : distance, dy: step)
+                let point = CGPoint(x: start.x + delta.dx, y: start.y + delta.dy)
+                let raw = move ? CaptureSelectionGeometry.move(initial, by: delta, in: display)
+                    : CaptureSelectionGeometry.resize(
+                        initial, handle: handle, to: point, in: display, minSize: CGSize(width: 24, height: 24)
+                    )
+                let result = drag.update(rawRect: raw, pointer: point, timestamp: 0, bypassed: false) {
+                    CaptureDisplayGeometry.pixelAlignedRect($0, backingScale: 2)
+                }
+                if peakCount == 3 {
+                    #expect(result.guides.isEmpty)
+                    #expect(result.rect == raw)
+                } else {
+                    #expect(result.guides == [side])
+                    #expect((reversed ? result.rect.minX : result.rect.maxX) == display.midX)
+                }
+            }
+        }
     }
 
     @Test("Short text strokes, texture, slow gradients and flat fills give no target")

@@ -58,6 +58,27 @@ struct SelectionSnapWindowsTests {
         #expect(edges.contains(.init(source: .display, side: .maxYEdge, position: 500, span: 0...600)))
     }
 
+    @Test("Flush menu bars, docks and adjacent windows leave shared boundaries visible")
+    func touchingWindows() {
+        let display = CGRect(x: 0, y: 0, width: 600, height: 500)
+        let document = window(4, CGRect(x: 100, y: 25, width: 400, height: 405))
+        let menu = Int(CGWindowLevelForKey(.mainMenuWindow))
+        let dock = Int(CGWindowLevelForKey(.dockWindow))
+        for overlap: CGFloat in [0, 0.5] {
+            let snapshot = SelectionSnapWindows(selectable: [
+                window(1, CGRect(x: 0, y: 0, width: 600, height: 25 + overlap), layer: menu),
+                window(2, CGRect(x: 0, y: 430 - overlap, width: 600, height: 70), layer: dock),
+                window(3, CGRect(x: 0, y: 150, width: 100 + overlap, height: 100)),
+                document,
+            ])
+            let edges = snapshot.edges(in: display, excluding: []).filter { $0.source == .window(4) }
+            #expect(edges.contains { $0.side == .maxYEdge } == (overlap == 0))
+            #expect(edges.contains { $0.side == .minYEdge } == (overlap == 0))
+            let left = edges.filter { $0.side == .minXEdge }.map(\.span)
+            #expect(left == (overlap == 0 ? [70...475] : [70.5...250, 350...474.5]))
+        }
+    }
+
     @Test("Menus and floating panels only occlude, and excluded windows have no effect")
     func layersAndExclusions() {
         let display = CGRect(x: 0, y: 0, width: 600, height: 500)
@@ -210,6 +231,33 @@ struct SelectionSnapWindowsTests {
         #expect(edges.allSatisfy { $0.source == .window(4) })
         #expect(edges.filter { $0.side == .minYEdge }.map(\.span) == [100...180, 300...420, 840...900])
         #expect(snapshot.selectable.map(\.id) == [1, 2, 3, 4])
+    }
+
+    @Test(
+        "High third-party windows occlude without joining hover results or querying protected PIDs",
+        arguments: [CGWindowSharingType.readOnly, .none]
+    )
+    func highLayerOcclusion(sharing: CGWindowSharingType) {
+        let display = CGRect(x: 0, y: 0, width: 600, height: 500)
+        let layer = Int(CGWindowLevelForKey(.screenSaverWindow))
+        let document = entry(4, CGRect(x: 100, y: 50, width: 400, height: 400))
+        let cache = ContentEnumerator.RunningApplicationMetadataCache { pid in
+            .init(bundleIdentifier: pid == 1 ? "com.apple.dock" : "test.document", localizedName: "App")
+        }
+        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: [
+            entry(1, display, owner: sharing == .none ? "Dock" : "", layer: layer, sharing: sharing),
+            entry(2, CGRect(x: 0, y: 150, width: 200, height: 100), layer: layer, sharing: sharing),
+            entry(3, display, layer: layer + 1, sharing: sharing),
+            entry(5, display, layer: layer + 1, alpha: 0),
+            document,
+        ], runningAppCache: cache)
+
+        #expect(snapshot.selectable.map(\.id) == [4])
+        if sharing == .none { #expect(cache.stats.misses == 1) }
+        #expect(snapshot.edges(in: display, excluding: []).allSatisfy { $0.source == .display })
+        let edges = snapshot.edges(in: display, excluding: [3]).filter { $0.source == .window(4) }
+        #expect(edges.filter { $0.side == .minXEdge }.map(\.span) == [50...250, 350...450])
+        #expect(edges.filter { $0.side == .maxXEdge }.map(\.span) == [50...450])
     }
 
     @Test("Small and protected windows obscure only lower windows without becoming selectable or querying PIDs")

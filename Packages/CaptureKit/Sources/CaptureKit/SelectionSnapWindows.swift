@@ -34,8 +34,8 @@ public struct SelectionSnapWindows: Sendable {
         blockers.reserveCapacity(surfaces.count)
 
         func appendEdges(of frame: CGRect, visible: CGRect, source: SelectionSnapEdge.Source) {
-            // Limit all four edge checks to nearby surfaces, including those sharing a boundary.
-            let nearby = blockers.filter { !$0.intersection(visible).isNull }
+            // A flush menu bar or tiled neighbor shares the edge without covering any of the window.
+            let nearby = blockers.filter { !$0.intersection(visible).isEmpty }
             guard !nearby.contains(where: { $0.contains(visible) }) else { return }
 
             // Clip the span only. A display boundary cutting through a window is not a window edge.
