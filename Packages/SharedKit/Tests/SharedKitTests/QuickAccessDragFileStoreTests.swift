@@ -85,6 +85,74 @@ struct QuickAccessDragFileStoreTests {
         }
     }
 
+    @Test("cachedFileURL rejects a same-size in-place edit and allows a fresh export")
+    func rejectsEditedCachedFile() throws {
+        try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let id = UUID()
+            let original = try store.fileURL(for: image, id: id, template: "Drag")
+            let screenshot = try Data(contentsOf: original)
+            let handle = try FileHandle(forWritingTo: original)
+            try handle.write(contentsOf: Data([0]))
+            try handle.close()
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: original.path
+            )
+
+            #expect(store.cachedFileURL(for: id) == nil)
+            let retry = try store.fileURL(for: image, id: id, template: "Drag", preEncodedData: screenshot)
+            #expect(retry != original)
+            #expect(try Data(contentsOf: retry) == screenshot)
+            #expect(store.cachedFileURL(for: id) == retry)
+        }
+    }
+
+    @Test("direct drag requests regenerate an atomically replaced file", arguments: [false, true])
+    func regeneratesAtomicallyReplacedFile(asynchronously: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let id = UUID()
+            let original = try await store.prepareFileURL(for: image, id: id, template: "Drag")
+            let screenshot = try Data(contentsOf: original)
+            let replacement = Data(repeating: 0xA5, count: screenshot.count)
+            try replacement.write(to: original, options: .atomic)
+
+            let regenerated: URL
+            if asynchronously {
+                regenerated = try await store.prepareFileURL(
+                    for: image, id: id, template: "Drag", preEncodedData: screenshot
+                )
+            } else {
+                regenerated = try store.fileURL(for: image, id: id, template: "Drag", preEncodedData: screenshot)
+            }
+
+            #expect(regenerated != original)
+            #expect(try Data(contentsOf: regenerated) == screenshot)
+            #expect(try Data(contentsOf: original) == replacement)
+            #expect(try await store.prepareFileURL(for: image, id: id) == regenerated)
+        }
+    }
+
+    @Test("regenerating a drag file leaves a dangling symlink at its old path intact")
+    func retryPreservesDanglingSymlink() throws {
+        try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let id = UUID()
+            let original = try store.fileURL(for: image, id: id, template: "Drag")
+            try FileManager.default.removeItem(at: original)
+            try FileManager.default.createSymbolicLink(atPath: original.path, withDestinationPath: "missing")
+
+            let retry = try store.fileURL(for: image, id: id, template: "Drag")
+
+            #expect(retry != original)
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: original.path) == "missing")
+            #expect(store.cachedFileURL(for: id) == retry)
+        }
+    }
+
     @Test("creates unique files for distinct captures")
     func createsUniqueFilesForDistinctCaptures() throws {
         try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
@@ -232,6 +300,23 @@ struct QuickAccessDragFileStoreTests {
             try await store.removeFileAsync(for: id)
 
             #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    @Test("removeFileAsync preserves an edited or replaced file at the cached path", arguments: [false, true])
+    func removalPreservesExternalFile(atomicReplacement: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let id = UUID()
+            let original = try store.fileURL(for: try makeSampleImage(), id: id)
+            let externalData = Data([1, 2, 3])
+            try externalData.write(to: original, options: atomicReplacement ? .atomic : [])
+
+            try await store.removeFileAsync(for: id)
+
+            try #require(FileManager.default.fileExists(atPath: original.path))
+            #expect(try Data(contentsOf: original) == externalData)
+            #expect(store.cachedFileURL(for: id) == nil)
         }
     }
 

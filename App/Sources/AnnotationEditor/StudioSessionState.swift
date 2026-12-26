@@ -130,6 +130,14 @@ final class StudioSessionState {
 
         var id: String { rawValue }
 
+        var symbolName: String {
+            switch self {
+            case .annotate: "pencil.tip"
+            case .crop: "crop"
+            case .beautify: "wand.and.stars"
+            }
+        }
+
         var localizedTitle: String {
             switch self {
             case .annotate: String(localized: "Annotate")
@@ -145,6 +153,7 @@ final class StudioSessionState {
         case pin
         case save
         case saveAs
+        case returnToQuickAccess
         case ocr
         case close
     }

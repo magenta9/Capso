@@ -203,6 +203,7 @@ final class MenuBarController: NSObject {
             pinsHidden: captureCoordinator.arePinsHidden,
             hasQuickAccess: captureCoordinator.hasQuickAccess,
             canReopen: captureCoordinator.canReopenQuickAccess,
+            hasScreenshotHistory: captureCoordinator.hasScreenshotHistory,
             desktopIconsHidden: desktopIconsCover.isHiddenManually,
             cameraOverlayVisible: recordingCoordinator.isStandaloneCameraOverlayVisible
         )
@@ -272,6 +273,10 @@ final class MenuBarController: NSObject {
         captureCoordinator.reopenQuickAccess()
     }
 
+    @objc private func showScreenshotHistory() {
+        captureCoordinator.showScreenshotHistory()
+    }
+
     @objc private func toggleDesktopIcons() {
         desktopIconsCover.setHiddenManually(!desktopIconsCover.isHiddenManually)
     }
@@ -293,6 +298,7 @@ extension MenuBarController: NSMenuDelegate {
         var pinsHidden = false
         var hasQuickAccess = false
         var canReopen = false
+        var hasScreenshotHistory = false
         var desktopIconsHidden = false
         var cameraOverlayVisible = false
 
@@ -362,6 +368,8 @@ extension MenuBarController: NSMenuDelegate {
                 return hasQuickAccess ? item(#selector(MenuBarController.closeAllQuickAccess)) : nil
             case .reopenQuickAccess:
                 return canReopen ? item(#selector(MenuBarController.reopenQuickAccess)) : nil
+            case .screenshotHistory:
+                return hasScreenshotHistory ? item(#selector(MenuBarController.showScreenshotHistory)) : nil
             case .editClipboardImage:
                 let edit = item(#selector(MenuBarController.editClipboardImage), shortcut: .editClipboardImage)
                 edit.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")

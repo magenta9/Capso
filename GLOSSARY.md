@@ -23,3 +23,8 @@ Temporary alignment of a moving selection edge with a visible window, display, o
 
 **Pixel Ruler**:
 An axis-aligned distance on a frozen screenshot, measured in source pixels or display points. A preview is temporary. A fixed measurement is an editable annotation that appears in the output.
+
+## Quick Access
+
+**Screenshot History**:
+The recent screenshots from the current Capso session. Reopening a screenshot brings its existing image back to Quick Access and preserves its original capture time.

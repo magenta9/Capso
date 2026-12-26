@@ -37,6 +37,9 @@ final class CaptureResultStack {
     @ObservationIgnored private var cachedFollowsPointer: Bool
     @ObservationIgnored private var lastPolledPointerLocation: NSPoint?
     private var captureDepth = 0
+    var isHidingForCapture: Bool { captureDepth > 0 }
+    private var isHistoryOpen = false
+    @ObservationIgnored private weak var foregroundScreenshot: QuickAccessWindow?
     private var pageIndices: [CGDirectDisplayID: Int] = [:]
     private var deferred: [(panel: CaptureResultPanel, sourceFrame: NSRect?)] = []
     /// The cards were swiped down out of the way.
@@ -57,11 +60,15 @@ final class CaptureResultStack {
     }
 
     func present(_ panel: CaptureResultPanel, from sourceFrame: NSRect? = nil) {
+        if let window = panel as? QuickAccessWindow {
+            window.isHistoryOpen = isHistoryOpen
+            foregroundScreenshot = window
+        }
         panel.onCollapseRequested = { [weak self] collapsed in
             self?.setCollapsed(collapsed)
         }
         panel.onResize = { [weak self, weak panel] in
-            self?.reposition(resizing: panel)
+            self?.reposition(keepingVisible: panel?.page.isVisible == true ? panel : nil)
         }
         isCollapsed = false
         panels.append(panel)
@@ -81,10 +88,30 @@ final class CaptureResultStack {
         reposition()
     }
 
+    func reveal(_ panel: CaptureResultPanel) {
+        guard panels.contains(where: { $0 === panel }), !panel.isClosing else { return }
+        if let window = panel as? QuickAccessWindow { foregroundScreenshot = window }
+        isCollapsed = false
+        reposition(keepingVisible: panel)
+        if captureDepth == 0, panel.isVisible {
+            panel.orderFrontRegardless()
+            panel.refreshAutoDismissAfterInteraction()
+        }
+    }
+
+    func setHistoryOpen(_ open: Bool) {
+        guard isHistoryOpen != open else { return }
+        isHistoryOpen = open
+        for case let window as QuickAccessWindow in panels {
+            window.isHistoryOpen = open
+        }
+    }
+
     @discardableResult
     func remove(_ panel: CaptureResultPanel) -> Bool {
         guard let index = panels.firstIndex(where: { $0 === panel }) else { return false }
         panels.remove(at: index)
+        (panel as? QuickAccessWindow)?.historyPlacement = nil
         panel.page.select = nil
         panel.onCollapseRequested = nil
         panel.onResize = nil
@@ -119,7 +146,7 @@ final class CaptureResultStack {
     private func reposition(
         adding newPanel: CaptureResultPanel? = nil,
         movingTo destination: NSScreen? = nil,
-        resizing resizedPanel: CaptureResultPanel? = nil
+        keepingVisible preferredPanel: CaptureResultPanel? = nil
     ) {
         let screens = NSScreen.screens
         cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
@@ -138,8 +165,8 @@ final class CaptureResultStack {
             let pageCount = max(1, pages.count)
             let hasNewResult = group.contains { $0 === newPanel }
             var page = hasNewResult ? 0 : min(pageIndices[id] ?? 0, pageCount - 1)
-            if let resizedPanel, resizedPanel.page.isVisible,
-               let offset = group.firstIndex(where: { $0 === resizedPanel }),
+            if let preferredPanel,
+               let offset = group.firstIndex(where: { $0 === preferredPanel }),
                let owningPage = pages.firstIndex(where: { $0.indices.contains(offset) }) {
                 page = owningPage
             }
@@ -147,9 +174,14 @@ final class CaptureResultStack {
 
             guard pages.indices.contains(page) else { continue }
             let activePage = pages[page]
+            let shots = group[activePage.indices].compactMap { $0 as? QuickAccessWindow }
+            let historyOwner = shots.first { $0 === foregroundScreenshot } ?? shots.last
             for (offset, panel) in group.enumerated() {
                 panel.page.totalCardCount = group.count
                 panel.page.isVisible = activePage.indices.contains(offset)
+                if panel !== historyOwner || isCollapsed {
+                    (panel as? QuickAccessWindow)?.historyPlacement = nil
+                }
                 guard panel.page.isVisible else {
                     panel.moveOffPage(on: screen)
                     continue
@@ -177,7 +209,12 @@ final class CaptureResultStack {
                 } else if panel.targetScreen !== screen {
                     panel.moveToDisplay(screen, frame: resolvedFrame)
                 } else {
-                    panel.applyResolvedFrame(resolvedFrame, animated: panel !== newPanel && panel.isVisible && resizedPanel == nil)
+                    panel.applyResolvedFrame(resolvedFrame, animated: panel !== newPanel && panel.isVisible && preferredPanel == nil)
+                }
+                if let historyOwner, panel === historyOwner, !isCollapsed {
+                    historyOwner.historyPlacement = QuickAccessHistoryControls.placement(
+                        for: historyOwner, frame: resolvedFrame, avoiding: activePage.frames
+                    )
                 }
                 if captureDepth == 0 { panel.restoreIfHidden() }
             }

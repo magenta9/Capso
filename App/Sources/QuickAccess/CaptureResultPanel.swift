@@ -23,7 +23,7 @@ class CaptureResultPanel: NSPanel {
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
     var isContextMenuOpen = false
-    private var isAutoDismissHeld: Bool {
+    var isAutoDismissHeld: Bool {
         isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed
     }
     private var isPointerInside = false
@@ -35,9 +35,13 @@ class CaptureResultPanel: NSPanel {
     /// Whether system Reduce Motion is enabled; injectable so motion tests run
     /// deterministically on hosts (such as CI runners) where Reduce Motion is on.
     var shouldReduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    private var isHiddenForDrag = false
+    private var isHiddenForDrag = false {
+        didSet { syncAccessoryVisibility() }
+    }
     private var transitionWindow: QuickAccessTransitionWindow?
-    private var isAnimatingEntrance = false
+    private var isAnimatingEntrance = false {
+        didSet { syncAccessoryVisibility() }
+    }
     private var isTemporarilyHidden = false
     let page = CapturePreviewPage()
     private var pendingPanelTargetFrame: NSRect?
@@ -49,7 +53,9 @@ class CaptureResultPanel: NSPanel {
             isMovableByWindowBackground = !isCollapsed
         }
     }
-    private var swipeTracker: QuickAccessSwipeTracker?
+    private var swipeTracker: QuickAccessSwipeTracker? {
+        didSet { if (oldValue == nil) != (swipeTracker == nil) { syncAccessoryVisibility() } }
+    }
     private var swipeOriginFrame = NSRect.zero
     private var swipeTimeout: Timer?
     /// Set when a swipe discards the card, so `close()` flies it out that way.
@@ -64,6 +70,29 @@ class CaptureResultPanel: NSPanel {
     private(set) var targetScreen: NSScreen
 
     var canDismissBySwipe: Bool { true }
+
+    var accessoryPanel: NSPanel? {
+        didSet {
+            guard accessoryPanel !== oldValue else { return }
+            if let oldValue {
+                removeChildWindow(oldValue)
+                oldValue.orderOut(nil)
+                if isVisible && isPointerInside { refreshAutoDismissAfterInteraction() }
+            }
+            if let accessoryPanel {
+                syncAccessoryVisibility()
+                addChildWindow(accessoryPanel, ordered: .above)
+            }
+        }
+    }
+
+    // AppKit moves and orders children with their parent but does not mirror its alpha.
+    private func syncAccessoryVisibility() {
+        guard let accessoryPanel else { return }
+        let hidden = isAnimatingEntrance || isHiddenForDrag || swipeTracker != nil
+        accessoryPanel.ignoresMouseEvents = hidden
+        accessoryPanel.alphaValue = hidden ? 0 : 1
+    }
 
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && !isTemporarilyHidden
@@ -478,7 +507,11 @@ class CaptureResultPanel: NSPanel {
     func refreshAutoDismissAfterInteraction() {
         // No hover exit arrives while a modal panel or context menu owns events,
         // so ask where the pointer actually is.
-        hoverChanged(frame.contains(pointerLocation()))
+        let point = pointerLocation()
+        let overAccessory = accessoryPanel.map {
+            $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point)
+        } ?? false
+        hoverChanged(frame.contains(point) || overAccessory)
     }
 
     private func showAfterExternalDrag() {
@@ -606,9 +639,10 @@ class CaptureResultPanel: NSPanel {
         )
     }
 
-    private func beginClosing() -> UUID? {
+    func beginClosing() -> UUID? {
         guard !isClosing else { return nil }
         isClosing = true
+        accessoryPanel = nil
         isTemporarilyHidden = false
         pendingPanelTargetFrame = nil
         ignoresMouseEvents = true

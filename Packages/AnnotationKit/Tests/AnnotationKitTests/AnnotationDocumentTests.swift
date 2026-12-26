@@ -6,6 +6,59 @@ import CoreGraphics
 
 @Suite("AnnotationDocument")
 struct AnnotationDocumentTests {
+    @Test("Reopening isolates changes and keeps the previous edits undoable")
+    @MainActor
+    func reopenWithEditableHistory() throws {
+        let original = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let frame = CGRect(x: 20, y: 30, width: 100, height: 50)
+        original.addObject(RectangleObject(rect: frame))
+        original.setCropRect(CGRect(x: 0, y: 0, width: 400, height: 200))
+
+        let reopened = original.copyForReopening()
+        #expect(!reopened.hasUnsavedChanges)
+        #expect(reopened.canUndo)
+        #expect(reopened.selectedObjectID == nil)
+        reopened.undo()
+        #expect(reopened.cropRect == nil)
+        #expect(reopened.hasUnsavedChanges)
+        reopened.redo()
+        #expect(reopened.cropRect == original.cropRect)
+        #expect(!reopened.hasUnsavedChanges)
+        reopened.undo()
+        let shape = try #require(reopened.objects.first as? RectangleObject)
+        reopened.beginDrag()
+        shape.move(by: CGSize(width: 40, height: 20))
+        reopened.endDrag()
+        #expect(reopened.hasUnsavedChanges)
+        #expect((original.objects.first as? RectangleObject)?.rect == frame)
+        #expect(original.cropRect != nil)
+        #expect(original.hasUnsavedChanges)
+        reopened.undo()
+        #expect((reopened.objects.first as? RectangleObject)?.rect == frame)
+    }
+
+    @Test("Reopening a document at its oldest retained undo step starts clean")
+    @MainActor
+    func reopenAtOldestRetainedStep() {
+        let original = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        for _ in 0...50 {
+            original.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 100, height: 50)))
+        }
+        while original.canUndo { original.undo() }
+        let reopened = original.copyForReopening()
+        #expect(!reopened.objects.isEmpty)
+        #expect(!reopened.hasUnsavedChanges)
+        reopened.redo()
+        #expect(reopened.hasUnsavedChanges)
+        reopened.undo()
+        #expect(!reopened.hasUnsavedChanges)
+        for _ in 0...50 {
+            reopened.addObject(RectangleObject(rect: CGRect(x: 22, y: 30, width: 100, height: 50)))
+        }
+        while reopened.canUndo { reopened.undo() }
+        #expect(reopened.hasUnsavedChanges)
+    }
+
     @Test("Add and remove objects")
     @MainActor
     func addRemove() {

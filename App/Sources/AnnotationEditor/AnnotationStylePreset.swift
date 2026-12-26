@@ -114,6 +114,7 @@ final class AnnotationToolSession {
     @ObservationIgnored private var isSyncingFromDefaults = false
     @ObservationIgnored private var isWritingDefaults = false
     @ObservationIgnored private var hasUnpersistedWidthEdit = false
+    @ObservationIgnored private var hasPendingSliderEdit = false
     @ObservationIgnored private var activeTextFontSizeModified = false
     @ObservationIgnored private var hasDeferredExternalDefaultsSync = false
     @ObservationIgnored private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
@@ -290,6 +291,10 @@ final class AnnotationToolSession {
     func handleSizeSliderEditingChanged(_ isEditing: Bool) {
         isAdjustingSizeSlider = isEditing
         guard !isEditing else { return }
+        if hasPendingSliderEdit {
+            document.endDrag()
+            hasPendingSliderEdit = false
+        }
         if isEditingText, let fontSize = activeTextFontSize {
             if hasUnpersistedWidthEdit {
                 persistWidth(fontSize, for: .text)
@@ -332,7 +337,9 @@ final class AnnotationToolSession {
         reconcileDeferredExternalDefaultsIfNeeded()
     }
 
-    func handleEscape(isCropMode: Bool = false, onExitCropMode: (() -> Void)? = nil) {
+    func handleEscape(
+        isCropMode: Bool = false, onExitCropMode: (() -> Void)? = nil, onIdle: (() -> Void)? = nil
+    ) {
         switch AnnotationEscapePolicy.action(
             isEditingText: isEditingText,
             isCropMode: isCropMode,
@@ -343,7 +350,7 @@ final class AnnotationToolSession {
         case .exitCropMode: onExitCropMode?()
         case .switchToSelectTool: switchToSelectTool()
         case .clearSelection: clearSelectionLocally()
-        case .none: break
+        case .none: onIdle?()
         }
     }
 
@@ -404,7 +411,13 @@ final class AnnotationToolSession {
     private func mutateSelectedObject<Object: AnnotationObject>(_ obj: Object, _ mutate: (Object) -> Void) {
         let oldStatic = AnnotationCanvasNSView.renderBounds(for: obj)
         let oldDynamic = AnnotationCanvasNSView.interactiveBounds(for: obj, isSelected: true, zoomScale: zoomScale)
+        if !hasPendingSliderEdit { document.beginDrag() }
         mutate(obj)
+        if isAdjustingSizeSlider {
+            hasPendingSliderEdit = true
+        } else {
+            document.endDrag()
+        }
         let newStatic = AnnotationCanvasNSView.renderBounds(for: obj)
         let newDynamic = AnnotationCanvasNSView.interactiveBounds(for: obj, isSelected: true, zoomScale: zoomScale)
         editRevision += 1

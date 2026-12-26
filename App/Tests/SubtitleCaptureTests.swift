@@ -58,6 +58,8 @@ final class SubtitleCaptureTests: XCTestCase {
         let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
         XCTAssertEqual(exported.width, 160)
         XCTAssertEqual(exported.height, 168)
+        XCTAssertEqual(coordinator.screenshotHistory.entries.map(\.result.mode), [.subtitles])
+        XCTAssertEqual(coordinator.screenshotHistory.entries.first?.preferredFileURL, png)
     }
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
@@ -78,6 +80,24 @@ final class SubtitleCaptureTests: XCTestCase {
             selectionRect: rect, screen: screen, frozenImage: nil
         ))
         XCTAssertNotNil(ready.onSubtitles)
+    }
+
+    func testClearingHistoryDuringSubtitleExportPreservesTheFileWithoutRestoringTheCapture() async throws {
+        let movie = try RecordingVideoFixture.make()
+        let png = movie.deletingPathExtension().appendingPathExtension("png")
+        defer {
+            try? FileManager.default.removeItem(at: movie)
+            try? FileManager.default.removeItem(at: png)
+        }
+        let coordinator = CaptureCoordinator(settings: AppSettings())
+        let editor = try await openMovie(movie, on: coordinator)
+        editor.capture()
+        await editor.operation?.value
+        editor.finish(.png(png))
+        coordinator.clearScreenshotHistory()
+        await editor.operation?.value
+        XCTAssertNotNil(ImageFileReader.image(at: png))
+        XCTAssertFalse(coordinator.hasScreenshotHistory)
     }
 
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {

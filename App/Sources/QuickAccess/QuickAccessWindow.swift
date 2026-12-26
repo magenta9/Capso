@@ -8,13 +8,17 @@ import SharedKit
 @MainActor
 @Observable
 final class QuickAccessPreferredFileState {
-    var url: URL?
+    private var file: SavedScreenshotFile?
+    var url: URL? {
+        get { file?.currentURL }
+        set { file = SavedScreenshotFile(newValue) }
+    }
     var isAutoSavePending: Bool
     var canShowInFinder: Bool = false
     var dragPreparationRequestCount: UInt64 = 0
 
     init(url: URL?, isAutoSavePending: Bool) {
-        self.url = url
+        self.file = SavedScreenshotFile(url)
         self.isAutoSavePending = isAutoSavePending
     }
 }
@@ -34,10 +38,60 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         didSet { syncShowInFinderAvailability() }
     }
     var onDismissedUnused: (() -> Void)?
+    var historyID: UUID?
+    var onShowHistory: (() -> Void)?
+    var onBackToLatest: (() -> Void)?
+    private var historyCount = 0
+    private var showsLatest = true
+    var historyPlacement: NSRect? {
+        didSet { if historyPlacement != oldValue { syncHistoryControls() } }
+    }
+
+    func updateHistory(count: Int, showsLatest: Bool) {
+        guard count != historyCount || showsLatest != self.showsLatest else { return }
+        historyCount = count
+        self.showsLatest = showsLatest
+        syncHistoryControls()
+    }
+
+    private func syncHistoryControls() {
+        guard historyCount > 0, let historyPlacement, !isClosing else {
+            accessoryPanel = nil
+            return
+        }
+        let controls = accessoryPanel as? QuickAccessHistoryControls ?? QuickAccessHistoryControls(card: self)
+        let target = historyPlacement.offsetBy(dx: frame.minX, dy: frame.minY)
+        controls.setFrame(target, display: false)
+        controls.update(card: self, count: historyCount, showsLatest: showsLatest)
+        accessoryPanel = controls
+    }
+
+    override func beginClosing() -> UUID? {
+        historyPlacement = nil
+        onShowHistory = nil
+        onBackToLatest = nil
+        onDismissedUnused = nil
+        return super.beginClosing()
+    }
 
     let delivery = CaptureDelivery()
     private let preferredFileState: QuickAccessPreferredFileState
     private let targetLanguageDisplay: String?
+
+    var isHistoryOpen = false {
+        didSet {
+            guard isHistoryOpen != oldValue else { return }
+            if isHistoryOpen {
+                stopAutoDismissTimer()
+            } else if isVisible {
+                refreshAutoDismissAfterInteraction()
+            }
+        }
+    }
+
+    override var isAutoDismissHeld: Bool {
+        super.isAutoDismissHeld || isHistoryOpen || isProtectedFromEviction
+    }
 
     override var canDismissBySwipe: Bool {
         !isProtectedFromEviction
