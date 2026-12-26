@@ -463,6 +463,7 @@ extension AnnotationTool {
         case .select: return String(localized: "Select")
         case .arrow: return String(localized: "Arrow")
         case .line: return String(localized: "Line")
+        case .ruler: return String(localized: "Pixel Ruler")
         case .rectangle: return String(localized: "Rectangle")
         case .ellipse: return String(localized: "Ellipse")
         case .text: return String(localized: "Text")

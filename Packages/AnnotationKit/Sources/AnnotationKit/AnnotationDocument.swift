@@ -80,6 +80,7 @@ public final class AnnotationDocument {
         case rectangle(rect: CGRect, cornerRadius: CGFloat, style: StrokeStyle)
         case ellipse(rect: CGRect, style: StrokeStyle)
         case line(start: CGPoint, end: CGPoint, controlPoint: CGPoint?, style: StrokeStyle)
+        case ruler(start: CGPoint, end: CGPoint, pixelsPerPoint: CGFloat, unit: RulerUnit, style: StrokeStyle)
         case arrow(start: CGPoint, end: CGPoint, controlPoint: CGPoint?, headLength: CGFloat, style: StrokeStyle)
         case freehand(points: [CGPoint], style: StrokeStyle)
         case pixelate(rect: CGRect, blockSize: CGFloat, mode: RedactionMode, style: StrokeStyle)
@@ -108,6 +109,11 @@ public final class AnnotationDocument {
                 return .ellipse(rect: ellipse.rect, style: ellipse.style)
             case let line as LineObject:
                 return .line(start: line.start, end: line.end, controlPoint: line.controlPoint, style: line.style)
+            case let ruler as RulerObject:
+                return .ruler(
+                    start: ruler.start, end: ruler.end, pixelsPerPoint: ruler.pixelsPerPoint,
+                    unit: ruler.unit, style: ruler.style
+                )
             case let arrow as ArrowObject:
                 return .arrow(
                     start: arrow.start,
@@ -159,6 +165,12 @@ public final class AnnotationDocument {
                     controlPoint: controlPoint.map { CGPoint(x: $0.x + dx, y: $0.y + dy) },
                     style: style
                 )
+            case let .ruler(start, end, pixelsPerPoint, unit, style):
+                return .ruler(
+                    start: CGPoint(x: start.x + dx, y: start.y + dy),
+                    end: CGPoint(x: end.x + dx, y: end.y + dy),
+                    pixelsPerPoint: pixelsPerPoint, unit: unit, style: style
+                )
             case let .arrow(start, end, controlPoint, headLength, style):
                 return .arrow(
                     start: CGPoint(x: start.x + dx, y: start.y + dy),
@@ -207,7 +219,7 @@ public final class AnnotationDocument {
             }
         }
 
-        func materialize(offset: CGSize) -> any AnnotationObject {
+        func materialize(offset: CGSize, imageSize: CGSize) -> any AnnotationObject {
             let dx = offset.width
             let dy = offset.height
             let hasOffset = dx != 0 || dy != 0
@@ -229,6 +241,13 @@ public final class AnnotationDocument {
                 )
                 obj.controlPoint = controlPoint.map { hasOffset ? CGPoint(x: $0.x + dx, y: $0.y + dy) : $0 }
                 return obj
+            case let .ruler(start, end, pixelsPerPoint, unit, style):
+                // Label placement follows the current selection, even for a pre-resize undo entry.
+                return RulerObject(
+                    start: CGPoint(x: start.x + dx, y: start.y + dy),
+                    end: CGPoint(x: end.x + dx, y: end.y + dy),
+                    pixelsPerPoint: pixelsPerPoint, unit: unit, imageSize: imageSize, style: style
+                )
             case let .arrow(start, end, controlPoint, headLength, style):
                 let obj = ArrowObject(
                     start: hasOffset ? CGPoint(x: start.x + dx, y: start.y + dy) : start,
@@ -560,10 +579,15 @@ public final class AnnotationDocument {
     @discardableResult
     public func duplicateSelected(by offset: CGSize) -> Bool {
         guard let selectedObject else { return false }
-        let duplicate = selectedObject.copy()
-        duplicate.move(by: offset)
-        addObject(duplicate)
+        insertCopy(of: selectedObject, offset: offset)
         return true
+    }
+
+    func insertCopy(of object: any AnnotationObject, offset: CGSize) {
+        let duplicate = object.copy()
+        let delta = (duplicate as? RulerObject)?.constrainedTranslation(offset, within: imageSize) ?? offset
+        duplicate.move(by: delta)
+        addObject(duplicate)
     }
 
     public func selectObject(id: ObjectID?) {
@@ -653,14 +677,18 @@ public final class AnnotationDocument {
     /// Updates the backing image size while keeping annotation coordinates meaningful.
     /// Used when the visible canvas grows or shifts around already-created objects.
     public func updateImageSizePreservingObjects(size: CGSize, objectOffset: CGSize = .zero) {
+        let sizeChanged = imageSize != size
         imageSize = size
         cropRect = nil
-        if objectOffset != .zero {
+        if sizeChanged || objectOffset != .zero {
             isApplyingInternalTransform = true
             for object in objects {
-                object.move(by: objectOffset)
+                if sizeChanged, let ruler = object as? RulerObject { ruler.imageSize = size }
+                if objectOffset != .zero { object.move(by: objectOffset) }
             }
             isApplyingInternalTransform = false
+        }
+        if objectOffset != .zero {
             if let pending = pendingDrag {
                 for key in pending.beforeSnapshots.keys {
                     if let snap = pending.beforeSnapshots[key] {
@@ -725,7 +753,7 @@ public final class AnnotationDocument {
 
         case let .removed(index, snapshot):
             let clamped = max(0, min(index, objects.count))
-            let restored = snapshot.materialize(offset: offset)
+            let restored = snapshot.materialize(offset: offset, imageSize: imageSize)
             let shiftedSnap = offset == .zero ? snapshot : snapshot.shifted(by: offset)
             objects.insert(restored, at: clamped)
             objectsByID[restored.id] = restored
@@ -745,7 +773,7 @@ public final class AnnotationDocument {
             guard index >= 0 && index < objects.count else { return .noOp }
             let currentObj = objects[index]
             let liveNewSnapshot = ObjectSnapshot.capture(currentObj)
-            let restored = old.materialize(offset: offset)
+            let restored = old.materialize(offset: offset, imageSize: imageSize)
             let shiftedOld = offset == .zero ? old : old.shifted(by: offset)
             replaceObject(at: index, oldObject: currentObj, with: restored)
             return .modified(index: index, old: shiftedOld, new: liveNewSnapshot)
@@ -800,7 +828,7 @@ public final class AnnotationDocument {
 
         case let .added(index, snapshot):
             let clamped = max(0, min(index, objects.count))
-            let restored = snapshot.materialize(offset: offset)
+            let restored = snapshot.materialize(offset: offset, imageSize: imageSize)
             let shiftedSnap = offset == .zero ? snapshot : snapshot.shifted(by: offset)
             objects.insert(restored, at: clamped)
             objectsByID[restored.id] = restored
@@ -830,7 +858,7 @@ public final class AnnotationDocument {
             guard index >= 0 && index < objects.count else { return .noOp }
             let currentObj = objects[index]
             let liveOldSnapshot = ObjectSnapshot.capture(currentObj)
-            let restored = new.materialize(offset: offset)
+            let restored = new.materialize(offset: offset, imageSize: imageSize)
             let shiftedNew = offset == .zero ? new : new.shifted(by: offset)
             let _ = old
             replaceObject(at: index, oldObject: currentObj, with: restored)
@@ -940,6 +968,9 @@ public final class AnnotationDocument {
     }
 
     private func registerObjectMetadata(_ object: any AnnotationObject, at index: Int) {
+        if let ruler = object as? RulerObject, ruler.imageSize != imageSize {
+            ruler.imageSize = imageSize
+        }
         if object is SpotlightObject {
             spotlightCount += 1
         }
