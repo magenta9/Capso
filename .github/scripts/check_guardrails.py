@@ -361,7 +361,7 @@ def check_localized_string_literals() -> list[str]:
         catalog_keys[catalog.stem] = set(data.get("strings", {}).keys())
 
     if "Localizable" not in catalog_keys:
-        return []
+        return ["App/Resources/Localizable.xcstrings: missing default localization catalog"]
 
     swift_files = sorted(
         list((ROOT / "App/Sources").rglob("*.swift"))

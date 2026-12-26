@@ -51,15 +51,6 @@ struct RecordingFileIdentity: Equatable, Sendable {
             modifiedNanoseconds: info.st_mtimespec.tv_nsec
         )
     }
-
-    nonisolated static func hasNonEmptyRegularFile(at url: URL) -> Bool {
-        var info = stat()
-        guard stat(url.path, &info) == 0,
-              (info.st_mode & S_IFMT) == S_IFREG else {
-            return false
-        }
-        return info.st_size > 0
-    }
 }
 
 // MARK: - Single-Flight Recording Delivery Session
@@ -288,7 +279,8 @@ final class RecordingDeliverySession {
             let artifact = try await exportFn(source, options, { value in
                 multicaster.broadcast(value)
             })
-            guard let artifactIdentity = RecordingFileIdentity.of(artifact),
+            guard RecordingFileIdentity.of(source) == currentIdentity,
+                  let artifactIdentity = RecordingFileIdentity.of(artifact),
                   artifactIdentity.fileSize > 0 else {
                 try? FileManager.default.removeItem(at: artifact)
                 try? FileManager.default.removeItem(at: destination)

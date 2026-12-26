@@ -303,6 +303,36 @@ struct RecordingWindowCaptureTests {
         ) == .updateSourceRect(CGRect(x: 460, y: 100, width: 640, height: 420)))
     }
 
+    @Test("Same-display resolution change notifies stationary tracked window with updated display frame")
+    func sameDisplayResolutionChangeNotifiesStationaryWindow() {
+        let stationaryWindow = CGRect(x: 100, y: 100, width: 800, height: 500)
+        let beforeDisplay = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let afterDisplay = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+
+        // Unchanged resolution emits nothing.
+        #expect(RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: stationaryWindow,
+            displays: [(1, beforeDisplay)],
+            activeDisplayID: 1,
+            lastNotifiedFrame: stationaryWindow,
+            lastNotifiedDisplayID: 1,
+            lastNotifiedDisplayFrame: beforeDisplay
+        ) == nil)
+
+        // Resolution change 1440x900 -> 1920x1080 on the same display must still notify coordinator.
+        let resized = RecordingWindowCaptureGeometry.trackedWindowNotification(
+            windowFrame: stationaryWindow,
+            displays: [(1, afterDisplay)],
+            activeDisplayID: 1,
+            lastNotifiedFrame: stationaryWindow,
+            lastNotifiedDisplayID: 1,
+            lastNotifiedDisplayFrame: beforeDisplay
+        )
+        #expect(resized?.frame == stationaryWindow)
+        #expect(resized?.displayID == 1)
+        #expect(resized?.displayFrame == afterDisplay)
+    }
+
     @Test("ClickHighlightWindow updates its frame and contentView bounds when display resolution changes")
     @MainActor
     func clickHighlightUpdatesScreenFrame() {

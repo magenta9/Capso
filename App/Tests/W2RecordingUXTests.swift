@@ -3676,6 +3676,55 @@ final class W2RecordingUXTests: XCTestCase {
             "External replacement video B placed before recovery Task ran must NOT be deleted on Discard"
         )
         XCTAssertEqual(try Data(contentsOf: recoveredTakeA), replacementVideoBBytes)
+
+        // 4. Mid-export source replacement fails delivery and preserves the live file;
+        //    mid-copy atomic replacement of the staged shared artifact also fails Save and preserves source.
+        let swapDir = tempDir.appendingPathComponent("mid-export-and-copy", isDirectory: true)
+        try FileManager.default.createDirectory(at: swapDir, withIntermediateDirectories: true)
+        let midExportSource = swapDir.appendingPathComponent("mid-export.mov")
+        let swappedBytes = Data("swapped-mid-export-bytes".utf8)
+        try Data("original-mid-export".utf8).write(to: midExportSource)
+        let swapSession = RecordingDeliverySession(
+            sourceURL: midExportSource,
+            exporter: { source, options, _ in
+                try swappedBytes.write(to: source, options: .atomic)
+                try Data("exported-from-swapped".utf8).write(to: options.destination)
+                return options.destination
+            }
+        )
+        let swapDest = swapDir.appendingPathComponent("out-swap.mp4")
+        do {
+            _ = try await swapSession.materializeSharedArtifact(
+                format: .video, codec: .h264, to: swapDest, progress: nil
+            )
+            XCTFail("Expected mid-export source identity mismatch to throw")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: swapDest.path))
+        }
+
+        let copySource = swapDir.appendingPathComponent("mid-copy.mov")
+        try Data("original-mid-copy".utf8).write(to: copySource)
+        let copySession = RecordingDeliverySession(
+            sourceURL: copySource,
+            exporter: { _, options, _ in
+                try Data("authentic-artifact-payload".utf8).write(to: options.destination)
+                return options.destination
+            },
+            fileCopier: { stagedSource, destination in
+                try Data("replaced-staged-artifact!!".utf8).write(to: stagedSource, options: .atomic)
+                try FileManager.default.copyItem(at: stagedSource, to: destination)
+            }
+        )
+        let copyDest = swapDir.appendingPathComponent("out-copy.mp4")
+        do {
+            _ = try await copySession.materializeSharedArtifact(
+                format: .video, codec: .h264, to: copyDest, progress: nil
+            )
+            XCTFail("Expected atomic replacement of staged artifact during copy to throw")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: copyDest.path))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copySource.path))
     }
 
     // MARK: - Helpers
