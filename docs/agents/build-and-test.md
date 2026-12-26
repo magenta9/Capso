@@ -28,7 +28,6 @@ Prefer the repo scripts over hand-rolling `DEVELOPER_DIR` / signing flags:
 `CapsoTests` runs inside the live macOS AppKit session:
 
 - **Focus-sensitive shortcut tests** (e.g., `CaptureAllInOneAnnotationShortcutTests`): focus shifts during a long full run can cause spurious failures. Re-run isolated with `.github/scripts/verify.sh --app-only --no-build --only CaptureAllInOneAnnotationShortcutTests`.
-- **Pre-existing `CapsoTests/LongCaptureOverlayTests` layout-loop baseline issue**: pass `--skip LongCaptureOverlayTests` during full-suite baselines so this baseline AppKit layout loop does not mask regressions.
 
 ## Direct commands & toolchain gotchas
 
