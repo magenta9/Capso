@@ -75,8 +75,8 @@ xcodebuild build-for-testing \
   -project Capso.xcodeproj \
   -scheme Capso \
   -destination 'platform=macOS' \
-  CODE_SIGN_STYLE=Automatic \
   CODE_SIGN_IDENTITY="-" \
+  CODE_SIGNING_REQUIRED=NO \
   DEVELOPMENT_TEAM="" \
   -quiet
 
