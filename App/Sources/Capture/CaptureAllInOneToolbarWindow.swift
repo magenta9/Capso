@@ -740,9 +740,21 @@ final class CaptureAllInOneToolbarWindow {
             && annotationOverlay?.isEditingText != true && annotationOverlay?.isTextViewFocused != true
     }
 
-    private func handleSelectionCenterLock(_ event: NSEvent) -> Bool {
-        guard let selectionOverlayView, event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode,
-              canUseCanvasShortcut(event) else { return false }
+    private func handleCenterLock(_ event: NSEvent) -> Bool {
+        guard let selectionOverlayView else { return false }
+        let canvas = annotationOverlay?.canvasWindow?.firstResponder as? AnnotationCanvasNSView
+        guard event.keyCode == selectionOverlayView.squareCenterLockShortcut.keyCode
+                || event.keyCode == canvas?.squareCenterLockShortcut.keyCode,
+              !(event.window?.firstResponder is NSText), canUseCanvasShortcut(event) else { return false }
+
+        // The two panels can retain different first responders. A new selection
+        // owns its drag even when the annotation canvas still has keyboard focus.
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if !selectionOverlayView.isCreateDrag, let canvas,
+           event.keyCode == canvas.squareCenterLockShortcut.keyCode,
+           event.type == .keyUp || modifiers == .shift {
+            return event.isARepeat || canvas.handleCenterLockKeyEvent(event)
+        }
         return selectionOverlayView.handleCenterLockKeyEvent(event)
     }
 
@@ -776,7 +788,7 @@ final class CaptureAllInOneToolbarWindow {
         if isUnrelatedCapsoTextInputActive(for: event) { return event }
         guard owns(window: event.window) else { return event }
         if event.type == .keyUp {
-            if handleSelectionCenterLock(event) { return nil }
+            if handleCenterLock(event) { return nil }
             return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
         }
         guard event.type == .keyDown else { return event }
@@ -787,7 +799,7 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         }
 
-        if handleSelectionCenterLock(event) { return nil }
+        if handleCenterLock(event) { return nil }
         if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) { return nil }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 49, let selectionOverlayView {
@@ -1665,7 +1677,7 @@ final class AllInOneSelectionOverlayView: NSView {
         return result.consumed
     }
 
-    private var isCreateDrag: Bool {
+    fileprivate var isCreateDrag: Bool {
         if case .create = dragOperation { return true }
         return false
     }
@@ -1750,6 +1762,7 @@ final class AllInOneSelectionOverlayView: NSView {
 
     fileprivate func cancelSelectionDrag() {
         dragOperation = .none
+        centerLockTracker.reset()
         hasDragMotion = false
         snapDrag = nil
         snapGuides.clear()

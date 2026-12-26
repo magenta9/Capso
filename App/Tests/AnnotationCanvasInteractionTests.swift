@@ -1974,6 +1974,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         let view = AnnotationCanvasNSView(frame: frame)
         view.document = document
         view.currentTool = tool
+        view.centerLockForPress = { _, _ in CenterLockKeyTracker() }
 
         let hostWindow = NSWindow(
             contentRect: frame,

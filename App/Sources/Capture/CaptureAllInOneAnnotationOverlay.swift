@@ -348,6 +348,7 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func setInteractionEnabled(_ enabled: Bool) {
+        if !enabled { canvasView?.resetModifierGestures() }
         session?.isInteractionEnabled = enabled
         canvasWindow?.ignoresMouseEvents = !enabled
         toolbarWindow?.ignoresMouseEvents = !enabled

@@ -264,7 +264,7 @@ final class AnnotationCanvasNSView: NSView {
 
     var document: AnnotationDocument? {
         didSet {
-            if document !== oldValue { endCopyDrag() }
+            if document !== oldValue { resetModifierGestures() }
         }
     }
     var annotationClipboard = AnnotationClipboard.shared
@@ -356,7 +356,7 @@ final class AnnotationCanvasNSView: NSView {
     var currentTool: AnnotationTool = .select {
         didSet {
             guard oldValue != currentTool else { return }
-            endCopyDrag()
+            resetModifierGestures()
             sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
             cancelStudioRulerEdit()
         }
@@ -420,7 +420,7 @@ final class AnnotationCanvasNSView: NSView {
     var isInteractionDisabled: Bool = false {
         didSet {
             if isInteractionDisabled {
-                endCopyDrag()
+                resetModifierGestures()
                 cancelStudioRulerEdit()
             }
         }
@@ -484,6 +484,12 @@ final class AnnotationCanvasNSView: NSView {
     private var squareLock = false
     /// Whether the configurable extra key (default C) is held.
     private var centerLockTracker = CenterLockKeyTracker()
+    /// A press can arrive before the key-down event. Sample the keyboard only at this boundary.
+    var centerLockForPress: (NSEvent.ModifierFlags, SquareCenterLockShortcut) -> CenterLockKeyTracker = { flags, shortcut in
+        var tracker = CenterLockKeyTracker()
+        tracker.syncOnMouseDown(modifiers: flags, shortcut: shortcut)
+        return tracker
+    }
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
@@ -527,6 +533,23 @@ final class AnnotationCanvasNSView: NSView {
     override var wantsUpdateLayer: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        resetModifierGestures()
+        return true
+    }
+
+    func resetModifierGestures() {
+        endCopyDrag()
+        guard centerLockTracker.isHeld else { return }
+        centerLockTracker.reset()
+        refreshConstrainedPreview()
+    }
+
+    @objc private func canvasWindowDidResignKey(_ notification: Notification) {
+        resetModifierGestures()
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -646,9 +669,12 @@ final class AnnotationCanvasNSView: NSView {
     // Without this, the NSView hosted inside SwiftUI's NSHostingView never
     // receives key events and the system just beeps.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+            resetModifierGestures()
+        }
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            endCopyDrag()
             cancelPendingZoomRasterization()
         }
     }
@@ -657,13 +683,18 @@ final class AnnotationCanvasNSView: NSView {
         super.viewDidMoveToWindow()
         lastAppliedCursor = nil
         updateScrollClipViewObserver()
-        if window == nil {
+        guard let window else {
             cancelPendingZoomRasterization()
             return
         }
+        // A window can lose key status without changing its first responder.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(canvasWindowDidResignKey(_:)),
+            name: NSWindow.didResignKeyNotification, object: window
+        )
         syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
         if !StudioTextInputFocus.isInspectorTextInputFocused(in: window) {
-            window?.makeFirstResponder(self)
+            window.makeFirstResponder(self)
         }
     }
 
@@ -2337,10 +2368,7 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = point
         dragCurrent = point
         squareLock = event.modifierFlags.contains(.shift)
-        centerLockTracker.syncOnMouseDown(
-            modifiers: event.modifierFlags,
-            shortcut: squareCenterLockShortcut
-        )
+        centerLockTracker = centerLockForPress(event.modifierFlags, squareCenterLockShortcut)
         isDragging = true
         lastPreviewDirtyImageRect = nil
         hasBegunObjectDrag = false
@@ -3006,13 +3034,8 @@ final class AnnotationCanvasNSView: NSView {
     override func flagsChanged(with event: NSEvent) {
         let nextSquareLock = event.modifierFlags.contains(.shift)
         if nextSquareLock != squareLock {
-            let previousPreviewRect = lastPreviewDirtyImageRect
             squareLock = nextSquareLock
-            if isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
-                let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
-                lastPreviewDirtyImageRect = nextPreviewRect
-                invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
-            }
+            refreshConstrainedPreview()
         }
         if currentTool == .select, !isDragging, !isEditingText, let window {
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -3113,14 +3136,22 @@ final class AnnotationCanvasNSView: NSView {
     /// when the extra key was handled and should not propagate.
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let previousPreviewRect = lastPreviewDirtyImageRect
-        let result = centerLockTracker.handle(event, shortcut: squareCenterLockShortcut)
-        if result.shouldUpdateGeometry, isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
-            let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
-            lastPreviewDirtyImageRect = nextPreviewRect
-            invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
-        }
+        guard !isEffectivelyInteractionDisabled, !isEditingText else { return false }
+        let wasHeld = centerLockTracker.isHeld
+        guard event.type != .keyUp || wasHeld else { return false }
+        let result = centerLockTracker.handle(
+            event, shortcut: squareCenterLockShortcut, requireShiftOrDrag: true,
+            isActiveDrag: isDragging && AnnotationDragConstraint.kind(for: currentTool) != .none
+        )
+        if result.shouldUpdateGeometry, wasHeld != centerLockTracker.isHeld { refreshConstrainedPreview() }
         return result.consumed
+    }
+
+    private func refreshConstrainedPreview() {
+        guard isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none else { return }
+        let next = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
+        invalidateDynamicImageMutation(previous: lastPreviewDirtyImageRect, current: next)
+        lastPreviewDirtyImageRect = next
     }
 
     /// Handles annotation-object shortcuts (⌘C / ⌘V / ⌘D / ⌘Z / ⇧⌘Z).
