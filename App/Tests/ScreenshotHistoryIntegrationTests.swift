@@ -226,7 +226,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         )
         let controls = try XCTUnwrap(card.accessoryPanel)
         let original = card.frame.size
-        card.finishAutoSave(url: nil, failureReason: "disk")
+        card.finishAutoSave(file: nil, failureReason: "disk")
         capture.restoreScreenshot(id)
 
         let resized = expectation(forNotification: NSWindow.didResizeNotification, object: card)
@@ -252,7 +252,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
             XCTFail("A recovered card must not expand for the previous failure")
             resize()
         }
-        card.finishAutoSave(url: nil, failureReason: "disk")
+        card.finishAutoSave(file: nil, failureReason: "disk")
         card.contentView?.needsLayout = true
         card.layoutIfNeeded()
         card.delivery.clearFailure()
@@ -269,7 +269,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
             )
             defer { card.close() }
             let original = card.frame
-            card.finishAutoSave(url: nil, failureReason: "disk")
+            card.finishAutoSave(file: nil, failureReason: "disk")
             if measureBeforeRemoval {
                 card.contentView?.needsLayout = true
                 card.layoutIfNeeded()
