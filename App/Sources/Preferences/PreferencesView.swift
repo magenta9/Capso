@@ -74,35 +74,34 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
 }
 
 struct PreferencesView: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var selectedTab: PreferencesTab
+    let navigation: PreferencesNavigation
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
 
     init(viewModel: PreferencesViewModel, updateManager: UpdateManager?, initialTab: PreferencesTab? = nil) {
         self.viewModel = viewModel
         self.updateManager = updateManager
-        self._selectedTab = State(initialValue: initialTab ?? .general)
+        navigation = PreferencesNavigation(initialTab: initialTab ?? .general)
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
-            content
-        }
-        .frame(minWidth: 680, maxWidth: 780, minHeight: 480, maxHeight: 860)
-        .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            if let tab = Self.resolveTab(from: notification.object) {
-                selectedTab = tab
+        Group {
+#if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                splitLayout
             } else {
-                selectedTab = .screenshots
+                legacyLayout
             }
+#else
+            legacyLayout
+#endif
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
+            navigation.show(Self.resolveTab(from: notification.object) ?? .screenshots)
         }
         .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
             if let tab = Self.resolveTab(from: notification.object) {
-                selectedTab = tab
+                navigation.show(tab)
             }
         }
     }
@@ -117,34 +116,46 @@ struct PreferencesView: View {
         return nil
     }
 
-    @ViewBuilder
-    private var sidebar: some View {
 #if compiler(>=6.2)
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) {
-                sidebarContent
-            }
-        } else {
-            sidebarContent
-        }
-#else
-        sidebarContent
-#endif
-    }
-
-    private var sidebarContent: some View {
-        VStack(spacing: 2) {
-            ForEach(PreferencesTab.allCases, id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: selectedTab == tab) {
-                    selectedTab = tab
+    @available(macOS 26.0, *)
+    private var splitLayout: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: Binding<PreferencesTab?>(
+                get: { navigation.selectedTab },
+                set: { if let tab = $0 { navigation.show(tab) } }
+            )) {
+                ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                    Label(tab.title, systemImage: tab.icon)
+                        .lineLimit(2)
+                        .typeSelectEquivalent(Text(verbatim: ""))
+                        .tag(tab)
                 }
             }
-            Spacer()
+            .listStyle(.sidebar)
+            .toolbar(removing: .sidebarToggle)
+            .navigationSplitViewColumnWidth(180)
+        } detail: {
+            content
+                .clipped()
+                .toolbar {
+                    ToolbarItemGroup(placement: .navigation) {
+                        Button("Back", systemImage: "chevron.backward", action: navigation.goBack)
+                            .disabled(!navigation.canGoBack)
+                            .keyboardShortcut("[")
+                            .help("Back")
+                        Button("Forward", systemImage: "chevron.forward", action: navigation.goForward)
+                            .disabled(!navigation.canGoForward)
+                            .keyboardShortcut("]")
+                            .help("Forward")
+                    }
+                }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 8)
-        .frame(width: 180)
-        .background(PreferencesGlassPalette.forScheme(colorScheme).sidebarBackground.color)
+        .navigationTitle(Text("Capso Settings"))
+    }
+#endif
+
+    var legacyLayout: some View {
+        LegacySettingsLayout(navigation: navigation, detail: content)
     }
 
     @ViewBuilder
@@ -165,7 +176,7 @@ struct PreferencesView: View {
     private var scrollContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                switch selectedTab {
+                switch navigation.selectedTab {
                 case .general:
                     GeneralSettingsView(viewModel: viewModel, updateManager: updateManager)
                 case .permissions:
@@ -186,7 +197,37 @@ struct PreferencesView: View {
             .padding(.vertical, 24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .id(selectedTab)
+        .id(navigation.selectedTab)
+    }
+}
+
+private struct LegacySettingsLayout<Detail: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let navigation: PreferencesNavigation
+    let detail: Detail
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebarContent
+            Divider()
+                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
+            detail
+        }
+    }
+
+    private var sidebarContent: some View {
+        VStack(spacing: 2) {
+            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                SidebarButton(tab: tab, isSelected: navigation.selectedTab == tab) {
+                    navigation.show(tab)
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .frame(width: 180)
+        .background(PreferencesGlassPalette.forScheme(colorScheme).sidebarBackground.color)
     }
 }
 
