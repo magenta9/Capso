@@ -63,13 +63,11 @@ struct SettingsContent<Content: View>: View {
                     .allowsHitTesting(false)
                     .task(id: visit) {
                         guard let visit, navigation.destination == visit else { return }
+                        // Removing or collapsing a revealed row cancels its task.
+                        defer { navigation.clearHighlight(visit) }
+                        guard !Task.isCancelled else { return }
                         proxy.scrollTo(visit.target, anchor: .center)
-                        do {
-                            try await Task.sleep(for: .milliseconds(1500))
-                        } catch {
-                            return
-                        }
-                        navigation.clearHighlight(visit)
+                        try? await Task.sleep(for: .milliseconds(1500))
                     }
             }
         }

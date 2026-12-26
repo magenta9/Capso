@@ -119,6 +119,96 @@ final class SettingsSearchInteractionTests: XCTestCase {
         }
     }
 
+    private func makeSettings(
+        tab: PreferencesTab, updates: UpdateManager? = nil
+    ) throws -> (PreferencesView, NSWindow) {
+        let suite = "SettingsSearchInteractionTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let model = PreferencesViewModel(
+            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(),
+            networkPolicy: NetworkPolicy(isOffline: updates == nil)
+        )
+        let root = PreferencesView(viewModel: model, updateManager: updates, initialTab: tab)
+        let window = PreferencesWindow.makeWindow(content: root)
+        window.alphaValue = 0
+        window.isRestorable = false
+        window.animationBehavior = .none
+        window.orderBack(nil)
+        PreferencesWindow.applySizeLimits(to: window)
+        window.setContentSize(window.minSize)
+        return (root, window)
+    }
+
+    func testCancelButtonClearsTheFieldAndResultsWithAndWithoutAnEditor() async throws {
+        let (root, window) = try makeSettings(tab: .recording)
+        defer { window.close() }
+        let content = try XCTUnwrap(window.contentView)
+        func searchField() -> NSSearchField? {
+            descendants(content).compactMap { $0 as? NSSearchField }.first
+        }
+        func scrollViews() -> [NSScrollView] {
+            descendants(content).compactMap { $0 as? NSScrollView }
+        }
+        await layout(window) { searchField() != nil && !scrollViews().isEmpty }
+        let field = try XCTUnwrap(searchField())
+        let cell = try XCTUnwrap(field.cell as? NSSearchFieldCell)
+        let cancel = try XCTUnwrap(cell.cancelButtonCell)
+        let initialCount = scrollViews().count
+        for focused in [true, false] {
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.insertText("scroll", replacementRange: NSRange(location: 0, length: 0))
+            await layout(window) { scrollViews().count > initialCount }
+            XCTAssertEqual(root.navigation.query, "scroll")
+            XCTAssertGreaterThan(scrollViews().count, initialCount)
+            if !focused { XCTAssertTrue(window.makeFirstResponder(nil)) }
+            XCTAssertEqual(field.currentEditor() != nil, focused)
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(cancel.action), to: cancel.target, from: cancel))
+            await layout(window) { scrollViews().count == initialCount }
+            XCTAssertTrue(field.stringValue.isEmpty)
+            XCTAssertTrue(root.navigation.query.isEmpty, "focused = \(focused)")
+            XCTAssertFalse(root.navigation.isSearching)
+            XCTAssertEqual(scrollViews().count, initialCount)
+        }
+    }
+
+    func testRemovingARevealedTimestampRowEndsTheVisitBeforeItReappears() async throws {
+        let (root, window) = try makeSettings(tab: .screenshots)
+        defer { window.close() }
+        let navigation = root.navigation
+        let model = root.viewModel
+        model.screenshotTimestampEnabled = true
+        let entry = try XCTUnwrap(SettingsSearch.matches(
+            "Timestamp Position", viewModel: model, updateManager: nil
+        ).first)
+        XCTAssertEqual(entry.id, .item(.screenshotTimestampPosition))
+        let content = try XCTUnwrap(window.contentView)
+        func detail() -> NSScrollView? {
+            descendants(content).compactMap { $0 as? NSScrollView }.max { $0.bounds.width < $1.bounds.width }
+        }
+        await layout(window) { (detail()?.bounds.width ?? 0) > 300 }
+        let scroll = try XCTUnwrap(detail())
+        navigation.open(entry)
+        await layout(window) { scroll.documentVisibleRect.minY > 0 }
+        let first = try XCTUnwrap(navigation.destination)
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 0)
+        model.screenshotTimestampEnabled = false
+        await layout(window) { navigation.destination == nil }
+        XCTAssertNil(navigation.destination)
+        scroll.contentView.scroll(to: .zero)
+        let collapsedHeight = scroll.documentView?.bounds.height ?? 0
+        model.screenshotTimestampEnabled = true
+        await layout(window) { (scroll.documentView?.bounds.height ?? 0) > collapsedHeight }
+        XCTAssertNil(navigation.destination)
+        XCTAssertEqual(scroll.documentVisibleRect.minY, 0, accuracy: 1)
+        navigation.open(entry)
+        await layout(window) { scroll.documentVisibleRect.minY > 0 }
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, 0)
+        XCTAssertNotEqual(navigation.destination, first)
+        XCTAssertEqual(navigation.destination?.target, entry.id)
+    }
+
     func testReturnRevealsTheRealAdvancedRecorderAndClearingKeepsFocus() async throws {
         let suite = "SettingsSearchInteractionTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

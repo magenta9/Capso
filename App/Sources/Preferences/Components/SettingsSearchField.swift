@@ -33,6 +33,8 @@ struct SettingsSearchField: NSViewRepresentable {
         field.sendsSearchStringImmediately = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.searchFieldAction(_:))
         return field
     }
 
@@ -62,6 +64,13 @@ struct SettingsSearchField: NSViewRepresentable {
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSSearchField else { return }
             parent.navigation.search(field.stringValue)
+        }
+
+        // Without a field editor the native cancel button sends only the control action.
+        @objc func searchFieldAction(_ field: NSSearchField) {
+            guard field.stringValue.isEmpty, !parent.navigation.query.isEmpty,
+                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
+            parent.navigation.search("")
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
