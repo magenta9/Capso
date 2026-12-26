@@ -374,12 +374,184 @@ final class CaptureSelectionSnappingTests: XCTestCase {
         XCTAssertEqual(editor.currentSelectionRect.maxX, 337)
     }
 
+    private func draggedRightEdge(_ source: SelectionSnapSource) throws -> CGFloat {
+        let rect = CGRect(x: 112, y: 200, width: 185, height: 180)
+        var drag = SelectionSnapDrag(
+            field: try XCTUnwrap(source.field), operation: .create, start: rect.origin, timestamp: 0, minimumSize: 5
+        )
+        return drag.update(
+            rawRect: rect, pointer: CGPoint(x: rect.maxX, y: rect.maxY), timestamp: 0.5,
+            bypassed: false, align: source.alignedForEditor
+        ).rect.maxX
+    }
+
     func testRearrangedDisplayCannotShiftFrozenWindowEdges() throws {
         let image = try makeImage()
         let session = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [1: (bounds, image)]))
         session.install(SelectionSnapWindows(selectable: [target]), excluding: [], on: [1])
-        XCTAssertNotNil(session.source(displayID: 1, bounds: bounds, image: image))
-        XCTAssertNil(session.source(displayID: 1, bounds: bounds.offsetBy(dx: 100, dy: 0), image: image))
+        let moved = try XCTUnwrap(session.source(displayID: 1, bounds: bounds.offsetBy(dx: 100, dy: -50), image: image))
+        XCTAssertEqual(moved.bounds, bounds)
+        XCTAssertEqual(try draggedRightEdge(moved), 300)
+        XCTAssertNil(session.source(displayID: 1, bounds: bounds.insetBy(dx: 50, dy: 0), image: image))
+    }
+
+    func testChangedResolutionOrRemovedDisplayCancelsFrozenSelectionBeforeHandoff() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let live = CGDisplayBounds(screen.displayID)
+        for (id, frozen) in [(screen.displayID, live.insetBy(dx: -100, dy: -50)), (CGDirectDisplayID.max, live)] {
+            let image = try makeImage(size: frozen.size)
+            let session = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [id: (frozen, image)]))
+            let source = try XCTUnwrap(session.source(displayID: id, bounds: frozen, image: image))
+            let overlay = CaptureOverlayWindow(
+                screen: screen, settings: AppSettings(), handlesGlobalKeyEvents: false,
+                smartSelection: .screenshot, snapSource: source, displayID: id
+            )
+            defer { overlay.deactivate() }
+            let view = try XCTUnwrap(overlay.contentView as? CaptureOverlayView)
+            var cancelled = false
+            overlay.onCancelled = { cancelled = true }
+            overlay.onAreaSelected = { _, _ in XCTFail("A stale selection reached the capture destination") }
+            NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+            XCTAssertNil(source.field)
+            view.onSelectionComplete?(CGRect(x: 0, y: 200, width: 300, height: 180))
+            XCTAssertTrue(cancelled)
+        }
+    }
+
+    func testTranslationUpdatesAdjacentDisplaysAndScaleChangeRetiresTheFreeze() throws {
+        let first = try makeImage()
+        let second = try makeImage()
+        let right = bounds.offsetBy(dx: bounds.width, dy: 0)
+        let original = SelectionDisplayLayout(bounds: [1: bounds, 2: right], scales: [1: 2, 2: 1])
+        let session = try XCTUnwrap(SelectionSnapSession(
+            mode: .windows, displays: [1: (bounds, first), 2: (right, second)], layout: original
+        ))
+        let source = try XCTUnwrap(session.source(displayID: 1, bounds: bounds, image: first))
+        var invalidations = 0
+        session.onInvalidation = { invalidations += 1 }
+        var moved = original
+        moved.bounds[2] = bounds.offsetBy(dx: -bounds.width, dy: -100)
+        session.updateLayout(moved)
+        XCTAssertEqual(session.displayBounds, moved.bounds)
+        XCTAssertNotNil(source.field)
+        let other = try XCTUnwrap(session.source(displayID: 2, bounds: try XCTUnwrap(moved.bounds[2]), image: second))
+        XCTAssertEqual(other.bounds, right)
+
+        moved.scales[1] = 1
+        session.updateLayout(moved)
+        session.updateLayout(original)
+        XCTAssertEqual(invalidations, 1)
+        XCTAssertTrue(session.displayBounds.isEmpty)
+        XCTAssertNil(source.field)
+        XCTAssertNil(other.field)
+        XCTAssertEqual(session.frozenSize(on: 1), bounds.size)
+        XCTAssertEqual(session.frozenScale(on: 1), 2)
+    }
+
+    func testFrozenPinPreservesSourceWidthAndResetWithoutChangingOrdinaryPinSizing() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let sourceScale: CGFloat = screen.backingScaleFactor == 1 ? 2 : 1
+        let anchor = CGRect(x: 120, y: 180, width: 240, height: 150)
+        let image = try makeImage(size: CGSize(
+            width: anchor.width * sourceScale / 2, height: anchor.height * sourceScale / 2
+        ))
+        let ordinary = PinnedScreenshotWindow(
+            image: image, anchorRect: anchor, anchorScreen: screen, onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+        let frozen = PinnedScreenshotWindow(
+            image: image, anchorRect: anchor, anchorScreen: screen, sourcePixelScale: sourceScale,
+            onCopy: {}, onSave: {}, onDidClose: { _ in }
+        )
+        defer {
+            ordinary.close()
+            frozen.close()
+        }
+        XCTAssertEqual(ordinary.baseDisplayWidth, CGFloat(image.width) / screen.backingScaleFactor)
+        XCTAssertEqual(frozen.baseDisplayWidth, anchor.width)
+        frozen.adjustScale(by: 1.5, animate: false)
+        frozen.resetScale(animate: false)
+        XCTAssertEqual(frozen.frame.width, anchor.width)
+    }
+
+    func testLateFreezeBackdropCannotStealDocumentClickOrHideItsEdge() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let display = CGDisplayBounds(screen.displayID)
+        let image = try makeImage(size: display.size)
+        let session = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [screen.displayID: (display, image)]))
+        let source = try XCTUnwrap(session.source(for: screen, image: image))
+        let document = NSWindow(contentRect: target.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        let backdrop = CaptureFreezeWindow(screen: screen, image: image)
+        document.isReleasedWhenClosed = false
+        backdrop.isReleasedWhenClosed = false
+        defer { document.close(); backdrop.close() }
+        let front = WindowInfo(
+            id: try XCTUnwrap(CGWindowID(exactly: backdrop.windowNumber)), title: "", appName: "Capso",
+            frame: display, windowLayer: backdrop.level.rawValue
+        )
+        let behind = WindowInfo(
+            id: try XCTUnwrap(CGWindowID(exactly: document.windowNumber)), title: "Document", appName: "Capso",
+            frame: CGRect(x: display.minX + 300, y: display.maxY - 450, width: 240, height: 300)
+        )
+        let overlay = CaptureOverlayWindow(
+            screen: screen, settings: AppSettings(), handlesGlobalKeyEvents: false,
+            presetsDisabled: true, smartSelection: .screenshot, snapSource: source
+        )
+        defer { overlay.deactivate() }
+        let controls = WindowInfo(
+            id: try XCTUnwrap(CGWindowID(exactly: overlay.windowNumber)), title: "", appName: "Capso",
+            frame: display, windowLayer: overlay.level.rawValue
+        )
+        session.install(SelectionSnapWindows(selectable: [controls, front, behind]), excluding: [], on: [screen.displayID])
+        session.attach(to: [overlay])
+        XCTAssertEqual(overlay.windowSnapCandidatesForTesting.map(\.id), [behind.id])
+        let view = try XCTUnwrap(overlay.contentView as? CaptureOverlayView)
+        var selected: CGRect?
+        overlay.onAreaSelected = { rect, _ in selected = rect }
+        view.mouseDown(with: try mouse(.leftMouseDown, 330, 300))
+        view.mouseUp(with: try mouse(.leftMouseUp, 330, 300))
+        XCTAssertEqual(selected, target.frame)
+        XCTAssertEqual(try draggedRightEdge(source), 300)
+    }
+
+    func testRecordingBorderLeavesUnderlyingEdgeVisibleAndForeignPanelStillOccludesIt() throws {
+        let border = RecordingBorderWindow(frame: bounds, screen: try XCTUnwrap(NSScreen.main))
+        border.isReleasedWhenClosed = false
+        defer { border.close() }
+        let borderID = try XCTUnwrap(CGWindowID(exactly: border.windowNumber))
+        XCTAssertEqual(border.sharingType, .none)
+        for level in [border.level, OverlayWindowLevel.stageControls] {
+            border.level = level
+            for (id, expected) in [(borderID, CGFloat(300)), (CGWindowID.max, 297)] {
+                let panel = WindowInfo(id: id, title: "", appName: "", frame: bounds, windowLayer: level.rawValue)
+                XCTAssertEqual(try draggedRightEdge(source(windows: [panel, target])), expected)
+            }
+        }
+    }
+
+    func testClosedStagePanelDoesNotBlockLateTargetsAfterReselection() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let image = try makeImage(size: bounds.size)
+        let session = try XCTUnwrap(SelectionSnapSession(mode: .windows, displays: [screen.displayID: (bounds, image)]))
+        let stage = try autoreleasepool {
+            let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            panel.sharingType = .none
+            panel.level = OverlayWindowLevel.stageFrame
+            panel.isReleasedWhenClosed = false
+            defer { panel.close() }
+            XCTAssertTrue(session.prepareForReselection())
+            return WindowInfo(
+                id: try XCTUnwrap(CGWindowID(exactly: panel.windowNumber)), title: "", appName: "",
+                frame: bounds, windowLayer: panel.level.rawValue
+            )
+        }
+        let document = WindowInfo(
+            id: target.id, title: "", appName: "Editor",
+            frame: CGRect(x: bounds.minX + 300, y: bounds.maxY - 450, width: 240, height: 300)
+        )
+        session.install(SelectionSnapWindows(selectable: [stage, document]), excluding: [], on: [screen.displayID])
+        let source = try XCTUnwrap(session.source(for: screen, image: image))
+        XCTAssertEqual(try draggedRightEdge(source), 300)
     }
 
     func testRecordingPreservesWindowClickWhenOnlyMouseUpMovesFourPoints() throws {
@@ -601,10 +773,10 @@ final class CaptureSelectionSnappingTests: XCTestCase {
             snapSource: session.source(displayID: screen.displayID, bounds: frozen, image: image)
         )
         defer { overlay.deactivate() }
-        overlay.setWindowSnapCandidates([candidate])
+        session.attach(to: [overlay])
         let view = try XCTUnwrap(overlay.contentView as? CaptureOverlayView)
         var committed: CGRect?
-        view.onSelectionComplete = { committed = $0 }
+        overlay.onAreaSelected = { rect, _ in committed = rect }
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
         view.mouseMoved(with: try mouse(.mouseMoved, 490, 220))
         XCTAssertFalse(view.windowHighlightsContainerLayer.isHidden)

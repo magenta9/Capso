@@ -209,7 +209,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private var screenLocalBounds: CGRect {
-        CGRect(origin: .zero, size: screen.frame.size)
+        CGRect(origin: .zero, size: snapSource?.bounds.size ?? screen.frame.size)
     }
 
     private var globalSelectionRect: CGRect {
@@ -526,7 +526,7 @@ final class CaptureAllInOneToolbarWindow {
         guard let frozenImage else { return nil }
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: selectionRect,
-            screenSize: screen.frame.size,
+            screenSize: screenLocalBounds.size,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
         guard !cropRect.isEmpty,

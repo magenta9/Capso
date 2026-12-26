@@ -137,6 +137,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
         image: CGImage,
         anchorRect: CGRect?,
         anchorScreen: NSScreen? = nil,
+        sourcePixelScale: CGFloat? = nil,
         initiallyPinned: Bool = true,
         activatesApp: Bool = true,
         onCopy: @escaping () -> Void,
@@ -158,7 +159,7 @@ final class PinnedScreenshotWindow: NSPanel, NSMenuDelegate {
 
         let screen = Self.targetScreen(for: anchorRect, preferredScreen: anchorScreen)
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let backingScale = screen?.backingScaleFactor ?? 1.0
+        let backingScale = sourcePixelScale ?? screen?.backingScaleFactor ?? 1.0
         let layout = Self.computeInitialLayout(
             imagePixelSize: CGSize(width: image.width, height: image.height),
             backingScaleFactor: backingScale,
