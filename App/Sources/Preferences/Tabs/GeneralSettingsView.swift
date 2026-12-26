@@ -31,6 +31,8 @@ struct GeneralSettingsView: View {
             Text("General")
                 .font(.system(size: 20, weight: .bold))
 
+            languageGroup
+
             SettingGroup(title: "Startup") {
                 SettingCard {
                     SettingRow(label: "Launch at Login", sublabel: "Start Capso when you log in") {
@@ -203,6 +205,42 @@ struct GeneralSettingsView: View {
             }
         } message: {
             Text(hideMenuBarMessage)
+        }
+    }
+
+    private var languageGroup: some View {
+        let language = viewModel.interfaceLanguage
+        return SettingGroup(title: "Language") {
+            SettingCard {
+                SettingRow(label: "Interface Language") {
+                    Picker("Interface Language", selection: Binding(
+                        get: { language.selection },
+                        set: { language.select($0) }
+                    )) {
+                        Text("System Default").tag(nil as String?)
+                        ForEach(InterfaceLanguage.options, id: \.code) { option in
+                            Text(verbatim: option.name).tag(option.code)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+                if language.requiresRelaunch {
+                    Label("Restart Capso for this change to take effect", systemImage: "arrow.clockwise.circle")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
+            }
+        }
+        .onAppear { language.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            language.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)) { _ in
+            language.refresh()
         }
     }
 

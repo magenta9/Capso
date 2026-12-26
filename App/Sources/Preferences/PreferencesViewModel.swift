@@ -15,6 +15,7 @@ final class PreferencesViewModel {
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
     @ObservationIgnored private var lastObservedRecordingFPS: Int
     let networkPolicy: NetworkPolicy
+    let interfaceLanguage = InterfaceLanguage()
 
     private(set) var screenRecordingGranted: Bool = false
     private(set) var accessibilityGranted: Bool = false
