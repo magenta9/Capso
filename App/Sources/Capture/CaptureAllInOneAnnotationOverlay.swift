@@ -95,6 +95,11 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
+    /// The ruler depends on the capture's source scale. Studio uses the shared members.
+    var captureMembers: [AnnotationTool] {
+        self == .vector ? members + [.ruler] : members
+    }
+
     var isGrouped: Bool {
         members.count > 1
     }
@@ -107,7 +112,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         switch tool {
         case .select: .select
         case .rectangle, .ellipse: .shape
-        case .arrow, .line: .vector
+        case .arrow, .line, .ruler: .vector
         case .freehand, .highlighter: .brush
         case .pixelate, .spotlight: .redact
         case .loupe: .loupe
@@ -313,7 +318,7 @@ final class CaptureAllInOneAnnotationOverlay {
                     canvasWindow.setFrame(newCanvasFrame, display: false)
                 }
             }
-            canvasView?.syncSourceImageAndZoom(sourceImage, zoomScale: newScale)
+            canvasView?.syncGeometry(sourceImage: sourceImage, zoomScale: newScale, canvasOrigin: .zero)
             if !isLiveDrag {
                 canvasWindow.displayIfNeeded()
             }
@@ -882,12 +887,56 @@ final class AllInOneCanvasGeometryState: ObservableObject {
     /// SwiftUI updates are driven explicitly via `canvasRefreshTrigger`.
     var sourceImage: CGImage
     var displayScale: CGFloat
+    @Published private(set) var rulerZoom: CGFloat = 1
+    @Published private(set) var canvasOrigin: CGPoint = .zero
+    var canvasZoom: CGFloat { displayScale * rulerZoom }
     @Published var textRegions: [CGRect] = []
     @Published var canvasRefreshTrigger = 0
 
     init(sourceImage: CGImage, displayScale: CGFloat) {
         self.sourceImage = sourceImage
         self.displayScale = displayScale
+    }
+
+    /// Keep the same source pixel under the pointer. The capture scale stays
+    /// independent of this temporary, clipped view into the frozen image.
+    func zoomRuler(to factor: CGFloat, around point: CGPoint? = nil) {
+        let target = min(8, max(1, factor))
+        guard target != rulerZoom else { return }
+        let focus = point ?? CGPoint(
+            x: canvasOrigin.x + CGFloat(sourceImage.width) / (2 * rulerZoom),
+            y: canvasOrigin.y + CGFloat(sourceImage.height) / (2 * rulerZoom)
+        )
+        let shift = 1 - rulerZoom / target
+        rulerZoom = target
+        panRuler(by: CGSize(
+            width: (focus.x - canvasOrigin.x) * shift,
+            height: (focus.y - canvasOrigin.y) * shift
+        ))
+    }
+
+    func panRuler(by delta: CGSize) {
+        let limit = 1 - 1 / rulerZoom
+        let origin = CGPoint(
+            x: min(CGFloat(sourceImage.width) * limit, max(0, canvasOrigin.x + delta.width)),
+            y: min(CGFloat(sourceImage.height) * limit, max(0, canvasOrigin.y + delta.height))
+        )
+        if origin != canvasOrigin { canvasOrigin = origin }
+    }
+
+    func magnifyRuler(by delta: CGFloat, at point: CGPoint) {
+        let focus = CGPoint(x: point.x / canvasZoom, y: point.y / canvasZoom)
+        zoomRuler(to: rulerZoom * (1 + delta), around: focus)
+    }
+
+    func scrollRuler(_ event: CanvasScrollEvent) {
+        let step: CGFloat = event.hasPreciseDeltas ? 1 : 10
+        if event.commandHeld {
+            guard !event.isMomentum else { return }
+            magnifyRuler(by: event.deltaY * step / 100, at: event.locationInView)
+        } else if rulerZoom > 1 {
+            panRuler(by: CGSize(width: -event.deltaX * step / canvasZoom, height: -event.deltaY * step / canvasZoom))
+        }
     }
 }
 
@@ -996,6 +1045,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     let document: AnnotationDocument
+    let ruler: PixelRulerSession
     let autoRedactor: AutoRedactor
     let transitionFromMode: CaptureStageMode?
     var onRequestCanvasFocus: (() -> Void)?
@@ -1059,19 +1109,16 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     /// Solid redaction and Spotlight have no stroke width/size to adjust.
     var showsSizeSlider: Bool {
-        if isFontSizeMode { return true }
-        let tool = subbarTool ?? currentTool
-        if tool == .spotlight { return false }
-        return !(tool == .pixelate && redactionMode == .solid)
+        AnnotationToolbarChrome.showsSizeControl(
+            for: subbarTool ?? currentTool, isFontSizeMode: isFontSizeMode, redactionMode: redactionMode
+        )
     }
 
     /// Spotlight and pixelate/blur redaction ignore color.
     var showsColorControls: Bool {
-        if isFontSizeMode { return true }
         let tool = subbarTool ?? currentTool
-        if tool == .spotlight { return false }
-        if tool == .pixelate && redactionMode != .solid { return false }
-        return true
+        if !isFontSizeMode && tool == .pixelate && redactionMode != .solid { return false }
+        return AnnotationToolbarChrome.showsColorControl(for: tool, isFontSizeMode: isFontSizeMode)
     }
 
     /// Also offered for a shape picked with the Select tool, so its fill stays editable.
@@ -1122,12 +1169,15 @@ final class AllInOneAnnotationSession: ObservableObject {
         loader.bindSourceImage(sourceImage)
         self.ocrLoader = loader
         self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
+        self.ruler = PixelRulerSession(document: document, geometry: geometry)
         self.activeTool = initialTool
         self.slotSelections = Self.storedSlotSelections()
         self.style = AnnotationStyleState.load(
             for: initialTool ?? .rectangle,
             widthFallbacks: .allInOne
         )
+        ruler.onEdit = { [weak self] in self?.markChanged() }
+        if initialTool == .ruler { slotSelections[.vector] = .ruler }
 
         if initialTool == .highlighter {
             loader.loadIfNeeded(for: sourceImage, tool: .highlighter)
@@ -1302,6 +1352,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func requestDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
         guard !isConfirmingDiscard else { return }
+        if ruler.isInteracting { ruler.cancelGesture() }
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
@@ -1353,6 +1404,8 @@ final class AllInOneAnnotationSession: ObservableObject {
             commitEditingTrigger += 1
         }
         clearSelectionIfNeeded()
+        ruler.reset()
+        canvasGeometry.zoomRuler(to: 1)
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
@@ -1364,21 +1417,41 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func switchTool(_ newTool: AnnotationTool) {
         clearSelectionIfNeeded()
+        if newTool != .ruler {
+            ruler.reset()
+            canvasGeometry.zoomRuler(to: 1)
+        } else {
+            ruler.resume()
+        }
         if let previous = activeTool, previous != .text, previous != .select {
             persistWidth(lineWidth, for: previous)
         }
         let slot = AllInOneToolSlot.slot(containing: newTool)
         if slot.isGrouped {
             slotSelections[slot] = newTool
-            UserDefaults.standard.set(newTool.rawValue, forKey: slot.defaultsKey)
+            if newTool != .ruler {
+                UserDefaults.standard.set(newTool.rawValue, forKey: slot.defaultsKey)
+            }
         }
         activeTool = newTool
-        style.lineWidth = AnnotationStyleDefaults.loadWidth(for: newTool, fallbacks: .allInOne)
-        AnnotationStyleDefaults.saveTool(newTool)
+        if newTool != .ruler {
+            style.lineWidth = AnnotationStyleDefaults.loadWidth(for: newTool, fallbacks: .allInOne)
+            AnnotationStyleDefaults.saveTool(newTool)
+        }
         ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
         onActiveToolChanged?(newTool)
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
+    }
+
+    func confirmRuler() {
+        guard !isExporting, !isConfirmingDiscard, !isEditingText, !ruler.isInteracting else { return }
+        if ruler.selected != nil {
+            switchTool(.ruler)
+        } else if activeTool == .ruler, ruler.commit() {
+            markChanged()
+            onRequestCanvasFocus?()
+        }
     }
 
     func handleTextEditingStarted(fontSize: CGFloat, hasFill: Bool, hasOutline: Bool, hasStroke: Bool) {
@@ -1405,6 +1478,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         isLiveDrag: Bool = false,
         syncedCanvasDirectly: Bool = false
     ) {
+        canvasGeometry.zoomRuler(to: 1)
         ocrLoader.bindSourceImage(image)
         canvasGeometry.sourceImage = image
         if abs(canvasGeometry.displayScale - displayScale) > 1e-6 {
@@ -1414,6 +1488,11 @@ final class AllInOneAnnotationSession: ObservableObject {
             size: CGSize(width: image.width, height: image.height),
             objectOffset: objectOffset
         )
+        if ruler.selected?.bounds.isNull == true {
+            clearSelectionIfNeeded()
+            onRequestToolbarLayout?()
+        }
+        ruler.reset()
         if !syncedCanvasDirectly {
             canvasGeometry.canvasRefreshTrigger &+= 1
         }
@@ -1435,11 +1514,12 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func markChanged() {
+        ruler.syncSelection()
         let previousSelected = selectedObjectID
         let currentSelected = document.selectedObjectID
         selectedObjectID = currentSelected
 
-        if activeTool == .select, let obj = document.selectedObject {
+        if activeTool == .select, let obj = document.selectedObject, !(obj is RulerObject) {
             style.sync(from: obj)
         }
         if currentSelected != previousSelected {
@@ -1466,6 +1546,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func invalidate() {
         isInvalidated = true
+        ruler.reset()
         pendingDiscardAction = nil
         autoRedactor.cancel()
         ocrLoader.cancel()
@@ -1530,7 +1611,10 @@ final class AllInOneAnnotationSession: ObservableObject {
         afterCommit completion: @escaping (CGImage?) -> Void
     ) {
         exportController.export(
-            beforeCommit: { self.commitEditingTrigger += 1 },
+            beforeCommit: {
+                if self.ruler.isInteracting { self.ruler.cancelGesture() }
+                self.commitEditingTrigger += 1
+            },
             makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
             captureEditGuard: { [weak self] in
                 let snapshotRevision = self?.currentExportEditRevision()
@@ -1542,6 +1626,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
+        guard tool != .ruler else { return }
         AnnotationStyleDefaults.saveWidth(width, for: tool, ignoreSelect: true)
     }
 
@@ -1579,12 +1664,14 @@ private struct AllInOneAnnotationCanvasView: View {
             textFillColor: session.textFillColor,
             textOutlineColor: session.textOutlineColor,
             textGlyphStrokeColor: session.textGlyphStrokeColor,
-            zoomScale: canvasGeometry.displayScale,
+            zoomScale: canvasGeometry.canvasZoom,
+            canvasOrigin: canvasGeometry.canvasOrigin,
             refreshTrigger: session.refreshTrigger &+ canvasGeometry.canvasRefreshTrigger,
             textRegions: canvasGeometry.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
             isInteractionDisabled: session.isExporting || session.isConfirmingDiscard,
             usesTransparentBackdrop: true,
+            rulerSession: session.ruler,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
                 session.switchTool(.select)
@@ -1599,6 +1686,12 @@ private struct AllInOneAnnotationCanvasView: View {
             },
             onTextEditingEnded: {
                 session.handleTextEditingEnded()
+            },
+            onMagnify: { delta, point in
+                if session.activeTool == .ruler { canvasGeometry.magnifyRuler(by: delta, at: point) }
+            },
+            onScroll: { event in
+                if session.activeTool == .ruler { canvasGeometry.scrollRuler(event) }
             }
         )
         .background(Color.clear)
@@ -2171,6 +2264,7 @@ struct AllInOneUnifiedToolbarView: View {
 
                     SelectionResultActions(
                         hasCanvas: true,
+                        returnCopiesImage: session.activeTool != .ruler,
                         onPin: actions.onPin,
                         onSave: actions.onSave,
                         onCancel: {
@@ -2298,7 +2392,7 @@ struct AllInOneUnifiedToolbarView: View {
         if !slot.isGrouped {
             return displayed.localizedShortcutHelpTitle
         }
-        return slot.members.map(\.localizedShortcutHelpTitle).joined(separator: " / ")
+        return slot.captureMembers.map(\.localizedShortcutHelpTitle).joined(separator: " / ")
     }
 
     private func moreActionsMenu(
@@ -2309,7 +2403,7 @@ struct AllInOneUnifiedToolbarView: View {
         return toolbarMenu(systemName: "ellipsis", help: "More actions", isActive: hasActiveFoldedTool) {
             if !config.foldedSlots.isEmpty {
                 ForEach(config.foldedSlots) { slot in
-                    ForEach(slot.members, id: \.self) { tool in
+                    ForEach(slot.captureMembers, id: \.self) { tool in
                         Button {
                             session.switchTool(tool)
                         } label: {
@@ -2451,6 +2545,16 @@ struct AllInOneUnifiedToolbarView: View {
                 subtoolSwitcher(for: slot)
             }
 
+            if session.subbarTool == .ruler {
+                if groupedSlot != nil { subbarDivider }
+                PixelRulerControls(
+                    ruler: session.ruler, geometry: session.canvasGeometry,
+                    isMeasuring: session.activeTool == .ruler,
+                    compact: (session.maxAvailableMainBarWidth ?? .infinity) < 760,
+                    onConfirm: { session.confirmRuler() }
+                )
+            }
+
             if showsSizeOrRedaction {
                 if groupedSlot != nil { subbarDivider }
                 subbarSizeOrRedactionControls
@@ -2486,7 +2590,7 @@ struct AllInOneUnifiedToolbarView: View {
 
     private func subtoolSwitcher(for slot: AllInOneToolSlot) -> some View {
         HStack(spacing: 2) {
-            ForEach(slot.members, id: \.self) { tool in
+            ForEach(slot.captureMembers, id: \.self) { tool in
                 let isSelected = session.activeTool == tool
                 Button {
                     session.selectSubtool(tool)
@@ -2494,9 +2598,11 @@ struct AllInOneUnifiedToolbarView: View {
                     HStack(spacing: 3) {
                         AnnotationToolGlyph(tool: tool)
                             .scaleEffect(0.84)
-                        Text(tool.localizedToolName)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
+                        if slot != .vector || session.subbarTool != .ruler {
+                            Text(tool.localizedToolName)
+                                .font(.system(size: 11, weight: .semibold))
+                                .lineLimit(1)
+                        }
                     }
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.72))
                     .padding(.horizontal, 5)
@@ -2505,6 +2611,8 @@ struct AllInOneUnifiedToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
+                .accessibilityLabel(Text(tool.localizedToolName))
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
             }
         }
@@ -2915,7 +3023,7 @@ private struct MoreButtonCenterPreferenceKey: PreferenceKey {
     }
 }
 
-private struct ActiveChipChrome: ViewModifier {
+struct ActiveChipChrome: ViewModifier {
     let isActive: Bool
     let cornerRadius: CGFloat
     var activeFillOpacity: Double = 0.45

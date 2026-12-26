@@ -88,6 +88,7 @@ final class CaptureAllInOneToolbarWindow {
     private var isMonitorSessionActive = false
     private var consumedPhaseKeys: Set<UInt16> = []
     var eventMonitorRegistrar = EventMonitorRegistrar.live
+    var keyWindowProvider: () -> NSWindow? = { NSApp.keyWindow }
     /// Checks Capso-local IME composition (`NSTextInputClient.hasMarkedText()`).
     /// Injectable for deterministic tests.
     var hasActiveMarkedText: () -> Bool = {
@@ -604,7 +605,7 @@ final class CaptureAllInOneToolbarWindow {
 
     /// The key window when it isn't one of the All-in-One windows.
     private var externalKeyWindow: NSWindow? {
-        guard let keyWindow = NSApp.keyWindow else { return nil }
+        guard let keyWindow = keyWindowProvider() else { return nil }
         return owns(window: keyWindow) ? nil : keyWindow
     }
 
@@ -679,6 +680,23 @@ final class CaptureAllInOneToolbarWindow {
             hasUnsavedChanges: annotationOverlay?.hasUnsavedChanges == true,
             isConfirmingDiscard: annotationOverlay?.isConfirmingDiscard == true
         )
+        if action != .passThrough, let session = annotationOverlay?.session {
+            let ownsRuler = session.activeTool == .ruler || session.ruler.selected != nil
+            if ownsRuler || session.isExporting {
+                EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+            }
+            if session.isExporting { return true }
+            if ownsRuler, action == .clearSelection || action == .promptDiscard || action == .cancelCapture {
+                if session.ruler.isInteracting || session.ruler.preview != nil {
+                    session.ruler.cancelGesture()
+                    return true
+                }
+                if action != .clearSelection {
+                    session.deactivateTool()
+                    return true
+                }
+            }
+        }
         switch action {
         case .commitText:
             annotationOverlay?.commitTextEditing()
@@ -732,6 +750,11 @@ final class CaptureAllInOneToolbarWindow {
         return externalKeyWindow?.firstResponder is NSText
     }
 
+    private func canUseCanvasShortcut(_ event: NSEvent) -> Bool {
+        externalKeyWindow == nil && !isColorPanelVisible && !isMarkedTextActive(for: event)
+            && annotationOverlay?.isEditingText != true && annotationOverlay?.isTextViewFocused != true
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         if event.keyCode == 53 {
             if event.type == .keyUp {
@@ -746,8 +769,13 @@ final class CaptureAllInOneToolbarWindow {
             else { return event }
             // Holding Esc must not run through every step and cancel the capture.
             if event.isARepeat, externalKeyWindow == nil { return nil }
+            guard handleEscape(swallowing: event) else { return event }
             consumedPhaseKeys.insert(53)
-            return handleEscape(swallowing: event) ? nil : event
+            return nil
+        }
+        if event.type == .keyUp, event.keyCode == 49, consumedPhaseKeys.remove(49) != nil {
+            annotationOverlay?.session?.ruler.isPanKeyHeld = false
+            return nil
         }
         // Typing in another Capso window, e.g. a HEX value in the color panel or Settings search.
         if isUnrelatedCapsoTextInputActive(for: event) { return event }
@@ -774,20 +802,35 @@ final class CaptureAllInOneToolbarWindow {
         if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
             return nil
         }
+        if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) { return nil }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if event.keyCode == 49, let selectionOverlayView {
-            let held = annotationOverlay?.isEditingText != true
-                && event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
+            if let session = annotationOverlay?.session, session.activeTool == .ruler, session.ruler.isZoomed {
+                guard modifiers.isEmpty, canUseCanvasShortcut(event), !session.isExporting else { return event }
+                session.ruler.isPanKeyHeld = true
+                consumedPhaseKeys.insert(49)
+                return nil
+            }
+            let held = annotationOverlay?.isEditingText != true && modifiers.isEmpty
             guard held || selectionOverlayView.isSpaceHeld else { return event }
             selectionOverlayView.isSpaceHeld = held
             updateSelectionMouseHandling()
             return nil
         }
 
-        if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) {
-            return nil
+        if let session = annotationOverlay?.session, !session.isExporting {
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            if modifiers.isEmpty, key == "u", canUseCanvasShortcut(event) {
+                guard !event.isARepeat, !session.ruler.isInteracting else { return nil }
+                consumedPhaseKeys.insert(event.keyCode)
+                session.switchTool(.ruler)
+                return nil
+            }
+            if session.activeTool == .ruler, modifiers == .command || (modifiers == [.command, .shift] && key == "+"),
+               canUseCanvasShortcut(event), session.ruler.handleZoomShortcut(key) {
+                return nil
+            }
         }
-
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
         if let delta = AllInOneArrowNudge.delta(
             keyCode: event.keyCode,
@@ -798,20 +841,24 @@ final class CaptureAllInOneToolbarWindow {
             isExternalWindowKey: externalKeyWindow != nil,
             isConfirmingDiscard: annotationOverlay?.isConfirmingDiscard == true
         ) {
-            nudgeSelection(by: delta)
+            if let session = annotationOverlay?.session, session.activeTool == .ruler {
+                guard !session.isExporting, !isMarkedTextActive(for: event) else { return event }
+                session.ruler.setAxis(delta.x == 0 ? .vertical : .horizontal)
+            } else {
+                nudgeSelection(by: delta)
+            }
             return nil
         }
 
         if modifiers.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
-            guard let annotationOverlay,
-                  !isMarkedTextActive(for: event),
-                  !isUnrelatedCapsoTextInputActive(for: event),
-                  !annotationOverlay.isEditingText,
-                  !annotationOverlay.isTextViewFocused,
-                  !annotationOverlay.isConfirmingDiscard else { return event }
+            guard let annotationOverlay, canUseCanvasShortcut(event) else { return event }
             guard !event.isARepeat else { return nil }
             consumedPhaseKeys.insert(event.keyCode)
             EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+            if let session = annotationOverlay.session, session.activeTool == .ruler {
+                if session.ruler.preview != nil { session.confirmRuler() }
+                return nil
+            }
             performOutput(.copy)
             return nil
         }

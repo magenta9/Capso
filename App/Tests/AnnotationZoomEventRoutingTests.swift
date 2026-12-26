@@ -63,6 +63,54 @@ final class AnnotationZoomEventRoutingTests: XCTestCase {
 
     // MARK: - Canvas hand-off
 
+    func testStudioRulerPressGuardsMomentumAndUsesTheOriginalScaleAcrossKeyboardZoom() throws {
+        let (scroll, canvas) = makeScrollView(withCanvas: true)
+        let view = try XCTUnwrap(canvas)
+        let doc = try XCTUnwrap(view.document)
+        let window = try XCTUnwrap(view.window)
+        let mark = RulerObject(
+            start: CGPoint(x: 510, y: 640), end: CGPoint(x: 650, y: 640),
+            pixelsPerPoint: 1, unit: .pixels, imageSize: doc.imageSize
+        )
+        doc.addObject(mark)
+        doc.addObject(RectangleObject(rect: CGRect(x: 60, y: 60, width: 40, height: 40)))
+        doc.undo()
+        view.currentTool = .select
+        let origin = scroll.contentView.bounds.origin
+        let momentum = try scrollEvent(deltaY: -20, deltaX: -15, momentum: true)
+        func mouse(_ type: NSEvent.EventType, at location: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: location, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        for point in [CGPoint(x: 580, y: 640), mark.end] {
+            let location = view.convert(point, to: nil)
+            view.mouseDown(with: try mouse(.leftMouseDown, at: location))
+            XCTAssertEqual(doc.selectedObjectID, mark.id)
+            view.scrollWheel(with: momentum)
+            XCTAssertEqual(scroll.contentView.bounds.origin, origin)
+            // Studio's keyboard zoom changes the canvas directly, bypassing scrollWheel.
+            view.zoomScale = 1.25
+            view.mouseUp(with: try mouse(.leftMouseUp, at: location))
+            XCTAssertTrue(doc.canRedo)
+            XCTAssertEqual(mark.start, CGPoint(x: 510, y: 640))
+            XCTAssertEqual(mark.end, CGPoint(x: 650, y: 640))
+            view.zoomScale = 1
+        }
+        let press = view.convert(mark.end, to: nil)
+        let release = CGPoint(x: press.x + 12, y: press.y - 7)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: press))
+        view.zoomScale = 1.25
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: release))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: release))
+        XCTAssertEqual(mark.end, CGPoint(x: 662, y: 640))
+        XCTAssertFalse(doc.canRedo)
+        view.zoomScale = 1
+        view.scrollWheel(with: momentum)
+        XCTAssertNotEqual(scroll.contentView.bounds.origin, origin)
+    }
+
     func testCanvasForwardsScrollToTheOwnerWhenOneIsSet() throws {
         let view = makeCanvas()
         var received: [CanvasScrollEvent] = []

@@ -5,7 +5,7 @@ import SharedKit
 extension AnnotationTool {
     /// Order and visibility of the Annotate window toolbar tools, stored under
     /// `AppSettings.annotationToolOrderKey` and `annotationHiddenToolsKey`.
-    static let toolbarLayout = ToolbarItemLayout(defaultOrder: AnnotationTool.allCases)
+    static let toolbarLayout = ToolbarItemLayout(defaultOrder: AnnotationTool.allCases.filter { $0 != .ruler })
 }
 
 /// The tool buttons of the annotation toolbar. Tools the user hid (in Settings

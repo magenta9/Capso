@@ -630,9 +630,9 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(view.fullCanvasInvalidationCount, 1)
         XCTAssertEqual(view.dynamicInvalidationCount, 1)
 
-        // syncSourceImageAndZoom delegates to syncGeometry, preserving current canvasOrigin with a single invalidation.
+        // A new crop can preserve the current origin with a single invalidation.
         view.resetInvalidationTracking()
-        view.syncSourceImageAndZoom(image1, zoomScale: 1.5)
+        view.syncGeometry(sourceImage: image1, zoomScale: 1.5, canvasOrigin: view.canvasOrigin)
         XCTAssertEqual(view.canvasOrigin, CGPoint(x: -10, y: -12))
         XCTAssertEqual(view.zoomScale, 1.5)
         XCTAssertEqual(view.fullCanvasInvalidationCount, 1)

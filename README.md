@@ -83,6 +83,7 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 
 - **Selection toolbar** — Press Return to copy, **⌘S** to save, or **Esc** to cancel. Choose **Long Capture** to scroll or capture subtitles in the same selection. **More** includes translation, a self-timer and Record Selection.
 - **Quick Screenshot** — Enable this under **Settings → Screenshots** to copy immediately. Hold **⌘** when releasing the mouse to show the toolbar.
+- **Pixel Ruler** — Press **U** after selecting an area. Hover over a gap to measure it in px or pt, or drag to set the distance manually. Click or press **Return** to keep a measurement on the image. Use **Copy Measurement** to copy the reading with its unit, such as `24 pt`.
 - **13×13 Pixel Magnifier & live color picker** — nearest-neighbor zoom loupe during selection with real-time sRGB HEX / RGB readout (`Tab` to toggle format, `⌘C` to copy)
 - **Pixel-precise selection** — resize, move, or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom in pt), and toggle per-session Beautify
 - **Inline annotation** — draw arrows (4 styles), shapes, text, highlights, Loupe magnifiers, and pixelation directly on the captured area before saving or copying

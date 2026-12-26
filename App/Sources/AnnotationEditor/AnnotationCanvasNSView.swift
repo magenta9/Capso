@@ -55,6 +55,41 @@ private protocol PathEditableAnnotation: AnnotationObject {
 extension LineObject: PathEditableAnnotation {}
 extension ArrowObject: PathEditableAnnotation {}
 
+/// Keep the live document and redo history untouched until a real edit ends.
+/// Always measure from the press so fractional motion survives high zoom.
+private struct RulerEdit {
+    let original: RulerObject
+    let draft: RulerObject
+    let handle: ResizeHandle?
+    var gesture: RulerDrag
+
+    mutating func update(atWindowPoint point: CGPoint) {
+        guard let delta = gesture.translation(toWindowPoint: point) else { return }
+        let a = original.start, b = original.end
+        guard let handle else {
+            let offset = original.constrainedTranslation(delta)
+            draft.setEndpoints(
+                start: CGPoint(x: a.x + offset.width, y: a.y + offset.height),
+                end: CGPoint(x: b.x + offset.width, y: b.y + offset.height)
+            )
+            return
+        }
+        let horizontal = a.y == b.y
+        let origin = handle == .pathStart ? a : b
+        let fixed = handle == .pathStart ? b : a
+        let moving = CGPoint(
+            x: horizontal ? min(original.imageSize.width, max(0, (origin.x + delta.width).rounded())) : fixed.x,
+            y: horizontal ? fixed.y : min(original.imageSize.height, max(0, (origin.y + delta.height).rounded()))
+        )
+        let displacement = horizontal ? delta.width : delta.height
+        if displacement.rounded() == 0 || moving == fixed {
+            draft.setEndpoints(start: a, end: b)
+        } else {
+            draft.setEndpoints(start: handle == .pathStart ? moving : fixed, end: handle == .pathStart ? fixed : moving)
+        }
+    }
+}
+
 extension NSView {
     func firstSubview<T: NSView>(of type: T.Type) -> T? {
         if let view = self as? T {
@@ -297,13 +332,6 @@ final class AnnotationCanvasNSView: NSView {
         return true
     }
 
-    /// Synchronously applies a new cropped `sourceImage` and `zoomScale` in a single
-    /// pass (inside the caller's disabled-actions `CATransaction`) without waiting
-    /// for SwiftUI's async `@Published` update cycle.
-    func syncSourceImageAndZoom(_ image: CGImage, zoomScale newZoomScale: CGFloat) {
-        syncGeometry(sourceImage: image, zoomScale: newZoomScale, canvasOrigin: canvasOrigin)
-    }
-
     deinit {
         zoomSettleWorkItem?.cancel()
         if let clipBoundsObserver {
@@ -313,7 +341,27 @@ final class AnnotationCanvasNSView: NSView {
             PixelateObject.clearInteractiveBlurCache(sourceIdentifier: trackedSourceImageID)
         }
     }
-    var currentTool: AnnotationTool = .select
+    var currentTool: AnnotationTool = .select {
+        didSet {
+            guard oldValue != currentTool else { return }
+            sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
+            if rulerEdit != nil || oldValue == .ruler { cancelRulerGesture() }
+        }
+    }
+    private var rulerEdit: RulerEdit?
+    weak var rulerSession: PixelRulerSession? {
+        didSet {
+            rulerSession?.onPreviewChanged = { [weak self] previous, current in
+                guard let self else { return }
+                self.invalidateDynamicImageMutation(
+                    previous: previous.map { self.renderBounds(for: $0) },
+                    current: current.map { self.renderBounds(for: $0) },
+                    extraViewPadding: 38
+                )
+            }
+            rulerSession?.onCancelGesture = { [weak self] in self?.resetRulerDrag() }
+        }
+    }
     var currentStyle: StrokeStyle = StrokeStyle() {
         didSet {
             guard currentStyle != oldValue else { return }
@@ -356,7 +404,13 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
     var onDocumentChanged: (() -> Void)?
-    var isInteractionDisabled: Bool = false
+    var isInteractionDisabled: Bool = false {
+        didSet {
+            if isInteractionDisabled && (rulerEdit != nil || currentTool == .ruler) {
+                cancelRulerGesture()
+            }
+        }
+    }
     /// Reflects both the SwiftUI-bridged flag and the hosting editor window's
     /// live export/save lock so mutations are blocked immediately even before
     /// SwiftUI finishes its next update pass.
@@ -371,15 +425,11 @@ final class AnnotationCanvasNSView: NSView {
     var onTextEditingEnded: (() -> Void)?
     /// Fired for each trackpad pinch step. Passes the per-event magnification
     /// delta and the focal location in this view's (flipped, top-left) coords.
-    /// Optional: when nil, `magnify(with:)` forwards to `super` so consumers that
-    /// don't opt in (the main editor's scroll container, the all-in-one overlay)
-    /// are unaffected.
+    /// The inline editor and capture ruler own zoom. Studio delegates to its scroll view.
     var onMagnify: ((_ magnification: CGFloat, _ locationInView: CGPoint) -> Void)?
     /// Fired for each two-finger scroll / ⌘-scroll step. Owners that supply this
     /// route the gesture themselves (pan vs zoom) via `CanvasScrollGesture`.
-    /// Optional: when nil, `scrollWheel(with:)` hands off to an enclosing scroll
-    /// view as before, so the main editor and the all-in-one overlay are
-    /// unaffected.
+    /// With no owner, hand off to the enclosing scroll view.
     var onScroll: ((CanvasScrollEvent) -> Void)?
 
     var isEditingText: Bool { textEditor != nil }
@@ -595,14 +645,16 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
-    // Trackpad pinch. Two-finger magnify is a distinct event stream from the
-    // one-finger mouse drags used for drawing, so this never interferes with
-    // annotation creation. Forwarded to the owner (which applies focal-point
-    // zoom); when no owner opts in we defer to the default responder-chain
-    // behavior so an enclosing scroll view can handle it instead.
+    /// Hold the image-to-window transform steady from a ruler press through release.
+    private var isRulerViewportLocked: Bool {
+        if rulerEdit != nil { return true }
+        return currentTool == .ruler && (isDragging || isEffectivelyInteractionDisabled || rulerSession?.isPanning == true)
+    }
+
     override func magnify(with event: NSEvent) {
+        guard !isRulerViewportLocked else { return }
         guard let onMagnify else {
-            // No gesture owner (main editor / all-in-one overlay). Hand off to an
+            // No gesture owner (main editor). Hand off to an
             // enclosing scroll view when there is one — the responder chain does
             // not reliably forward `magnify` up through the SwiftUI hosting views,
             // so without this an over-image pinch is swallowed.
@@ -623,6 +675,7 @@ final class AnnotationCanvasNSView: NSView {
     // Hand it off explicitly so panning works over the image, not just the
     // margins. The canvas itself has no use for scroll events.
     override func scrollWheel(with event: NSEvent) {
+        guard !isRulerViewportLocked else { return }
         // An owner that routes the gesture itself (the inline editor, which has
         // no scroll view to fall back on) gets it first.
         if let onScroll {
@@ -963,6 +1016,13 @@ final class AnnotationCanvasNSView: NSView {
             return pathHandleHitTest(point: point, object: pathObject)
         }
 
+        if let ruler = object as? RulerObject {
+            let a = hypot(point.x - ruler.start.x, point.y - ruler.start.y)
+            let b = hypot(point.x - ruler.end.x, point.y - ruler.end.y)
+            guard min(a, b) <= 8 / effectiveZoomScale else { return nil }
+            return a < b ? .pathStart : .pathEnd
+        }
+
         let r = max(10 / max(zoomScale, 0.1), handleRadius + 4)
         for (handle, corner) in selectionHandleCenters(for: object) {
             if hypot(point.x - corner.x, point.y - corner.y) <= r {
@@ -1041,7 +1101,16 @@ final class AnnotationCanvasNSView: NSView {
             }
         }
 
-        if currentTool == .select {
+        if currentTool == .ruler {
+            guard !isDragging, !isEffectivelyInteractionDisabled else { return }
+            if rulerSession?.isPanKeyHeld == true {
+                applyCursorIfNeeded(.openHand)
+                return
+            }
+            let hitsRuler = rulerAt(point, in: doc) != nil
+            rulerSession?.hover(at: point, overMark: hitsRuler)
+            applyCursorIfNeeded(hitsRuler ? .openHand : .crosshair)
+        } else if currentTool == .select {
             let objects = doc.objects
             if let hovered = lastHoveredObjectRef,
                lastHoveredObjectIndex >= 0,
@@ -1323,8 +1392,45 @@ final class AnnotationCanvasNSView: NSView {
         AnnotationRenderer.renderBounds(for: object)
     }
 
+    private var rulerViewport: CGRect? {
+        guard currentTool == .ruler, rulerSession?.isZoomed == true else { return nil }
+        let scale = 1 / effectiveZoomScale
+        return bounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    private func presentation(for ruler: RulerObject) -> RulerObject.Presentation? {
+        rulerViewport.map { ruler.presentation(in: $0, zoomScale: effectiveZoomScale) }
+    }
+
+    private func rulerAt(_ point: CGPoint, in document: AnnotationDocument) -> RulerObject? {
+        let threshold = 4 / effectiveZoomScale
+        guard let viewport = rulerViewport else {
+            return document.objectAt(point: point, threshold: threshold) as? RulerObject
+        }
+        // A label can change sides at a viewport boundary. The spatial index
+        // contains export bounds, so query the viewport before testing the HUD.
+        for object in document.objectsIntersecting(viewport).reversed() {
+            if let ruler = object as? RulerObject {
+                let visible = ruler.presentation(in: viewport, zoomScale: effectiveZoomScale)
+                if visible.hitTest(point: point, threshold: threshold) { return ruler }
+            } else if object.hitTest(point: point, threshold: threshold) {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private func drawRuler(_ mark: RulerObject, in ctx: CGContext) {
+        if let visible = presentation(for: mark) {
+            visible.render(in: ctx)
+        } else {
+            mark.render(in: ctx)
+        }
+    }
+
     internal func renderBounds(for object: any AnnotationObject) -> CGRect {
-        Self.renderBounds(for: object)
+        if let ruler = object as? RulerObject, let visible = presentation(for: ruler) { return visible.bounds }
+        return Self.renderBounds(for: object)
     }
 
     /// Image-coordinate bounds covering an object plus its selection chrome
@@ -1382,7 +1488,11 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     internal func interactiveBounds(for object: any AnnotationObject, isSelected: Bool) -> CGRect {
-        Self.interactiveBounds(for: object, isSelected: isSelected, zoomScale: effectiveZoomScale)
+        if let ruler = object as? RulerObject, let visible = presentation(for: ruler) {
+            let pad = isSelected ? 8 / effectiveZoomScale : 0
+            return visible.bounds.insetBy(dx: -pad, dy: -pad)
+        }
+        return Self.interactiveBounds(for: object, isSelected: isSelected, zoomScale: effectiveZoomScale)
     }
 
     private func previewDirtyImageBounds(from start: CGPoint, to end: CGPoint) -> CGRect {
@@ -1461,7 +1571,7 @@ final class AnnotationCanvasNSView: NSView {
             // objects near `dirtyImageRect` in exact bottom-to-top z-order.
             let renderPad = doc.maxRenderOutset
             let candidates = doc.objectsIntersecting(
-                dirtyImageRect.insetBy(dx: -renderPad, dy: -renderPad)
+                (rulerViewport ?? dirtyImageRect).insetBy(dx: -renderPad, dy: -renderPad)
             )
 
             // Lazily materialize `visibleObjects` only when a LoupeObject actually intersects
@@ -1471,7 +1581,7 @@ final class AnnotationCanvasNSView: NSView {
                 if let text = object as? TextObject, text === editingOriginalObject {
                     continue
                 }
-                if object is SpotlightObject {
+                if object is SpotlightObject || object.id == rulerEdit?.original.id {
                     continue
                 }
 
@@ -1511,6 +1621,8 @@ final class AnnotationCanvasNSView: NSView {
                         in: ctx,
                         isInteractive: isDragging && dragObjectID == loupe.id
                     )
+                } else if let ruler = object as? RulerObject {
+                    drawRuler(ruler, in: ctx)
                 } else {
                     object.render(in: ctx)
                 }
@@ -1546,7 +1658,14 @@ final class AnnotationCanvasNSView: NSView {
                 freehand.render(in: ctx)
             }
 
-            if let selected = doc.selectedObject {
+            if currentTool == .ruler, let preview = rulerSession?.preview {
+                drawRulerPreview(preview, in: ctx, scale: scale)
+            }
+
+            if let edit = rulerEdit {
+                drawRuler(edit.draft, in: ctx)
+                drawEndpointHandles(ctx: ctx, start: edit.draft.start, end: edit.draft.end)
+            } else if let selected = doc.selectedObject {
                 if let text = selected as? TextObject, text === editingOriginalObject {
                     // The live inline editor draws matching selection chrome below.
                 } else if interactiveBounds(for: selected, isSelected: true).intersects(dirtyImageRect) {
@@ -1554,6 +1673,8 @@ final class AnnotationCanvasNSView: NSView {
                         drawCounterSelectionChrome(ctx: ctx, counter: counter)
                     } else if let pathObject = selected as? any PathEditableAnnotation {
                         drawPathSelectionHandles(ctx: ctx, object: pathObject)
+                    } else if let ruler = selected as? RulerObject {
+                        drawEndpointHandles(ctx: ctx, start: ruler.start, end: ruler.end)
                     } else {
                         drawSelectionHandles(ctx: ctx, object: selected)
                     }
@@ -1562,7 +1683,7 @@ final class AnnotationCanvasNSView: NSView {
 
             if let drag = previewDrag,
                isDragging, activeResizeHandle == nil,
-               currentTool != .select, currentTool != .freehand, currentTool != .text, currentTool != .highlighter {
+               currentTool != .select, currentTool != .ruler, currentTool != .freehand, currentTool != .text, currentTool != .highlighter {
                 let previewRect = previewDirtyImageBounds(from: drag.start, to: drag.end)
                 if previewRect.intersects(dirtyImageRect) {
                     drawPreview(ctx: ctx, from: drag.start, to: drag.end)
@@ -1624,11 +1745,50 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
+    private func drawRulerPreview(_ mark: RulerObject, in ctx: CGContext, scale: CGFloat) {
+        defer { drawRuler(mark, in: ctx) }
+        guard rulerSession?.isManualDrag != true else { return }
+        ctx.saveGState()
+        let horizontal = mark.start.y == mark.end.y
+        let dx: CGFloat = horizontal ? 0 : 36 / scale
+        let dy: CGFloat = horizontal ? 36 / scale : 0
+        ctx.setLineDash(phase: 0, lengths: [3 / scale, 3 / scale])
+        ctx.setLineWidth(1 / scale)
+        ctx.setStrokeColor(NSColor.systemRed.withAlphaComponent(0.8).cgColor)
+        for p in [mark.start, mark.end] {
+            ctx.move(to: CGPoint(x: p.x - dx, y: p.y - dy))
+            ctx.addLine(to: CGPoint(x: p.x + dx, y: p.y + dy))
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawEndpointHandles(ctx: CGContext, start: CGPoint, end: CGPoint) {
+        ctx.saveGState()
+        let scale = max(zoomScale, 0.1)
+        let endpointSize: CGFloat = 8 / scale
+        let lw: CGFloat = 1.5 / scale
+        let accent = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
+        for center in [start, end] {
+            let rect = CGRect(
+                x: center.x - endpointSize / 2,
+                y: center.y - endpointSize / 2,
+                width: endpointSize,
+                height: endpointSize
+            )
+            ctx.setFillColor(accent)
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(lw)
+            ctx.strokeEllipse(in: rect.insetBy(dx: lw / 2, dy: lw / 2))
+        }
+        ctx.restoreGState()
+    }
+
     private func drawPathSelectionHandles(ctx: CGContext, object: any PathEditableAnnotation) {
         ctx.saveGState()
 
         let scale = max(zoomScale, 0.1)
-        let endpointSize: CGFloat = 8 / scale
         let controlSize: CGFloat = 7 / scale
         let lw: CGFloat = 1.5 / scale
         let accent = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
@@ -1645,19 +1805,7 @@ final class AnnotationCanvasNSView: NSView {
             ctx.setLineDash(phase: 0, lengths: [])
         }
 
-        for (_, center) in [(ResizeHandle.pathStart, object.start), (.pathEnd, object.end)] {
-            let rect = CGRect(
-                x: center.x - endpointSize / 2,
-                y: center.y - endpointSize / 2,
-                width: endpointSize,
-                height: endpointSize
-            )
-            ctx.setFillColor(accent)
-            ctx.fillEllipse(in: rect)
-            ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.92).cgColor)
-            ctx.setLineWidth(lw)
-            ctx.strokeEllipse(in: rect.insetBy(dx: lw / 2, dy: lw / 2))
-        }
+        drawEndpointHandles(ctx: ctx, start: object.start, end: object.end)
 
         let controlPoint = object.controlPoint ?? pathMidpoint(object)
         let controlRect = CGRect(
@@ -2018,6 +2166,71 @@ final class AnnotationCanvasNSView: NSView {
 
     // MARK: - Mouse Handling
 
+    private func beginRulerEdit(
+        _ mark: RulerObject, handle: ResizeHandle?, atWindowPoint press: CGPoint, in doc: AnnotationDocument
+    ) {
+        guard let draft = mark.copy() as? RulerObject else { return }
+        let previous = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+        let selectionChanged = doc.selectedObjectID != mark.id
+        doc.selectObject(id: mark.id)
+        rulerEdit = RulerEdit(
+            original: mark, draft: draft, handle: handle,
+            gesture: RulerDrag(start: press, zoomScale: effectiveZoomScale)
+        )
+        rulerSession?.isEditingMark = true
+        rulerSession?.selectMark(mark)
+        if selectionChanged { onDocumentChanged?() }
+        invalidateStaticImageMutation(previous: renderBounds(for: mark), current: nil)
+        invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: draft, isSelected: true))
+        applyCursorIfNeeded(handle.map(cursorForHandle) ?? .closedHand)
+    }
+
+    private func updateRulerEdit(atWindowPoint point: CGPoint) {
+        guard let draft = rulerEdit?.draft else { return }
+        let previous = interactiveBounds(for: draft, isSelected: true)
+        rulerEdit?.update(atWindowPoint: point)
+        rulerSession?.syncSelection(draft: draft)
+        invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: draft, isSelected: true))
+    }
+
+    private func finishRulerEdit(_ edit: RulerEdit, commit: Bool) {
+        let original = edit.original, draft = edit.draft
+        let previous = interactiveBounds(for: draft, isSelected: true)
+        rulerEdit = nil
+        rulerSession?.isEditingMark = false
+        isDragging = false
+        dragStart = nil
+        dragCurrent = nil
+        if commit, let document, document.selectedObject === original,
+           draft.start != original.start || draft.end != original.end {
+            document.beginDrag()
+            original.setEndpoints(start: draft.start, end: draft.end)
+            document.endDrag()
+            onDocumentChanged?()
+        }
+        rulerSession?.syncSelection()
+        invalidateStaticImageMutation(previous: nil, current: renderBounds(for: original))
+        invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: original, isSelected: true))
+    }
+
+    private func cancelRulerGesture() {
+        if let rulerSession {
+            rulerSession.cancelGesture()
+        } else {
+            resetRulerDrag()
+        }
+    }
+
+    private func resetRulerDrag() {
+        if let rulerEdit {
+            finishRulerEdit(rulerEdit, commit: false)
+        } else {
+            isDragging = false
+            dragStart = nil
+            dragCurrent = nil
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
         if isDeferringZoomRasterization {
@@ -2063,6 +2276,10 @@ final class AnnotationCanvasNSView: NSView {
         window?.makeFirstResponder(self)
 
         guard let doc = document else { return }
+        if currentTool == .ruler, rulerSession?.beginPan(at: event.locationInWindow) == true {
+            applyCursorIfNeeded(.closedHand)
+            return
+        }
         let point = toImagePoint(convert(event.locationInWindow, from: nil))
         dragStart = point
         dragCurrent = point
@@ -2081,6 +2298,10 @@ final class AnnotationCanvasNSView: NSView {
 
         if let selected = doc.selectedObject,
            let handle = handleHitTest(point: point, object: selected) {
+            if let mark = selected as? RulerObject {
+                beginRulerEdit(mark, handle: handle, atWindowPoint: event.locationInWindow, in: doc)
+                return
+            }
             activeResizeHandle = handle
             resizeOriginalBounds = selected.bounds
             resizeOriginalFreehandPoints = (selected as? FreehandObject)?.points
@@ -2146,17 +2367,24 @@ final class AnnotationCanvasNSView: NSView {
 
         let previousSelectedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
 
-        if currentTool == .select {
+        if currentTool == .ruler || currentTool == .select {
+            let hit: (any AnnotationObject)? = currentTool == .ruler ? rulerAt(point, in: doc) : doc.objectAt(point: point)
+            if let mark = hit as? RulerObject {
+                beginRulerEdit(
+                    mark, handle: handleHitTest(point: point, object: mark),
+                    atWindowPoint: event.locationInWindow, in: doc
+                )
+                return
+            }
             // Double-click a TextObject → enter inline edit mode.
-            if event.clickCount == 2, let obj = doc.objectAt(point: point),
-               let text = obj as? TextObject {
+            if event.clickCount == 2, let text = hit as? TextObject {
                 isDragging = false
                 beginTextEditing(at: text.origin, existing: text)
                 return
             }
 
             // Then check object body for move
-            if let obj = doc.objectAt(point: point) {
+            if let obj = hit {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
                 dragObjectRef = obj
@@ -2178,6 +2406,10 @@ final class AnnotationCanvasNSView: NSView {
                 dragObjectID = nil
                 dragObjectRef = nil
                 invalidateDynamicImageMutation(previous: previousSelectedRect, current: nil)
+                if currentTool == .ruler {
+                    if previousSelectedRect != nil { onDocumentChanged?() }
+                    rulerSession?.begin(at: point)
+                }
             }
         } else if currentTool == .freehand || currentTool == .highlighter {
             // Smart highlighter: if starting on a text line, snap to it.
@@ -2218,6 +2450,15 @@ final class AnnotationCanvasNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
+        if rulerSession?.isPanning == true {
+            rulerSession?.pan(to: event.locationInWindow)
+            return
+        }
+        guard isDragging else { return }
+        if rulerEdit != nil {
+            updateRulerEdit(atWindowPoint: event.locationInWindow)
+            return
+        }
         let point = toImagePoint(convert(event.locationInWindow, from: nil))
         let previousPreviewRect = lastPreviewDirtyImageRect
         dragCurrent = point
@@ -2260,6 +2501,11 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
 
+        if currentTool == .ruler {
+            rulerSession?.drag(to: point)
+            return
+        }
+
         if currentTool == .select {
             if let objID = dragObjectID, let start = dragStart {
                 let targetObj: (any AnnotationObject)?
@@ -2271,14 +2517,13 @@ final class AnnotationCanvasNSView: NSView {
                 }
                 let oldStaticRect = targetObj.map { renderBounds(for: $0) }
                 let oldInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
-                // Move
                 let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
+                dragStart = point
                 if let targetObj {
                     targetObj.move(by: delta)
                 } else {
                     document?.moveObject(id: objID, by: delta)
                 }
-                dragStart = point
                 let newStaticRect = targetObj.map { renderBounds(for: $0) }
                 let newInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
                 invalidateStaticImageMutation(previous: oldStaticRect, current: newStaticRect)
@@ -2449,6 +2694,17 @@ final class AnnotationCanvasNSView: NSView {
         }
         activeCounterPreviewNumber = nil
         lastAppliedCursor = nil
+        if rulerSession?.isPanning == true {
+            rulerSession?.pan(to: event.locationInWindow)
+            rulerSession?.endPan()
+            applyCursorIfNeeded(rulerSession?.isPanKeyHeld == true ? .openHand : .crosshair)
+            return
+        }
+        if let rulerEdit {
+            updateRulerEdit(atWindowPoint: event.locationInWindow)
+            finishRulerEdit(rulerEdit, commit: true)
+            return
+        }
         if isResizingTextEditor {
             isResizingTextEditor = false
             isDragging = false
@@ -2584,6 +2840,8 @@ final class AnnotationCanvasNSView: NSView {
                 doc.addObject(counter)
             case .loupe:
                 doc.addObject(makeLoupe(from: start, to: end))
+            case .ruler:
+                rulerSession?.finish(at: end)
             case .select:
                 break
             }
@@ -2620,6 +2878,7 @@ final class AnnotationCanvasNSView: NSView {
             previous: combinedPrevDynamic.isNull ? nil : combinedPrevDynamic,
             current: newSelectedRect
         )
+        if currentTool == .ruler, doc.objects.count == objectCountBefore { return }
         onDocumentChanged?()
 
         if currentTool != .select {
@@ -2647,6 +2906,10 @@ final class AnnotationCanvasNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
+        if event.keyCode == 53, rulerEdit != nil {
+            cancelRulerGesture()
+            return
+        }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -2657,6 +2920,7 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
         if event.keyCode == 51 || event.keyCode == 117 {
+            guard rulerEdit == nil, rulerSession?.isInteracting != true else { return }
             let removed = document?.selectedObject
             let oldStaticRect = removed.map { renderBounds(for: $0) }
             let oldInteractiveRect = removed.map { interactiveBounds(for: $0, isSelected: true) }
@@ -2678,15 +2942,16 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
-    /// Arrow keys move the selected object by 1 pt on screen, or 10 pt with Shift, and by at
-    /// least one image pixel. Each press is one undo step.
+    /// Arrow keys move by 1 or 10 screen points; rulers always step in source pixels.
     private func nudgeSelectedObject(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         guard modifiers.isEmpty || modifiers == .shift,
               textEditor == nil, let document, let id = document.selectedObjectID else { return false }
 
-        let step = max(1, (modifiers == .shift ? 10 : 1) / max(zoomScale, 0.01))
-        let delta: CGSize
+        let selected = document.selectedObject
+        let amount: CGFloat = modifiers == .shift ? 10 : 1
+        let step = selected is RulerObject ? amount : max(1, amount / max(zoomScale, 0.01))
+        var delta: CGSize
         switch event.keyCode {
         case 123: delta = CGSize(width: -step, height: 0)
         case 124: delta = CGSize(width: step, height: 0)
@@ -2696,7 +2961,10 @@ final class AnnotationCanvasNSView: NSView {
         }
         // A drag in progress already has its own undo step.
         guard !isDragging else { return true }
-        let selected = document.selectedObject
+        if let ruler = selected as? RulerObject {
+            delta = ruler.constrainedTranslation(delta)
+            guard delta != .zero else { return true }
+        }
         let oldStaticRect = selected.map { renderBounds(for: $0) }
         let oldInteractiveRect = selected.map { interactiveBounds(for: $0, isSelected: true) }
         document.beginDrag()
@@ -2764,6 +3032,9 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         guard modifiers == .command else { return false }
+        if (event.keyCode == 2 || event.keyCode == 9), rulerEdit != nil || rulerSession?.isInteracting == true {
+            return true
+        }
 
         let scale = zoomScale > 0 ? zoomScale : 1
         let offset = CGSize(width: 12 / scale, height: 12 / scale)

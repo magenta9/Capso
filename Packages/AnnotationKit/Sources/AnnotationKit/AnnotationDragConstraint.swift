@@ -21,7 +21,7 @@ public enum AnnotationDragConstraint {
             return .square
         case .arrow, .line:
             return .angle
-        case .select, .text, .freehand, .highlighter, .counter, .loupe:
+        case .select, .ruler, .text, .freehand, .highlighter, .counter, .loupe:
             return .none
         }
     }

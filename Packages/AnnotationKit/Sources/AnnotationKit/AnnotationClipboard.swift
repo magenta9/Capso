@@ -18,9 +18,7 @@ public final class AnnotationClipboard {
     @discardableResult
     public func paste(into document: AnnotationDocument, offset: CGSize) -> Bool {
         guard let copiedObject else { return false }
-        let pastedObject = copiedObject.copy()
-        pastedObject.move(by: offset)
-        document.addObject(pastedObject)
+        document.insertCopy(of: copiedObject, offset: offset)
         return true
     }
 }
