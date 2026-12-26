@@ -7,6 +7,19 @@ import XCTest
 
 @MainActor
 final class PinnedScreenshotWindowPresentationTests: XCTestCase {
+    func testTallPreviewFitsTheAvailableDisplayHeightWithoutChangingAspectRatio() {
+        let visible = CGRect(x: -1280, y: -320, width: 1280, height: 600)
+        let layout = PinnedScreenshotWindow.computeInitialLayout(
+            imagePixelSize: CGSize(width: 1200, height: 2400),
+            backingScaleFactor: 2,
+            anchorRect: nil,
+            visibleFrame: visible
+        )
+        XCTAssertEqual(layout.frame, CGRect(x: -790, y: -320, width: 300, height: 600))
+        XCTAssertGreaterThanOrEqual(layout.frame.width, layout.minWidth)
+        XCTAssertEqual(layout.baseDisplayWidth, layout.frame.width)
+    }
+
     func testClipboardPinUsesNonactivatingPanel() throws {
         let window = PinnedScreenshotWindow(
             image: try makeImage(),
@@ -329,6 +342,15 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(controller1.isPinned)
         XCTAssertTrue(controller1.contentWindowForTesting.isVisible)
         XCTAssertFalse(coordinator.hasPins)
+        let content = controller1.contentWindowForTesting
+        XCTAssertEqual(content.screen?.displayID, card1.targetScreen.displayID)
+        content.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 70, y: screen.visibleFrame.minY + 90))
+        let moved = content.frame
+        content.adjustScale(by: 1.5, animate: false)
+        let zoomed = content.frame
+        XCTAssertGreaterThan(zoomed.width, moved.width)
+        XCTAssertEqual(zoomed.midX, moved.midX, accuracy: 1)
+        XCTAssertEqual(zoomed.midY, moved.midY, accuracy: 1)
 
         // Pinning promotes the preview controller into coordinator.pinnedControllers.
         controller1.togglePin()
@@ -336,6 +358,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(coordinator.hasPins)
         XCTAssertNil(coordinator.quickAccessPreviewWindowForTesting)
         XCTAssertTrue(controller1.contentWindowForTesting.isVisible)
+        XCTAssertEqual(content.frame, zoomed)
 
         // Opening a second Quick Access preview must never close the promoted pin.
         card2.onPreview?()
@@ -354,6 +377,8 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         coordinator.togglePinsVisibility()
         XCTAssertFalse(controller1.isHidden)
         XCTAssertFalse(coordinator.arePinsHidden)
+        XCTAssertEqual(content.frame, zoomed)
+        XCTAssertEqual(controller1.chromeWindowForTesting.frame, zoomed)
 
         // Closing the promoted pin cleans up coordinator.pinnedControllers.
         controller1.close()
