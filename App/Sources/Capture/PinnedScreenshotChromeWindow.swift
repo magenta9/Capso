@@ -8,7 +8,18 @@ final class PinnedScreenshotChromeWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    private static func chromeFrame(for image: NSRect) -> NSRect {
+        let size = PinnedScreenshotChromeView.chromeSize(for: image.size)
+        guard size != image.size else { return image }
+        let expanded = NSRect(x: image.midX - size.width / 2, y: image.midY - size.height / 2,
+                              width: size.width, height: size.height)
+        guard let display = WindowScreenPlacement.current.screen(for: nil, near: image),
+              display.visibleFrame.intersects(image) else { return expanded }
+        return WindowScreenPlacement.constrained(expanded, to: display.visibleFrame)
+    }
+
     init(frame: CGRect, activatesApp: Bool = true, initiallyPinned: Bool = true) {
+        let frame = Self.chromeFrame(for: frame)
         chromeView = PinnedScreenshotChromeView(frame: NSRect(origin: .zero, size: frame.size))
         chromeView.isPinned = initiallyPinned
 
@@ -74,6 +85,9 @@ final class PinnedScreenshotChromeWindow: NSPanel {
     }
 
     func sync(to frame: CGRect, animated: Bool = false) {
+        let frame = Self.chromeFrame(for: frame)
+        // AppKit may already have moved this child with its parent.
+        defer { chromeView.needsLayout = true }
         guard frame != self.frame else { return }
         if animated {
             animator().setFrame(frame, display: true)

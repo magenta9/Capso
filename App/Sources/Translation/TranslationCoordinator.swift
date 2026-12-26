@@ -69,6 +69,7 @@ struct TranslationRequestGeneration {
 final class TranslationCoordinator {
     private let settings: AppSettings
     private let networkPolicy: NetworkPolicy
+    private let pointerLocation: () -> NSPoint
     private weak var captureCoordinator: CaptureCoordinator?
     let frozenAreaSelector = FrozenAreaSelector()
     private(set) var resultWindow: TranslationPanel?
@@ -92,11 +93,13 @@ final class TranslationCoordinator {
     init(
         settings: AppSettings,
         networkPolicy: NetworkPolicy = .process,
-        captureCoordinator: CaptureCoordinator? = nil
+        captureCoordinator: CaptureCoordinator? = nil,
+        pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
     ) {
         self.settings = settings
         self.networkPolicy = networkPolicy
         self.captureCoordinator = captureCoordinator
+        self.pointerLocation = pointerLocation
     }
 
     var effectiveTranslationProvider: TranslationProviderKind {
@@ -117,8 +120,7 @@ final class TranslationCoordinator {
 
     func translateTypedText() {
         let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
-            ?? NSScreen.main
+        let (_, screen) = mouseAnchor()
         _ = beginTranslationRequest()
         let panel = makeResultWindow(anchor: nil, anchorScreen: screen, options: options)
         panel.onSubmitCompose = { [weak self, weak panel] text in
@@ -255,21 +257,21 @@ final class TranslationCoordinator {
     }
 
     private func captureAndPerform(rect: CGRect, screen: NSScreen, options: TranslationRequestOptions) {
+        let displayID = screen.displayID
+        let screenRect = CGRect(
+            x: rect.origin.x,
+            y: screen.frame.height - rect.origin.y - rect.height,
+            width: rect.width,
+            height: rect.height
+        )
         let requestID = beginTranslationRequest()
         translationTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let screenFrame = screen.frame
-                let screenRect = CGRect(
-                    x: rect.origin.x,
-                    y: screenFrame.height - rect.origin.y - rect.height,
-                    width: rect.width,
-                    height: rect.height
-                )
                 let captureImage: @MainActor () async throws -> CGImage = {
                     try await ScreenCaptureManager.captureArea(
                         rect: screenRect,
-                        displayID: screen.displayID
+                        displayID: displayID
                     ).image
                 }
                 let capturedImage: CGImage
@@ -278,13 +280,11 @@ final class TranslationCoordinator {
                 } else {
                     capturedImage = try await captureImage()
                 }
-                let screenAnchor = NSRect(
-                    x: screen.frame.origin.x + rect.origin.x,
-                    y: screen.frame.origin.y + rect.origin.y,
-                    width: rect.width,
-                    height: rect.height
-                )
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
+                let screen = WindowScreenPlacement.current.screen(for: displayID)
+                let screenAnchor = screen.flatMap { current in
+                    current.displayID == displayID ? rect.offsetBy(dx: current.frame.minX, dy: current.frame.minY) : nil
+                }
                 performTranslation(
                     image: capturedImage,
                     anchor: screenAnchor,
@@ -300,7 +300,7 @@ final class TranslationCoordinator {
                     String(localized: "Translation: \(error.localizedDescription)"),
                     icon: "exclamationmark.triangle",
                     iconColor: .recoveryWarning,
-                    screen: screen
+                    screen: WindowScreenPlacement.current.screen(for: displayID)
                 )
             }
         }
@@ -442,14 +442,15 @@ final class TranslationCoordinator {
         options: TranslationRequestOptions,
         reusing existingWindow: TranslationPanel? = nil
     ) {
+        let (anchor, source) = existingWindow.map { ($0.frame, $0.screen) } ?? mouseAnchor()
+        let displayID = source?.displayID
         let requestID = existingWindow == nil ? beginTranslationRequest() : translationGeneration.begin()
         translationTask?.cancel()
         translationTask = Task { [weak self, weak existingWindow] in
-            guard let self else { return }
+            guard let self, translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
             guard isAccessibilityTrusted() else {
                 // Single calm inline recovery inside the panel — eliminates the 4-window permission storm.
-                let (anchor, screen) = Self.mouseAnchor()
-                let panel = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: screen, options: options)
+                let panel = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: source, options: options)
                 panel.onOpenAccessibilitySettings = { [weak self] in
                     self?.openAccessibilitySettings()
                 }
@@ -483,7 +484,7 @@ final class TranslationCoordinator {
 
             guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
             let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
-            let (anchor, screen) = Self.mouseAnchor()
+            let screen = WindowScreenPlacement.current.screen(for: displayID)
             var updated = options
             if let existingWindow {
                 updated.target = existingWindow.panelState.target
@@ -492,7 +493,7 @@ final class TranslationCoordinator {
                 in: existingWindow,
                 regions: [region],
                 options: updated,
-                anchor: anchor,
+                anchor: screen?.displayID == displayID ? anchor : nil,
                 anchorScreen: screen
             )
             translationTask = nil
@@ -538,9 +539,9 @@ final class TranslationCoordinator {
         translationGeneration.invalidate()
     }
 
-    private static func mouseAnchor() -> (NSRect, NSScreen?) {
-        let point = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }
+    private func mouseAnchor() -> (NSRect, NSScreen?) {
+        let point = pointerLocation()
+        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
         return (NSRect(x: point.x, y: point.y, width: 1, height: 1), screen)
     }
 

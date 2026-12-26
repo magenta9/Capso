@@ -12,6 +12,26 @@ final class PinnedScreenshotChromeView: NSView {
     static let horizontalActionBarInset: CGFloat = 10
     static let minActionBarHeight: CGFloat = 100
 
+    private static let buttonSide: CGFloat = 32
+    private static let inset: CGFloat = 12
+    private static let step = buttonSide + 6
+    private static let oneButton = 2 * inset + buttonSide
+    private static let twoButtons = oneButton + step
+    private static let threeButtons = twoButtons + step
+
+    /// On a strip too thin for the controls, expand only the transparent child panel.
+    static func chromeSize(for image: NSSize) -> NSSize {
+        let minimumWidth: CGFloat
+        if image.height >= threeButtons {
+            minimumWidth = oneButton
+        } else if image.height >= twoButtons {
+            minimumWidth = twoButtons
+        } else {
+            minimumWidth = threeButtons
+        }
+        return NSSize(width: max(image.width, minimumWidth), height: max(image.height, oneButton))
+    }
+
     let pinButton: NSButton = FloatingChromeButton()
     let lockButton: NSButton = FloatingChromeButton()
     let closeButton: NSButton = FloatingChromeButton()
@@ -39,6 +59,7 @@ final class PinnedScreenshotChromeView: NSView {
             actionBarModel.isPinned = isPinned
             lockButton.isHidden = !isPinned
             updatePinButton()
+            layoutControls()
             updateActionBarVisibility(animated: false)
         }
     }
@@ -153,12 +174,14 @@ final class PinnedScreenshotChromeView: NSView {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
 
+        for button in [pinButton, lockButton, closeButton] {
+            button.setAccessibilityElement(true)
+            button.setAccessibilityRole(.button)
+        }
         updatePinButton()
-        pinButton.frame = NSRect(x: 12, y: 12, width: 32, height: 32)
         addSubview(pinButton)
 
         updateLockButton()
-        lockButton.frame = NSRect(x: 50, y: 12, width: 32, height: 32)
         addSubview(lockButton)
 
         if let closeChrome = closeButton as? FloatingChromeButton {
@@ -167,8 +190,6 @@ final class PinnedScreenshotChromeView: NSView {
         closeButton.image = Self.symbol("xmark")
         closeButton.setAccessibilityLabel(String(localized: "Close"))
         closeButton.toolTip = String(localized: "Close")
-        closeButton.frame = NSRect(x: frameRect.width - 44, y: 12, width: 32, height: 32)
-        closeButton.autoresizingMask = [.minXMargin]
         addSubview(closeButton)
 
         zoomBadge.alignment = .center
@@ -184,8 +205,6 @@ final class PinnedScreenshotChromeView: NSView {
         zoomBadge.layer?.borderWidth = 0.5
         zoomBadge.layer?.borderColor = CapsoPalette.nsDarkHUDRim.cgColor
         zoomBadge.layer?.masksToBounds = true
-        zoomBadge.frame = NSRect(x: frameRect.midX - 34, y: 14, width: 68, height: 28)
-        zoomBadge.autoresizingMask = [.minXMargin, .maxXMargin]
         zoomBadge.alphaValue = 0
         addSubview(zoomBadge, positioned: .below, relativeTo: pinButton)
 
@@ -194,6 +213,7 @@ final class PinnedScreenshotChromeView: NSView {
         actionBarHost.alphaValue = 0
         actionBarHost.isHidden = true
         addSubview(actionBarHost)
+        layoutControls()
         layoutActionBar()
     }
 
@@ -219,25 +239,60 @@ final class PinnedScreenshotChromeView: NSView {
 
     override func layout() {
         super.layout()
-        layoutActionBar()
+        layoutControls()
         updateActionBarVisibility(animated: false)
+    }
+
+    /// A manually zoomed image can extend beyond the display while locked.
+    private var controlBounds: NSRect {
+        guard let window, let visible = window.screen?.visibleFrame,
+              !visible.contains(window.frame) else { return bounds }
+        let clipped = bounds.intersection(convert(window.convertFromScreen(visible), from: nil))
+        guard !clipped.isNull, Self.chromeSize(for: clipped.size) == clipped.size else { return bounds }
+        return clipped
+    }
+
+    private func layoutControls() {
+        let area = controlBounds
+        let inset = Self.inset
+        let step = Self.step
+        let side = Self.buttonSide
+        let stacked = area.width < Self.twoButtons
+        let oneRow = area.width >= Self.threeButtons
+        let top = area.minY + inset
+        closeButton.frame = NSRect(x: area.maxX - inset - side, y: top, width: side, height: side)
+        pinButton.frame = NSRect(x: area.minX + inset, y: stacked ? top + step : top, width: side, height: side)
+        lockButton.frame = pinButton.frame.offsetBy(dx: oneRow ? step : 0, dy: oneRow ? 0 : step)
+
+        let width = min(68, max(0, area.width - 4))
+        var badge = NSRect(x: area.midX - width / 2, y: top + 2, width: width, height: 28)
+        let leading = lockButton.isHidden ? pinButton.frame : pinButton.frame.union(lockButton.frame)
+        if badge.intersects(leading) || badge.intersects(closeButton.frame) {
+            let gap = closeButton.frame.minX - leading.maxX
+            if oneRow && gap >= width {
+                badge.origin.x = leading.maxX + (gap - width) / 2
+            } else {
+                badge.origin.y = leading.maxY + 6
+            }
+        }
+        zoomBadge.frame = badge
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         // Keep transparent areas click-through so dragging, resizing, zoom, and
         // context menus pass straight to the screenshot panel underneath.
         // Pin stays visible and clickable even while locked so the user can always unpin.
-        if !pinButton.isHidden, pinButton.frame.contains(point) {
+        let localPoint = superview.map { convert(point, from: $0) } ?? point
+        if !pinButton.isHidden, pinButton.frame.contains(localPoint) {
             return pinButton
         }
-        if !lockButton.isHidden, lockButton.frame.contains(point) {
+        if !lockButton.isHidden, lockButton.frame.contains(localPoint) {
             return lockButton
         }
-        if !closeButton.isHidden, closeButton.frame.contains(point) {
+        if !closeButton.isHidden, closeButton.frame.contains(localPoint) {
             return closeButton
         }
-        if !actionBarHost.isHidden, actionBarHost.alphaValue > 0.01, actionBarHost.frame.contains(point) {
-            let localPoint = convert(point, to: actionBarHost)
+        if !actionBarHost.isHidden, actionBarHost.alphaValue > 0.01, actionBarHost.frame.contains(localPoint) {
             return actionBarHost.hitTest(localPoint)
         }
         return nil
@@ -273,9 +328,10 @@ final class PinnedScreenshotChromeView: NSView {
     @discardableResult
     private func layoutActionBar() -> ActionBarMode {
         let secondaryCount = secondaryActionCount
-        let availableWidth = max(0, bounds.width - Self.horizontalActionBarInset * 2)
+        let area = controlBounds
+        let availableWidth = max(0, area.width - Self.horizontalActionBarInset * 2)
         var mode = Self.preferredActionBarMode(
-            boundsSize: bounds.size,
+            boundsSize: area.size,
             secondaryCount: secondaryCount
         )
 
@@ -289,13 +345,16 @@ final class PinnedScreenshotChromeView: NSView {
                 actionBarHost.layoutSubtreeIfNeeded()
                 fitting = actionBarHost.fittingSize
             }
-            if fitting.width > availableWidth + 1 {
+            let height: CGFloat = 34
+            let y = area.maxY - height - Self.inset
+            let controlsBottom = isPinned ? lockButton.frame.maxY : pinButton.frame.maxY
+            if fitting.width > availableWidth + 1 || y < controlsBottom + 6 {
                 mode = .hidden
             } else {
-                let width = ceil(fitting.width)
-                let height: CGFloat = 34
-                let x = (bounds.width - width) / 2
-                let y = max(52, bounds.height - height - 12)
+                // A manually sized hosting view can report zero before its first layout.
+                let width = fitting.width > 0 ? ceil(fitting.width)
+                    : Self.estimatedActionBarWidth(secondaryCount: secondaryCount, compact: mode == .compact)
+                let x = area.midX - width / 2
                 actionBarHost.frame = NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height)
             }
         }
@@ -307,6 +366,8 @@ final class PinnedScreenshotChromeView: NSView {
     private func updateActionBarVisibility(animated: Bool) {
         let mode = layoutActionBar()
         let shouldShow = !isLocked && mode != .hidden && (isHovered || !isPinned || isKeyboardFocused)
+        zoomBadge.isHidden = !controlBounds.contains(zoomBadge.frame)
+            || (shouldShow && actionBarHost.frame.intersects(zoomBadge.frame))
         if shouldShow {
             actionBarHost.isHidden = false
             if animated {

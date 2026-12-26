@@ -115,11 +115,16 @@ final class TranslationResultUXTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
         settings.translationTargetLanguage = "ja"
-        let coordinator = TranslationCoordinator(settings: settings)
+        settings.translationAutoCopy = false
+        let screen = try XCTUnwrap(NSScreen.screens.first { $0 != NSScreen.main } ?? NSScreen.main)
+        let pointer = NSPoint(x: screen.frame.midX, y: screen.frame.midY)
+        let coordinator = TranslationCoordinator(settings: settings, pointerLocation: { pointer })
         defer { coordinator.resultWindow?.close() }
 
         coordinator.translateTypedText()
         let panel = try XCTUnwrap(coordinator.resultWindow)
+        XCTAssertEqual(panel.screen?.displayID, screen.displayID)
+        XCTAssertTrue(screen.visibleFrame.contains(panel.frame))
         RunLoop.current.run(until: Date().addingTimeInterval(0.2))
 
         XCTAssertTrue(panel.isVisible)
@@ -135,9 +140,12 @@ final class TranslationResultUXTests: XCTestCase {
         panel.setPinned(true)
         let pinnedOrigin = NSPoint(x: panel.frame.origin.x + 25, y: panel.frame.origin.y + 15)
         panel.setFrameOrigin(pinnedOrigin)
+        let moved = panel.frame
         panel.onSubmitCompose?("Hello unified panel")
 
         XCTAssertTrue(coordinator.resultWindow === panel, "Compose submission must transition in-place")
+        XCTAssertEqual(panel.frame.minX, moved.minX, accuracy: 1)
+        XCTAssertEqual(panel.frame.maxY, moved.maxY, accuracy: 1)
         XCTAssertEqual(panel.panelState.mode, .translating)
         XCTAssertEqual(panel.panelState.target, "fr")
         XCTAssertTrue(panel.panelState.isPinned)
