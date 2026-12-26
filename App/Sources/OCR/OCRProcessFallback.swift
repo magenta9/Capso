@@ -13,6 +13,12 @@ import UniformTypeIdentifiers
 /// model's initial-load path and succeeds, so this is deliberately a fallback
 /// rather than Capso's normal OCR path.
 enum OCRProcessFallback {
+    enum PrewarmStage: String, Sendable {
+        case primary = "--capso-ocr-prewarm"
+        case otherScripts = "--capso-ocr-prewarm-other-scripts"
+    }
+
+    static let prewarmTimeout: TimeInterval = 180
     private static let helperArgument = "--capso-ocr-helper"
     private static let router = OCRFallbackRouter()
     private static let helperLimiter = OCRHelperLimiter(maxConcurrent: 1)
@@ -22,10 +28,6 @@ enum OCRProcessFallback {
     )
     static let defaultHelperTimeout: TimeInterval = 30.0
     static let defaultKillEscalationGracePeriod: TimeInterval = 0.5
-
-    static var shouldSkipPrewarm: Bool {
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
-    }
 
     static func isUsingFreshProcessFallback() async -> Bool {
         await router.isUsingFreshProcess
@@ -70,27 +72,54 @@ enum OCRProcessFallback {
         detectURLs: Bool,
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion],
         retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
-        router: OCRFallbackRouter = OCRFallbackRouter()
+        router: OCRFallbackRouter = OCRFallbackRouter(),
+        waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
         try await router.recognize(
             automaticLanguages: languages == nil,
-            primary: { try await run(image, languages, level, detectURLs) },
+            primary: {
+                if level == .accurate { try await waitForHelper() }
+                return try await run(image, languages, level, detectURLs)
+            },
             fallback: { try await retry(image, languages, level, detectURLs) }
         )
     }
 
-    /// Runs before normal Capso startup when this executable was launched by
-    /// `recognizeInFreshProcess`. It intentionally performs only one direct
-    /// Vision request, then exits without creating windows or registering
-    /// shortcuts.
+    static func prewarmInFreshProcess(_ stage: PrewarmStage) async throws {
+        guard let executable = Bundle.main.executableURL else {
+            throw OCRProcessFallbackError.executableNotFound
+        }
+        let status = try await runProcess(
+            executableURL: executable, arguments: [stage.rawValue], timeout: prewarmTimeout
+        )
+        guard status == 0 else { throw OCRProcessFallbackError.helperFailed(status) }
+    }
+
+    /// Both helpers call OCRKit directly, before app startup or any wait for preparation.
     static func runHelperIfRequested() -> Bool {
         let arguments = CommandLine.arguments
-        guard arguments.count == 6, arguments[1] == helperArgument,
-              let inputURL = URL(string: arguments[2]),
-              let outputURL = URL(string: arguments[3]),
-              let level = recognitionLevel(for: arguments[4]) else {
-            return false
+        guard arguments.count > 1 else { return false }
+        if let stage = PrewarmStage(rawValue: arguments[1]) {
+            guard arguments.count == 2 else { exit(EX_USAGE) }
+            // Enforce the deadline even if the parent no longer exists.
+            DispatchQueue.global().asyncAfter(deadline: .now() + prewarmTimeout) { _exit(1) }
+            Task.detached(priority: .utility) {
+                switch stage {
+                case .primary:
+                    exit(await TextRecognizer.prewarm() ? 0 : 1)
+                case .otherScripts:
+                    await TextRecognizer.prewarmOtherScripts()
+                    exit(0)
+                }
+            }
+            dispatchMain()
         }
+        guard arguments[1] == helperArgument else { return false }
+        guard arguments.count == 6,
+              let inputURL = URL(string: arguments[2]), inputURL.isFileURL,
+              let outputURL = URL(string: arguments[3]), outputURL.isFileURL,
+              let level = recognitionLevel(for: arguments[4]),
+              arguments[5] == "0" || arguments[5] == "1" else { exit(EX_USAGE) }
 
         let detectURLs = arguments[5] == "1"
         let semaphore = DispatchSemaphore(value: 0)

@@ -20,11 +20,9 @@ struct OCRKitTests {
         #expect(value == "first")
     }
 
-    /// Prewarm must complete without throwing or crashing, even though it
-    /// recognizes a blank image with no text in it.
-    @Test("Prewarm completes without error")
-    func prewarmCompletes() async {
-        await TextRecognizer.prewarm()
+    @Test("Prewarm succeeds only when Vision reads both Chinese and English samples")
+    func prewarmRecognizesSamples() async {
+        #expect(await TextRecognizer.prewarm())
     }
 
     // MARK: - Neural engine fallback

@@ -1,6 +1,7 @@
 // Packages/OCRKit/Sources/OCRKit/TextRecognizer.swift
 import Foundation
 import CoreGraphics
+import CoreText
 import os
 import Vision
 
@@ -415,28 +416,41 @@ public enum TextRecognizer {
         return ordered
     }
 
-    /// Prewarm Vision's text-recognition models so the first real OCR request
-    /// doesn't pay the one-time model-loading cost. Runs a throwaway request
-    /// (with the same configuration as a real call) on a blank image at `.utility` QoS.
-    /// Safe to call from a background task at app launch; errors are ignored.
-    public static func prewarm() async {
-        guard let image = makeBlankImage() else { return }
-        _ = try? await recognize(image: image, level: .accurate, detectURLs: false, qos: .utility)
+    /// Run in the preparation helper. Blank images and fast fallback do not exercise
+    /// the accurate recognizers that a first capture needs.
+    public static func prewarm() async -> Bool {
+        guard await readSample("这是一行用于测试截图文字识别的中文", expecting: "中文") else { return false }
+        return await readSample("The quick brown fox jumps over the lazy dog", expecting: "quick")
     }
 
-    private static func makeBlankImage() -> CGImage? {
-        let size = 64
+    /// Arabic/Thai and Devanagari use separate models. Neither blocks a capture.
+    public static func prewarmOtherScripts() async {
+        _ = await readSample("هذا سطر لاختبار التعرف على النص", expecting: "النص")
+        _ = await readSample("यह पाठ पहचान की जाँच के लिए एक पंक्ति है", expecting: "पाठ")
+    }
+
+    private static func readSample(_ text: String, expecting word: String) async -> Bool {
+        guard !Task.isCancelled, let image = makePrewarmImage(text),
+              let regions = try? await recognizeWithVision(
+                  image: image, languages: nil, level: .accurate, detectURLs: false, qos: .utility
+              ) else { return false }
+        return regions.contains { $0.text.filter { !$0.isWhitespace }.contains(word) }
+    }
+
+    private static func makePrewarmImage(_ text: String) -> CGImage? {
         guard let context = CGContext(
-            data: nil,
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
+            data: nil, width: 700, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 26, nil)
+        let line = NSAttributedString(string: text, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font
+        ])
+        context.textPosition = CGPoint(x: 20, y: 20)
+        CTLineDraw(CTLineCreateWithAttributedString(line), context)
         return context.makeImage()
     }
 }

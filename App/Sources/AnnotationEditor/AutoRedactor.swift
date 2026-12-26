@@ -94,6 +94,7 @@ final class AutoRedactor {
     }
 
     private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
+        try await OCRPrewarmer.shared.waitForHelper()
         do {
             let analysis = try await VisionImageAnalyzer.analyze(
                 image: image,

@@ -8,6 +8,20 @@ final class OCRProcessFallbackTests: XCTestCase {
         domain: "TextRecognition.CRImageReaderError", code: 1
     )
 
+    func testPreparationCommandsRunWithoutStartingTheApplication() async throws {
+        XCTAssertFalse(OCRProcessFallback.runHelperIfRequested())
+        try await OCRProcessFallback.prewarmInFreshProcess(.primary)
+        try await OCRProcessFallback.prewarmInFreshProcess(.otherScripts)
+    }
+
+    func testMalformedHelperCommandDoesNotFallThroughToNormalLaunch() async throws {
+        let executable = try XCTUnwrap(Bundle.main.executableURL)
+        for arguments in [["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"]] {
+            let status = try await OCRProcessFallback.runProcess(executableURL: executable, arguments: arguments)
+            XCTAssertEqual(status, EX_USAGE)
+        }
+    }
+
     func testSuccessfulRecognitionDoesNotLaunchHelper() async throws {
         let regions = try await OCRProcessFallback.recognize(
             image: makeImage(), languages: nil, level: .accurate, detectURLs: false,

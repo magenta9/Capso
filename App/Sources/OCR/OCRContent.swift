@@ -14,12 +14,14 @@ enum OCRContent {
             do {
                 text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
             } catch {
+                try Task.checkCancellation()
                 guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
                 return merge(text: [], codes: codes)
             }
             return merge(text: text, codes: await detectedCodes ?? [])
         }
 
+        try await OCRPrewarmer.shared.waitForHelper()
         let partial = try await VisionImageAnalyzer.analyzeBestEffort(
             image: image,
             options: VisionImageAnalysisOptions(
@@ -43,6 +45,7 @@ enum OCRContent {
             )
             return merge(text: recovered, codes: codes)
         } catch {
+            try Task.checkCancellation()
             guard !codes.isEmpty else { throw error }
             return merge(text: [], codes: codes)
         }

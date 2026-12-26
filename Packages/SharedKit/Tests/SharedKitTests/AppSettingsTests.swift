@@ -5,6 +5,17 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test("The prepared OCR system build persists independently of onboarding")
+    func ocrPrewarmBuild() throws {
+        try withIsolatedAppSettings(prefix: "test.ocrPrewarmBuild") { settings, defaults in
+            #expect(settings.ocrPrewarmSystemBuild == nil)
+            settings.ocrPrewarmSystemBuild = "25F80"
+            let reopened = AppSettings(defaults: defaults)
+            #expect(reopened.ocrPrewarmSystemBuild == "25F80")
+            #expect(!reopened.ocrOnboardingShown)
+        }
+    }
+
     @Test("Recording frame rate defaults to 30, persists 60 and rejects anything else")
     func recordingFPS() throws {
         try withIsolatedAppSettings(prefix: "test.recordingFPS") { settings, defaults in
