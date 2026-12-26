@@ -257,6 +257,7 @@ final class AnnotationCanvasNSView: NSView {
 
     var document: AnnotationDocument?
     var annotationClipboard = AnnotationClipboard.shared
+    var imagePixelScale: CGFloat?
     var sourceImage: CGImage? {
         didSet {
             guard !isBatchSyncingGeometry else { return }
@@ -644,6 +645,9 @@ final class AnnotationCanvasNSView: NSView {
             window?.makeFirstResponder(self)
         }
     }
+
+    /// Mouse-up must finish the gesture using the tool that received mouse-down.
+    var canSwitchTool: Bool { !isDragging && rulerSession?.isInteracting != true }
 
     /// Hold the image-to-window transform steady from a ruler press through release.
     private var isRulerViewportLocked: Bool {
@@ -2213,6 +2217,12 @@ final class AnnotationCanvasNSView: NSView {
         invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: original, isSelected: true))
     }
 
+    func cancelRulerEditIfNeeded() -> Bool {
+        guard !isEffectivelyInteractionDisabled, rulerEdit != nil else { return false }
+        cancelRulerGesture()
+        return true
+    }
+
     private func cancelRulerGesture() {
         if let rulerSession {
             rulerSession.cancelGesture()
@@ -2906,10 +2916,7 @@ final class AnnotationCanvasNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
-        if event.keyCode == 53, rulerEdit != nil {
-            cancelRulerGesture()
-            return
-        }
+        if event.keyCode == 53, cancelRulerEditIfNeeded() { return }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -3047,7 +3054,8 @@ final class AnnotationCanvasNSView: NSView {
         case 8: // C — only consume when a selection was copied; otherwise let callers fall back
             return annotationClipboard.copySelection(from: document)
         case 9: // V
-            changed = annotationClipboard.paste(into: document, offset: offset)
+            let density = rulerSession?.pixelsPerPoint ?? imagePixelScale
+            changed = annotationClipboard.paste(into: document, offset: offset, pixelsPerPoint: density)
         case 2: // D
             changed = document.duplicateSelected(by: offset)
         default:

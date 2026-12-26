@@ -7,6 +7,75 @@ import XCTest
 
 @MainActor
 final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
+    private func copyRuler(density: Int, into clipboard: AnnotationClipboard) -> RulerObject {
+        let source = AnnotationDocument(imageSize: CGSize(width: 400, height: 300))
+        let ruler = RulerObject(
+            start: CGPoint(x: 80, y: 80), end: CGPoint(x: 128, y: 80),
+            pixelsPerPoint: CGFloat(density), unit: .points, imageSize: source.imageSize
+        )
+        source.addObject(ruler)
+        XCTAssertTrue(clipboard.copySelection(from: source))
+        return ruler
+    }
+
+    func testStudioPastesRulersAtTheImageScaleRegardlessOfCanvasZoom() throws {
+        let image = try makeImage()
+        let clipboard = AnnotationClipboard()
+        let paste = try commandEvent(character: "v", keyCode: 9)
+        for (sourceDensity, destinationDensity) in [(2, 1), (1, 2)] {
+            let original = copyRuler(density: sourceDensity, into: clipboard)
+            let editor = AnnotationEditorWindow(
+                image: image, pixelScale: CGFloat(destinationDensity),
+                screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+                screenshotFilenameTemplate: "Screenshot",
+                onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            )
+            defer { editor.close() }
+            editor.contentView?.layoutSubtreeIfNeeded()
+            let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+            canvas.annotationClipboard = clipboard
+            for zoom: CGFloat in [0.75, 3] {
+                canvas.zoomScale = zoom
+                XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: paste))
+                let ruler = try XCTUnwrap(editor.document.selectedObject as? RulerObject)
+                XCTAssertEqual(ruler.reading, "\(48 / destinationDensity) pt")
+                ruler.unit = .pixels
+                XCTAssertEqual(ruler.reading, "48 px")
+            }
+            XCTAssertEqual(original.reading, "\(48 / sourceDensity) pt")
+        }
+    }
+
+    func testPastedRulersUseTheCaptureDensityRegardlessOfPreviewZoom() throws {
+        let image = try makeImage()
+        let clipboard = AnnotationClipboard()
+        let reading = NSPasteboard.withUniqueName()
+        defer { reading.releaseGlobally() }
+        let paste = try commandEvent(character: "v", keyCode: 9)
+        for (sourceDensity, destinationDensity) in [(2, 1), (1, 2)] {
+            let original = copyRuler(density: sourceDensity, into: clipboard)
+            let session = AllInOneAnnotationSession(
+                sourceImage: image, displayScale: 1 / CGFloat(destinationDensity), initialTool: .ruler
+            )
+            let canvas = AnnotationCanvasNSView(frame: CGRect(origin: .zero, size: session.document.imageSize))
+            canvas.document = session.document
+            canvas.currentTool = session.currentTool
+            canvas.rulerSession = session.ruler
+            canvas.annotationClipboard = clipboard
+            canvas.onDocumentChanged = { session.markChanged() }
+            for zoom: CGFloat in [1, 4] {
+                session.canvasGeometry.zoomRuler(to: zoom)
+                canvas.zoomScale = session.canvasGeometry.canvasZoom
+                XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: paste))
+                let ruler = try XCTUnwrap(session.document.selectedObject as? RulerObject)
+                XCTAssertEqual(ruler.reading, "\(48 / destinationDensity) pt")
+                XCTAssertTrue(session.ruler.copyReading(to: reading))
+                XCTAssertEqual(reading.string(forType: .string), ruler.reading)
+            }
+            XCTAssertEqual(original.reading, "\(48 / sourceDensity) pt")
+        }
+    }
+
     func testCommandCopyPasteAndDuplicateUseTheSharedAnnotationClipboard() throws {
         let clipboard = AnnotationClipboard()
 

@@ -88,11 +88,16 @@ public final class RulerObject: AnnotationObject, TrackedAnnotationObject, @unch
         imageSize: CGSize, style: StrokeStyle = StrokeStyle()
     ) {
         self.segment = Segment(start: start, end: end)
-        self.pixelsPerPoint = pixelsPerPoint.isFinite && pixelsPerPoint > 0 ? pixelsPerPoint : 1
+        self.pixelsPerPoint = Self.validDensity(pixelsPerPoint) ?? 1
         self.unit = unit
         self.imageSize = imageSize
         self.style = style
         self.reading = segment.reading(in: unit, pixelsPerPoint: self.pixelsPerPoint)
+    }
+
+    private static func validDensity(_ value: CGFloat?) -> CGFloat? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
     }
 
     public func setEndpoints(start: CGPoint, end: CGPoint) {
@@ -174,9 +179,13 @@ public final class RulerObject: AnnotationObject, TrackedAnnotationObject, @unch
     }
 
     public func copy() -> any AnnotationObject {
+        copy(for: imageSize, pixelsPerPoint: nil)
+    }
+
+    func copy(for imageSize: CGSize, pixelsPerPoint: CGFloat?) -> RulerObject {
         RulerObject(
-            start: start, end: end, pixelsPerPoint: pixelsPerPoint, unit: unit,
-            imageSize: imageSize, style: style
+            start: start, end: end, pixelsPerPoint: Self.validDensity(pixelsPerPoint) ?? self.pixelsPerPoint,
+            unit: unit, imageSize: imageSize, style: style
         )
     }
 }
@@ -197,13 +206,15 @@ extension RulerObject.Presentation {
     }
 
     private var isVisible: Bool {
-        pixelsPerPoint.isFinite && pixelsPerPoint > 0 && !canvas.isEmpty && !canvas.intersection(segment.frame).isNull
+        guard pixelsPerPoint.isFinite, pixelsPerPoint > 0, !canvas.isEmpty else { return false }
+        let clipped = canvas.intersection(segment.frame)
+        return horizontal ? clipped.width > 0 : clipped.height > 0
     }
 
-    private func isInViewport(_ point: CGPoint) -> Bool {
+    private func isOnCanvas(_ point: CGPoint) -> Bool {
         // Source pixel edges include the right and bottom boundaries.
-        !isPreview || (point.x >= canvas.minX && point.x <= canvas.maxX
-            && point.y >= canvas.minY && point.y <= canvas.maxY)
+        point.x >= canvas.minX && point.x <= canvas.maxX
+            && point.y >= canvas.minY && point.y <= canvas.maxY
     }
 
     private static let labelHeight: CGFloat = 24
@@ -212,7 +223,7 @@ extension RulerObject.Presentation {
 
     private var labelRect: CGRect? {
         let frame = segment.frame
-        guard isInViewport(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+        guard !isPreview || isOnCanvas(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
         // Reserve one 12 pt monospaced cell per ASCII character without shaping text on hit tests.
         let naturalWidth = 18 + 7.5 * CGFloat(reading.utf8.count)
         let top = frame.minY
@@ -264,7 +275,7 @@ extension RulerObject.Presentation {
     }
 
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
-        guard isVisible, isInViewport(point) else { return false }
+        guard isVisible, isOnCanvas(point) else { return false }
         let radius = 2 * pixelsPerPoint + threshold
         func hits(_ line: (start: CGPoint, end: CGPoint)) -> Bool {
             AnnotationGeometry.distanceSquaredToSegment(point: point, start: line.start, end: line.end) <= radius * radius

@@ -293,6 +293,7 @@ final class HighlighterTextRegionLoader {
 struct AnnotationCanvasView: NSViewRepresentable {
     let document: AnnotationDocument
     let sourceImage: CGImage
+    var imagePixelScale: CGFloat?
     let currentTool: AnnotationTool
     let currentStyle: AnnotationKit.StrokeStyle
     let redactionMode: RedactionMode
@@ -355,6 +356,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     func makeNSView(context: Context) -> AnnotationCanvasNSView {
         let view = AnnotationCanvasNSView()
         view.document = document
+        view.imagePixelScale = imagePixelScale
         view.rulerSession = rulerSession
         view.syncGeometry(sourceImage: sourceImage, zoomScale: zoomScale, canvasOrigin: canvasOrigin)
         view.currentTool = currentTool
@@ -403,6 +405,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         if nsView.document !== document {
             nsView.document = document
         }
+        nsView.imagePixelScale = imagePixelScale
         if nsView.rulerSession !== rulerSession {
             nsView.rulerSession = rulerSession
         }
@@ -552,6 +555,7 @@ extension AnnotationCanvasView {
     init(
         session: AnnotationToolSession,
         sourceImage: CGImage,
+        imagePixelScale: CGFloat,
         zoomScale: CGFloat,
         canvasOrigin: CGPoint = .zero,
         isInteractionDisabled: Bool = false,
@@ -562,6 +566,7 @@ extension AnnotationCanvasView {
         self.init(
             document: session.document,
             sourceImage: sourceImage,
+            imagePixelScale: imagePixelScale,
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.style.redactionMode,
