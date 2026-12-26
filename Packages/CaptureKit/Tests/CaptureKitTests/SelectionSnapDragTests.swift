@@ -366,6 +366,98 @@ struct SelectionSnapDragTests {
         #expect(draw(205, 396, release: true) == result)
     }
 
+    @Test("A conflicting corner keeps the independently valid lock even if the new edge fits",
+          arguments: [false, true], [CGFloat(249), 250])
+    func heldCorner(transposed: Bool, otherSpan: CGFloat) {
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let image = CGSize(width: 1600, height: 1200)
+        let xSpan = transposed ? otherSpan : 250
+        let ySpan = transposed ? 250 : otherSpan
+        let field = SelectionSnapField(displayBounds: bounds, imageSize: image, windows: .init(selectable: [
+            WindowInfo(id: 1, title: "", appName: "Front", frame: CGRect(x: 200, y: 300 - xSpan, width: 300, height: 300)),
+            WindowInfo(id: 2, title: "", appName: "Back", frame: CGRect(x: ySpan, y: 250, width: 250, height: 150)),
+        ]))
+        let start = CGPoint(x: 299.5, y: 299.5)
+        var drag = SelectionSnapDrag(
+            field: field, operation: .create, start: start, timestamp: 0, minimumSize: CGFloat(5).nextUp
+        )
+        func draw(_ x: CGFloat, _ y: CGFloat, release: Bool = false) -> SelectionSnapResult {
+            let end = transposed ? CGPoint(x: y, y: x) : CGPoint(x: x, y: y)
+            let raw = CaptureSelectionGeometry.rect(from: start, to: end, in: bounds, minSize: .zero)
+            return drag.update(
+                rawRect: raw, pointer: end, timestamp: 1, bypassed: false, allowsAcquisition: !release,
+                initialPreview: CaptureDisplayGeometry.pixelAlignedRect(raw, backingScale: 2)
+            ) { CaptureDisplayGeometry.editorAlignedRect($0, screenSize: bounds.size, imageSize: image) }
+        }
+        let held: CGRectEdge = transposed ? .minYEdge : .minXEdge
+        #expect(draw(205, 205).guides.isEmpty)
+        #expect(draw(204, 205).guides == [held])
+        let result = draw(204, 204)
+        #expect(result.guides == [held])
+        let crop = CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: result.rect, screenSize: bounds.size, imageSize: image
+        )
+        #expect((transposed ? image.height - crop.maxY : crop.minX) == 400)
+        #expect((transposed ? image.height - crop.minY : crop.maxX) == 599)
+        #expect((transposed ? result.rect.minX : result.rect.minY) == 204)
+        #expect(draw(204, 204, release: true) == result)
+    }
+
+    @Test("Initial projection tries only eligible edges, in lock order, and rechecks the final span",
+          arguments: [false, true])
+    func initialProjectionChoices(rejectInEditor: Bool) {
+        let axes: [[CGRectEdge]] = [[], [.minXEdge], [.minYEdge], [.minXEdge, .minYEdge]]
+        let anchor = CGPoint(x: 299.5, y: 299.5)
+        let image = CGSize(width: 800, height: 600)
+        for previous in axes {
+            // With both edges held, ease by different distances to change both voting intervals.
+            let easing = previous.count == 2
+            let pointer = easing ? CGPoint(x: 206, y: 207) : CGPoint(x: 204, y: 204)
+            let corner = easing ? CGPoint(x: 203, y: 205) : CGPoint(x: 200, y: 200)
+            for joint in axes {
+                for single in axes {
+                    let field = SelectionSnapField(screenSize: screen, imageSize: image, geometry: []) { side, _, rect in
+                        let span = side.isX ? rect.minY...rect.maxY : rect.minX...rect.maxX
+                        let editor = span.upperBound == 300
+                        if span.lowerBound == (side.isX ? corner.y : corner.x) {
+                            if editor == rejectInEditor && !joint.contains(side) { return [] }
+                        } else if editor && span.lowerBound == (side.isX ? pointer.y : pointer.x),
+                                  !single.contains(side) { return [] }
+                        return [.init(source: .content, side: side, position: 200, span: span)]
+                    }
+                    var drag = SelectionSnapDrag(
+                        field: field, operation: .create, start: anchor, timestamp: 0, minimumSize: CGFloat(5).nextUp
+                    )
+                    var projections = 0
+                    func draw(_ p: CGPoint) -> SelectionSnapResult {
+                        let raw = CGRect(x: p.x, y: p.y, width: anchor.x - p.x, height: anchor.y - p.y)
+                        return drag.update(rawRect: raw, pointer: p, timestamp: 0, bypassed: false, initialPreview: raw) {
+                            projections += 1
+                            return CaptureDisplayGeometry.editorAlignedRect($0, screenSize: screen, imageSize: image)
+                        }
+                    }
+                    let first = draw(CGPoint(x: previous.contains(.minXEdge) ? 204 : 205,
+                                             y: previous.contains(.minYEdge) ? 204 : 205))
+                    #expect(first.guides == previous)
+                    projections = 0
+                    let result = draw(pointer)
+                    let expected: [CGRectEdge]
+                    if joint.count == 2 { expected = joint }
+                    else if previous.count == 1, single.contains(previous[0]) { expected = previous }
+                    else if joint.count == 1, single.contains(joint[0]) { expected = joint }
+                    else { expected = easing ? Array(single.prefix(1)) : [] }
+                    let label = "previous \(previous), joint \(joint), single \(single)"
+                    #expect(result.guides == (easing ? [] : expected), Comment(rawValue: label))
+                    #expect(result.rect.minX == (expected.contains(.minXEdge) ? corner.x : pointer.x), Comment(rawValue: label))
+                    #expect(result.rect.minY == (expected.contains(.minYEdge) ? corner.y : pointer.y), Comment(rawValue: label))
+                    #expect(result.rect.maxX == anchor.x && result.rect.maxY == anchor.y)
+                    // Two reachability checks, then at most one joint and two single two-grid projections.
+                    #expect(projections <= (joint.count == 2 ? 4 : 8))
+                }
+            }
+        }
+    }
+
     @Test("Enter at 4, hold through 5, then ease out to 8 without accumulating corrections")
     func softRelease() {
         var drag = SelectionSnapDrag(

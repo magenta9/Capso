@@ -412,6 +412,44 @@ struct SelectionSnapPixelsTests {
         #expect(result.rect == (firstRow == 78 ? CGRect(x: 16, y: 20.5, width: 51.5, height: 32) : raw))
     }
 
+    @Test("A held content edge must still win its own votes when a new window edge conflicts")
+    func heldContentAtCorner() throws {
+        let cases: [(firstRow: Int, blueEnd: Int, jointPeaks: [CGFloat], expected: [CGRectEdge])] = [
+            (75, 0, [16], [.minXEdge, .maxYEdge]),
+            (78, 0, [], [.minXEdge]),
+            (79, 0, [], [.maxYEdge]),
+            (78, 92, [17], [.minXEdge]),
+            (0, 92, [16, 17], [.minXEdge]),
+            (0, 94, [16, 17], [.maxYEdge]),
+        ]
+        for (firstRow, blueEnd, jointPeaks, expected) in cases {
+            let source = try image(width: 192, height: 160) { x, y in
+                [x >= 32 && y >= firstRow ? 255 : 0, 0, x >= 34 && y < blueEnd ? 255 : 0, 255]
+            }
+            let pixels = try #require(SelectionSnapPixels(image: source, screenSize: display.size))
+            let field = SelectionSnapField(screenSize: display.size, imageSize: CGSize(width: 192, height: 160), geometry: [
+                .init(source: .window(1), side: .minYEdge, position: 56, span: 0...96),
+            ], content: pixels.edges(near:position:in:))
+            let joint = CGRect(x: 16, y: 20.5, width: 51.5, height: 35.5)
+            #expect(pixels.edges(near: .minXEdge, position: 16, in: joint).map(\.position) == jointPeaks)
+            var drag = SelectionSnapDrag(
+                field: field, operation: .create, start: CGPoint(x: 67.5, y: 20.5),
+                timestamp: 0, minimumSize: CGFloat(5).nextUp
+            )
+            func draw(_ y: CGFloat) -> SelectionSnapResult {
+                let raw = CGRect(x: 20, y: 20.5, width: 47.5, height: y - 20.5)
+                return drag.update(
+                    rawRect: raw, pointer: CGPoint(x: 20, y: y), timestamp: 0, bypassed: false, initialPreview: raw
+                ) { CaptureDisplayGeometry.editorAlignedRect($0, screenSize: display.size, imageSize: field.imageSize) }
+            }
+            #expect(draw(51).guides == [.minXEdge])
+            let result = draw(52.5)
+            #expect(result.guides == expected)
+            #expect(result.rect.minX == (expected.contains(.minXEdge) ? 16 : 20))
+            #expect(result.rect.maxY == (expected.contains(.maxYEdge) ? 56 : 52.5))
+        }
+    }
+
     @Test("Short text strokes, texture, slow gradients and flat fills give no target")
     func nonEdges() throws {
         var seed: UInt32 = 17

@@ -67,50 +67,81 @@ public struct SelectionSnapDrag {
         initialPreview: CGRect? = nil,
         align: (CGRect) -> CGRect
     ) -> SelectionSnapResult {
+        var hits = locks
         if pointer != last.pointer || rawRect != last.rawRect || bypassed != last.bypassed {
             hasDragged = hasDragged || pointer != start
             if hasDragged, !bypassed, isAllowed(rawRect) {
-                locks = solve(
+                hits = candidates(
                     in: rawRect, pointer: pointer, timestamp: timestamp,
                     allowsAcquisition: allowsAcquisition, align: align
                 )
             } else {
-                locks.removeAll()
+                hits = []
             }
             last = Sample(pointer: pointer, timestamp: timestamp, rawRect: rawRect, bypassed: bypassed)
         }
-        let rect: CGRect
-        if let initialPreview {
-            rect = validatedPreview(initialPreview, raw: rawRect, align: align)
-        } else {
-            rect = applying(locks, to: rawRect)
-        }
-        return SelectionSnapResult(rect: rect, guides: locks.compactMap { $0.exact ? $0.side : nil })
+        let selected = selection(for: hits, raw: rawRect, free: initialPreview, align: align)
+        locks = selected.hits
+        return SelectionSnapResult(rect: selected.rect, guides: locks.compactMap { $0.exact ? $0.side : nil })
     }
 
-    private mutating func validatedPreview(_ free: CGRect, raw: CGRect, align: (CGRect) -> CGRect) -> CGRect {
-        // Dropping one of two corrections changes the other edge's span. Rebuild it from free drag.
-        while !locks.isEmpty {
-            let aligned = align(applying(locks, to: raw))
-            let preview = locks.reduce(free) { rect, hit in
+    private struct Projection {
+        let rect: CGRect
+        let hits: [Hit]
+    }
+
+    private func selection(
+        for hits: [Hit], raw: CGRect, free: CGRect?, align: (CGRect) -> CGRect
+    ) -> Projection {
+        let unsnapped = Projection(rect: free ?? raw, hits: [])
+        guard !hits.isEmpty else { return unsnapped }
+
+        func project(_ edges: [Hit]) -> Projection {
+            let proposed = applying(edges, to: raw)
+            guard let free else {
+                // Single geometry edits already passed canReach on their only destination.
+                if edges.count == 1, edges[0].target.source != .content {
+                    return Projection(rect: proposed, hits: edges)
+                }
+                let editor = align(proposed)
+                return Projection(rect: proposed, hits: edges.compactMap { projectedHit($0, in: editor) })
+            }
+            let aligned = align(proposed)
+            let preview = edges.reduce(free) { rect, hit in
                 setting(hit.side, to: hit.side.position(in: aligned), in: rect)
             }
             let editor = align(preview)
-            guard isAllowed(preview), isAllowed(editor) else {
-                locks.removeAll()
-                break
-            }
-            let count = locks.count
-            locks = locks.compactMap { hit in
+            guard isAllowed(preview), isAllowed(editor) else { return unsnapped }
+            let accepted = edges.compactMap { hit -> Hit? in
                 guard let quick = projectedHit(hit, in: preview) else { return nil }
                 return preview == editor ? quick : projectedHit(quick, in: editor)
             }
-            if locks.count == count { return preview }
+            return Projection(rect: preview, hits: accepted)
         }
-        return free
+
+        let joint = project(hits)
+        if joint.hits.count == hits.count { return joint }
+        guard hits.count == 2 else { return unsnapped }
+
+        // Initial capture keeps a held edge if it works on its own. A new edge must
+        // survive the joint projection first. Neither retry can acquire a new target.
+        let survivor = joint.hits.first?.side
+        func held(_ hit: Hit) -> Bool {
+            free != nil && locks.contains { $0.side == hit.side }
+        }
+        let alternatives = hits.filter { held($0) || $0.side == survivor }.sorted { a, b in
+            if held(a) != held(b) { return held(a) }
+            if (a.side == survivor) != (b.side == survivor) { return a.side == survivor }
+            return a.distance < b.distance
+        }
+        for hit in alternatives {
+            let single = project([hit])
+            if !single.hits.isEmpty { return single }
+        }
+        return unsnapped
     }
 
-    private func solve(
+    private func candidates(
         in rawRect: CGRect,
         pointer: CGPoint,
         timestamp: TimeInterval,
@@ -141,18 +172,7 @@ public struct SelectionSnapDrag {
                 hits.append(hit)
             }
         }
-        if hits.count == 2 {
-            let projected = align(applying(hits, to: rawRect))
-            let accepted = hits.compactMap { projectedHit($0, in: projected) }
-            guard accepted.count == 1 else { return accepted }
-            // Reuse only the survivor's original sample when projecting it alone.
-            hits.removeAll { $0.side != accepted[0].side }
-        }
-        // Alignment alone can shift the sampled interval, including on the next drag event.
-        guard let hit = hits.first, hit.target.source == .content else { return hits }
-        let single = align(setting(hit.side, to: hit.position, in: rawRect))
-        guard !hit.target.wasSampled(in: single) else { return hits }
-        return projectedHit(hit, in: single).map { [$0] } ?? []
+        return hits
     }
 
     private func applying(_ hits: [Hit], to raw: CGRect) -> CGRect {
