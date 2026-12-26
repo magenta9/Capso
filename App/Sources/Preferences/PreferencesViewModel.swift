@@ -9,6 +9,8 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
+    private let readShortcuts: () -> ShortcutAvailability
+    private(set) var shortcutAvailability: ShortcutAvailability
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
@@ -33,10 +35,13 @@ final class PreferencesViewModel {
     init(
         settings: AppSettings,
         permissionManager: PermissionManager,
-        networkPolicy: NetworkPolicy = .process
+        networkPolicy: NetworkPolicy = .process,
+        readShortcuts: @escaping () -> ShortcutAvailability = { ShortcutAvailability() }
     ) {
         self.settings = settings
         self.permissionManager = permissionManager
+        self.readShortcuts = readShortcuts
+        self.shortcutAvailability = readShortcuts()
         self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingVideoCodec = settings.recordingVideoCodec
@@ -44,7 +49,12 @@ final class PreferencesViewModel {
         self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
             self?.syncExternalRecordingSettings()
+            self?.refreshShortcutAvailability()
         }
+    }
+
+    func refreshShortcutAvailability() {
+        shortcutAvailability = readShortcuts()
     }
 
     private func syncExternalRecordingSettings() {

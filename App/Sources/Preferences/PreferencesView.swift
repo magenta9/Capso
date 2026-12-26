@@ -107,6 +107,7 @@ struct PreferencesView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            viewModel.refreshShortcutAvailability()
             if navigation.isSearching {
                 viewModel.preflightPermissions()
             } else if navigation.selectedTab == .permissions {

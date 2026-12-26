@@ -154,18 +154,23 @@ final class SettingsSearchInteractionTests: XCTestCase {
         return (root, window)
     }
 
+    private func searchField(in window: NSWindow) async throws -> NSSearchField {
+        let content = try XCTUnwrap(window.contentView)
+        func field() -> NSSearchField? {
+            descendants(content).compactMap { $0 as? NSSearchField }.first { !($0 is KeyboardShortcuts.RecorderCocoa) }
+        }
+        await layout(window) { field() != nil }
+        return try XCTUnwrap(field())
+    }
+
     func testCancelButtonClearsTheFieldAndResultsWithAndWithoutAnEditor() async throws {
         let (root, window) = try makeSettings(tab: .recording)
         defer { window.close() }
         let content = try XCTUnwrap(window.contentView)
-        func searchField() -> NSSearchField? {
-            descendants(content).compactMap { $0 as? NSSearchField }.first
-        }
         func scrollViews() -> [NSScrollView] {
             descendants(content).compactMap { $0 as? NSScrollView }
         }
-        await layout(window) { searchField() != nil && !scrollViews().isEmpty }
-        let field = try XCTUnwrap(searchField())
+        let field = try await searchField(in: window)
         let cell = try XCTUnwrap(field.cell as? NSSearchFieldCell)
         let cancel = try XCTUnwrap(cell.cancelButtonCell)
         let initialCount = scrollViews().count
@@ -223,18 +228,58 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertEqual(navigation.destination?.target, entry.id)
     }
 
+    func testSystemShortcutBannerAndSearchFollowDeletionResetAndReassignment() async throws {
+        let suite = "SettingsSearchInteractionTests.shortcuts.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [
+            .captureArea: .init(.four, modifiers: [.command, .shift]),
+        ]
+        var systemEnabled = false
+        let vm = PreferencesViewModel(
+            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(client: permissionClient()),
+            networkPolicy: NetworkPolicy(isOffline: true),
+            readShortcuts: { ShortcutAvailability(systemShortcutsOn: systemEnabled, get: { bindings[$0] }) }
+        )
+        let host = NSHostingView(rootView: SystemScreenshotShortcutsCard(viewModel: vm)
+            .frame(width: 436).fixedSize(horizontal: false, vertical: true))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 436, height: 180),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.alphaValue = 0
+        window.contentView = host
+        window.orderBack(nil)
+
+        func verify(_ title: String?, canSwap: Bool, line: UInt = #line) async {
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+            await layout(window) { (host.fittingSize.height > 0) == (title != nil) }
+            let entries = SettingsSearch.matches("⇧⌘3", viewModel: vm, updateManager: nil)
+            XCTAssertEqual(entries.first { $0.id == .systemShortcuts }?.label, title, line: line)
+            XCTAssertEqual(host.fittingSize.height > 0, title != nil, line: line)
+            let swap = SettingsSearch.matches("Swap Smart Screenshot", viewModel: vm, updateManager: nil)
+            XCTAssertEqual(swap.contains { $0.id == .shortcut("captureAllInOne") }, canSwap, line: line)
+        }
+        await verify(nil, canSwap: true)
+        bindings.removeValue(forKey: .captureArea)
+        await verify("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5", canSwap: false)
+        bindings[.captureScrolling] = .init(.five, modifiers: [.command, .shift])
+        await verify(nil, canSwap: false)
+        bindings = CaptureShortcuts.primary
+        await verify("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5", canSwap: false)
+        bindings[.captureArea] = .init(.three, modifiers: [.command, .shift])
+        await verify(nil, canSwap: true)
+        systemEnabled = true
+        await verify("Open Keyboard Settings", canSwap: true)
+    }
+
     func testChangingUpdateOptionsPreservesTheSelectedSearchTarget() async throws {
         let updater = FakeSoftwareUpdater()
         updater.automaticallyChecksForUpdates = false
         let manager = UpdateManager(updater: updater, isOffline: false)
         let (root, window) = try makeSettings(tab: .recording, updates: manager)
         defer { window.close() }
-        let content = try XCTUnwrap(window.contentView)
-        func searchField() -> NSSearchField? {
-            descendants(content).compactMap { $0 as? NSSearchField }.first
-        }
-        await layout(window) { searchField() != nil }
-        let field = try XCTUnwrap(searchField())
+        let field = try await searchField(in: window)
         XCTAssertTrue(window.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.insertText("Updates", replacementRange: NSRange(location: 0, length: 0))
@@ -265,17 +310,20 @@ final class SettingsSearchInteractionTests: XCTestCase {
         let (root, window) = try makeSettings(tab: .recording, permissions: client)
         defer { window.close() }
         let navigation = root.navigation
-        let content = try XCTUnwrap(window.contentView)
-        func field() -> NSSearchField? { descendants(content).compactMap { $0 as? NSSearchField }.first }
-        await layout(window) { field() != nil }
-        XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(field())))
-        let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
+        let field = try await searchField(in: window)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.insertText("Camera", replacementRange: NSRange(location: 0, length: 0))
         editor.insertText(" Allowed", replacementRange: NSRange(location: 6, length: 0))
         await layout(window) { navigation.selection == .permission(.camera) }
         XCTAssertEqual(navigation.selection, .permission(.camera))
-        XCTAssertEqual(checks.withLock { $0 }, 1)
+        let allowed = SettingsSearch.matches("Allowed", viewModel: root.viewModel, updateManager: nil)
+        XCTAssertEqual(allowed.compactMap { entry -> PermissionKind? in
+            if case .permission(let kind) = entry.id { return kind }
+            return nil
+        }, [.accessibility, .camera])
         XCTAssertEqual(root.viewModel.permissionStatus(for: .camera), .authorized)
+        XCTAssertEqual(checks.withLock { $0 }, 1)
         camera.withLock { $0 = .denied }
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         await layout(window) { navigation.selection == nil }
@@ -285,7 +333,7 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertEqual(navigation.query, "Camera Allowed")
         XCTAssertEqual(checks.withLock { $0 }, 2)
         XCTAssertEqual(fullChecks.withLock { $0 }, 0)
-        editor.insertText("Camera Open Settings", replacementRange: NSRange(location: 0, length: 14))
+        editor.insertText("Camera Open Settings", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         await layout(window) { navigation.selection == .permission(.camera) }
         XCTAssertEqual(checks.withLock { $0 }, 2)
         editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -304,17 +352,14 @@ final class SettingsSearchInteractionTests: XCTestCase {
             let (root, window) = try makeSettings(tab: .recording, updates: manager)
             defer { window.close() }
             let content = try XCTUnwrap(window.contentView)
-            func field() -> NSSearchField? {
-                descendants(content).compactMap { $0 as? NSSearchField }.first
-            }
-            await layout(window) { field() != nil }
+            let field = try await searchField(in: window)
             let initial = Set(descendants(content).compactMap { $0 as? NSScrollView })
             func results() -> NSView? {
                 descendants(content).compactMap { $0 as? NSScrollView }
                     .first { !initial.contains($0) }?.documentView
             }
-            XCTAssertTrue(window.makeFirstResponder(try XCTUnwrap(field())))
-            let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
             editor.insertText("Check for Updates", replacementRange: NSRange(location: 0, length: 0))
             let navigation = root.navigation
             await layout(window) { navigation.selection == .item(.checkAutomatically) && results() != nil }
@@ -322,7 +367,7 @@ final class SettingsSearchInteractionTests: XCTestCase {
             let list = try XCTUnwrap(results())
             let busyHeight = list.bounds.height
             XCTAssertGreaterThan(busyHeight, 0)
-            for idle in [true, false, true] {
+            for (phase, idle) in [true, false, true].enumerated() {
                 updater.canCheckForUpdates = idle
                 manager.refreshCheckAvailability()
                 await layout(window) {
@@ -331,7 +376,7 @@ final class SettingsSearchInteractionTests: XCTestCase {
                 XCTAssertEqual(list.bounds.height > busyHeight, idle)
                 XCTAssertEqual(navigation.query, "Check for Updates")
                 XCTAssertEqual(navigation.selection, .item(.checkAutomatically))
-                if idle && !clickFirst {
+                if phase == 0 {
                     editor.doCommand(by: #selector(NSResponder.moveUp(_:)))
                     XCTAssertEqual(navigation.selection, .item(.checkForUpdates))
                 }
@@ -346,8 +391,6 @@ final class SettingsSearchInteractionTests: XCTestCase {
                     )))
                 }
             } else {
-                editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
-                XCTAssertEqual(navigation.selection, .item(.checkAutomatically))
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             }
             await layout(window) { navigation.selectedTab == .general }
@@ -358,40 +401,21 @@ final class SettingsSearchInteractionTests: XCTestCase {
     }
 
     func testReturnRevealsTheRealAdvancedRecorderAndClearingKeepsFocus() async throws {
-        let suite = "SettingsSearchInteractionTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
         // Mounting the advanced recorders may register Append Subtitle's initial binding.
         let subtitle = try XCTUnwrap(KeyboardShortcuts.Name(rawValue: "appendSubtitle"))
         let hadSubtitle = KeyboardShortcuts.storedNames.contains(subtitle)
         defer {
             if !hadSubtitle { KeyboardShortcuts.setShortcut(nil, for: subtitle) }
         }
-        let model = PreferencesViewModel(
-            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(client: permissionClient())
-        )
-        let root = PreferencesView(viewModel: model, updateManager: nil, initialTab: .recording)
-        let window = PreferencesWindow.makeWindow(content: root)
-        defer {
-            window.orderOut(nil)
-            window.close()
-        }
-        window.alphaValue = 0
-        window.isRestorable = false
-        window.animationBehavior = .none
-        window.orderBack(nil)
-        PreferencesWindow.applySizeLimits(to: window)
-        window.setContentSize(window.minSize)
+        let (root, window) = try makeSettings(tab: .recording)
+        defer { window.close() }
+        let model = root.viewModel
         let content = try XCTUnwrap(window.contentView)
-        func field() -> NSSearchField? {
-            descendants(content).compactMap { $0 as? NSSearchField }.first { !($0 is KeyboardShortcuts.RecorderCocoa) }
-        }
         func recorder() -> KeyboardShortcuts.RecorderCocoa? {
             descendants(content).compactMap { $0 as? KeyboardShortcuts.RecorderCocoa }.first { $0.shortcutName == .captureScrolling }
         }
 
-        await layout(window) { field() != nil }
-        let search = try XCTUnwrap(field())
+        let search = try await searchField(in: window)
         XCTAssertTrue(window.makeFirstResponder(search))
         let editor = try XCTUnwrap(search.currentEditor() as? NSTextView)
         func type(_ query: String) {
@@ -408,7 +432,7 @@ final class SettingsSearchInteractionTests: XCTestCase {
         XCTAssertTrue(search.currentEditor() === editor)
         type("capture")
         let matches = SettingsSearch.matches("capture", viewModel: model, updateManager: nil)
-        XCTAssertGreaterThanOrEqual(matches.count, 2)
+        guard matches.count >= 2 else { return XCTFail("Expected at least two capture results") }
         editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
         XCTAssertEqual(root.navigation.selection, matches[1].id)
         editor.doCommand(by: #selector(NSResponder.moveUp(_:)))

@@ -155,7 +155,7 @@ enum SettingsSearch {
             }
         }
         for var shortcut in shortcutEntries {
-            if shortcut.id == .shortcut("captureAllInOne"), ShortcutSettingsView.canSwapSmartScreenshotWithCaptureArea() {
+            if shortcut.id == .shortcut("captureAllInOne"), viewModel.shortcutAvailability.canSwap {
                 shortcut.keywords += [
                     "Swap Smart Screenshot and Capture Area shortcuts",
                     "Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)",
@@ -163,11 +163,9 @@ enum SettingsSearch {
             }
             items.append(shortcut)
         }
-        if SystemScreenshotShortcuts.areEnabled {
-            items.append(Entry(.systemShortcuts, .shortcuts, "Advanced Shortcuts", "Open Keyboard Settings",
+        if let action = viewModel.shortcutAvailability.systemAction {
+            items.append(Entry(.systemShortcuts, .shortcuts, "Advanced Shortcuts", action.rawValue,
                                keywords: ["⇧⌘3", "⇧⌘4", "⇧⌘5"]))
-        } else if !SystemScreenshotShortcutsCard.usesAnySystemKey(shortcutNames) {
-            items.append(Entry(.systemShortcuts, .shortcuts, "Advanced Shortcuts", "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"))
         }
         for shortcut in ShortcutSettingsView.contextualShortcuts {
             items.append(Entry(.contextual(shortcut.id), .shortcuts, "Contextual Shortcuts", shortcut.action,
@@ -177,7 +175,7 @@ enum SettingsSearch {
     }
 
     // Looking up a recorder by its storage key avoids registering its initial binding during search.
-    private static let shortcutNames = shortcutEntries.compactMap { entry -> KeyboardShortcuts.Name? in
+    static let shortcutNames = shortcutEntries.compactMap { entry -> KeyboardShortcuts.Name? in
         guard case .shortcut(let name) = entry.id else { return nil }
         return KeyboardShortcuts.Name(rawValue: name)
     }
