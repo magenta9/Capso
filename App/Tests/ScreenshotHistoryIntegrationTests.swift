@@ -2,6 +2,8 @@ import AppKit
 import AnnotationKit
 import CaptureKit
 import Carbon.HIToolbox
+import Observation
+@testable import RecordingKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -416,6 +418,140 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         XCTAssertEqual(capture.screenshotHistory[entry.id]?.exportID, entry.exportID)
         XCTAssertEqual(panel.selectedID, entry.id)
         XCTAssertTrue(try XCTUnwrap(thumbnail.accessibilityLabel()).contains(annotated))
+    }
+
+    func testConfirmedRestartKeepsHistoryClosedUntilOneEscapeRestoresTheTake() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let arbiter = OverlaySessionArbiter()
+        arbiter.isModalBlocked = { false }
+        capture.overlaySessionArbiter = arbiter
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        recording.overlaySessionArbiter = arbiter
+        settings.showCountdown = false
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        settings.highlightClicks = false
+        settings.recordingAutoCopy = false
+        let source = try RecordingVideoFixture.make(timescale: 24)
+        let original = try Data(contentsOf: source)
+        defer {
+            recording.recorder.state = .idle
+            recording.cancelPendingRecordingFlowForTesting()
+            recording.hideRecordingUIForTesting()
+            try? FileManager.default.removeItem(at: source)
+        }
+        recording.copyRecordingFile = { _ in XCTFail("Restart must not copy the take"); return false }
+        recording.preflightLowDiskConfirmationForTesting = { true }
+        recording.startRecorderForTesting = { [weak recording] _, _ in recording?.recorder.state = .recording }
+        recording.stopRecorderForTesting = { [weak recording] in
+            recording?.recorder.state = .idle
+            return RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        }
+        XCTAssertTrue(recording.startRecordingFlow(
+            withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 360), screen: screen
+        ))
+        let setup = try XCTUnwrap(recording.toolbarWindowForTesting)
+        recording.startRecordingForTesting(setup.toolbarState.request())
+        await recording.recordingStartupTaskForTesting?.value
+        let controls = try XCTUnwrap(recording.controlsWindowForTesting)
+        XCTAssertNil(arbiter.activeKind)
+        let card = capture.presentQuickAccess(capture.rememberScreenshot(try result(.area, at: 1)))
+        capture.showScreenshotHistory()
+        let previous = try XCTUnwrap(capture.previewStack.historyPanel)
+
+        settings.showCountdown = true
+        let restarting = expectation(description: "Restart enters preflight")
+        recording.preflightLowDiskConfirmationForTesting = { [weak capture] in
+            XCTAssertEqual(arbiter.activeKind, .recordingPreFlight)
+            XCTAssertNil(capture?.previewStack.historyPanel)
+            restarting.fulfill()
+            return true
+        }
+        recording.startRecorderForTesting = { _, _ in
+            XCTFail("Escape should cancel the restart")
+            throw CancellationError()
+        }
+        recording.confirmDiscardForTesting(.restart)
+        try XCTUnwrap(controls.state.onConfirmDiscard)()
+        await fulfillment(of: [restarting], timeout: 3)
+        XCTAssertEqual(recording.cockpitPanelForTesting?.state.phase, .countdown)
+        XCTAssertEqual(arbiter.activeKind, .recordingPreFlight)
+        XCTAssertFalse(previous.isVisible)
+        previous.close()
+        capture.showScreenshotHistory()
+        XCTAssertNil(capture.previewStack.historyPanel, "Menu must not reopen history")
+        capture.previewStack.historyPanel?.close()
+        try XCTUnwrap(card.onShowHistory)()
+        XCTAssertNil(capture.previewStack.historyPanel, "Card must not reopen history")
+
+        let restored = expectation(description: "Previous take returned to preview")
+        withObservationTracking { _ = recording.recordingPreviewWindow } onChange: { restored.fulfill() }
+        let token = recording.recordingSessionTokenForTesting
+        let monitor = recording.escapeMonitorForTesting
+        let key = RecordingEscapeMonitor.escapeKeyCode
+        XCTAssertTrue(monitor.isRoutingActive)
+        XCTAssertEqual(monitor.handleKeyEvent(isKeyDown: true, keyCode: key, isRepeat: false), .consumeAndCancel)
+        XCTAssertEqual(monitor.handleKeyEvent(isKeyDown: true, keyCode: key, isRepeat: true), .swallow)
+        XCTAssertEqual(monitor.handleKeyEvent(isKeyDown: false, keyCode: key, isRepeat: false), .swallow)
+        await fulfillment(of: [restored], timeout: 5)
+        XCTAssertEqual(recording.recordingSessionTokenForTesting, token + 1)
+        XCTAssertFalse(monitor.isRoutingActive)
+        XCTAssertNil(arbiter.activeKind)
+        XCTAssertEqual(recording.openPreviewCountForTesting, 1)
+        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        capture.showScreenshotHistory()
+        XCTAssertNotNil(capture.previewStack.historyPanel)
+        preview.requestClose()
+        preview.onDiscard?()
+    }
+
+    func testBlockedRestartReturnsThePreviousTakeWithoutDisplacingTheCurrentOwner() async throws {
+        let arbiter = OverlaySessionArbiter()
+        arbiter.isModalBlocked = { false }
+        let owner = try XCTUnwrap(arbiter.acquire(kind: .capture, canYield: { false }) {
+            XCTFail("Restart must not preempt the current capture")
+        })
+        capture.overlaySessionArbiter = arbiter
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        recording.overlaySessionArbiter = arbiter
+        settings.recordingAutoCopy = false
+        let source = try RecordingVideoFixture.make(timescale: 24)
+        let original = try Data(contentsOf: source)
+        defer {
+            recording.hideRecordingUIForTesting()
+            try? FileManager.default.removeItem(at: source)
+        }
+        recording.preflightLowDiskConfirmationForTesting = {
+            XCTFail("A refused restart must stop before preflight")
+            return false
+        }
+        recording.startRecorderForTesting = { _, _ in throw CancellationError() }
+        recording.toggleTeleprompter()
+        XCTAssertNotNil(recording.teleprompterWindowForTesting)
+        recording.requestCameraAccessAndStartForTesting = {}
+        let cameraStarted = await recording.handleCameraToggled(enabled: true, deviceID: "mock-camera")
+        XCTAssertTrue(cameraStarted)
+        XCTAssertNotNil(recording.cameraPiPWindowForTesting)
+        let restored = expectation(description: "Refused restart returns the previous take")
+        withObservationTracking { _ = recording.recordingPreviewWindow } onChange: { restored.fulfill() }
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4), completion: .preview, cameraEnabled: false,
+            cameraDeviceID: nil, micEnabled: false, microphoneDeviceID: nil, systemAudioEnabled: false
+        )
+        let take = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        recording.restartAfterStop(take, request: request)
+        await fulfillment(of: [restored], timeout: 5)
+        XCTAssertTrue(arbiter.activeHandle === owner)
+        XCTAssertNil(recording.cockpitPanelForTesting)
+        XCTAssertNil(recording.teleprompterWindowForTesting)
+        XCTAssertNil(recording.cameraPiPWindowForTesting)
+        XCTAssertNil(recording.standaloneCameraOverlayTaskForTesting)
+        XCTAssertFalse(recording.escapeMonitorForTesting.isRoutingActive)
+        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
+        XCTAssertEqual(try Data(contentsOf: source), original)
+        preview.requestClose()
+        preview.onDiscard?()
     }
 
     func testRecordingPreflightClosesHistoryEvenWithoutAnOutsideClick() throws {

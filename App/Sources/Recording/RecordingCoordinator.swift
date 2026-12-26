@@ -2082,6 +2082,11 @@ final class RecordingCoordinator {
             displayID: currentRecording?.displayID ?? selectedDisplayID,
             sourceIdentity: sourceIdentity
         )
+        guard acquireRecordingPreFlightArbiterSlot() else {
+            hideRecordingUI()
+            restorePreviousRecording()
+            return
+        }
         teleprompterWindow?.state.resetScroll()
         hideRecordingUI(keepTeleprompter: true)
         startRecording(restartRequest, restoredCameraPiPState: camera, fromSetupCockpit: false)
