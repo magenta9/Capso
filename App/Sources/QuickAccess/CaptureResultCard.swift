@@ -32,6 +32,7 @@ final class CaptureDelivery {
         let action: Action
         let reason: String?
         let destination: URL?
+        let fixedOutput: ScreenshotOutputOptions?
     }
 
     private(set) var active: Action?
@@ -65,9 +66,11 @@ final class CaptureDelivery {
         progress = nil
     }
 
-    func fail(_ reason: String? = nil, destination: URL? = nil) {
+    func fail(
+        _ reason: String? = nil, destination: URL? = nil, fixedOutput: ScreenshotOutputOptions? = nil
+    ) {
         guard let active else { return }
-        failure = Failure(action: active, reason: reason, destination: destination)
+        failure = Failure(action: active, reason: reason, destination: destination, fixedOutput: fixedOutput)
         finish(showSuccess: false)
     }
 

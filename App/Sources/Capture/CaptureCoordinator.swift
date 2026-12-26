@@ -3317,13 +3317,14 @@ final class CaptureCoordinator {
                     case .savePNG:
                         self.recordLastCaptureMetadata(for: result)
                         let generation = self.screenshotHistory.generation
+                        let output = ScreenshotOutputOptions(format: .png, quality: 1)
                         let saveDisplayScreen = NSScreen.screens.first { $0.displayID == config.displayID }
                             ?? NSScreen.main
                             ?? NSScreen.screens.first
                         ScreenshotSavePanel.save(
                             image,
-                            output: ScreenshotOutputOptions(format: .png, quality: 1),
-                            allowedFormats: [.png],
+                            output: output,
+                            allowedFormats: [output.format],
                             pixelScale: ImagePixelScale.ofDisplay(config.displayID),
                             date: result.timestamp,
                             sourceAppName: metadata.sourceApplication?.name,
@@ -3335,10 +3336,13 @@ final class CaptureCoordinator {
                                 let window = self.showQuickAccess(
                                     for: result,
                                     captureID: UUID(),
+                                    pasteboard: self.capturePasteboard,
                                     generation: generation
                                 )
                                 _ = window.delivery.begin(.save)
-                                window.delivery.fail(error.localizedDescription, destination: destination)
+                                window.delivery.fail(
+                                    error.localizedDescription, destination: destination, fixedOutput: output
+                                )
                                 window.suspendAutoDismiss()
                             },
                             completion: { [weak self] savedFile in
@@ -4126,6 +4130,7 @@ final class CaptureCoordinator {
         window.onSaveAs = { [weak self, weak window] in
             guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
             let previousFailure = window.delivery.failure
+            let fixedOutput = previousFailure?.fixedOutput
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
             // session, then becomes overdue and closes the card the moment
@@ -4139,7 +4144,8 @@ final class CaptureCoordinator {
             var clipboardRequest: ClipboardWriteRequest?
             ScreenshotSavePanel.save(
                 result.image,
-                output: config.outputOptions,
+                output: fixedOutput ?? config.outputOptions,
+                allowedFormats: fixedOutput.map { [$0.format] } ?? ScreenshotOutputFormat.allCases,
                 pixelScale: result.pixelScale,
                 date: result.timestamp,
                 sourceAppName: result.appName,
@@ -4157,7 +4163,7 @@ final class CaptureCoordinator {
                     clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard, changeCount: currentCount)
                 },
                 onFailure: { [weak window] error, url in
-                    window?.delivery.fail(error.localizedDescription, destination: url)
+                    window?.delivery.fail(error.localizedDescription, destination: url, fixedOutput: fixedOutput)
                 }
             ) { [weak window] savedFile in
                 guard let window, !window.isClosing else { return }
