@@ -646,6 +646,9 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
+    /// Mouse-up must finish the gesture using the tool that received mouse-down.
+    var canSwitchTool: Bool { !isDragging && rulerSession?.isInteracting != true }
+
     /// Hold the image-to-window transform steady from a ruler press through release.
     private var isRulerViewportLocked: Bool {
         if rulerEdit != nil { return true }
@@ -2214,6 +2217,12 @@ final class AnnotationCanvasNSView: NSView {
         invalidateDynamicImageMutation(previous: previous, current: interactiveBounds(for: original, isSelected: true))
     }
 
+    func cancelRulerEditIfNeeded() -> Bool {
+        guard !isEffectivelyInteractionDisabled, rulerEdit != nil else { return false }
+        cancelRulerGesture()
+        return true
+    }
+
     private func cancelRulerGesture() {
         if let rulerSession {
             rulerSession.cancelGesture()
@@ -2907,10 +2916,7 @@ final class AnnotationCanvasNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else { return }
-        if event.keyCode == 53, rulerEdit != nil {
-            cancelRulerGesture()
-            return
-        }
+        if event.keyCode == 53, cancelRulerEditIfNeeded() { return }
         if handleCenterLockKeyEvent(event) {
             return
         }

@@ -756,13 +756,251 @@ final class CapturePixelRulerTests: XCTestCase {
         }
     }
 
+    func testSpacePressKeepsItsOwnerAcrossZoomAndRepeat() throws {
+        try withCaptureCanvas { toolbar, session, window, _ in
+            let selection = try XCTUnwrap(toolbar.selectionOverlayView)
+            let rect = selection.currentSelectionRect
+            let center = CGPoint(x: rect.midX, y: rect.midY)
+            session.switchTool(.ruler)
+            for zoomed in [false, true] {
+                session.ruler.zoom(to: zoomed ? 2 : 1)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key(" ", code: 49, in: window)))
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key(
+                    zoomed ? "0" : "=", code: zoomed ? 29 : 24, in: window, modifiers: .command
+                )))
+                XCTAssertEqual(session.canvasGeometry.rulerZoom, zoomed ? 1 : 2)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key(" ", code: 49, in: window, repeatKey: true)))
+                XCTAssertEqual(selection.isSpaceHeld, !zoomed)
+                XCTAssertEqual(session.ruler.isPanKeyHeld, zoomed)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key(" ", code: 49, in: window, type: .keyUp)))
+                XCTAssertFalse(selection.isSpaceHeld)
+                XCTAssertFalse(session.ruler.isPanKeyHeld)
+                XCTAssertFalse(selection.wantsMouseEvents(at: center))
+            }
+        }
+    }
+
+    func testCopyMeasurementShortcutCopiesAtPointerWithoutCommittingOrStealingTextInput() throws {
+        try withCaptureCanvas { toolbar, session, window, canvas in
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            toolbar.copyRulerReading = { ruler in
+                XCTAssertTrue(ruler.copyReading(to: board))
+            }
+            let shortcut = try key("c", code: 8, in: window, modifiers: [.option, .command])
+            XCTAssertNotNil(toolbar.handleKeyboardEvent(shortcut))
+            session.replaceSourceImage(try referenceImage(), displayScale: 1)
+            session.switchTool(.ruler)
+            try settle(window) { canvas.currentTool == .ruler }
+            try mouse(.mouseMoved, at: CGPoint(x: 95, y: 70), on: canvas)
+            XCTAssertEqual(session.ruler.reading, "48 px")
+            toolbar.hasActiveMarkedText = { true }
+            XCTAssertNotNil(toolbar.handleKeyboardEvent(shortcut))
+            toolbar.hasActiveMarkedText = { false }
+            let other = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+            other.isReleasedWhenClosed = false
+            defer { other.close() }
+            toolbar.keyWindowProvider = { other }
+            XCTAssertNotNil(toolbar.handleKeyboardEvent(shortcut))
+            toolbar.keyWindowProvider = { [weak window] in window }
+            XCTAssertNil(board.string(forType: .string))
+            XCTAssertNil(toolbar.handleKeyboardEvent(shortcut))
+            XCTAssertEqual(board.string(forType: .string), "48 px")
+            XCTAssertNotNil(session.ruler.preview)
+            try mouse(.mouseMoved, at: CGPoint(x: 130, y: 70), on: canvas)
+            XCTAssertEqual(session.ruler.reading, "120 px")
+            XCTAssertNil(toolbar.handleKeyboardEvent(try key(
+                "c", code: 8, in: window, repeatKey: true, modifiers: [.option, .command]
+            )))
+            XCTAssertEqual(board.string(forType: .string), "48 px")
+            XCTAssertNil(toolbar.handleKeyboardEvent(try key("c", code: 8, in: window, type: .keyUp)))
+            XCTAssertTrue(session.document.objects.isEmpty)
+            XCTAssertFalse(session.document.canUndo)
+            XCTAssertFalse(session.isExporting)
+
+            for modifiers: NSEvent.ModifierFlags in [.command, [.command, .shift]] {
+                board.clearContents()
+                session.ruler.hover(at: CGPoint(x: 95, y: 70))
+                var copiedImage = false
+                toolbar.onCopyRendered = { _, _ in copiedImage = true }
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("c", code: 8, in: window, modifiers: modifiers)))
+                try settle(window) { copiedImage && !session.isExporting }
+                XCTAssertNil(board.string(forType: .string))
+            }
+        }
+    }
+
+    func testScrollInvalidatesOnlyTheHoverUnderAStationaryPointer() throws {
+        for momentum in [false, true] {
+            try withCaptureCanvas { toolbar, session, window, canvas in
+                session.replaceSourceImage(try referenceImage(), displayScale: 1)
+                session.switchTool(.ruler)
+                let ruler = session.ruler
+                let point = CGPoint(x: 95, y: 70)
+                ruler.zoom(to: 2)
+                try settle(window) { canvas.currentTool == .ruler && canvas.zoomScale == 2 && canvas.canvasOrigin.y == 40 }
+                try mouse(.mouseMoved, at: point, on: canvas)
+                XCTAssertEqual(ruler.reading, "48 px")
+                let scroll = try XCTUnwrap(CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -80, wheel2: 0, wheel3: 0
+                ))
+                scroll.flags = []
+                scroll.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                scroll.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum ? 2 : 0)
+                canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: scroll)))
+                XCTAssertEqual(session.canvasGeometry.canvasOrigin.y, 80)
+                XCTAssertNil(ruler.preview)
+                XCTAssertNil(ruler.reading)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("\r", code: 36, in: window)))
+                let release = try key("\r", code: 36, in: window, type: .keyUp)
+                XCTAssertNil(toolbar.handleKeyboardEvent(release))
+                XCTAssertNil(EscapeKeyPressSwallower.shared.handle(release))
+                XCTAssertTrue(session.document.objects.isEmpty)
+                XCTAssertFalse(session.document.canUndo)
+                ruler.resume()
+                XCTAssertNil(ruler.preview)
+                try settle(window) { canvas.canvasOrigin.y == 80 }
+                try mouse(.mouseMoved, at: CGPoint(x: 95, y: 84), on: canvas)
+                canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: scroll)))
+                XCTAssertEqual(ruler.reading, "48 px", "Clamped scrolling leaves the current sample valid")
+
+                let mark = RulerObject(
+                    start: CGPoint(x: 90, y: 110), end: CGPoint(x: 125, y: 110),
+                    pixelsPerPoint: 1, unit: .pixels, imageSize: session.document.imageSize
+                )
+                session.document.addObject(mark)
+                session.markChanged()
+                scroll.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: 80)
+                canvas.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: scroll)))
+                XCTAssertEqual(session.canvasGeometry.canvasOrigin.y, 40)
+                XCTAssertEqual(session.document.selectedObjectID, mark.id)
+                XCTAssertEqual(ruler.reading, "35 px")
+            }
+        }
+    }
+
+    func testRulerShortcutDuringBrushDragLeavesTheStrokeToMouseUp() throws {
+        let defaults = UserDefaults.standard
+        let keys = [AnnotationStyleDefaults.Key.shapeWidth, AnnotationStyleDefaults.Key.highlighterWidth]
+        let values = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, values) { defaults.set(value, forKey: key) } }
+        for tool in [AnnotationTool.freehand, .highlighter] {
+            try withCaptureCanvas { toolbar, session, window, canvas in
+                session.activeTool = tool
+                try settle(window) { canvas.currentTool == tool }
+                let idle = try XCTUnwrap(drawLayer(canvas.dynamicOverlayView).tiffRepresentation)
+                let shortcut = try key("u", code: 32, in: window)
+                let end = CGPoint(x: 195, y: 39)
+                try mouse(.leftMouseDown, at: CGPoint(x: 26, y: 27), on: canvas)
+                try mouse(.leftMouseDragged, at: end, on: canvas)
+                XCTAssertNotEqual(try drawLayer(canvas.dynamicOverlayView).tiffRepresentation, idle)
+                XCTAssertNil(toolbar.handleKeyboardEvent(shortcut))
+                XCTAssertEqual(session.activeTool, tool)
+                try settle(window) { canvas.currentTool == session.activeTool }
+                try mouse(.leftMouseUp, at: end, on: canvas)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("u", code: 32, in: window, repeatKey: true)))
+                XCTAssertEqual(session.activeTool, tool)
+                XCTAssertEqual(session.document.objects.count, 1)
+                XCTAssertTrue(session.document.objects.first is FreehandObject)
+                XCTAssertTrue(session.document.canUndo)
+                session.document.undo()
+                XCTAssertTrue(session.document.objects.isEmpty)
+                XCTAssertFalse(session.document.canUndo)
+                XCTAssertEqual(try drawLayer(canvas.dynamicOverlayView).tiffRepresentation, idle)
+                XCTAssertNil(toolbar.handleKeyboardEvent(try key("u", code: 32, in: window, type: .keyUp)))
+                XCTAssertNil(toolbar.handleKeyboardEvent(shortcut))
+                XCTAssertEqual(session.activeTool, .ruler)
+            }
+        }
+    }
+
+    func testStudioEscapeCancelsRulerDragBeforeDeselectingThroughBothWindowRoutes() throws {
+        let source = try referenceImage()
+        let session = AllInOneAnnotationSession(sourceImage: source, displayScale: 1, initialTool: .ruler)
+        let document = session.document
+        let start = CGPoint(x: 50, y: 80), end = CGPoint(x: 190, y: 80)
+        session.ruler.begin(at: start)
+        session.ruler.finish(at: end)
+        let mark = try XCTUnwrap(document.selectedObject as? RulerObject)
+        document.addObject(RectangleObject(rect: CGRect(x: 10, y: 10, width: 30, height: 30)))
+        document.undo()
+        document.selectObject(id: mark.id)
+        let window = AnnotationEditorWindow(
+            image: source, initialDocument: document,
+            screenshotOutput: .init(format: .png, quality: 0.85), screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in false }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { window.close() }
+        try settle(window) { window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let escape = try key("\u{1b}", code: 53, in: window)
+        func originalIsDrawn() throws -> Bool {
+            _ = try drawLayer(canvas.annotationDrawingView)
+            return canvas.lastDrawnObjectIDs.contains(mark.id)
+        }
+        XCTAssertTrue(try originalIsDrawn())
+        for equivalent in [false, true] {
+            for press in [CGPoint(x: 120, y: 80), end] {
+                canvas.currentTool = .select
+                try mouse(.leftMouseDown, at: press, on: canvas)
+                try mouse(.leftMouseDragged, at: CGPoint(x: 165, y: 103), on: canvas)
+                XCTAssertTrue(window.firstResponder === canvas)
+                XCTAssertFalse(try originalIsDrawn())
+                XCTAssertTrue(window.performKeyEquivalent(with: try key("\u{1b}", code: 53, in: window, repeatKey: true)))
+                XCTAssertFalse(try originalIsDrawn())
+                window.closePromptState.isShowingDiscardConfirmation = true
+                XCTAssertTrue(window.performKeyEquivalent(with: escape))
+                XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
+                XCTAssertFalse(try originalIsDrawn())
+                if equivalent {
+                    XCTAssertTrue(window.performKeyEquivalent(with: escape))
+                } else {
+                    window.sendEvent(escape)
+                }
+                XCTAssertTrue(try originalIsDrawn())
+                XCTAssertEqual(document.selectedObjectID, mark.id)
+                let release = CGPoint(x: 205, y: 110)
+                try mouse(.leftMouseDragged, at: release, on: canvas)
+                try mouse(.leftMouseUp, at: release, on: canvas)
+                XCTAssertEqual(mark.start, start)
+                XCTAssertEqual(mark.end, end)
+                XCTAssertTrue(document.canRedo)
+            }
+        }
+    }
+
+    private func drawLayer(_ view: NSView) throws -> NSBitmapImageRep {
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.current?.cgContext.clear(view.bounds)
+        view.draw(view.bounds)
+        return bitmap
+    }
+
+    private func withCaptureCanvas(
+        _ run: (CaptureAllInOneToolbarWindow, AllInOneAnnotationSession, NSWindow, AnnotationCanvasNSView) throws -> Void
+    ) throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        XCTAssertFalse(window.isVisible)
+        try run(toolbar, session, window, canvas)
+    }
+
     private func makeToolbar() throws -> CaptureAllInOneToolbarWindow {
         let screen = try XCTUnwrap(NSScreen.main)
         let toolbar = CaptureAllInOneToolbarWindow(
             selectionRect: CGRect(x: 160, y: 260, width: 320, height: 200), screen: screen,
             presets: [.freeform], activePreset: .freeform, frozenImage: try image(size: screen.frame.size)
         )
-        toolbar.show()
+        toolbar.orderFront = { _ in }
+        toolbar.eventMonitorRegistrar.addGlobal = { _, _ in nil }
+        toolbar.show(flush: false)
+        toolbar.keyWindowProvider = { [weak toolbar] in toolbar?.annotationOverlay?.canvasWindow }
         return toolbar
     }
 

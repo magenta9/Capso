@@ -46,7 +46,8 @@ struct PixelRulerControls: View {
             .accessibilityIdentifier("ruler.reading")
 
             CaptureIconButton(
-                symbol: "doc.on.doc", title: String(localized: "Copy Measurement"), action: copyReading
+                symbol: "doc.on.doc", title: String(localized: "Copy Measurement"),
+                shortcut: "⌥⌘C", action: { Self.copyReading(ruler) }
             )
             .disabled(ruler.reading == nil)
             .accessibilityIdentifier("ruler.copy")
@@ -143,7 +144,7 @@ struct PixelRulerControls: View {
         .floatingHelp(title)
     }
 
-    private func copyReading() {
+    static func copyReading(_ ruler: PixelRulerSession) {
         guard let reading = ruler.reading else { return }
         let success = ruler.copyReading()
         ToastPresenter.shared.show(

@@ -134,6 +134,17 @@ final class PixelRulerSession: ObservableObject {
 
     func endPan() { panLocation = nil }
 
+    func scroll(_ event: CanvasScrollEvent) {
+        guard !isInteracting else { return }
+        let origin = geometry.canvasOrigin
+        let zoom = geometry.rulerZoom
+        geometry.scrollRuler(event)
+        guard geometry.canvasOrigin != origin || geometry.rulerZoom != zoom else { return }
+        // AppKit can scroll without a mouseMoved. Axis changes and U must not revive the old sample.
+        lastPoint = nil
+        show(nil)
+    }
+
     func zoom(to factor: CGFloat) {
         guard !isInteracting else { return }
         geometry.zoomRuler(to: factor, around: focus)
