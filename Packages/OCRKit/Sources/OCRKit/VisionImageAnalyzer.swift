@@ -230,7 +230,9 @@ public enum VisionImageAnalyzer {
                     from: whole, tiles: tiles, imageSize: size, recordRefinements: !options.usesLanguageCorrection
                 )
                 if !options.usesLanguageCorrection, tiles != nil, batch.textError == nil {
-                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(sensitive, in: image) { crop in
+                    sensitive = try SensitiveDataDetector.verifyEmailBoundaries(
+                        sensitive, in: image, cancellation: cancellation
+                    ) { crop in
                         try autoreleasepool { try read(crop, includeBarcodes: false, correctingSpacing: true).text }
                     }
                 }

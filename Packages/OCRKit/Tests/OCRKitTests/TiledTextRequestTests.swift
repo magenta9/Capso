@@ -1,5 +1,7 @@
 import CapsoTestSupport
 import CoreGraphics
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreText
 import Foundation
 import os
@@ -252,6 +254,280 @@ struct TiledTextRequestTests {
         }
     }
 
+    private func spacingRead(_ crop: CGImage) throws -> [VNRecognizedTextObservation] {
+        let request = VNRecognizeTextRequest()
+        request.automaticallyDetectsLanguage = true
+        try VNImageRequestHandler(cgImage: crop, options: [:]).perform([request])
+        return request.results ?? []
+    }
+
+    private func isolatedEmailMasks(in image: CGImage) async throws -> [SensitiveRegion] {
+        // Capture the initial masks, then verify each on its original crop for comparison.
+        let first = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image,
+            options: .init(includeText: false, includeBarcodes: false, includeSensitiveData: true, usesLanguageCorrection: false),
+            performRequests: { crop, requests in
+                if (requests.first as? VNRecognizeTextRequest)?.usesLanguageCorrection == true { return }
+                try VNImageRequestHandler(cgImage: crop, options: [:]).perform(requests)
+            }
+        )
+        try #require(first.textError == nil)
+        return try first.result.sensitiveRegions.flatMap {
+            try SensitiveDataDetector.verifyEmailBoundaries([$0], in: image, read: spacingRead)
+        }
+    }
+
+    @Test("A neighboring word joined in a multi-line reading stays outside an individually verified email")
+    func trailingWordAfterAddress() async throws {
+        let context = try makeBitmapContext(width: 900, height: 2100)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 900, height: 2100))
+        let address = "harbor@example.org"
+        let label = NSMutableAttributedString(string: address + " org", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 25, nil)
+        ])
+        label.addAttribute(
+            NSAttributedString.Key(kCTKernAttributeName as String), value: 5.0,
+            range: NSRange(location: address.utf16.count - 1, length: 1)
+        )
+        let line = CTLineCreateWithAttributedString(label)
+        for row in 0..<5 {
+            context.textPosition = CGPoint(x: 60, y: 2100 - 60 - row * 42)
+            CTLineDraw(line, context)
+        }
+        let image = try #require(context.makeImage())
+        let isolated = try await isolatedEmailMasks(in: image)
+        let masks = try await SensitiveDataDetector.detectRegions(in: image)
+        try #require(isolated.count == 5)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        // Equality ignores the sources needed to reconcile a helper retry.
+        #expect(try encoder.encode(masks) == encoder.encode(isolated))
+        let second = try #require(masks.first { $0.boundingBox.contains(CGPoint(x: 100, y: 94)) })
+        #expect(second.matchedText == address)
+        let suffixStart = 60 + CTLineGetOffsetForStringIndex(line, address.utf16.count + 1, nil)
+        #expect(second.boundingBox.maxX <= suffixStart)
+    }
+
+    @Test("A gap inside an address must not expose prefix ink covered by its isolated reading",
+          arguments: ["ali.lee@example.org", "24harbor@example.org"])
+    func spacedLocalPart(address: String) async throws {
+        let numeric = address.hasPrefix("24")
+        let context = try makeBitmapContext(width: 900, height: 2100)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 900, height: 2100))
+        let font = CTFontCreateWithName((numeric ? "Helvetica" : "AndaleMono") as CFString, 25, nil)
+        let label = NSMutableAttributedString(string: address, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font
+        ])
+        label.addAttribute(
+            NSAttributedString.Key(kCTKernAttributeName as String), value: numeric ? 16.0 : 3.0,
+            range: numeric ? NSRange(location: 1, length: 1) : NSRange(location: 0, length: label.length)
+        )
+        let line = CTLineCreateWithAttributedString(label)
+        for row in 0..<4 {
+            context.textPosition = CGPoint(x: 60, y: 2100 - 60 - row * 42)
+            CTLineDraw(line, context)
+        }
+        let image = try #require(context.makeImage())
+        let isolated = try await isolatedEmailMasks(in: image)
+        let masks = try await SensitiveDataDetector.detectRegions(in: image)
+        #expect(masks == isolated)
+        let complete = isolated.filter { $0.matchedText == address }
+        try #require(!complete.isEmpty)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let end = 60 + Int(CTLineGetOffsetForStringIndex(line, numeric ? 2 : 4, nil))
+        for region in complete {
+            let box = region.boundingBox
+            let mask = try #require(masks.first { $0.boundingBox.contains(CGPoint(x: box.midX, y: box.midY)) })
+            #expect(mask.boundingBox.contains(box))
+            var covered = 0, exposed = 0
+            for y in Int(box.minY)..<Int(box.maxY) {
+                for x in 60..<end where pixels[y * context.bytesPerRow + x * 4] < 240 {
+                    let point = CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5)
+                    guard box.contains(point) else { continue }
+                    if mask.boundingBox.contains(point) { covered += 1 } else { exposed += 1 }
+                }
+            }
+            #expect(covered > 0)
+            #expect(exposed == 0)
+        }
+    }
+
+    @Test("Every narrowed email has its own spacing read in source coordinates")
+    func adjacentEmailBoundaries() throws {
+        let address = "harbor@example.org"
+        let lines = (0..<3).map { row in
+            Line(text: "Desk \(10 + row)  \(address)  message", x: 60 + row * 20, y: 100 + row * 42, size: 25)
+        }
+        let image = try screenshot(width: 900, height: 300, lines: lines)
+        let original = lines.enumerated().map { row, line in
+            SensitiveRegion(
+                kind: .email, matchedText: "\(10 + row)\(address)message",
+                boundingBox: CGRect(x: line.x + 57, y: line.y - 23, width: 403, height: 36)
+            )
+        }
+        var expectedCrops: [CGSize] = []
+        let separate = try original.flatMap { region in
+            try SensitiveDataDetector.verifyEmailBoundaries([region], in: image) { crop in
+                expectedCrops.append(CGSize(width: crop.width, height: crop.height))
+                return try spacingRead(crop)
+            }
+        }
+        var reads: [CGSize] = []
+        let together = try SensitiveDataDetector.verifyEmailBoundaries(original, in: image) { crop in
+            reads.append(CGSize(width: crop.width, height: crop.height))
+            return try spacingRead(crop).reversed()
+        }
+        #expect(reads == expectedCrops)
+        #expect(together == separate)
+        for (region, line) in zip(together, lines) {
+            #expect(region.matchedText == address)
+            #expect(region.boundingBox.contains(CGPoint(x: line.x + 108, y: line.y - 10)))
+            #expect(region.boundingBox.contains(CGPoint(x: line.x + 337, y: line.y - 10)))
+            #expect(region.boundingBox.minX > CGFloat(line.x + 90))
+            #expect(region.boundingBox.maxX < CGFloat(line.x + 355))
+        }
+        let failed = try SensitiveDataDetector.verifyEmailBoundaries(original, in: image) { _ in [] }
+        #expect(failed == original)
+
+        let different = SensitiveRegion(
+            kind: .email, matchedText: "11other@example.orgmessage", boundingBox: original[1].boundingBox
+        )
+        let mismatch = try SensitiveDataDetector.verifyEmailBoundaries(
+            [original[0], different, original[2]], in: image, read: spacingRead
+        )
+        #expect(mismatch == [separate[0], different, separate[2]])
+    }
+
+    @Test("Only byte-identical email crops can reuse observations, always in the current row's coordinates")
+    func identicalEmailCrops() throws {
+        let address = "harbor@example.org"
+        let line = Line(text: "Desk 10  \(address)  message", x: 60, y: 64, size: 25)
+        let row = try screenshot(width: 900, height: 128, lines: [line])
+        let markers: [UInt8] = [255, 255, 254, 255, 253, 252, 251, 250, 249, 248, 247, 246, 255]
+        let context = try makeBitmapContext(width: row.width, height: row.height * markers.count)
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let regions = markers.enumerated().map { index, byte in
+            let y = index * row.height
+            context.draw(row, in: CGRect(x: 0, y: context.height - y - row.height, width: row.width, height: row.height))
+            // Only one channel of a pixel outside the text varies.
+            pixels[(y + 64) * context.bytesPerRow + 24 * 4] = byte
+            return SensitiveRegion(
+                kind: .email, matchedText: "10\(address)message",
+                boundingBox: CGRect(x: line.x + 57, y: y + line.y - 23, width: 403, height: 36)
+            )
+        }
+        let image = try #require(context.makeImage())
+        var reads = 0
+        let verified = try SensitiveDataDetector.verifyEmailBoundaries(regions, in: image) { crop in
+            reads += 1
+            return try spacingRead(crop)
+        }
+        // Only the second and fourth crops hit. The last one has aged out.
+        #expect(reads == regions.count - 2)
+        try #require(verified.count == regions.count)
+        let first = verified[0]
+        for (index, mask) in verified.enumerated() {
+            #expect(mask.matchedText == address)
+            #expect(mask.boundingBox == first.boundingBox.offsetBy(dx: 0, dy: CGFloat(index * row.height)))
+        }
+        var retried = 0
+        let retry = try SensitiveDataDetector.verifyEmailBoundaries(Array(regions.prefix(4)), in: image) { crop in
+            retried += 1
+            return retried == 2 ? try spacingRead(crop) : []
+        }
+        #expect(retried == 3)
+        #expect(retry == [regions[0], verified[1], regions[2], verified[3]])
+
+        let other = SensitiveRegion(kind: .email, matchedText: "other@example.org", boundingBox: regions[1].boundingBox)
+        let mismatch = try SensitiveDataDetector.verifyEmailBoundaries(
+            [regions[0], other], in: image, read: spacingRead
+        )
+        #expect(mismatch == [verified[0], other])
+
+        // A separate mask can differ by less than one 8-bit alpha step.
+        let alpha = try #require(CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 16, bytesPerRow: image.width * 2,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+        ))
+        alpha.setFillColor(.white)
+        alpha.fill(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let coverage = try #require(alpha.data).assumingMemoryBound(to: UInt16.self)
+        coverage[(row.height + 64) * image.width + 24] = UInt16.max - 1
+        let mask = try #require(alpha.makeImage())
+        let masked = try #require(image.masking(mask))
+        var maskedReads = 0
+        let separate = try SensitiveDataDetector.verifyEmailBoundaries(Array(regions.prefix(2)), in: masked) { crop in
+            maskedReads += 1
+            return try spacingRead(crop)
+        }
+        #expect(maskedReads == 2)
+        #expect(separate == Array(verified.prefix(2)))
+
+        let cancellation = VisionRequestCancellationState()
+        var started = 0
+        #expect(throws: CancellationError.self) {
+            try SensitiveDataDetector.verifyEmailBoundaries(
+                Array(regions.prefix(2)), in: image, cancellation: cancellation
+            ) { crop in
+                started += 1
+                cancellation.cancel()
+                return try spacingRead(crop)
+            }
+        }
+        #expect(started == 1)
+    }
+
+    @Test("Email checks use the original crop even when lines look alike or observations are missing", arguments: [15, 30])
+    func emailSpacingLimits(gap: Int) throws {
+        let context = try makeBitmapContext(width: 420, height: 800)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 420, height: 800))
+        context.setFillColor(.black)
+        let original = (0..<17).map { row in
+            let y = 40 + row * 42
+            // Distinguish each crop by a single pixel outside the address.
+            context.fill(CGRect(x: 10 + row, y: 800 - y - 20, width: 1, height: 1))
+            context.fill(CGRect(x: 74, y: 800 - y - 28, width: 46, height: 20))
+            context.fill(CGRect(x: 120 + gap, y: 800 - y - 28, width: 180, height: 20))
+            return SensitiveRegion(
+                kind: .email, matchedText: "harbor@example.org",
+                boundingBox: CGRect(x: 65, y: y, width: 280, height: 36)
+            )
+        }
+        let image = try #require(context.makeImage())
+        let single = try spacingRead(screenshot(width: 420, height: 108, lines: [
+            Line(text: "harbor@example.org", x: 74, y: 64, size: 25)
+        ]))
+        try #require(single.count == 1)
+        func check(_ regions: [SensitiveRegion], reading: (Int) -> [VNRecognizedTextObservation]) throws {
+            var sizes: [CGSize] = []
+            let verified = try SensitiveDataDetector.verifyEmailBoundaries(regions, in: image) { crop in
+                sizes.append(CGSize(width: crop.width, height: crop.height))
+                return reading(sizes.count)
+            }
+            #expect(verified == regions)
+            #expect(sizes == Array(repeating: CGSize(width: 420, height: 108), count: regions.count))
+        }
+        try check(original) { _ in single }
+        try check(original) { _ in [] }
+        // Equal totals can hide a duplicated observation and a missing one.
+        try check(original) { row in row == 2 ? single + single : row == 3 ? [] : single }
+        var different = original
+        different[3] = SensitiveRegion(kind: .email, matchedText: "other@example.org", boundingBox: original[3].boundingBox)
+        try check(different) { _ in single }
+        var reads = 0
+        #expect(throws: CancellationError.self) {
+            try SensitiveDataDetector.verifyEmailBoundaries(original, in: image) { _ in
+                reads += 1
+                throw CancellationError()
+            }
+        }
+        #expect(reads == 1)
+    }
+
     @Test("Continuous numeric email prefixes survive and a failed spacing check never loses the original mask")
     func conservativeEmailCoverage() async throws {
         let image = try screenshot(width: 3000, height: 2150, lines: [
@@ -319,7 +595,7 @@ struct TiledTextRequestTests {
 
         context.fill(CGRect(x: 200, y: 134, width: 400, height: 1))
         let interrupted = try #require(context.makeImage())
-        let unchanged = SensitiveDataDetector.verifyEmailBoundaries([region], in: interrupted) { _ in
+        let unchanged = try SensitiveDataDetector.verifyEmailBoundaries([region], in: interrupted) { _ in
             Issue.record("A line crossing both gaps must rule out trimming")
             return []
         }
@@ -374,6 +650,82 @@ struct TiledTextRequestTests {
             )
             #expect(calls.withLock { $0 } == 1)
         }
+    }
+
+    private func gridContext(vertical: Bool, horizontal: Bool) throws -> CGContext {
+        let context = try makeBitmapContext(width: 2600, height: 480)
+        context.setFillColor(.white)
+        context.fill(CGRect(x: 0, y: 0, width: 2600, height: 480))
+        context.setFillColor(CGColor(gray: 0.96, alpha: 1))
+        if vertical {
+            for x in stride(from: 0, to: 2600, by: 100) {
+                context.fill(CGRect(x: x, y: 0, width: 1, height: 480))
+            }
+        }
+        if horizontal {
+            for y in stride(from: 0, to: 480, by: 80) {
+                context.fill(CGRect(x: 0, y: y, width: 2600, height: 1))
+            }
+        }
+        return context
+    }
+
+    @Test("Plain grid tiles skip OCR while even a single faint pixel keeps a tile eligible",
+          arguments: [(true, false), (false, true), (true, true)])
+    func faintGridTiles(vertical: Bool, horizontal: Bool) async throws {
+        let context = try gridContext(vertical: vertical, horizontal: horizontal)
+        for hasInk in [false, true] {
+            if hasInk {
+                context.setFillColor(CGColor(gray: 0.99, alpha: 1))
+                context.fill(CGRect(x: 1633, y: 217, width: 1, height: 1))
+            }
+            let image = try #require(context.makeImage())
+            let calls = OSAllocatedUnfairLock(initialState: [Int]())
+            _ = try await VisionImageAnalyzer.analyzeBestEffort(
+                image: image, options: .default,
+                performRequests: { input, batch in
+                    #expect(batch.contains { $0 is VNDetectBarcodesRequest } == (input === image))
+                    calls.withLock { $0.append(input.width) }
+                }
+            )
+            #expect(calls.withLock { $0 } == (hasInk ? [2600, 1200] : [2600]))
+        }
+    }
+
+    @Test("A grid keeps pale small type in a detail tile and the QR payload in source coordinates")
+    func faintTextAndCode() async throws {
+        let context = try gridContext(vertical: true, horizontal: false)
+        let label = NSAttributedString(string: "Review sample order 21 today", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 14, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.65, alpha: 1)
+        ])
+        context.textPosition = CGPoint(x: 1505, y: 360)
+        CTLineDraw(CTLineCreateWithAttributedString(label), context)
+
+        let payload = "https://example.org/small"
+        let generator = CIFilter.qrCodeGenerator()
+        generator.message = Data(payload.utf8)
+        let output = try #require(generator.outputImage)
+        let code = try #require(CIContext().createCGImage(output, from: output.extent))
+        let rect = CGRect(x: 2350, y: 120, width: code.width * 6, height: code.height * 6)
+        context.interpolationQuality = .none
+        context.draw(code, in: rect)
+        let image = try #require(context.makeImage())
+        let analysis = try await VisionImageAnalyzer.analyzeBestEffort(
+            image: image, options: .init(languages: ["en-US"]),
+            performRequests: { input, requests in
+                // Simulate a whole-image text miss so only the tile can recover this row.
+                let batch = input === image ? requests.filter { $0 is VNDetectBarcodesRequest } : requests
+                try VNImageRequestHandler(cgImage: input, options: [:]).perform(batch)
+            }
+        )
+        #expect(analysis.textError == nil && analysis.barcodeError == nil)
+        #expect(analysis.result.textRegions.contains {
+            $0.text.contains("Review sample order 21") && $0.boundingBox.contains(CGPoint(x: 1545, y: 115))
+        })
+        let qr = try #require(analysis.result.barcodeRegions.first)
+        #expect(qr.text == payload && qr.isQRCode)
+        #expect(qr.boundingBox.contains(CGPoint(x: rect.midX, y: 480 - rect.midY)))
     }
 
     @Test("A failed tile preserves each earlier match even when the whole image found none", arguments: 1...4)

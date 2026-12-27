@@ -686,18 +686,33 @@ public enum SensitiveDataDetector {
     /// Require both a visible word gap and a second reading that only adds spaces.
     /// An uncertain boundary keeps the original, wider mask.
     static func verifyEmailBoundaries(
-        _ regions: [SensitiveRegion], in image: CGImage,
+        _ regions: [SensitiveRegion], in image: CGImage, cancellation: VisionRequestCancellationState = .init(),
         read: (CGImage) throws -> [VNRecognizedTextObservation]
-    ) rethrows -> [SensitiveRegion] {
+    ) throws -> [SensitiveRegion] {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        // Crops here share the same source color space and Vision options. Reuse
+        // only observations, since each row has its own location and word gaps.
+        var recent: [(crop: SpacingCrop, observations: [VNRecognizedTextObservation])] = []
+        func observations(for crop: CGImage) throws -> [VNRecognizedTextObservation] {
+            let key = regions.count > 1 ? SpacingCrop(crop) : nil
+            if let key, let hit = recent.first(where: { $0.crop.matches(key) }) { return hit.observations }
+            let observations = try read(crop)
+            if let key, !observations.isEmpty {
+                if recent.count == 8 { recent.removeFirst() }
+                recent.append((key, observations))
+            }
+            return observations
+        }
+
         return try regions.map { region in
+            if cancellation.isCancelled { throw CancellationError() }
             guard region.kind == .email else { return region }
             let box = region.boundingBox
             let gaps = wordGaps(in: image, box: box)
             guard !gaps.words.isEmpty || gaps.leftPadding != nil || gaps.rightPadding != nil else { return region }
             let tile = box.insetBy(dx: -3 * box.height, dy: -box.height).intersection(bounds)
             guard let crop = image.cropping(to: tile) else { return region }
-            for observation in try read(crop) {
+            for observation in try observations(for: crop) {
                 let line = RecognizedLine(observation: observation, tile: tile)
                 guard line.box.contains(CGPoint(x: box.midX, y: box.midY)),
                       let candidate = observation.topCandidates(1).first,
@@ -735,6 +750,44 @@ public enum SensitiveDataDetector {
                 }
             }
             return region
+        }
+    }
+
+    private struct SpacingCrop {
+        let image: CGImage
+        let pixels: Data
+
+        init?(_ crop: CGImage) {
+            // Compare the entire raw span, including any gaps between rows.
+            // Eight entries at 512 KiB each bound retained pixel data to 4 MiB.
+            guard crop.bitsPerComponent == 8, crop.bitsPerPixel == 32, crop.colorSpace?.model == .rgb,
+                  crop.height > 0, crop.bytesPerRow <= 512 * 1024 / crop.height,
+                  let data = crop.dataProvider?.data,
+                  CFDataGetLength(data) == (crop.height - 1) * crop.bytesPerRow + crop.width * 4 else { return nil }
+            image = crop
+            pixels = data as Data
+        }
+
+        func matches(_ other: Self) -> Bool {
+            image.width == other.image.width && image.height == other.image.height &&
+                image.bytesPerRow == other.image.bytesPerRow && pixels == other.pixels &&
+                isOpaque && other.isOpaque
+        }
+
+        // The provider can omit a separate image mask. Check full opacity only
+        // after an exact byte match, without rounding a high-precision mask to 8 bits.
+        private var isOpaque: Bool {
+            let info = CGImageAlphaInfo.premultipliedLast.rawValue |
+                CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            guard let space = image.colorSpace, let context = CGContext(
+                data: nil, width: image.width, height: image.height, bitsPerComponent: 32,
+                bytesPerRow: image.width * 16, space: space, bitmapInfo: info
+            ), let data = context.data else { return false }
+            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            context.clear(bounds)
+            context.draw(image, in: bounds)
+            let pixels = data.bindMemory(to: SIMD4<Float>.self, capacity: image.width * image.height)
+            return UnsafeBufferPointer(start: pixels, count: image.width * image.height).allSatisfy { $0.w == 1 }
         }
     }
 
