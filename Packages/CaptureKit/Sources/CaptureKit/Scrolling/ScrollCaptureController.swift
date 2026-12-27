@@ -377,9 +377,19 @@ public final class ScrollCaptureController: @unchecked Sendable {
             channelOffsets: (2, 1, 0)
         )
 
+        let fastOffset = Self.matchRawStrips(earlier: stripsA, later: stripsB) {
+            // The full frame has already failed a pixel-for-pixel comparison.
+            guard areaHeight < pbHeight else { return false }
+            return shotARaw.pixels.withUnsafeBufferPointer { bufA in
+                Self.identicalRows(
+                    bufA.baseAddress!, strideA: shotARaw.bytesPerRow, pbBase, strideB: pbBPR,
+                    width: pbWidth, rows: rowStart..<(rowStart + areaHeight)
+                )
+            }
+        }
         let offset: Int?
-        if let fast = Self.matchStrips(earlier: stripsA, later: stripsB) {
-            offset = fast
+        if let fastOffset {
+            offset = fastOffset
         } else if let croppedA = shotARaw.makeCroppedCGImage(rowStart: rowStart, rowCount: areaHeight),
                   let croppedB = Self.makeCroppedBGRACGImage(
                       ptr: pbBase,
@@ -872,7 +882,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
         case unsupported
     }
 
-    /// Direct zero-crop fast path used by `runCaptureLoop` when full-frame `CFData`
+    /// Direct zero-crop fast path used by `runPollingLoop` when full-frame `CFData`
     /// buffers are already available.
     static func verticalOffsetFromRawFrames(
         frameA: CGImage,
@@ -889,6 +899,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
               width >= 16, height >= 16,
               rowStart >= 0, rowStart + height <= frameA.height,
               isDirect8Bit32BPP(frameA), isDirect8Bit32BPP(frameB),
+              frameA.bytesPerRow >= width * 4, frameB.bytesPerRow >= width * 4,
               CFDataGetLength(dataA) == frameA.bytesPerRow * frameA.height,
               CFDataGetLength(dataB) == frameB.bytesPerRow * frameB.height,
               let ptrA = CFDataGetBytePtr(dataA),
@@ -913,10 +924,45 @@ public final class ScrollCaptureController: @unchecked Sendable {
             cols: cols,
             channelOffsets: rgbChannelOffsets(for: frameB)
         )
-        if let matched = matchStrips(earlier: stripsA, later: stripsB) {
-            return .matched(matched)
+        let fastOffset = matchRawStrips(earlier: stripsA, later: stripsB) {
+            // Polling's whole-buffer comparison includes padding, which can differ on its own.
+            guard height < frameA.height || frameA.bytesPerRow != width * 4 || frameB.bytesPerRow != width * 4,
+                  frameA.bitmapInfo == frameB.bitmapInfo, frameA.colorSpace == frameB.colorSpace,
+                  frameA.decode == nil, frameB.decode == nil else { return false }
+            return identicalRows(
+                ptrA, strideA: frameA.bytesPerRow, ptrB, strideB: frameB.bytesPerRow,
+                width: width, rows: rowStart..<(rowStart + height)
+            )
         }
-        return .lowConfidence
+        return fastOffset.map(RawRegistrationAttempt.matched) ?? .lowConfidence
+    }
+
+    /// Flat strips can have no correlation peak. Only verify a possible zero shift
+    /// before falling back to Vision, and never infer pixel equality from samples.
+    private static func matchRawStrips(
+        earlier a: SampledFrameStrips,
+        later b: SampledFrameStrips,
+        identicalArea: () -> Bool
+    ) -> Int? {
+        if let offset = matchStrips(earlier: a, later: b) { return offset }
+        guard a.rgbSamples == b.rgbSamples, identicalArea() else { return nil }
+        return 0
+    }
+
+    private static func identicalRows(
+        _ a: UnsafePointer<UInt8>, strideA: Int,
+        _ b: UnsafePointer<UInt8>, strideB: Int,
+        width: Int, rows: Range<Int>
+    ) -> Bool {
+        let pixelBytes = width * 4
+        if strideA == pixelBytes, strideB == pixelBytes {
+            let start = rows.lowerBound * pixelBytes
+            return memcmp(a + start, b + start, rows.count * pixelBytes) == 0
+        }
+        for row in rows {
+            if memcmp(a + row * strideA, b + row * strideB, pixelBytes) != 0 { return false }
+        }
+        return true
     }
 
     private static func matchStrips(earlier a: SampledFrameStrips, later b: SampledFrameStrips) -> Int? {
@@ -1470,15 +1516,10 @@ extension ScrollCaptureController {
                         r += step
                     }
                 }
-                if srcBytesPerRow == rowBytes {
-                    return memcmp(ptrA, srcBase, height * rowBytes) == 0
-                }
-                for r in 0..<height {
-                    if memcmp(ptrA.advanced(by: r * rowBytes), srcBase.advanced(by: r * srcBytesPerRow), rowBytes) != 0 {
-                        return false
-                    }
-                }
-                return true
+                return ScrollCaptureController.identicalRows(
+                    ptrA, strideA: rowBytes, srcBase, strideB: srcBytesPerRow,
+                    width: width, rows: 0..<height
+                )
             }
         }
 

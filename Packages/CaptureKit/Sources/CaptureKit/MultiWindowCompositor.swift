@@ -63,7 +63,15 @@ enum MultiWindowCompositor {
         let pixelWidth = max(1, Int((union.width * scale).rounded()))
         let pixelHeight = max(1, Int((union.height * scale).rounded()))
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        // Keep a shared Display P3 profile to avoid clipping and converting every window.
+        // Other profile combinations keep the existing device RGB canvas.
+        let colorSpace: CGColorSpace
+        if let first = layers.first?.image.colorSpace, first.name == CGColorSpace.displayP3,
+           layers.dropFirst().allSatisfy({ $0.image.colorSpace == first }) {
+            colorSpace = first
+        } else {
+            colorSpace = CGColorSpaceCreateDeviceRGB()
+        }
         guard let context = CGContext(
             data: nil,
             width: pixelWidth,

@@ -144,6 +144,47 @@ struct ScrollCapturePipelineTests {
         #expect(offset == -100)
     }
 
+    @Test("Flat scrolling areas skip Vision only when every visible byte matches", arguments: [0, 12])
+    func flatScrollingArea(padding: Int) throws {
+        let width = 35, height = 40
+        let rowBytes = width * 4
+        let first = try makeSolidImage(width: width, height: height, r: 0, g: 0, b: 0, a: 128)
+        let firstData = try #require(first.dataProvider?.data)
+        let firstRow = (firstData as Data).prefix(rowBytes)
+        let stride = rowBytes + padding
+
+        func registration(
+            changedRow: Int, channel: Int, opaque: Bool = false
+        ) throws -> ScrollCaptureController.RawRegistrationAttempt {
+            var pixels = Data(repeating: 0x55, count: stride * height)
+            for row in 0..<height {
+                let start = row * stride
+                pixels.replaceSubrange(start..<(start + rowBytes), with: firstRow)
+            }
+            // The last column is outside the registration samples.
+            pixels[changedRow * stride + rowBytes - 4 + channel] ^= 1
+            let bitmapInfo = opaque ? CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue) : first.bitmapInfo
+            let provider = try #require(CGDataProvider(data: pixels as CFData))
+            let second = try #require(CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                bytesPerRow: stride, space: first.colorSpace!, bitmapInfo: bitmapInfo,
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ))
+            let fixed = ScrollCaptureController.FixedRegions.detect(frame1: first, frame2: second)
+            try #require(fixed == .init(header: 8, footer: 8))
+            return ScrollCaptureController.verticalOffsetFromRawFrames(
+                frameA: first, dataA: firstData, frameB: second, dataB: pixels as CFData,
+                area: try #require(fixed.scrollingArea(in: first))
+            )
+        }
+
+        #expect(try registration(changedRow: 7, channel: 0) == .matched(0))
+        #expect(try registration(changedRow: 32, channel: 0) == .matched(0))
+        #expect(try registration(changedRow: 8, channel: 0) == .lowConfidence)
+        #expect(try registration(changedRow: 31, channel: 3) == .lowConfidence)
+        #expect(try registration(changedRow: 32, channel: 0, opaque: true) == .lowConfidence)
+    }
+
     @Test("Finishing delivers the previewed image once and cancelling always discards it", arguments: [true, false])
     func stopAfterProgress(discard: Bool) async {
         let first = frame(scrolledTo: 0)

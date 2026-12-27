@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Observation
 import SharedKit
+import Synchronization
 
 @MainActor
 @Observable
@@ -9,7 +10,15 @@ public final class SubtitleSession {
     public private(set) var source: SubtitleSource
     public private(set) var position: TimeInterval = 0
     public private(set) var currentFrame: CGImage
-    public var stack: SubtitleStack
+    // The file writer must check the current revision without waiting for
+    // the main actor between checking the target and replacing it.
+    private nonisolated let publicationRevision: Mutex<UUID>
+    public var stack: SubtitleStack {
+        didSet {
+            let revision = stack.revisionID
+            publicationRevision.withLock { $0 = revision }
+        }
+    }
     public var band: SubtitleBand {
         didSet {
             if band != oldValue {
@@ -54,7 +63,9 @@ public final class SubtitleSession {
         }
         self.source = source
         self.currentFrame = first
-        self.stack = SubtitleStack(firstFrame: first)
+        let stack = SubtitleStack(firstFrame: first)
+        self.stack = stack
+        self.publicationRevision = Mutex(stack.revisionID)
         self.band = SubtitleBand(frameHeight: first.height)
     }
 
@@ -230,24 +241,45 @@ public final class SubtitleSession {
         public let savedFile: SavedScreenshotFile?
     }
 
+    /// Receives the original PNG bytes synchronously on the export worker after a verified save.
+    public typealias PNGPublication = @Sendable (CGImage, SavedScreenshotFile, Data) -> Void
+
     @discardableResult
     public func render(savingPNGTo url: URL? = nil) async throws -> CGImage {
         try await export(savingPNGTo: url.map(ScreenshotFileDestination.init(chosen:))).image
     }
 
-    public func export(savingPNGTo destination: ScreenshotFileDestination?) async throws -> Export {
-        try await Self.export(stack, to: destination)
+    public func export(
+        savingPNGTo destination: ScreenshotFileDestination?, encoder: any ImageEncoding = ImageEncoders.default,
+        onPNGPublished: PNGPublication? = nil
+    ) async throws -> Export {
+        try await export(stack, to: destination, encoder: encoder, onPNGPublished: onPNGPublished)
     }
 
-    nonisolated private static func export(
-        _ stack: SubtitleStack, to destination: ScreenshotFileDestination?
+    /// Revalidate an export on its file writer without hopping to the main actor.
+    public nonisolated func checkPublication(for revision: UUID) throws {
+        try Task.checkCancellation()
+        guard publicationRevision.withLock({ $0 == revision }) else { throw CancellationError() }
+    }
+
+    nonisolated private func export(
+        _ snapshot: SubtitleStack, to destination: ScreenshotFileDestination?, encoder: any ImageEncoding,
+        onPNGPublished: PNGPublication?
     ) async throws -> Export {
-        let image = try stack.render()
+        try Task.checkCancellation()
+        let image = try snapshot.render()
         guard let destination else { return Export(image: image, savedFile: nil) }
-        guard let data = ImageEncoders.default.encode(image, format: .png, quality: 1) else {
+        try Task.checkCancellation()
+        guard let data = encoder.encode(image, format: .png, quality: 1) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        let file = try destination.write(data)
+        try checkPublication(for: snapshot.revisionID)
+        let file = try destination.write(data) { try checkPublication(for: snapshot.revisionID) }
+        guard file.currentURL != nil else { throw CocoaError(.fileWriteUnknown) }
+        if let onPNGPublished {
+            try checkPublication(for: snapshot.revisionID)
+            onPNGPublished(image, file, data)
+        }
         return Export(image: image, savedFile: file)
     }
 }
