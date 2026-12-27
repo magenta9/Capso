@@ -209,6 +209,32 @@ struct RedactionObjectTests {
         }
     }
 
+    @Test("Releasing a crop only evicts its own exact or slider entries and preserves render snapshots")
+    func releaseCachedSourceImageByIdentity() throws {
+        let source = try makeSplitImage(width: 128, height: 96)
+        let other = try makeSplitImage(width: 128, height: 96)
+        let context = try makeBitmapContext(width: 128, height: 96)
+        let redaction = PixelateObject(rect: CGRect(x: 20, y: 10, width: 80, height: 60), mode: .blur)
+        redaction.renderWithSource(in: context, sourceImage: source)
+        let exact = try #require(redaction.cachedRedactedImage)
+        let snapshot = try #require(redaction.copyForRendering() as? PixelateObject)
+        redaction.renderWithSource(in: context, sourceImage: other, isAdjustingIntensity: true)
+        #expect(redaction.blurFilterInvocationCount == 2)
+
+        redaction.releaseCachedSourceImage(other)
+        #expect(redaction.cachedRedactedImage === exact)
+        redaction.renderWithSource(in: context, sourceImage: other, isAdjustingIntensity: true)
+        #expect(redaction.blurFilterInvocationCount == 3)
+
+        redaction.releaseCachedSourceImage(source)
+        #expect(redaction.cachedRedactedImage == nil)
+        #expect(snapshot.cachedRedactedImage === exact)
+        redaction.renderWithSource(in: context, sourceImage: other, isAdjustingIntensity: true)
+        #expect(redaction.blurFilterInvocationCount == 3)
+        redaction.renderWithSource(in: context, sourceImage: source)
+        #expect(redaction.blurFilterInvocationCount == 4)
+    }
+
     @Test("Interactive blur drag and resize runs CIGaussianBlur once and renders without black edges")
     func interactiveBlurReusesPreblurredBackdropWithoutBlackEdges() throws {
         let source = try makeSplitImage(width: 240, height: 160)
@@ -444,6 +470,71 @@ struct RedactionObjectTests {
         }
     }
 
+    enum CacheClear: CaseIterable {
+        case image, identifier, all
+    }
+
+    @Test("Only matching prewarms are discarded when a source closes", arguments: CacheClear.allCases)
+    func clearWhilePrewarming(_ clear: CacheClear) throws {
+        let first = try makeSplitImage(width: 128, height: 96)
+        let second = try makeSplitImage(width: 128, height: 96)
+        defer {
+            PixelateObject.clearInteractiveBlurCache(for: first)
+            PixelateObject.clearInteractiveBlurCache(for: second)
+        }
+
+        // Registration is synchronous. Hold the jobs until the clear has completed.
+        let queue = DispatchQueue(label: "redaction.prewarm.clear")
+        queue.suspend()
+        PixelateObject.prewarmInteractiveCache(for: first, blockSize: 8, mode: .pixelate, on: queue)
+        PixelateObject.prewarmInteractiveCache(for: first, blockSize: 8, mode: .blur, on: queue)
+        PixelateObject.prewarmInteractiveCache(for: second, blockSize: 8, mode: .pixelate, on: queue)
+        switch clear {
+        case .image: PixelateObject.clearInteractiveBlurCache(for: first)
+        case .identifier: PixelateObject.clearInteractiveBlurCache(sourceIdentifier: ObjectIdentifier(first))
+        case .all: PixelateObject.clearInteractiveBlurCache()
+        }
+        queue.resume()
+        queue.sync {}
+
+        let firstMosaic = try firstDragFilterCount(for: first, mode: .pixelate)
+        let firstBlur = try firstDragFilterCount(for: first, mode: .blur)
+        let secondMosaic = try firstDragFilterCount(for: second, mode: .pixelate)
+        #expect(firstMosaic == 1)
+        #expect(firstBlur == 1)
+        #expect(secondMosaic == (clear == .all ? 1 : 0))
+    }
+
+    @Test("Finishing a revoked prewarm cannot consume a replacement for the same source and filter")
+    func clearingPrewarmAllowsImmediateReplacement() throws {
+        let source = try makeSplitImage(width: 128, height: 96)
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+        let old = DispatchQueue(label: "redaction.prewarm.old")
+        let replacement = DispatchQueue(label: "redaction.prewarm.replacement")
+        old.suspend()
+        replacement.suspend()
+        PixelateObject.prewarmInteractiveCache(for: source, blockSize: 8, mode: .pixelate, on: old)
+        PixelateObject.clearInteractiveBlurCache(for: source)
+        let countAfterClear = PixelateObject.interactiveBlurCacheCount
+        PixelateObject.prewarmInteractiveCache(for: source, blockSize: 8, mode: .pixelate, on: replacement)
+        old.resume()
+        old.sync {}
+        let countAfterOldJob = PixelateObject.interactiveBlurCacheCount
+        replacement.resume()
+        replacement.sync {}
+
+        #expect(countAfterOldJob == countAfterClear)
+        let firstDrag = try firstDragFilterCount(for: source, mode: .pixelate)
+        #expect(firstDrag == 0)
+    }
+
+    private func firstDragFilterCount(for source: CGImage, mode: RedactionMode) throws -> Int {
+        let redaction = PixelateObject(rect: CGRect(x: 20, y: 10, width: 80, height: 60), blockSize: 8, mode: mode)
+        let context = try makeBitmapContext(width: source.width, height: source.height)
+        redaction.renderWithSource(in: context, sourceImage: source, isInteractive: true)
+        return redaction.pixelateFilterInvocationCount + redaction.blurFilterInvocationCount
+    }
+
     @Test("Interactive pixelate drag reuses cached full-source mosaic and async prewarm avoids first-frame miss")
     func interactivePixelateCacheAndAsyncPrewarm() async throws {
         let source = try makeQuadrantImage(width: 160, height: 160)
@@ -481,6 +572,103 @@ struct RedactionObjectTests {
         _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
         #expect(redaction.pixelateFilterInvocationCount == 1)
         #expect(redaction.cachedRedactedImage != nil)
+    }
+
+    @Test("Transparent filter samples cannot leave ink visible in exports, previews or the loupe",
+          arguments: [RedactionMode.blur, .pixelate])
+    func transparentInk(mode: RedactionMode) throws {
+        let canvas = try makeBitmapContext(width: 64, height: 64)
+        canvas.setFillColor(TestRGBA.white.cgColor)
+        canvas.fill(CGRect(x: 25, y: 30, width: 1, height: 4))
+        let image = try #require(canvas.makeImage())
+        defer { PixelateObject.clearInteractiveBlurCache(for: image) }
+        let rect = CGRect(x: 8, y: 8, width: 48, height: 48)
+        let mask = PixelateObject(rect: rect, blockSize: 36, mode: mode)
+        let result = try #require(AnnotationRenderer.render(sourceImage: image, objects: [mask]))
+        #expect(sampleRGBA(image, x: 25, y: 32) == .white)
+        #expect(sampleRGBA(result, x: 25, y: 32) == sampleRGBA(result, x: 26, y: 32))
+        #expect(sampleRGBA(result, x: 25, y: 32).a == 255)
+        #expect(sampleRGBA(result, x: 5, y: 32) == .clear)
+        let loupe = LoupeObject(center: CGPoint(x: 25, y: 32), radius: 24)
+        let zoom = try #require(AnnotationRenderer.render(sourceImage: image, objects: [mask, loupe]))
+        #expect(sampleRGBA(zoom, x: 25, y: 32) == sampleRGBA(zoom, x: 30, y: 32))
+        for (dragging, adjusting) in [(false, false), (true, false), (false, true)] {
+            let overlay = try makeBitmapContext(width: 64, height: 64)
+            overlay.translateBy(x: 0, y: 64)
+            overlay.scaleBy(x: 1, y: -1)
+            mask.renderWithSource(in: overlay, sourceImage: image, isInteractive: dragging, isAdjustingIntensity: adjusting)
+            let drawn = try #require(overlay.makeImage())
+            #expect(sampleRGBA(drawn, x: 25, y: 32).a == 255)
+            #expect(sampleRGBA(drawn, x: 5, y: 32) == .clear)
+        }
+    }
+
+    @Test("Partial alpha is obscured while an entirely empty crop stays transparent",
+          arguments: [RedactionMode.blur, .pixelate])
+    func transparentCropBoundaries(mode: RedactionMode) throws {
+        let canvas = try makeBitmapContext(width: 257, height: 515)
+        canvas.setFillColor(CGColor(gray: 1, alpha: 0.5))
+        canvas.fill(CGRect(x: 0, y: 514, width: 1, height: 1))
+        let source = try #require(canvas.makeImage())
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+        let whole = CGRect(x: 0, y: 0, width: 257, height: 515)
+        let mask = PixelateObject(rect: whole, blockSize: 48, mode: mode)
+        let rendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [mask]))
+        #expect(sampleRGBA(rendered, x: 0, y: 0).a == 255)
+        #expect(sampleRGBA(rendered, x: 256, y: 514).a == 255)
+
+        mask.rect = CGRect(x: 1, y: 0, width: 256, height: 515)
+        let empty = try #require(AnnotationRenderer.render(sourceImage: source, objects: [mask]))
+        #expect(maxChannelDifference(empty, source) == 0)
+        let overlay = try makeBitmapContext(width: 257, height: 515)
+        mask.renderWithSource(in: overlay, sourceImage: source, isInteractive: true)
+        let preview = try #require(overlay.makeImage())
+        #expect(sampleRGBA(preview, x: 120, y: 256) == .clear)
+
+        let translucent = try makeSolidImage(width: 64, height: 64, rgba: TestRGBA(r: 255, g: 20, b: 30, a: 128))
+        mask.rect = CGRect(x: 4, y: 4, width: 50, height: 50)
+        let mixed = try #require(AnnotationRenderer.render(sourceImage: translucent, objects: [mask]))
+        #expect(sampleRGBA(mixed, x: 24, y: 24).a == 255)
+        #expect(sampleRGBA(mixed, x: 60, y: 60) == sampleRGBA(translucent, x: 60, y: 60))
+    }
+
+    @Test("Moving a transparent crop across one visible pixel checks all four edges and the source identity",
+          arguments: [RedactionMode.blur, .pixelate])
+    func movingSparseCrop(mode: RedactionMode) throws {
+        let width = 521, height = 601
+        let input = try makeBitmapContext(width: width, height: height)
+        let clear = try #require(input.makeImage())
+        let pixel = CGPoint(x: 246, y: 339)
+        input.setFillColor(CGColor(gray: 1, alpha: 0.5))
+        input.fill(CGRect(x: pixel.x, y: CGFloat(height) - 1 - pixel.y, width: 1, height: 1))
+        let ink = try #require(input.makeImage())
+        defer { PixelateObject.clearInteractiveBlurCache(for: ink) }
+        let whole = CGRect(x: 0, y: 0, width: width, height: height)
+        let mask = PixelateObject(rect: whole, blockSize: 48, mode: mode)
+        let overlay = try makeBitmapContext(width: width, height: height)
+        overlay.translateBy(x: 0, y: CGFloat(height))
+        overlay.scaleBy(x: 1, y: -1)
+        func check(_ rect: CGRect, source: CGImage) throws {
+            overlay.clear(whole)
+            mask.rect = rect
+            mask.renderWithSource(in: overlay, sourceImage: source, isInteractive: true)
+            let image = try #require(overlay.makeImage())
+            let alpha = sampleRGBA(image, x: Int(rect.midX), y: Int(rect.midY)).a
+            #expect(alpha == (source === ink && rect.contains(pixel) ? 255 : 0))
+        }
+        for empty in [
+            CGRect(x: 0, y: 0, width: pixel.x, height: whole.height),
+            CGRect(x: pixel.x + 1, y: 0, width: 240, height: whole.height),
+            CGRect(x: 0, y: 0, width: whole.width, height: pixel.y),
+            CGRect(x: 0, y: pixel.y + 1, width: whole.width, height: 255),
+        ] {
+            try check(whole, source: clear)
+            try check(empty, source: ink)
+            try check(empty.insetBy(dx: 1, dy: 1), source: ink)
+            try check(empty.insetBy(dx: -1, dy: -1).intersection(whole), source: ink)
+            try check(empty, source: ink)
+            try check(whole, source: ink)
+        }
     }
 
     @Test("ASTRA2-PKG-7: failed redaction generation fails closed with an opaque solid block in CPU, loupe, and interactive paths")

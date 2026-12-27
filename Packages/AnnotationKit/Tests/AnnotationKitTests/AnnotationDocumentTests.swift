@@ -424,4 +424,189 @@ struct AnnotationDocumentTests {
         mask.style.opacity = 0
         #expect(doc.rectsNotYetRedacted([small]) == [small])
     }
+
+    @Test("A strict solid rescan checks the visible union and rejects fractional seams")
+    @MainActor
+    func strictSolidUnion() {
+        let target = CGRect(x: 0, y: 0, width: 120, height: 24)
+        let doc = AnnotationDocument(imageSize: target.size)
+        let left = PixelateObject(rect: CGRect(x: 0, y: 0, width: 80, height: 24), mode: .solid)
+        let right = PixelateObject(rect: CGRect(x: 72, y: 0, width: 48, height: 24), mode: .solid)
+        let filter = PixelateObject(rect: CGRect(x: 40, y: 0, width: 60, height: 24), mode: .blur)
+        right.style.color = .blue
+        func missing() -> [CGRect] {
+            doc.rectsNotYetRedacted([target], threshold: 1, requiredSolidOpacity: 1)
+        }
+        doc.addObjects([filter, left, right])
+        #expect(missing().isEmpty)
+        doc.undo()
+        doc.addObjects([left, filter, right])
+        #expect(missing() == [target])
+        doc.undo()
+        doc.addObjects([left, right])
+        #expect(missing().isEmpty)
+        right.style.opacity = 0.5
+        #expect(missing() == [target])
+        right.style.opacity = 1
+        left.rect.size.width = 72
+        #expect(missing().isEmpty)
+        left.rect.size.width = 72.5
+        right.rect.origin.x = 72.5
+        #expect(missing() == [target])
+    }
+
+    enum MaskLayout: CaseIterable {
+        case narrow, wide, fragmented
+
+        var target: CGRect { CGRect(x: 0, y: 0, width: self == .fragmented ? 1040 : 120, height: 24) }
+
+        var stripes: [PixelateObject] {
+            let frames: [CGRect]
+            switch self {
+            case .narrow: frames = [CGRect(x: 2, y: 0, width: 6, height: 24)]
+            case .wide: frames = [CGRect(x: 14, y: 0, width: 90, height: 24)]
+            case .fragmented: frames = (0..<65).map { CGRect(x: $0 * 16, y: 0, width: 12, height: 24) }
+            }
+            return frames.map { PixelateObject(rect: $0, mode: .solid) }
+        }
+    }
+
+    @Test("An opaque rescan fills gaps without recoloring the visible solids",
+          arguments: MaskLayout.allCases, [false, true])
+    @MainActor
+    func solidGapColors(_ layout: MaskLayout, aboveFilter: Bool) throws {
+        let doc = AnnotationDocument(imageSize: layout.target.size)
+        if aboveFilter { doc.addObject(PixelateObject(rect: layout.target, mode: .blur)) }
+        let stripes = layout.stripes
+        doc.addObjects(stripes)
+        let ids = doc.objects.map(\.id)
+        let style = StrokeStyle(color: .blue)
+        #expect(doc.addRedactions(in: [layout.target], mode: .solid, style: style) == 1)
+        #expect(doc.objects.count <= ids.count + 64)
+        let colors = (0..<Int(layout.target.width)).map { x -> AnnotationColor? in
+            let p = CGPoint(x: CGFloat(x) + 0.5, y: 12)
+            return (doc.objectAt(point: p, threshold: 0) as? PixelateObject)?.style.color
+        }
+        #expect(colors.filter { $0 == .red }.count == stripes.reduce(0) { $0 + Int($1.rect.width) })
+        #expect(colors.allSatisfy { $0 == .blue || $0 == .red })
+        #expect(doc.addRedactions(in: [layout.target], mode: .solid, style: style) == 0)
+        doc.undo()
+        #expect(doc.objects.map(\.id) == ids)
+        doc.redo()
+        #expect(doc.rectsNotYetRedacted([layout.target], threshold: 1, requiredSolidOpacity: 1).isEmpty)
+    }
+
+    @Test("An exact budget of 64 filter repairs preserves the solid grid on a second scan")
+    @MainActor
+    func repairAllFilterGapsAtFragmentLimit() {
+        let target = CGRect(x: 0, y: 0, width: 296, height: 37)
+        let doc = AnnotationDocument(imageSize: target.size)
+        let prefix = CGRect(x: 42, y: 0, width: 254, height: 37)
+        var solids = [PixelateObject(rect: prefix, mode: .solid)]
+        for k in 0..<7 {
+            let offset = 2 + k * 5
+            solids.append(PixelateObject(rect: CGRect(x: offset, y: 0, width: 3, height: 37), mode: .solid))
+            solids.append(PixelateObject(rect: CGRect(x: 0, y: offset, width: 42, height: 3), mode: .solid))
+        }
+        doc.addObjects(solids)
+        let style = StrokeStyle(color: .blue)
+        #expect(doc.addRedactions(in: [target], mode: .blur, style: style) == 1)
+        let before = doc.objects.map(\.id)
+        #expect(before.count == solids.count + 64)
+        #expect(doc.addRedactions(in: [target], mode: .solid, style: style) == 1)
+        #expect(doc.objects.count <= before.count + 64)
+        let repairs = doc.objects.dropFirst(before.count).compactMap { $0 as? PixelateObject }
+        #expect(repairs.allSatisfy { repair in
+            repair.style == style && repair.mode == .solid &&
+                !solids.contains { $0.rect.intersects(repair.rect) }
+        })
+        #expect(doc.rectsNotYetRedacted([target], threshold: 1, requiredSolidOpacity: 1).isEmpty)
+        #expect(doc.addRedactions(in: [target], mode: .solid, style: style) == 0)
+        doc.undo()
+        #expect(doc.objects.map(\.id) == before)
+        doc.redo()
+        #expect(doc.rectsNotYetRedacted([target], threshold: 1, requiredSolidOpacity: 1).isEmpty)
+    }
+
+    @Test("A solid pass repairs the exposed filter between stronger solid layers",
+          arguments: [RedactionMode.blur, .pixelate])
+    @MainActor
+    func solidGapLayerOrder(_ mode: RedactionMode) {
+        let target = CGRect(x: 0, y: 0, width: 120, height: 24)
+        let doc = AnnotationDocument(imageSize: target.size)
+        let base = PixelateObject(rect: target, mode: .solid)
+        let sampled = PixelateObject(rect: CGRect(x: 40.25, y: 0, width: 60, height: 24), mode: mode)
+        let top = PixelateObject(rect: CGRect(x: 60.25, y: 0, width: 20.5, height: 24), mode: .solid)
+        let faint = PixelateObject(rect: sampled.rect, mode: .solid)
+        faint.style.opacity = 0.25
+        doc.addObjects([base, sampled, top, faint])
+        let style = StrokeStyle(color: .blue, opacity: 0.9)
+        #expect(doc.addRedactions(in: [target], mode: .solid, style: style) == 1)
+        let added = doc.objects.dropFirst(4).compactMap { $0 as? PixelateObject }
+        #expect(added.map(\.rect) == [
+            CGRect(x: 40, y: 0, width: 21, height: 24), CGRect(x: 80, y: 0, width: 20, height: 24),
+        ])
+        #expect(added.allSatisfy { $0.style == style })
+        #expect(doc.addRedactions(in: [target], mode: .solid, style: style) == 0)
+    }
+
+    @Test("A direct hit on a repaired gap wins over the tolerance of a larger adjacent mask",
+          arguments: MaskLayout.allCases, [RedactionMode.solid, .blur, .pixelate])
+    @MainActor
+    func repairedGapHit(_ layout: MaskLayout, mode: RedactionMode) throws {
+        let doc = AnnotationDocument(imageSize: layout.target.size)
+        let stripes = layout.stripes
+        doc.addObjects(stripes)
+        #expect(doc.addRedactions(in: [layout.target], mode: mode, style: StrokeStyle(color: .blue)) == 1)
+        let gap = CGPoint(x: layout == .fragmented ? 13 : 1, y: 12)
+        let direct = try #require(doc.objectAt(point: gap, threshold: 0))
+        #expect(doc.objectAt(point: gap)?.id == direct.id)
+        let solid = try #require(stripes.first)
+        #expect(doc.objectAt(point: CGPoint(x: solid.rect.midX, y: 12))?.id == solid.id)
+        #expect(doc.objectAt(point: CGPoint(x: -3, y: 12)) != nil)
+    }
+
+    @Test("A narrow seal remains selectable without intercepting the adjacent filter")
+    @MainActor
+    func narrowMaskHit() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 200, height: 200))
+        let filter = PixelateObject(rect: CGRect(x: 51, y: 0, width: 4, height: 24), mode: .pixelate)
+        let seal = PixelateObject(rect: CGRect(x: 50, y: 0, width: 1, height: 24), mode: .solid)
+        doc.addObjects([filter, seal])
+        #expect(doc.objectAt(point: CGPoint(x: 53, y: 12))?.id == filter.id)
+        #expect(doc.objectAt(point: CGPoint(x: 50.5, y: 12))?.id == seal.id)
+        #expect(doc.objectAt(point: CGPoint(x: 50.5, y: 28))?.id == seal.id)
+    }
+
+    @Test("Large solid rescans keep input order, opacity, exact coverage and source filter order")
+    @MainActor
+    func indexedSolidRescan() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 3840, height: 2160))
+        let rects = (0..<256).map { CGRect(x: 20 + $0 % 16 * 184, y: 200 + $0 / 16 * 40, width: 144, height: 22) }
+        doc.addObjects(rects.map { PixelateObject(rect: $0, mode: .solid) })
+        let target = CGRect(x: 20.75, y: 40, width: 200, height: 40)
+        let solid = PixelateObject(rect: target, mode: .solid)
+        // Its raw bounds miss the target by over a pixel, but its minimum one-pixel crop overlaps.
+        let filter = PixelateObject(rect: CGRect(x: 19.6, y: 41, width: 0.1, height: 4), mode: .blur)
+        let translucent = PixelateObject(rect: target, mode: .solid)
+        translucent.style.opacity = 0.5
+        doc.addObjects([solid, filter, translucent, RectangleObject(rect: target)])
+
+        let misses = rects.map { $0.offsetBy(dx: 0, dy: 25) }
+        let near = rects[0].offsetBy(dx: 5, dy: 0)
+        let partial = rects[1].offsetBy(dx: 40, dy: 0)
+        let queries = [target, near, partial, target] + rects + misses.reversed()
+        let uncovered = [partial] + misses.reversed()
+        #expect(doc.rectsNotYetRedacted(queries, requiredSolidOpacity: 1) == [target, partial, target] + misses.reversed())
+        #expect(doc.rectsNotYetRedacted(queries, requiredSolidOpacity: 0.5) == uncovered)
+        #expect(doc.rectsNotYetRedacted(queries, threshold: 0, requiredSolidOpacity: 0.5).isEmpty)
+
+        filter.rect = filter.rect.offsetBy(dx: 400, dy: 0)
+        #expect(doc.rectsNotYetRedacted(queries, requiredSolidOpacity: 1) == uncovered)
+        filter.rect = target
+        doc.reorderObject(from: rects.count + 1, to: rects.count)
+        #expect(doc.rectsNotYetRedacted(queries, requiredSolidOpacity: 1) == uncovered)
+        doc.undo()
+        #expect(doc.rectsNotYetRedacted(queries, requiredSolidOpacity: 1) == [target, partial, target] + misses.reversed())
+    }
 }

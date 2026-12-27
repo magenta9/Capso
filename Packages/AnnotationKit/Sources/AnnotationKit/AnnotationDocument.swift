@@ -478,12 +478,35 @@ public final class AnnotationDocument {
 
     /// Adds several objects as a single undo step, leaving the selection as it is.
     public func addObjects(_ newObjects: [any AnnotationObject]) {
-        guard !newObjects.isEmpty else { return }
+        addObjects(newObjects, underlays: [])
+    }
+
+    private func addObjects(
+        _ newObjects: [any AnnotationObject], underlays: [(index: Int, mask: PixelateObject)]
+    ) {
+        guard !newObjects.isEmpty || !underlays.isEmpty else { return }
         sealPendingDragIfNeeded()
-        let startIndex = objects.count
         var subdeltas: [AnnotationDelta] = []
-        subdeltas.reserveCapacity(newObjects.count)
-        objects.reserveCapacity(objects.count + newObjects.count)
+        subdeltas.reserveCapacity(underlays.count + newObjects.count)
+        if underlays.isEmpty {
+            objects.reserveCapacity(objects.count + newObjects.count)
+        } else {
+            // Merge all insertions once. Record their final indices for reverse-order undo.
+            var merged: [any AnnotationObject] = []
+            merged.reserveCapacity(objects.count + underlays.count + newObjects.count)
+            var cursor = 0
+            for (index, mask) in underlays.sorted(by: { $0.index < $1.index }) {
+                merged.append(contentsOf: objects[cursor..<index])
+                subdeltas.append(.added(index: merged.count, snapshot: ObjectSnapshot.capture(mask)))
+                merged.append(mask)
+                objectsByID[mask.id] = mask
+                cursor = index
+            }
+            merged.append(contentsOf: objects[cursor...])
+            objects = merged
+            reindexMetadata(from: 0)
+        }
+        let startIndex = objects.count
         for (offset, object) in newObjects.enumerated() {
             let idx = startIndex + offset
             subdeltas.append(.added(index: idx, snapshot: ObjectSnapshot.capture(object)))
@@ -494,7 +517,7 @@ public final class AnnotationDocument {
             registerObjectMetadata(object, at: idx)
         }
         objectsVersion &+= 1
-        if newObjects.count == 1 {
+        if underlays.isEmpty, newObjects.count == 1 {
             spatialIndex.noteAppended(newObjects[0], at: startIndex, objectsVersion: objectsVersion)
             pushDelta(subdeltas[0])
         } else {
@@ -503,40 +526,94 @@ public final class AnnotationDocument {
         }
     }
 
-    /// Drops fully contained or nearly identical redactions. A solid scan
-    /// requires an existing solid mask at least as opaque as the requested one.
+    /// A threshold of 1 checks the union of the visible masks at image-pixel precision.
+    /// Lower thresholds keep the single-mask IoU rule for approximate matches.
     public func rectsNotYetRedacted(
         _ rects: [CGRect], threshold: CGFloat = 0.8, requiredSolidOpacity: CGFloat? = nil
     ) -> [CGRect] {
-        let bounds = CGRect(origin: .zero, size: imageSize)
-        let layers = objects.reversed().compactMap { object -> (rect: CGRect, samplesSource: Bool)? in
-            guard let mask = object as? PixelateObject else { return nil }
-            if mask.mode == .solid {
-                guard mask.style.opacity > 0, mask.style.opacity >= (requiredSolidOpacity ?? 0) else { return nil }
-            } else if requiredSolidOpacity != nil {
-                return (PixelateObject.normalizedCropRect(mask.rect, imageBounds: bounds), true)
+        var missing: [CGRect] = []
+        visitRedactionLayers(for: rects, threshold: threshold, requiredSolidOpacity: requiredSolidOpacity) {
+            rect, target, layers in
+            if threshold == 1 {
+                let pieces = RedactionCoverage.pieces(in: target, layers: layers, solid: requiredSolidOpacity != nil)
+                if !pieces.isEmpty { missing.append(rect) }
+            } else if !RedactionCoverage.hasApproximateCoverage(in: target, layers: layers, threshold: threshold) {
+                missing.append(rect)
             }
-            return (mask.rect, false)
         }
-        guard !layers.isEmpty else { return rects }
-        return rects.filter { rect in
-            var matches = false
-            let covered = CGMutablePath()
-            for layer in layers {
-                let overlap = rect.intersection(layer.rect)
-                if layer.samplesSource {
-                    // Blur and pixelation draw from the original image. Only
-                    // solid layers above them can cover the sampled pixels.
-                    if !overlap.isEmpty, !CGPath(rect: overlap, transform: nil).subtracting(covered).isEmpty {
-                        return true
-                    }
-                } else {
-                    if layer.rect.contains(rect) { return false }
-                    if AnnotationGeometry.intersectionOverUnion(layer.rect, rect) >= threshold { matches = true }
-                    if requiredSolidOpacity != nil, !overlap.isEmpty { covered.addRect(overlap) }
+        return missing
+    }
+
+    /// Covers incomplete findings in one undo step. The count is per finding, not per fragment.
+    public func addRedactions(in rects: [CGRect], mode: RedactionMode, style: StrokeStyle) -> Int {
+        func makeMask(_ rect: CGRect) -> PixelateObject {
+            let mask = PixelateObject(rect: rect, blockSize: style.lineWidth, mode: mode)
+            mask.style = style
+            return mask
+        }
+        let solid = mode == .solid
+        func repair(_ rect: CGRect) -> PixelateObject {
+            if solid { return makeMask(rect) }
+            let mask = PixelateObject(rect: rect, mode: .solid)
+            mask.style = StrokeStyle(color: .black)
+            return mask
+        }
+        var underlays: [(index: Int, mask: PixelateObject)] = []
+        var filters: [PixelateObject] = []
+        var repairs: [PixelateObject] = []
+        var count = 0
+        visitRedactionLayers(for: rects, threshold: 1, requiredSolidOpacity: solid ? style.opacity : nil) {
+            _, target, layers in
+            let pieces = RedactionCoverage.pieces(in: target, layers: layers, solid: solid)
+            guard !pieces.isEmpty else { return }
+            count += 1
+            for (rect, tag) in pieces.backings {
+                let index = tag.map { (indexByTag[$0] ?? objects.count - 1) + 1 } ?? 0
+                underlays.append((index, repair(rect)))
+            }
+            filters += pieces.filters.map(makeMask)
+            repairs += pieces.solids.map(repair)
+        }
+        // Filters sample the original image, so even overlapping findings must leave repairs on top.
+        addObjects(filters + repairs, underlays: underlays)
+        return count
+    }
+
+    private func visitRedactionLayers(
+        for rects: [CGRect], threshold: CGFloat, requiredSolidOpacity: CGFloat?,
+        visit: (CGRect, CGRect, [RedactionCoverage.Layer]) -> Void
+    ) {
+        guard !rects.isEmpty else { return }
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        let strict = threshold == 1
+        func layer(for object: any AnnotationObject) -> RedactionCoverage.Layer? {
+            guard let mask = object as? PixelateObject else { return nil }
+            return RedactionCoverage.Layer(
+                mask, bounds: bounds, strict: strict, requiredSolidOpacity: requiredSolidOpacity
+            )
+        }
+        let allLayers = objects.reversed().compactMap(layer)
+        // A zero IoU threshold also matches disjoint masks. Keep the linear path for
+        // that case, small batches and repeated object identities.
+        var useIndex = (strict || requiredSolidOpacity != nil) && threshold > 0 && !hasDuplicateIDs
+            && allLayers.count >= 64 && rects.count >= 32
+            && imageSize.width.isFinite && imageSize.height.isFinite
+        for rect in rects {
+            let clipped = strict ? rect.intersection(bounds) : rect
+            if strict && clipped.isEmpty { continue }
+            let target = strict ? clipped.integral : rect
+            if useIndex, !target.isEmpty {
+                // The index stores raw bounds in bottom-to-top order. Pixel rounding
+                // and a minimum 1 px filter crop can extend them by up to 1.5 px.
+                let nearby = objectsIntersecting(target.insetBy(dx: -2, dy: -2))
+                // On a dense stack avoid repeatedly sorting and materializing most of the stack.
+                useIndex = nearby.count <= allLayers.count / 8
+                if useIndex {
+                    visit(rect, target, nearby.reversed().compactMap(layer))
+                    continue
                 }
             }
-            return !matches
+            visit(rect, target, allLayers)
         }
     }
 
@@ -680,13 +757,16 @@ public final class AnnotationDocument {
     // MARK: - Spatial Queries
 
     public func objectAt(point: CGPoint, threshold: CGFloat = 8) -> (any AnnotationObject)? {
-        spatialIndex.objectAt(
-            point: point,
-            threshold: threshold,
-            objects: objects,
-            imageSize: imageSize,
-            objectsVersion: objectsVersion
-        )
+        func hit(_ tolerance: CGFloat) -> (any AnnotationObject)? {
+            spatialIndex.objectAt(
+                point: point, threshold: tolerance, objects: objects, imageSize: imageSize, objectsVersion: objectsVersion
+            )
+        }
+        let first = hit(threshold)
+        // Adjacent masks share a tolerance band. Prefer the one under the pointer, even below a wide mask.
+        guard let mask = first as? PixelateObject, !mask.rect.contains(point),
+              let direct = hit(0) as? PixelateObject else { return first }
+        return direct
     }
 
     /// Returns all objects whose `bounds` intersect `rect`, in exact bottom-to-top z-order.

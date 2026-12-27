@@ -22,6 +22,15 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             let mode: RedactionMode
         }
 
+        // A cleared key can be queued again before the previous job has finished.
+        final class PrewarmTicket: Sendable {
+            let key: PrewarmKey
+
+            init(key: PrewarmKey) {
+                self.key = key
+            }
+        }
+
         struct Entry {
             let sourceIdentifier: ObjectIdentifier
             // Retain the matched source CGImage while in the bounded LRU so its address
@@ -38,8 +47,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
 
         private struct State {
             var entries: [Entry] = []
-            var inFlightPrewarms: Set<PrewarmKey> = []
-            var clearEpoch: UInt64 = 0
+            var inFlightPrewarms: [PrewarmKey: PrewarmTicket] = [:]
             var maxBytes: Int = PreblurredCache.defaultMaxBytes
         }
 
@@ -122,7 +130,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             for sourceImage: CGImage,
             blockSize: CGFloat,
             mode: RedactionMode
-        ) -> (key: PrewarmKey, epoch: UInt64)? {
+        ) -> PrewarmTicket? {
             stateLock.withLock { state in
                 let alreadyCached = state.entries.contains {
                     $0.sourceImage === sourceImage
@@ -137,14 +145,17 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
                     blockSize: blockSize,
                     mode: mode
                 )
-                guard state.inFlightPrewarms.insert(key).inserted else { return nil }
-                return (key: key, epoch: state.clearEpoch)
+                guard state.inFlightPrewarms[key] == nil else { return nil }
+                let ticket = PrewarmTicket(key: key)
+                state.inFlightPrewarms[key] = ticket
+                return ticket
             }
         }
 
-        func finishPrewarm(_ key: PrewarmKey) {
+        func finishPrewarm(_ ticket: PrewarmTicket) {
             stateLock.withLock { state in
-                _ = state.inFlightPrewarms.remove(key)
+                guard state.inFlightPrewarms[ticket.key] === ticket else { return }
+                state.inFlightPrewarms.removeValue(forKey: ticket.key)
             }
         }
 
@@ -153,12 +164,12 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             for sourceImage: CGImage,
             blockSize: CGFloat,
             mode: RedactionMode,
-            expectedEpoch: UInt64? = nil
+            ticket: PrewarmTicket? = nil
         ) {
             let blurredBytes = Self.estimatedImageBytes(blurredImage)
             let sourceBytes = Self.estimatedImageBytes(sourceImage)
             stateLock.withLock { state in
-                if let expectedEpoch, state.clearEpoch != expectedEpoch {
+                if let ticket, state.inFlightPrewarms[ticket.key] !== ticket {
                     return
                 }
                 state.entries.removeAll {
@@ -184,20 +195,20 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         }
 
         func clear(for sourceImage: CGImage?) {
-            stateLock.withLock { state in
-                state.clearEpoch &+= 1
-                if let sourceImage {
-                    state.entries.removeAll { $0.sourceImage === sourceImage }
-                } else {
-                    state.entries.removeAll()
-                }
-            }
+            clear(sourceIdentifier: sourceImage.map(ObjectIdentifier.init))
         }
 
-        func clear(sourceIdentifier: ObjectIdentifier) {
+        func clear(sourceIdentifier: ObjectIdentifier?) {
             stateLock.withLock { state in
-                state.clearEpoch &+= 1
+                guard let sourceIdentifier else {
+                    state.entries.removeAll()
+                    state.inFlightPrewarms.removeAll()
+                    return
+                }
                 state.entries.removeAll { $0.sourceIdentifier == sourceIdentifier }
+                for key in state.inFlightPrewarms.keys where key.sourceIdentifier == sourceIdentifier {
+                    state.inFlightPrewarms.removeValue(forKey: key)
+                }
             }
         }
 
@@ -232,8 +243,15 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         let image: CGImage
     }
 
+    private struct AlphaSample {
+        weak var source: CGImage?
+        var empty: CGRect = .null
+        var visible: (first: CGPoint, last: CGPoint)?
+    }
+
     private struct CacheState {
         var cachedRedacted: CacheEntry?
+        var alpha = AlphaSample()
         /// Transient quantized local preview used only while scrubbing the intensity
         /// slider. Kept strictly separate from `cachedRedacted` so approximate
         /// previews can never leak into `copyForRendering()` or final exports.
@@ -341,6 +359,18 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         cacheLock.withLock { $0.pixelateFilterInvocationCount }
     }
 
+    /// A solid redaction can outlive its last filtered crop without ever rendering it again.
+    public func releaseCachedSourceImage(_ sourceImage: CGImage) {
+        cacheLock.withLock { state in
+            if state.cachedRedacted?.sourceImage === sourceImage {
+                state.cachedRedacted = nil
+            }
+            if state.sliderPreviewCache?.sourceImage === sourceImage {
+                state.sliderPreviewCache = nil
+            }
+        }
+    }
+
     public static func clearInteractiveBlurCache(for sourceImage: CGImage? = nil) {
         preblurredCache.clear(for: sourceImage)
     }
@@ -357,6 +387,15 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         blockSize: CGFloat,
         mode: RedactionMode
     ) {
+        prewarmInteractiveCache(for: sourceImage, blockSize: blockSize, mode: mode, on: prewarmQueue)
+    }
+
+    static func prewarmInteractiveCache(
+        for sourceImage: CGImage,
+        blockSize: CGFloat,
+        mode: RedactionMode,
+        on queue: DispatchQueue
+    ) {
         guard mode == .blur || mode == .pixelate else { return }
         guard let ticket = preblurredCache.beginPrewarmIfNeeded(
             for: sourceImage,
@@ -365,8 +404,8 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         ) else {
             return
         }
-        prewarmQueue.async {
-            defer { preblurredCache.finishPrewarm(ticket.key) }
+        queue.async {
+            defer { preblurredCache.finishPrewarm(ticket) }
             guard let generated = makeRedactedImage(from: sourceImage, blockSize: blockSize, mode: mode) else {
                 return
             }
@@ -375,7 +414,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
                 for: sourceImage,
                 blockSize: blockSize,
                 mode: mode,
-                expectedEpoch: ticket.epoch
+                ticket: ticket
             )
         }
     }
@@ -484,6 +523,12 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         }
 
         if isInteractive && (mode == .blur || mode == .pixelate) {
+            // A shared full-image preview may cover a clear crop. Opaque formats never need this check.
+            switch sourceImage.alphaInfo {
+            case .none, .noneSkipFirst, .noneSkipLast: break
+            default:
+                guard hasVisiblePixels(in: cropRect, source: sourceImage) else { return }
+            }
             let preRedacted: CGImage?
             if let cachedFull = Self.preblurredCache.cachedImage(
                 for: sourceImage,
@@ -620,6 +665,65 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         ctx.restoreGState()
     }
 
+    // Remember both ends of a stroke so dragging off either edge keeps the other hit.
+    // Moving over empty space only requires testing the newly exposed edges.
+    private func hasVisiblePixels(in crop: CGRect, source: CGImage) -> Bool {
+        var sample = cacheLock.withLock { $0.alpha }
+        if sample.source !== source { sample = AlphaSample(source: source) }
+        if let ink = sample.visible, crop.contains(ink.first) || crop.contains(ink.last) { return true }
+        if sample.empty.contains(crop) { return false }
+
+        let clear = crop.intersection(sample.empty)
+        let strips = clear.isEmpty ? [crop] : [
+            CGRect(x: crop.minX, y: crop.minY, width: crop.width, height: clear.minY - crop.minY),
+            CGRect(x: crop.minX, y: clear.maxY, width: crop.width, height: crop.maxY - clear.maxY),
+            CGRect(x: crop.minX, y: clear.minY, width: clear.minX - crop.minX, height: clear.height),
+            CGRect(x: clear.maxX, y: clear.minY, width: crop.maxX - clear.maxX, height: clear.height),
+        ]
+        for strip in strips where !strip.isEmpty {
+            guard let image = source.cropping(to: strip) else { return true }
+            let visible = Self.containsVisiblePixels(image) { first, last in
+                func offset(_ p: CGPoint) -> CGPoint { CGPoint(x: strip.minX + p.x, y: strip.minY + p.y) }
+                sample.visible = (offset(first), offset(last))
+            }
+            if visible {
+                cacheLock.withLock { [sample] in $0.alpha = sample }
+                return true
+            }
+        }
+        sample.empty = crop
+        cacheLock.withLock { [sample] in $0.alpha = sample }
+        return false
+    }
+
+    // Downsampling can miss every stroke. Check the original at 1:1 in bounded strips,
+    // stopping at the first nonempty one and failing closed if the check is unavailable.
+    private static func containsVisiblePixels(_ image: CGImage, onHit: ((CGPoint, CGPoint) -> Void)? = nil) -> Bool {
+        let width = image.width
+        let rows = min(image.height, max(1, 65_536 / width))
+        guard let alpha = CGContext(
+            data: nil, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+        ), let data = alpha.data else { return true }
+        alpha.setBlendMode(.copy)
+        alpha.interpolationQuality = .none
+        let clear = [UInt8](repeating: 0, count: rows * width)
+        for y in stride(from: 0, to: image.height, by: rows) {
+            // The first row in memory is the top row of the cropped source.
+            alpha.draw(image, in: CGRect(x: 0, y: rows + y - image.height, width: width, height: image.height))
+            guard memcmp(data, clear, clear.count) != 0 else { continue }
+            if let onHit {
+                let bytes = UnsafeRawBufferPointer(start: data, count: clear.count)
+                if let first = bytes.firstIndex(where: { $0 != 0 }), let last = bytes.lastIndex(where: { $0 != 0 }) {
+                    func location(_ index: Int) -> CGPoint { CGPoint(x: index % width, y: y + index / width) }
+                    onHit(location(first), location(last))
+                }
+            }
+            return true
+        }
+        return false
+    }
+
     /// Downsamples `image` directly into `chunkyCtx` (or returns raw RGBA8 buffer)
     /// without allocating an intermediate `CGImage` or extra zero-filled buffers.
     private static func makeChunkyContext(from image: CGImage, blockSize: CGFloat) -> (ctx: CGContext, width: Int, height: Int)? {
@@ -628,6 +732,21 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         let tinyHeight = max(1, image.height / block)
         let chunkyWidth = max(1, tinyWidth / 2)
         let chunkyHeight = max(1, tinyHeight / 2)
+
+        func finish(_ context: CGContext) -> (ctx: CGContext, width: Int, height: Int)? {
+            guard let data = context.data else { return nil }
+            let pixels = UnsafeBufferPointer(
+                start: data.assumingMemoryBound(to: UInt32.self), count: chunkyWidth * chunkyHeight
+            )
+            // The canvas draws the filter and source in separate layers. Transparent filter
+            // pixels would show the original text even with a copy blend on the overlay.
+            if pixels.contains(where: { $0 != 0 }) || containsVisiblePixels(image) {
+                context.setBlendMode(.destinationOver)
+                context.setFillColor(CGColor(gray: 0, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: chunkyWidth, height: chunkyHeight))
+            }
+            return (context, chunkyWidth, chunkyHeight)
+        }
 
         if chunkyWidth == tinyWidth && chunkyHeight == tinyHeight {
             guard let ctx = CGContext(
@@ -641,7 +760,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             ) else { return nil }
             ctx.interpolationQuality = .low
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: tinyWidth, height: tinyHeight))
-            return (ctx, chunkyWidth, chunkyHeight)
+            return finish(ctx)
         }
 
         let tinyBytesPerRow = tinyWidth * 4
@@ -707,7 +826,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             }
         }
 
-        return (chunkyCtx, chunkyWidth, chunkyHeight)
+        return finish(chunkyCtx)
     }
 
     private static func makeChunkyImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
