@@ -203,7 +203,7 @@ final class CaptureOverlayView: NSView {
     let presetBadgeLayer = CALayer()
     let bottomHintBadgeLayer = CALayer()
 
-    // Backdrop GPU sublayers: 4 solid strips + 4 tiny cached corner wedges + multi-window alpha mask.
+    // Backdrop GPU sublayers: 4 solid strips, 4 cached corner wedges and a multi-window fill.
     private let backdropTopStrip = CALayer()
     private let backdropBottomStrip = CALayer()
     private let backdropLeftStrip = CALayer()
@@ -212,9 +212,7 @@ final class CaptureOverlayView: NSView {
     private let backdropTopRightCorner = CAShapeLayer()
     private let backdropBottomLeftCorner = CAShapeLayer()
     private let backdropBottomRightCorner = CAShapeLayer()
-    private let multiWindowBackdropLayer = CALayer()
-    private let multiWindowMaskLayer = CALayer()
-    var multiWindowMaskLayerForTesting: CALayer { multiWindowMaskLayer }
+    private let multiWindowBackdropLayer = CAShapeLayer()
 
     // Static pill + CATextLayer sublayers for 60-120Hz HUDs (zero per-frame CGContext allocation).
     private let coordinateTextLayer = CATextLayer()
@@ -709,7 +707,7 @@ final class CaptureOverlayView: NSView {
         rootLayer.actions = Self.disabledLayerActions
         rootLayer.masksToBounds = true
 
-        // 1. Backdrop dimming container (4 GPU strips + 4 tiny cached corner wedges + multi-window alpha mask)
+        // 1. Backdrop dimming container
         backdropLayer.actions = Self.disabledLayerActions
         backdropLayer.masksToBounds = true
         for strip in backdropStripLayers {
@@ -725,9 +723,6 @@ final class CaptureOverlayView: NSView {
         }
         multiWindowBackdropLayer.actions = Self.disabledLayerActions
         multiWindowBackdropLayer.isHidden = true
-        multiWindowMaskLayer.actions = Self.disabledLayerActions
-        multiWindowMaskLayer.contentsGravity = .resize
-        multiWindowBackdropLayer.mask = multiWindowMaskLayer
         backdropLayer.addSublayer(multiWindowBackdropLayer)
 
         // 2. Window highlight container (plain GPU CALayers sized to each window rect)
@@ -971,9 +966,6 @@ final class CaptureOverlayView: NSView {
         lastAppliedBackingScale = scale
         cachedSelectionRect = nil
         cachedSelectionShadowSize = nil
-        if !multiWindowBackdropLayer.isHidden {
-            cachedBackdropKey = nil
-        }
 
         layer?.contentsScale = scale
         backdropLayer.contentsScale = scale
@@ -984,7 +976,6 @@ final class CaptureOverlayView: NSView {
             corner.contentsScale = scale
         }
         multiWindowBackdropLayer.contentsScale = scale
-        multiWindowMaskLayer.contentsScale = scale
         windowHighlightsContainerLayer.contentsScale = scale
         selectionInnerBorderLayer.contentsScale = scale
         selectionFrameLayer.contentsScale = scale
@@ -1362,47 +1353,32 @@ final class CaptureOverlayView: NSView {
 
     private func hideMultiWindowBackdrop() {
         multiWindowBackdropLayer.isHidden = true
-        multiWindowMaskLayer.contents = nil
+        multiWindowBackdropLayer.path = nil
     }
 
-    private static func makeMultiWindowAlphaMask(
+    private static func multiWindowBackdropPath(
         unionBox: CGRect,
         rects: [CGRect],
-        cornerRadius: CGFloat,
-        scale: CGFloat
-    ) -> CGImage? {
-        let pixelWidth = max(1, Int(ceil(unionBox.width * scale)))
-        let pixelHeight = max(1, Int(ceil(unionBox.height * scale)))
-        // Use a standard RGBA premultipliedLast context for `CALayer.mask` (which reads only
-        // the alpha channel); Quartz does not support pairing `.alphaOnly` with a grayscale space.
-        guard let context = CGContext(
-            data: nil,
-            width: pixelWidth,
-            height: pixelHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: Self.deviceRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
+        cornerRadius: CGFloat
+    ) -> CGPath {
+        func cutouts(_ group: ArraySlice<CGRect>) -> CGPath {
+            // Limit pairwise intersections in dense stacks before combining their outlines.
+            if group.count > 8 {
+                let half = group.count / 2
+                return cutouts(group.prefix(half)).union(cutouts(group.dropFirst(half)), using: .winding)
+            }
+            let windows = CGMutablePath()
+            for rect in group {
+                let localRect = rect.offsetBy(dx: -unionBox.minX, dy: -unionBox.minY)
+                let radius = min(cornerRadius, localRect.width / 2, localRect.height / 2)
+                windows.addRoundedRect(in: localRect, cornerWidth: radius, cornerHeight: radius)
+            }
+            return windows
         }
-        context.scaleBy(x: scale, y: scale)
-        context.setFillColor(NSColor.black.cgColor)
-        context.fill(CGRect(origin: .zero, size: unionBox.size))
-        context.setBlendMode(.clear)
-        for rect in rects {
-            let localRect = rect.offsetBy(dx: -unionBox.origin.x, dy: -unionBox.origin.y)
-            let radius = min(cornerRadius, localRect.width / 2, localRect.height / 2)
-            let path = CGPath(
-                roundedRect: localRect,
-                cornerWidth: radius,
-                cornerHeight: radius,
-                transform: nil
-            )
-            context.addPath(path)
-            context.fillPath()
-        }
-        return context.makeImage()
+
+        // Nonzero winding keeps overlaps clear even for nested windows.
+        let backdrop = CGPath(rect: CGRect(origin: .zero, size: unionBox.size), transform: nil)
+        return backdrop.subtracting(cutouts(rects[...]), using: .winding)
     }
 
     private func updateBackdrop(alpha: CGFloat, cutout: BackdropCutout) {
@@ -1435,7 +1411,7 @@ final class CaptureOverlayView: NSView {
             }
 
         case .roundedRects(let rects, let cornerRadius):
-            let validRects = rects.filter { !$0.isNull && $0.width > 0 && $0.height > 0 }
+            let validRects = rects.filter { !$0.isEmpty && $0.intersects(bounds) }
             if validRects.isEmpty {
                 hideBackdropCorners()
                 hideMultiWindowBackdrop()
@@ -1484,9 +1460,6 @@ final class CaptureOverlayView: NSView {
                 }
             } else {
                 hideBackdropCorners()
-                // Combine outer GPU strips with an alpha-only mask bounded strictly to the
-                // union bounding box so overlapping windows stay cleanly punched out without
-                // running CGPath.union / CGPath.subtracting on the main actor.
                 var unionBox = validRects[0]
                 for rect in validRects.dropFirst() {
                     unionBox = unionBox.union(rect)
@@ -1498,16 +1471,12 @@ final class CaptureOverlayView: NSView {
                     return
                 }
                 layoutBackdropStrips(around: clampedUnion, dimColor: dimColor)
-                let scale = currentBackingScale
-                multiWindowBackdropLayer.backgroundColor = dimColor
+                multiWindowBackdropLayer.fillColor = dimColor
                 multiWindowBackdropLayer.frame = clampedUnion
-                multiWindowMaskLayer.frame = CGRect(origin: .zero, size: clampedUnion.size)
-                multiWindowMaskLayer.contentsScale = scale
-                multiWindowMaskLayer.contents = Self.makeMultiWindowAlphaMask(
+                multiWindowBackdropLayer.path = Self.multiWindowBackdropPath(
                     unionBox: clampedUnion,
                     rects: validRects,
-                    cornerRadius: cornerRadius,
-                    scale: scale
+                    cornerRadius: cornerRadius
                 )
                 multiWindowBackdropLayer.isHidden = false
             }

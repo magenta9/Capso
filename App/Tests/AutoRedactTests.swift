@@ -29,6 +29,33 @@ final class AutoRedactTests: XCTestCase {
 
     // MARK: - Both editors, through the real button
 
+    func testReturnDuringAllInOneRedactionCannotDeliverAnUnmaskedScreenshot() async throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let canvas = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let gate = Gate()
+        session.autoRedactor.detect = { _ in await gate.wait(); return Self.regions }
+        session.autoRedact()
+        try await waitForScans(1, in: gate)
+        var copies = 0
+        toolbar.onCopyRendered = { _, _ in copies += 1 }
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: canvas.windowNumber,
+            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36
+        ))
+        XCTAssertNil(toolbar.handleKeyboardEvent(event))
+        try await wait { !session.isExporting }
+        XCTAssertEqual(copies, 0)
+        XCTAssertTrue(session.autoRedactor.isRunning)
+        await gate.open()
+        try await wait { !session.autoRedactor.isRunning }
+        XCTAssertNil(toolbar.handleKeyboardEvent(event))
+        try await wait { !session.isExporting }
+        XCTAssertEqual(copies, 1)
+    }
+
     func testAllInOneButtonRedactsOnceAndUndoesInOneStep() async throws {
         let toolbar = try makeToolbar()
         defer { toolbar.close() }
@@ -145,6 +172,30 @@ final class AutoRedactTests: XCTestCase {
 
     // MARK: - Scan lifecycle
 
+    func testOverlappingSolidMaskStillNeedsTheUncoveredEmailPrefix() async throws {
+        let session = AllInOneAnnotationSession(sourceImage: try makeImage(width: 900, height: 2100), displayScale: 1)
+        let outcomes = record(session.autoRedactor)
+        let doc = session.document
+        let prior = PixelateObject(rect: CGRect(x: 95, y: 78, width: 254, height: 37), mode: .solid)
+        doc.addObject(prior)
+        let full = CGRect(x: 53, y: 78, width: 296, height: 37)
+        let address = CGRect(x: 53, y: 78, width: 245, height: 37)
+        for (index, rect) in [full, full, address].enumerated() {
+            session.autoRedactor.detect = { _ in
+                [SensitiveRegion(kind: .email, matchedText: "harbor@example.org", boundingBox: rect)]
+            }
+            session.autoRedact()
+            try await wait { outcomes.values.count == index + 1 }
+        }
+        XCTAssertEqual(outcomes.values, [.redacted(1), .alreadyRedacted, .alreadyRedacted])
+        XCTAssertEqual(doc.objects.count, 2)
+        let added = try XCTUnwrap(doc.objects.last as? PixelateObject)
+        XCTAssertEqual(added.mode, .solid)
+        XCTAssertEqual(added.rect, CGRect(x: 53, y: 78, width: 42, height: 37))
+        doc.undo()
+        XCTAssertEqual(doc.objects.map(\.id), [prior.id])
+    }
+
     func testContainedRescanOnlyAddsMissingSolidMasks() async throws {
         let session = try makeSession()
         let outcomes = record(session.autoRedactor)
@@ -180,6 +231,98 @@ final class AutoRedactTests: XCTestCase {
         try await wait { outcomes.values == [.nothingFound, .failed] }
         XCTAssertFalse(session.document.canUndo)
         XCTAssertFalse(session.autoRedactor.isRunning)
+    }
+
+    func testAllInOneBlocksEveryOutputUntilAutoRedactionIsApplied() async throws {
+        let session = try makeSession()
+        defer { session.invalidate() }
+        let gate = Gate()
+        session.autoRedactor.detect = { _ in await gate.wait(); return Self.regions }
+        session.autoRedact()
+        try await waitForScans(1, in: gate)
+        for purpose in AllInOneAnnotationSession.RenderPurpose.allCases {
+            XCTAssertNil(session.renderedOutputImage(for: purpose), "\(purpose)")
+            let returned = expectation(description: "Blocked \(purpose)")
+            session.renderImage(for: purpose) { image in
+                XCTAssertNil(image, "\(purpose)")
+                returned.fulfill()
+            }
+            await fulfillment(of: [returned], timeout: 3)
+            XCTAssertFalse(session.isExporting)
+        }
+        await gate.open()
+        try await wait { !session.autoRedactor.isRunning }
+        XCTAssertEqual(session.document.objects.count, Self.regions.count)
+        for purpose in AllInOneAnnotationSession.RenderPurpose.allCases {
+            let returned = expectation(description: "Redacted \(purpose)")
+            session.renderImage(for: purpose) { image in
+                defer { returned.fulfill() }
+                guard let image else {
+                    XCTFail("Missing redacted image")
+                    return
+                }
+                let rep = NSBitmapImageRep(cgImage: image)
+                let pixel = rep.colorAt(x: image.width / 2, y: image.height / 2)
+                XCTAssertEqual(pixel?.alphaComponent, 1, "\(purpose)")
+            }
+            XCTAssertTrue(session.isExporting)
+            session.autoRedact()
+            XCTAssertFalse(session.autoRedactor.isRunning)
+            await fulfillment(of: [returned], timeout: 3)
+        }
+    }
+
+    func testStudioWaitsForRedactionAtHandoffAndAfterTextCommit() async throws {
+        for committingText in [false, true] {
+            try await checkStudioHandoff(committingText: committingText)
+        }
+    }
+
+    private func checkStudioHandoff(committingText: Bool) async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let coordinator = CaptureCoordinator(settings: AppSettings())
+        defer {
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220),
+            screen: screen,
+            frozenImage: try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        ))
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let gate = Gate()
+        session.autoRedactor.detect = { _ in await gate.wait(); return Self.regions }
+        if committingText {
+            session.isEditingText = true
+            overlay.openInStudio()
+            session.isEditingText = false
+        }
+        session.autoRedact()
+        if !committingText {
+            try await waitForScans(1, in: gate)
+            overlay.openInStudio()
+        }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        XCTAssertNil(coordinator.annotationWindow, "committingText=\(committingText)")
+        XCTAssertTrue(session.autoRedactor.isRunning)
+        await gate.open()
+        guard coordinator.annotationWindow == nil else { return }
+        try await wait { !session.autoRedactor.isRunning }
+        overlay.openInStudio()
+        let studio = try XCTUnwrap(coordinator.annotationWindow)
+        XCTAssertTrue(studio.document === session.document)
+        let snapshot = AnnotationEditorView.RenderSnapshot(
+            sourceImage: session.sourceImage, objects: studio.document.objects.map { $0.copyForRendering() },
+            cropRect: nil, beautifySettings: BeautifySettings(), precomputedBalanceRect: nil, outputSize: nil
+        )
+        let output = try XCTUnwrap(AnnotationEditorView.renderOutputImage(from: snapshot))
+        let pixels = NSBitmapImageRep(cgImage: output)
+        XCTAssertEqual(pixels.colorAt(x: 30, y: 50)?.alphaComponent, 1)
+        XCTAssertEqual(pixels.colorAt(x: 120, y: 50)?.alphaComponent, 0)
     }
 
     func testASecondRequestDuringAScanIsIgnored() async throws {

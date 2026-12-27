@@ -228,6 +228,46 @@ struct BeautifyLayout: Equatable, Sendable {
     }
 }
 
+/// The layout stays in source pixels. Only the bitmap is reduced, before drawing
+/// backgrounds and shadows. Enlargements still sample the finished artwork.
+struct BeautifyRenderPlan {
+    let bitmapSize: CGSize
+    let outputSize: CGSize
+    let scale: CGSize
+
+    // Allow for the source and destination BGRA buffers and up to six
+    // single-channel mask/blur buffers. Reserve headroom for concurrent
+    // captures, other editors, history and the system on the same Mac.
+    static let workingMemory = ProcessInfo.processInfo.physicalMemory / 8
+    static let sizeError = String(localized: "This image is too large to export. Crop it or reduce the output size.")
+
+    static func fitsBitmapBudget(_ size: CGSize, budget: UInt64 = workingMemory) -> Bool {
+        let width = size.width.rounded(), height = size.height.rounded()
+        return width >= 1 && height >= 1 && width * height * (4 + 4 + 6) <= CGFloat(budget)
+    }
+
+    static func fitsNaturalOutput(
+        contentSize: CGSize, settings: BeautifySettings, balanceRect: CGRect? = nil, budget: UInt64 = workingMemory
+    ) -> Bool {
+        guard fitsBitmapBudget(contentSize, budget: budget) else { return false }
+        guard settings.isEnabled else { return true }
+        // An uncached Auto Balance crop is known only after scanning the composite.
+        // The renderer checks the final frame again before allocating its context.
+        guard let size = settings.autoBalance ? balanceRect?.size : contentSize else { return true }
+        let layout = BeautifyLayout.compute(contentSize: size, settings: settings)
+        return fitsBitmapBudget(layout.canvasSize, budget: budget)
+    }
+
+    init?(canvasSize: CGSize, outputSize: CGSize?, budget: UInt64 = Self.workingMemory) {
+        let target = outputSize.map { CGSize(width: $0.width.rounded(), height: $0.height.rounded()) } ?? canvasSize
+        guard Self.fitsBitmapBudget(target, budget: budget), canvasSize.width.isFinite, canvasSize.height.isFinite,
+              canvasSize.width >= 1, canvasSize.height >= 1 else { return nil }
+        self.outputSize = target
+        bitmapSize = CGSize(width: min(canvasSize.width, target.width), height: min(canvasSize.height, target.height))
+        scale = CGSize(width: bitmapSize.width / canvasSize.width, height: bitmapSize.height / canvasSize.height)
+    }
+}
+
 extension BeautifySettings {
     private struct Style: Codable {
         var backgroundStyle: String
@@ -329,7 +369,7 @@ final class BeautifyStylePersistenceDebouncer {
 }
 
 /// Generates a downsampled static Liquid Glass backdrop texture via SharedKit's
-/// 4× downsampling `FrostedBackdropRenderer`, avoiding real-time SwiftUI blur
+/// `FrostedBackdropRenderer`, avoiding real-time SwiftUI blur
 /// passes on full-resolution screenshots during zoom and slider interaction.
 enum LiquidGlassPreviewRenderer {
     static let defaultMaxDimension: CGFloat = 640
@@ -350,10 +390,8 @@ enum LiquidGlassPreviewRenderer {
 
         let longestEdge = max(srcW, srcH)
         let previewScale = longestEdge > maxDimension ? (maxDimension / longestEdge) : 1.0
-        let targetSize = CGSize(
-            width: max(1, (srcW * previewScale).rounded()),
-            height: max(1, (srcH * previewScale).rounded())
-        )
+        // Preserve the crop aspect ratio until the renderer selects its sampling grid.
+        let targetSize = CGSize(width: srcW * previewScale, height: srcH * previewScale)
         let scaledBlurRadius = max(4.0, fullResolutionBlurRadius * previewScale)
 
         return FrostedBackdropRenderer.render(
@@ -362,7 +400,8 @@ enum LiquidGlassPreviewRenderer {
             overshoot: overshoot,
             saturation: saturation,
             contrast: contrast,
-            blurRadius: scaledBlurRadius
+            blurRadius: scaledBlurRadius,
+            fullResolutionBlurRadius: fullResolutionBlurRadius
         )
     }
 

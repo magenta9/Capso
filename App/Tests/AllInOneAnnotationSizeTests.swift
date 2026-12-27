@@ -208,6 +208,38 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         }
     }
 
+    func testImpossibleBeautifyFrameNeverReturnsAnUndecoratedCopyOrSave() async throws {
+        let settings = try makeSettings(autoBeautify: true)
+        var style = BeautifySettings()
+        style.padding = .greatestFiniteMagnitude
+        style.saveStyle(settings: settings)
+        let session = makeSession(settings: settings)
+        let toast = ToastPresenter.shared
+        let announcement = toast.announceAccessibility
+        var warnings: [String] = []
+        toast.announceAccessibility = { warnings.append($0) }
+        defer {
+            session.invalidate()
+            toast.dismissCurrent()
+            toast.announceAccessibility = announcement
+        }
+        for purpose in [AllInOneAnnotationSession.RenderPurpose.copy, .save] {
+            warnings.removeAll()
+            XCTAssertNil(session.renderedOutputImage(for: purpose))
+            let completed = expectation(description: "Rejected \(purpose)")
+            session.renderImage(for: purpose) { image in
+                XCTAssertNil(image)
+                completed.fulfill()
+            }
+            await fulfillment(of: [completed], timeout: 3)
+            XCTAssertFalse(session.isExporting)
+            XCTAssertTrue(session.beautifyEnabled)
+            XCTAssertEqual(warnings, [String(localized: "Could not apply Beautify. Turn it off or reduce the selection.")])
+        }
+        session.beautifyEnabled = false
+        XCTAssertNotNil(session.renderedOutputImage(for: .copy))
+    }
+
     func testBeautifyAppliesToCopyAndSaveOnly() throws {
         let session = makeSession(settings: try makeSettings(autoBeautify: true))
         for purpose in AllInOneAnnotationSession.RenderPurpose.allCases {

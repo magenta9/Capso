@@ -1672,18 +1672,104 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         ))
     }
 
+    func testSavingDuringTextCommitSupersedesDeferredStudioHandoff() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let suite = "CaptureAllInOneAnnotationShortcutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+        defer {
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220), screen: screen,
+            frozenImage: try makeImage(size: screen.frame.size)
+        ))
+        let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+        let session = try XCTUnwrap(overlay.session)
+        let actions = try XCTUnwrap(session.actions)
+        let completed = expectation(description: "The first action completes")
+        let openStudio = try XCTUnwrap(toolbar.onOpenStudio)
+        toolbar.onOpenStudio = { image, document, rect in
+            openStudio(image, document, rect)
+            completed.fulfill()
+        }
+        var saved = false
+        toolbar.onSaveRendered = { _, _ in
+            saved = true
+            completed.fulfill()
+        }
+
+        session.handleTextEditingStarted(fontSize: 24, hasFill: false, hasOutline: false, hasStroke: false)
+        overlay.openInStudio()
+        XCTAssertNil(coordinator.annotationWindow)
+        actions.onSave()
+        XCTAssertTrue(session.isExporting)
+        wait(for: [completed], timeout: 2)
+
+        XCTAssertTrue(saved)
+        XCTAssertNil(coordinator.annotationWindow)
+        XCTAssertFalse(session.isInvalidated)
+    }
+
+    func testClosingToolbarCancelsDeferredStudioHandoff() throws {
+        let toolbar = try makeFrozenToolbar()
+        var opened = false
+        toolbar.onOpenStudio = { _, _, _ in opened = true }
+        toolbar.show()
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        session.handleTextEditingStarted(fontSize: 24, hasFill: false, hasOutline: false, hasStroke: false)
+        session.openInStudio()
+        toolbar.close()
+
+        let drained = expectation(description: "Pending text commit callbacks ran")
+        DispatchQueue.main.async { drained.fulfill() }
+        withExtendedLifetime(toolbar) { wait(for: [drained], timeout: 2) }
+        XCTAssertTrue(session.isInvalidated)
+        XCTAssertFalse(opened)
+    }
+
+    func testDeferredStudioHandoffStillOpensAfterTextCommit() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        let opened = expectation(description: "Studio receives the committed text document")
+        toolbar.onOpenStudio = { _, _, _ in opened.fulfill() }
+        toolbar.show()
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        session.handleTextEditingStarted(fontSize: 24, hasFill: false, hasOutline: false, hasStroke: false)
+        let commit = session.commitEditingTrigger
+        session.openInStudio()
+        XCTAssertEqual(session.commitEditingTrigger, commit + 1)
+        wait(for: [opened], timeout: 2)
+    }
+
     func testStudioHandoffPassesLiveVectorDocumentIntoAnnotationEditorWindow() throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let settings = AppSettings()
+        let suite = "CaptureAllInOneAnnotationShortcutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
         let coordinator = CaptureCoordinator(settings: settings)
         defer {
             coordinator.annotationWindow?.close()
             coordinator.dismissAllInOneForTesting()
         }
 
-        let frozenImage = try makeImage(size: screen.frame.size)
+        let p3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: p3,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let selection = CGRect(x: 100, y: 200, width: 320, height: 220)
+        context.clear(CGRect(origin: .zero, size: screen.frame.size))
+        context.setFillColor(try XCTUnwrap(CGColor(colorSpace: p3, components: [1, 0, 0, 0.5])))
+        context.fill(CGRect(x: selection.minX, y: selection.minY, width: 80, height: 60))
+        let frozenImage = try XCTUnwrap(context.makeImage())
         let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-            selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220),
+            selectionRect: selection,
             screen: screen,
             frozenImage: frozenImage
         ))
@@ -1696,9 +1782,105 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         overlay.openInStudio()
 
         let studio = try XCTUnwrap(coordinator.annotationWindow)
+        studio.contentView?.layoutSubtreeIfNeeded()
+        let canvas = try XCTUnwrap(studio.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let source = try XCTUnwrap(canvas.sourceImage)
+        XCTAssertEqual(source.width, 320)
+        XCTAssertEqual(source.height, 220)
+        XCTAssertLessThan(source.bytesPerRow, frozenImage.bytesPerRow, "The editor must not keep a display-sized crop stride")
+        XCTAssertEqual(source.colorSpace?.name, CGColorSpace.displayP3)
+        let bitmap = NSBitmapImageRep(cgImage: source)
+        let lowerLeft = try XCTUnwrap(bitmap.colorAt(x: 10, y: 210))
+        XCTAssertEqual(lowerLeft.alphaComponent, 0.5, accuracy: 0.01)
+        XCTAssertEqual(lowerLeft.redComponent, 1, accuracy: 0.01)
+        XCTAssertEqual(bitmap.colorAt(x: 10, y: 10)?.alphaComponent, 0)
         XCTAssertTrue(studio.document === doc)
         XCTAssertEqual(studio.document.objects.count, 1)
         XCTAssertTrue(studio.document.canUndo)
+        studio.document.undo()
+        XCTAssertTrue(studio.document.objects.isEmpty)
+        studio.document.redo()
+        XCTAssertEqual((studio.document.objects.first as? RectangleObject)?.rect, rectObj.rect)
+    }
+
+    func testStudioHandoffReleasesFrozenImageWhileSolidRedactionRemainsEditable() throws {
+        try assertStudioReleasesRedactionSource(moveSelection: false)
+    }
+
+    func testStudioHandoffReleasesEarlierRedactionCropAfterSelectionMoves() throws {
+        try assertStudioReleasesRedactionSource(moveSelection: true)
+    }
+
+    private func makeTrackedFrozenImage(size: CGSize, released: XCTestExpectation) throws -> CGImage {
+        let width = Int(size.width)
+        let height = Int(size.height)
+        let byteCount = width * height * 4
+        let bytes = try XCTUnwrap(malloc(byteCount))
+        memset(bytes, 255, byteCount)
+        let pixels = NSData(bytesNoCopy: bytes, length: byteCount) { buffer, _ in
+            free(buffer)
+            released.fulfill()
+        }
+        let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
+        return try XCTUnwrap(CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        ))
+    }
+
+    private func assertStudioReleasesRedactionSource(moveSelection: Bool) throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let suite = "CaptureAllInOneAnnotationShortcutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+        defer {
+            coordinator.annotationWindow?.close()
+            coordinator.dismissAllInOneForTesting()
+        }
+
+        let released = expectation(description: "The frozen display's data provider releases its pixels")
+        let redaction = PixelateObject(rect: CGRect(x: 20, y: 20, width: 80, height: 60), mode: .pixelate)
+        weak var previousToolbar: CaptureAllInOneToolbarWindow?
+        let document = try autoreleasepool {
+            let frozen = try makeTrackedFrozenImage(size: screen.frame.size, released: released)
+            let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+                selectionRect: CGRect(x: 100, y: 200, width: 320, height: 220), screen: screen, frozenImage: frozen
+            ))
+            previousToolbar = toolbar
+            let overlay = try XCTUnwrap(toolbar.annotationOverlay)
+            let session = try XCTUnwrap(overlay.session)
+            session.document.addObject(redaction)
+            PixelateObject.prewarmInteractiveCache(
+                for: session.sourceImage, blockSize: redaction.blockSize, mode: redaction.mode
+            )
+            _ = try XCTUnwrap(session.renderedOutputImage(for: .pin))
+            session.document.beginDrag()
+            redaction.mode = .solid
+            session.document.endDrag()
+            if moveSelection {
+                let previous = session.sourceImage
+                session.document.clearSelection()
+                try sendArrow(124)
+                XCTAssertFalse(session.sourceImage === previous)
+            }
+            overlay.openInStudio()
+            return session.document
+        }
+
+        let studio = try XCTUnwrap(coordinator.annotationWindow)
+        XCTAssertNil(previousToolbar)
+        XCTAssertTrue(studio.document === document)
+        XCTAssertTrue(document.objects.first === redaction)
+        XCTAssertEqual(redaction.mode, .solid)
+        wait(for: [released], timeout: 2)
+        XCTAssertTrue(coordinator.annotationWindow === studio)
+        document.undo()
+        XCTAssertEqual((document.objects.first as? PixelateObject)?.mode, .pixelate)
+        document.redo()
+        XCTAssertEqual((document.objects.first as? PixelateObject)?.mode, .solid)
     }
 
     func testDiscardConfirmationBlocksShortcutsAndArrowNudgingInAllInOneHUD() throws {

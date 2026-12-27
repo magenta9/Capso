@@ -545,9 +545,10 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let size = NSSize(width: 20, height: 20)
         let source = DragSourceNSView(
             thumbnail: NSImage(size: size), dragImageSize: size,
-            fileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
+            readyFileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
+            asyncFileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
             dragImageProvider: { nil },
-            onDragStarted: { XCTFail("Context click started a drag") },
+            onDragStarted: { _ in XCTFail("Context click started a drag") },
             onDragEnded: { _ in }
         )
         func event(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [], x: CGFloat = 0) throws -> NSEvent {
@@ -562,7 +563,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
     }
 
-    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() throws {
+    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() async throws {
         for cardSize in [QuickAccessCardSize.default, .small] {
             let (window, suiteName) = try makeWindow(autoClose: false, cardSize: cardSize)
             defer {
@@ -579,7 +580,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             let imagePoint = NSPoint(x: size.width - 60, y: size.height - 80)
             let source = try XCTUnwrap(contentView.hitTest(imagePoint) as? DragSourceNSView, "\(cardSize)")
             XCTAssertEqual(source.bounds.size, cardSize.thumbnailSize)
-            XCTAssertNotNil(source.fileURLProvider())
+            let prepared = await source.asyncFileURLProvider()
+            XCTAssertNotNil(prepared)
 
             for clickCount in 1...2 {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -831,7 +833,6 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     func testDroppedFileOutlivesTheCardThatClosesAfterTheDrop() throws {
         let fileURL = try dragFileURLAfterCardCloses { dragSource, _ in
-            dragSource.onDragStarted()
             dragSource.onDragEnded(true)
         }
         defer { try? FileManager.default.removeItem(at: fileURL) }
@@ -844,13 +845,16 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     func testUndroppedFileIsRemovedWhenTheCardCloses() throws {
         let fileURL = try dragFileURLAfterCardCloses { dragSource, window in
-            dragSource.onDragStarted()
             dragSource.onDragEnded(false)
             window.onClose?()
         }
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
+        let removed = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !FileManager.default.fileExists(atPath: fileURL.path) },
+            object: nil
+        )
+        wait(for: [removed], timeout: 3)
     }
 
     func testClosingDuringEntranceDoesNotReappearAtAnimationCompletion() throws {
@@ -1070,11 +1074,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             settleRunLoop(for: 0.5)
 
             let dragSource = try XCTUnwrap(dragSourceView(in: window))
-            let providedURL = try XCTUnwrap(dragSource.fileURLProvider())
+            let providedURL = try XCTUnwrap(dragSource.readyFileURLProvider())
             XCTAssertEqual(providedURL.standardizedFileURL, autoSavedURL.standardizedFileURL)
             XCTAssertEqual(encodeCalls.withLock { $0 }, 0, "Matching preferredFileURL must be reused without re-encoding")
 
-            dragSource.onDragStarted()
+            dragSource.onDragStarted(providedURL)
             dragSource.onDragEnded(false)
             window.close()
         }
@@ -1092,9 +1096,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let dragView = DragSourceNSView(
             thumbnail: firstImage,
             dragImageSize: CGSize(width: 268, height: 142),
-            fileURLProvider: { nil },
+            readyFileURLProvider: { nil }, asyncFileURLProvider: { nil },
             dragImageProvider: { nil },
-            onDragStarted: {},
+            onDragStarted: { _ in },
             onDragEnded: { _ in }
         )
 
@@ -1732,8 +1736,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.4)
 
         let dragSource = try XCTUnwrap(dragSourceView(in: window))
-        let readyProvider = try XCTUnwrap(dragSource.readyFileURLProvider)
-        let asyncProvider = try XCTUnwrap(dragSource.asyncFileURLProvider)
+        let readyProvider = dragSource.readyFileURLProvider
+        let asyncProvider = dragSource.asyncFileURLProvider
 
         XCTAssertNil(readyProvider(), "Cold card must not block synchronously in readyFileURLProvider")
         let resolvedURL = await asyncProvider()
@@ -1901,8 +1905,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.4)
 
         let dragSource1 = try XCTUnwrap(dragSourceView(in: window1))
-        let ready1 = try XCTUnwrap(dragSource1.readyFileURLProvider)
-        let async1 = try XCTUnwrap(dragSource1.asyncFileURLProvider)
+        let ready1 = dragSource1.readyFileURLProvider
+        let async1 = dragSource1.asyncFileURLProvider
 
         let initialResolved = await async1()
         let initialTempURL = try XCTUnwrap(initialResolved)
@@ -1936,8 +1940,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.4)
 
         let dragSource2 = try XCTUnwrap(dragSourceView(in: window2))
-        let ready2 = try XCTUnwrap(dragSource2.readyFileURLProvider)
-        let async2 = try XCTUnwrap(dragSource2.asyncFileURLProvider)
+        let ready2 = dragSource2.readyFileURLProvider
+        let async2 = dragSource2.asyncFileURLProvider
 
         XCTAssertEqual(ready2()?.standardizedFileURL, autoSavedURL.standardizedFileURL)
         try FileManager.default.removeItem(at: autoSavedURL)
@@ -1980,7 +1984,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             firstWindow.show()
             settleRunLoop(for: 0.4)
             let dragSource = try XCTUnwrap(dragSourceView(in: firstWindow))
-            let firstResolved = await dragSource.asyncFileURLProvider?()
+            let firstResolved = await dragSource.asyncFileURLProvider()
             firstURL = try XCTUnwrap(firstResolved)
             XCTAssertEqual(firstURL.lastPathComponent, "FixedDragName.png")
             firstWindow.close()
@@ -2004,7 +2008,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.5)
 
         let secondDragSource = try XCTUnwrap(dragSourceView(in: secondWindow))
-        let secondResolved = await secondDragSource.asyncFileURLProvider?()
+        let secondResolved = await secondDragSource.asyncFileURLProvider()
         let secondURL = try XCTUnwrap(secondResolved)
         settleRunLoop(for: 0.3)
 
@@ -2423,17 +2427,36 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         weak var closedWindow: QuickAccessWindow?
 
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
         let fileURL = try autoreleasepool {
-            let window = coordinator.showQuickAccess(for: result, captureID: UUID())
+            let window = coordinator.presentQuickAccess(coordinator.rememberScreenshot(result, dragFileStore: store))
             closedWindow = window
-            settleRunLoop(for: 0.8)
+            window.contentView?.layoutSubtreeIfNeeded()
             let dragSource = try XCTUnwrap(dragSourceView(in: window))
-            let fileURL = try XCTUnwrap(dragSource.fileURLProvider())
+            var resolved: URL?
+            let ready = expectation(description: "Card finished entering and prepared the drag file")
+            Task { @MainActor in
+                try await self.waitUntil { window.canFollowPointer }
+                resolved = await dragSource.asyncFileURLProvider()
+                ready.fulfill()
+            }
+            wait(for: [ready], timeout: 4)
+            let fileURL = try XCTUnwrap(resolved)
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+            let windowID = ObjectIdentifier(window)
+            let closed = expectation(forNotification: NSWindow.willCloseNotification, object: nil) { note in
+                guard let panel = note.object as? NSWindow else { return false }
+                return ObjectIdentifier(panel) == windowID
+            }
+            dragSource.onDragStarted(fileURL)
             interact(dragSource, window)
+            wait(for: [closed], timeout: 3)
             return fileURL
         }
-        settleRunLoop(for: 1.2)
+        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in closedWindow == nil }, object: nil)
+        wait(for: [released], timeout: 3)
 
         XCTAssertFalse(coordinator.hasQuickAccess)
         XCTAssertNil(closedWindow)

@@ -15,6 +15,7 @@ final class ScreenshotHistory {
         let dragFileStore: QuickAccessDragFileStore
         /// Changes with the exported image while the capture's id stays fixed.
         let exportID: UUID
+        let initialOutput: QuickAccessInitialOutput
 
         @MainActor
         init(
@@ -34,6 +35,7 @@ final class ScreenshotHistory {
             self.pasteboard = pasteboard
             self.dragFileStore = dragFileStore
             self.exportID = exportID ?? id
+            self.initialOutput = QuickAccessInitialOutput()
             self.edits = edits
         }
 

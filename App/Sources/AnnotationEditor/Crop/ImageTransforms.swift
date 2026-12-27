@@ -76,20 +76,34 @@ enum ImageTransforms {
         return values.allSatisfy { $0 == 255 }
     }
 
-    // For other pixel sizes (e.g. 48-bit RGB), map the first pixel center
-    // and walk the two integer axes in bytes without resampling.
+    // Walk the source in whole pixels while writing consecutive destination rows.
     private static func copyPixels(
         from source: vImage_Buffer, to target: vImage_Buffer, pixelBytes: Int, transform: CGAffineTransform
     ) {
-        let first = CGPoint(x: 0.5, y: 0.5).applying(transform)
-        let origin = target.data + Int(first.y) * target.rowBytes + Int(first.x) * pixelBytes
-        let dx = Int(transform.a) * pixelBytes + Int(transform.b) * target.rowBytes
-        let dy = Int(transform.c) * pixelBytes + Int(transform.d) * target.rowBytes
-        for y in 0..<Int(source.height) {
-            let row = source.data + y * source.rowBytes
-            let start = origin + y * dy
-            for x in 0..<Int(source.width) {
-                memcpy(start + x * dx, row + x * pixelBytes, pixelBytes)
+        let inverse = transform.inverted()
+        let first = CGPoint(x: 0.5, y: 0.5).applying(inverse)
+        let origin = Int(first.y) * source.rowBytes + Int(first.x) * pixelBytes
+        let dx = Int(inverse.a) * pixelBytes + Int(inverse.b) * source.rowBytes
+        let dy = Int(inverse.c) * pixelBytes + Int(inverse.d) * source.rowBytes
+        let width = Int(target.width), height = Int(target.height)
+        let rowBytes = target.rowBytes
+
+        // vImage has no packed RGB48 quarter-turn. Strips read the immutable
+        // source and own disjoint output rows. concurrentPerform joins before
+        // either buffer can be released or handed to the image provider.
+        nonisolated(unsafe) let input = UnsafeRawPointer(source.data!) + origin
+        nonisolated(unsafe) let output = target.data!
+        let rowsPerStrip = pixelBytes == 6 ? 32 : height
+        DispatchQueue.concurrentPerform(iterations: (height + rowsPerStrip - 1) / rowsPerStrip) { strip in
+            let start = strip * rowsPerStrip
+            for y in start..<min(height, start + rowsPerStrip) {
+                let src = input + y * dy
+                let dst = output + y * rowBytes
+                if pixelBytes == 6 {
+                    for x in 0..<width { memcpy(dst + x * 6, src + x * dx, 6) }
+                } else {
+                    for x in 0..<width { memcpy(dst + x * pixelBytes, src + x * dx, pixelBytes) }
+                }
             }
         }
     }

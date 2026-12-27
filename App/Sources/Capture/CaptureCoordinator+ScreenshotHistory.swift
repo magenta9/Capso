@@ -125,13 +125,14 @@ extension CaptureCoordinator {
         _ result: CaptureResult, id: UUID = UUID(), savedFile: SavedScreenshotFile? = nil,
         pasteboard: NSPasteboard? = nil, thumbnail: CGImage? = nil,
         dragFileStore: QuickAccessDragFileStore = .shared,
+        exportID: UUID? = nil,
         generation: UInt64? = nil
     ) -> ScreenshotHistory.Entry {
         let entry = ScreenshotHistory.Entry(
             id: id, result: result,
             thumbnail: thumbnail ?? Self.historyThumbnail(for: result),
             savedFile: savedFile, pasteboard: pasteboard ?? capturePasteboard,
-            dragFileStore: dragFileStore
+            dragFileStore: dragFileStore, exportID: exportID
         )
         guard generation == nil || generation == screenshotHistory.generation else { return entry }
         screenshotHistory.record(entry)

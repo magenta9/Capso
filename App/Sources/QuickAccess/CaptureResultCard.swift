@@ -32,7 +32,7 @@ final class CaptureDelivery {
         let action: Action
         let reason: String?
         let destination: URL?
-        let fixedOutput: ScreenshotOutputOptions?
+        let screenshot: ScreenshotSavePanel.Confirmation?
     }
 
     private(set) var active: Action?
@@ -67,10 +67,12 @@ final class CaptureDelivery {
     }
 
     func fail(
-        _ reason: String? = nil, destination: URL? = nil, fixedOutput: ScreenshotOutputOptions? = nil
+        _ reason: String? = nil, destination: URL? = nil, screenshot: ScreenshotSavePanel.Confirmation? = nil
     ) {
         guard let active else { return }
-        failure = Failure(action: active, reason: reason, destination: destination, fixedOutput: fixedOutput)
+        failure = Failure(
+            action: active, reason: reason, destination: screenshot?.destination ?? destination, screenshot: screenshot
+        )
         finish(showSuccess: false)
     }
 
@@ -84,7 +86,6 @@ final class CaptureDelivery {
         switch failure.action {
         case .copy: copy()
         case .save:
-            // Ask again before replacing a file that may have changed since the failed write.
             if failure.destination != nil { saveAs?() } else { save() }
         }
     }

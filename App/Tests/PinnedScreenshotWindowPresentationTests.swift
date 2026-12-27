@@ -325,6 +325,174 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.activatesAppWhenShown)
     }
 
+    func testClipboardPinStaysHiddenUntilShowAllAfterRendering() async throws {
+        try await checkClipboardPinVisibility(existingPin: true, showWhileRendering: false)
+    }
+
+    func testShowAllWhileRenderingAlsoShowsThePendingClipboardPin() async throws {
+        try await checkClipboardPinVisibility(existingPin: true, showWhileRendering: true)
+    }
+
+    func testFirstClipboardPinTracksVisibilityWhileRendering() async throws {
+        try await checkClipboardPinVisibility(existingPin: false, showWhileRendering: false)
+    }
+
+    func testFirstClipboardPinIsVisibleAfterTwoTogglesWhileRendering() async throws {
+        try await checkClipboardPinVisibility(existingPin: false, showWhileRendering: true)
+    }
+
+    private func checkClipboardPinVisibility(existingPin: Bool, showWhileRendering: Bool) async throws {
+        let pins = try ClipboardPins()
+        defer { pins.cleanUp() }
+        let coordinator = pins.coordinator
+        let image = try makeImage()
+        if existingPin {
+            await pins.pin(image)
+            XCTAssertTrue(try XCTUnwrap(pins.windows.first).isVisible)
+        }
+
+        let render = await pins.startRendering()
+        coordinator.togglePinsVisibility()
+        XCTAssertEqual(coordinator.hasPins, existingPin)
+        XCTAssertEqual(coordinator.arePinsHidden, existingPin)
+        if showWhileRendering { coordinator.togglePinsVisibility() }
+        render.resume(returning: .image(image))
+        await coordinator.waitForClipboardTasksForTesting()
+
+        let count = existingPin ? 2 : 1
+        XCTAssertEqual(pins.windows.count, count)
+        XCTAssertEqual(coordinator.arePinsHidden, !showWhileRendering)
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, showWhileRendering ? count : 0)
+        if coordinator.arePinsHidden { coordinator.togglePinsVisibility() }
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, count)
+        XCTAssertTrue(pins.windows.allSatisfy { $0.childWindows?.isEmpty == false })
+    }
+
+    func testExplicitClipboardPinStartsVisibleWhileEarlierPinsStayHidden() async throws {
+        let pins = try ClipboardPins()
+        defer { pins.cleanUp() }
+        let coordinator = pins.coordinator
+        let image = try makeImage()
+        coordinator.togglePinsVisibility()
+        XCTAssertFalse(coordinator.hasPins)
+        XCTAssertFalse(coordinator.arePinsHidden)
+        await pins.pin(image)
+        let first = try XCTUnwrap(pins.windows.first)
+        XCTAssertTrue(first.isVisible)
+
+        coordinator.togglePinsVisibility()
+        XCTAssertTrue(coordinator.arePinsHidden)
+        await pins.pin(image)
+        XCTAssertFalse(first.isVisible)
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, 1)
+        XCTAssertFalse(coordinator.arePinsHidden)
+
+        coordinator.togglePinsVisibility()
+        let render = await pins.startRendering()
+        XCTAssertTrue(coordinator.arePinsHidden)
+        coordinator.togglePinsVisibility()
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, 2)
+        render.resume(returning: .image(image))
+        await coordinator.waitForClipboardTasksForTesting()
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, 3)
+    }
+
+    func testClosingLastPinKeepsThePendingPinToggleable() async throws {
+        let pins = try ClipboardPins()
+        defer { pins.cleanUp() }
+        let coordinator = pins.coordinator
+        let image = try makeImage()
+        await pins.pin(image)
+        let first = try XCTUnwrap(pins.windows.first)
+        let render = await pins.startRendering()
+        coordinator.togglePinsVisibility()
+        XCTAssertTrue(coordinator.arePinsHidden)
+        first.close()
+        XCTAssertFalse(coordinator.hasPins)
+        XCTAssertFalse(coordinator.arePinsHidden)
+        coordinator.togglePinsVisibility()
+        render.resume(returning: .image(image))
+        await coordinator.waitForClipboardTasksForTesting()
+        XCTAssertEqual(pins.windows.filter(\.isVisible).count, 1)
+    }
+
+    func testFailedClipboardPinDoesNotHideTheNextPin() async throws {
+        let image = try makeImage()
+        for result in [ClipboardPinContentResult.unsupported, .tooLarge] {
+            let pins = try ClipboardPins()
+            defer { pins.cleanUp() }
+            let failed = await pins.startRendering()
+            pins.coordinator.togglePinsVisibility()
+            failed.resume(returning: result)
+            await pins.coordinator.waitForClipboardTasksForTesting()
+            XCTAssertFalse(pins.coordinator.hasPins)
+            XCTAssertFalse(pins.coordinator.arePinsHidden)
+            await pins.pin(image)
+            XCTAssertTrue(try XCTUnwrap(pins.windows.first).isVisible)
+        }
+    }
+
+    func testReplacementIgnoresTheSupersededPinAndItsPendingHide() async throws {
+        let pins = try ClipboardPins()
+        defer { pins.cleanUp() }
+        let coordinator = pins.coordinator
+        let image = try makeImage()
+        let (returned, finished) = AsyncStream<Void>.makeStream()
+        let superseded = await pins.startRendering {
+            XCTAssertTrue(Task.isCancelled)
+            finished.finish()
+        }
+        coordinator.togglePinsVisibility()
+        let replacement = await pins.startRendering()
+        superseded.resume(returning: .image(image))
+        for await _ in returned {}
+        XCTAssertFalse(coordinator.hasPins)
+        replacement.resume(returning: .image(image))
+        await coordinator.waitForClipboardTasksForTesting()
+        XCTAssertEqual(pins.windows.count, 1)
+        XCTAssertTrue(try XCTUnwrap(pins.windows.first).isVisible)
+    }
+
+    @MainActor
+    private struct ClipboardPins {
+        private let suite = "PinnedScreenshotWindowPresentationTests.\(UUID().uuidString)"
+        private let pasteboard = NSPasteboard.withUniqueName()
+        private let existing = Set(NSApp.windows.compactMap { $0 as? PinnedScreenshotWindow })
+        let coordinator: CaptureCoordinator
+
+        init() throws {
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+            coordinator.toastPresenter = nil
+        }
+
+        var windows: [PinnedScreenshotWindow] {
+            NSApp.windows.compactMap { $0 as? PinnedScreenshotWindow }.filter { !existing.contains($0) }
+        }
+
+        func pin(_ image: CGImage) async {
+            coordinator.pinFromClipboard(pasteboard: pasteboard) { _, _ in .image(image) }
+            await coordinator.waitForClipboardTasksForTesting()
+        }
+
+        func startRendering(
+            onReturn: @escaping () -> Void = {}
+        ) async -> CheckedContinuation<ClipboardPinContentResult, Never> {
+            await withCheckedContinuation { started in
+                coordinator.pinFromClipboard(pasteboard: pasteboard) { _, _ in
+                    defer { onReturn() }
+                    return await withCheckedContinuation { started.resume(returning: $0) }
+                }
+            }
+        }
+
+        func cleanUp() {
+            windows.forEach { $0.close() }
+            pasteboard.releaseGlobally()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+    }
+
     func testCoordinatorEditClipboardImageDecodesAsynchronously() async throws {
         let suiteName = "PinnedScreenshotWindowPresentationTests.Edit.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

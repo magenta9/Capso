@@ -1037,6 +1037,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         didSet { if !isInteractionEnabled { ruler.suspend() } }
     }
     private let settings: AppSettings
+    private let outputScreen: NSScreen?
     private let ocrLoader: HighlighterTextRegionLoader
     private enum DiscardAction {
         case cancel
@@ -1165,6 +1166,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         recognizeTextRegions: @escaping HighlighterTextRecognizer = AllInOneAnnotationSession.defaultTextRecognizer
     ) {
         self.settings = settings
+        self.outputScreen = screen
         self.transitionFromMode = transitionFromMode
         self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
         self.beautifyEnabled = settings.autoBeautifyScreenshots
@@ -1402,7 +1404,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func openInStudio() {
-        guard let onOpenStudio = actions?.onOpenStudio, !isExporting else { return }
+        guard let onOpenStudio = actions?.onOpenStudio, canStartOutput() else { return }
         pendingDiscardAction = nil
         showsColorPopover = false
         showsSizePopover = false
@@ -1410,7 +1412,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         if isEditingText {
             commitEditingTrigger += 1
             DispatchQueue.main.async { [weak self] in
-                guard let self, let handoff = self.actions?.onOpenStudio else { return }
+                guard let self, let handoff = self.actions?.onOpenStudio, self.canStartOutput() else { return }
                 handoff(self.sourceImage, self.document)
             }
         } else {
@@ -1502,6 +1504,13 @@ final class AllInOneAnnotationSession: ObservableObject {
     ) {
         canvasGeometry.zoomRuler(to: 1)
         ocrLoader.bindSourceImage(image)
+        // A moved selection replaces the crop before Studio can detach it from the frozen display.
+        let previous = canvasGeometry.sourceImage
+        if previous !== image {
+            for case let redaction as PixelateObject in document.objects {
+                redaction.releaseCachedSourceImage(previous)
+            }
+        }
         canvasGeometry.sourceImage = image
         if abs(canvasGeometry.displayScale - displayScale) > 1e-6 {
             canvasGeometry.displayScale = displayScale
@@ -1552,6 +1561,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     /// Covers sensitive data in the capture, using the current redaction style.
     func autoRedact() {
+        guard !isInvalidated, !isExporting else { return }
         autoRedactor.run(
             // The scan is canceled when the session ends, so the fallback is never scanned.
             image: { [weak self, sourceImage] in self?.sourceImage ?? sourceImage },
@@ -1591,13 +1601,25 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func renderedOutputImage(for purpose: RenderPurpose) -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects) else {
-            return nil
+        guard !isInvalidated, !autoRedactor.isRunning else { return nil }
+        return Self.renderOutputImage(from: makeRenderSnapshot(for: purpose))
+    }
+
+    func canStartOutput() -> Bool {
+        guard !isInvalidated, !isExporting else { return false }
+        guard !autoRedactor.isRunning else {
+            showOutputWarning(String(localized: "Wait for Auto-Redact to finish."))
+            return false
         }
-        guard purpose.allowsBeautify, beautifyEnabled else { return annotated }
-        var style = BeautifySettings.saved(settings: settings)
-        style.isEnabled = true
-        return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
+        return true
+    }
+
+    private func showOutputWarning(_ message: String) {
+        ToastPresenter.shared.show(
+            message: message, icon: "exclamationmark.triangle.fill", iconColor: .recoveryWarning,
+            screen: outputScreen, level: CaptureAllInOneToolbarWindow.colorPanelLevel,
+            ignoresMouseEvents: true, autoDismissAfter: 4
+        )
     }
 
     private func makeRenderSnapshot(for purpose: RenderPurpose) -> AllInOneRenderSnapshot {
@@ -1618,20 +1640,27 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private nonisolated static func renderOutputImage(from snapshot: AllInOneRenderSnapshot) -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(
+        if let style = snapshot.beautifySettings {
+            let size = CGSize(width: snapshot.sourceImage.width, height: snapshot.sourceImage.height)
+            guard BeautifyRenderPlan.fitsNaturalOutput(contentSize: size, settings: style) else { return nil }
+        }
+        guard !Task.isCancelled, let annotated = AnnotationRenderer.render(
             sourceImage: snapshot.sourceImage,
             objects: snapshot.objects
-        ) else {
-            return nil
-        }
+        ), !Task.isCancelled else { return nil }
         guard let beautify = snapshot.beautifySettings else { return annotated }
-        return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
+        return BeautifyRenderer.render(image: annotated, settings: beautify)
     }
 
     func renderImage(
         for purpose: RenderPurpose = .pin,
         afterCommit completion: @escaping (CGImage?) -> Void
     ) {
+        guard !isInvalidated, !isExporting else { return }
+        guard canStartOutput() else {
+            completion(nil)
+            return
+        }
         exportController.export(
             beforeCommit: {
                 self.ruler.suspend()
@@ -1640,10 +1669,18 @@ final class AllInOneAnnotationSession: ObservableObject {
             makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
             captureEditGuard: { [weak self] in
                 let snapshotRevision = self?.currentExportEditRevision()
-                return { self?.currentExportEditRevision() == snapshotRevision }
+                return { self?.autoRedactor.isRunning == false && self?.currentExportEditRevision() == snapshotRevision }
             },
             render: { snapshot in Self.renderOutputImage(from: snapshot) },
-            completion: completion
+            completion: { [weak self] image in
+                if image == nil, let self {
+                    let message = purpose.allowsBeautify && self.beautifyEnabled
+                        ? String(localized: "Could not apply Beautify. Turn it off or reduce the selection.")
+                        : String(localized: "Could not encode the screenshot.")
+                    self.showOutputWarning(message)
+                }
+                completion(image)
+            }
         )
     }
 

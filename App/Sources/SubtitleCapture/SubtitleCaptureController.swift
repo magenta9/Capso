@@ -11,13 +11,13 @@ import SharedKit
 @Observable
 final class SubtitleCaptureController {
     enum Mode { case manual, automatic }
-    enum Activity { case idle, reading, scanning, choosingFile, exporting }
-    enum Output { case done, annotate, copy, png(URL) }
+    enum Activity { case idle, reading, scanning, choosingFile, exporting, closed }
+    enum Output: Equatable { case done, annotate, copy, png(URL) }
 
     let session: SubtitleSession
     let player: AVPlayer?
-    @ObservationIgnored var onBeginExport: (() -> Void)?
-    var onOutput: ((SubtitleSession.Export, Output) throws -> Void)?
+    @ObservationIgnored var onBeginExport: ((Output) -> SubtitleSession.PNGPublication?)?
+    @ObservationIgnored var onOutput: (@MainActor (SubtitleSession.Export, Output) async throws -> Void)?
     var onClose: (() -> Void)?
     @ObservationIgnored var onRequestCloseWindow: (() -> Void)?
     var mode: Mode = .manual {
@@ -38,6 +38,7 @@ final class SubtitleCaptureController {
     /// and live screen subtitle flows.
     var isConfirmingDiscard = false
     @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
+    @ObservationIgnored var pngEncoder: any ImageEncoding = ImageEncoders.default
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
     @ObservationIgnored private var observedStackRevisionID: UUID
     @ObservationIgnored private var timeObserver: Any?
@@ -111,11 +112,13 @@ final class SubtitleCaptureController {
     }
 
     func moveStrip(id: UUID, by offset: Int) {
+        guard activity == .idle else { return }
         session.stack.move(id: id, by: offset)
         syncStackRevision()
     }
 
     func removeStrip(id: UUID) {
+        guard activity == .idle else { return }
         session.stack.remove(id: id)
         syncStackRevision()
     }
@@ -201,11 +204,13 @@ final class SubtitleCaptureController {
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = FileNaming.generateFileName(for: .screenshot, format: .png)
         savePanelPresentation.present(panel) { [weak self] url in
-            guard let self else { return }
+            guard let self, activity == .choosingFile else { return }
+            // Restoring activity can notify observers before onPanelChange runs.
+            let destination = url.map(ScreenshotFileDestination.init(chosen:))
             activity = .idle
             onPanelChange()
             if let url {
-                finish(.png(url))
+                finish(.png(url), confirmedPNG: destination)
             } else if let pausedAt {
                 pausePlayback(at: pausedAt)
             }
@@ -213,16 +218,27 @@ final class SubtitleCaptureController {
     }
 
     func finish(_ output: Output) {
+        finish(output, confirmedPNG: nil)
+    }
+
+    private func finish(_ output: Output, confirmedPNG: ScreenshotFileDestination?) {
         guard activity == .idle else { return }
         isConfirmingDiscard = false
         stopPlayer()
-        let destination: ScreenshotFileDestination? = if case .png(let url) = output { .init(chosen: url) } else { nil }
-        onBeginExport?()
+        let destination: ScreenshotFileDestination? = if case .png(let url) = output {
+            confirmedPNG ?? .init(chosen: url)
+        } else { nil }
+        let revision = session.stack.revisionID
+        let encoder = pngEncoder
+        let onPNGPublished = onBeginExport?(output)
         perform(.exporting) { [weak self] in
-            guard let self else { return }
-            let export = try await session.export(savingPNGTo: destination)
-            try Task.checkCancellation()
-            try onOutput?(export, output)
+            guard let self, !Task.isCancelled, session.stack.revisionID == revision else { return }
+            let export = try await session.export(
+                savingPNGTo: destination, encoder: encoder, onPNGPublished: onPNGPublished
+            )
+            guard !Task.isCancelled, session.stack.revisionID == revision else { return }
+            try await onOutput?(export, output)
+            guard !Task.isCancelled, session.stack.revisionID == revision else { return }
             closeSessionOrWindow()
         }
     }
@@ -236,10 +252,14 @@ final class SubtitleCaptureController {
             do {
                 try await work()
             } catch {
-                guard !Task.isCancelled else { return }
-                self?.message = Self.describe(error)
+                if !Task.isCancelled, !(error is CancellationError) {
+                    self?.message = Self.describe(error)
+                }
             }
-            guard !Task.isCancelled else { return }
+            // A cancelled export may be retried unless the editor has closed.
+            if Task.isCancelled {
+                guard action == .exporting, self?.activity == .exporting else { return }
+            }
             self?.activity = .idle
             self?.operation = nil
         }
@@ -260,7 +280,7 @@ final class SubtitleCaptureController {
 
     /// Interactive cancel request (shows inline discard confirmation when strips exist).
     func requestCancel() {
-        guard activity != .exporting, activity != .choosingFile else { return }
+        guard activity != .exporting, activity != .choosingFile, activity != .closed else { return }
         if isConfirmingDiscard {
             keepEditing()
             return
@@ -279,6 +299,7 @@ final class SubtitleCaptureController {
     }
 
     func confirmDiscard() {
+        guard isConfirmingDiscard else { return }
         isConfirmingDiscard = false
         closeSessionOrWindow()
     }
@@ -298,9 +319,13 @@ final class SubtitleCaptureController {
     }
 
     func endSession() {
+        guard activity != .closed else { return }
+        activity = .closed
         isConfirmingDiscard = false
         operation?.cancel()
         operation = nil
+        onBeginExport = nil
+        onOutput = nil
         stopPlayer()
         onClose?()
         onClose = nil

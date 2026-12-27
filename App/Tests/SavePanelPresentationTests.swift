@@ -161,7 +161,7 @@ final class SavePanelPresentationTests: XCTestCase {
                 image, output: settings.screenshotOutputOptions,
                 date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
                 presentation: .init(schedule: { $0() }, chooseURL: { presented = $0; return nil }),
-                onConfirm: { XCTFail("Cancellation must not confirm a write") }
+                onConfirm: { _ in XCTFail("Cancellation must not confirm a write") }
             ) { XCTAssertNil($0) }
             let panel = try XCTUnwrap(presented)
             XCTAssertTrue(panel.showsContentTypes)
@@ -184,6 +184,7 @@ final class SavePanelPresentationTests: XCTestCase {
             ("Typed.JPG", .png, .jpeg),
             ("Name.with.dots.PnG", .jpeg, .png),
             ("NoExtension", .jpeg, .jpeg),
+            ("NoExtensionPNG", .png, .png),
             ("Shot.unknown", .jpeg, .jpeg),
         ]
         if ScreenshotOutputFormat.heic.isAvailable {
@@ -196,6 +197,7 @@ final class SavePanelPresentationTests: XCTestCase {
             let done = expectation(description: name)
             var saved: SavedScreenshotFile?
             var presented: NSSavePanel?
+            var pngRequests = 0
             let presentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { panel in
                 presented = panel
                 XCTAssertEqual(panel.currentContentType, .png)
@@ -205,14 +207,20 @@ final class SavePanelPresentationTests: XCTestCase {
             ScreenshotSavePanel.save(
                 image, output: original, pixelScale: 2,
                 date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
-                presentation: presentation
+                presentation: presentation,
+                preparePNG: {
+                    pngRequests += 1
+                    return { nil }
+                }
             ) { file in
                 saved = file
                 done.fulfill()
             }
+            XCTAssertEqual(pngRequests, expected == .png ? 1 : 0, name)
             presented?.currentContentType = .png
             await fulfillment(of: [done], timeout: 5)
 
+            XCTAssertEqual(pngRequests, expected == .png ? 1 : 0, name)
             XCTAssertEqual(saved?.currentURL, url)
             let data = try Data(contentsOf: url)
             let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
@@ -249,8 +257,13 @@ final class SavePanelPresentationTests: XCTestCase {
                     panel.currentContentType = selection
                     return url
                 }),
-                onFailure: { error, destination in
-                    XCTAssertEqual(destination, url)
+                preparePNG: {
+                    XCTFail("Disallowed output must not request a PNG")
+                    return { nil }
+                },
+                onFailure: { error, confirmation in
+                    XCTAssertEqual(confirmation.destination, url)
+                    XCTAssertEqual(confirmation.allowedFormats, allowed)
                     XCTAssertEqual((error as? CocoaError)?.code, .fileWriteInvalidFileName)
                     failed.fulfill()
                 }
@@ -281,7 +294,11 @@ final class SavePanelPresentationTests: XCTestCase {
             sourceAppName: nil,
             sourceWindowTitle: nil,
             template: "Shot",
-            presentation: presentation
+            presentation: presentation,
+            preparePNG: {
+                XCTFail("Cancellation must not request a PNG")
+                return { nil }
+            }
         ) { file in
             didComplete = true
             saved = file
@@ -304,8 +321,9 @@ final class SavePanelPresentationTests: XCTestCase {
             output: ScreenshotOutputOptions(format: .png, quality: 0.85),
             date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
             presentation: .init(schedule: { $0() }, chooseURL: { _ in target }),
-            onFailure: { _, url in
-                XCTAssertEqual(url, target)
+            onFailure: { _, confirmation in
+                XCTAssertEqual(confirmation.destination, target)
+                XCTAssertEqual(confirmation.output.format, .png)
                 done.fulfill()
             }
         ) { _ in XCTFail("A failed write must not complete twice") }
