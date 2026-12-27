@@ -599,6 +599,55 @@ final class RecordingToolbarDiscoveryTests: XCTestCase {
         XCTAssertFalse(panel.toolbarState.micEnabled)
     }
 
+    func testGIFWaitsForTheSelectedCameraButIgnoresMicrophoneChanges() async throws {
+        for forceGIF in [false, true] {
+            for connected in [false, true] {
+                let settings = try makeSettings(mic: "missing")
+                let discovery = PausedDeviceDiscovery(.inputs(mics: ["mic"], cameras: connected ? ["A"] : ["B"]))
+                let state = RecordingToolbarState(
+                    settings: settings, initialCameraEnabled: true, initialCameraDeviceID: "A",
+                    deviceCatalog: discovery.catalog
+                )
+                state.format = forceGIF ? .mp4 : .gif
+                var requests: [RecordingRequest] = []
+                state.startRecording(forceGIF: forceGIF) { requests.append($0) }
+                XCTAssertTrue(requests.isEmpty)
+                let pending = try XCTUnwrap(state.pendingRecording)
+                settings.recordingMicEnabled = false
+                state.cancelPendingRecordingIfSettingsChanged()
+                discovery.resume()
+                await pending.value
+                XCTAssertEqual(state.cameraEnabled, connected)
+                XCTAssertEqual(requests.map(\.profile.format), connected ? [.gif] : [])
+                if connected {
+                    let request = try XCTUnwrap(requests.first)
+                    XCTAssertTrue(request.cameraEnabled)
+                    XCTAssertEqual(request.cameraDeviceID, "A")
+                    XCTAssertFalse(request.micEnabled || request.systemAudioEnabled)
+                }
+            }
+        }
+    }
+
+    func testForcedGIFDoesNotOverwriteProfileChangedWhileWaitingForCamera() async throws {
+        let settings = try makeSettings()
+        settings.recordingFormat = .mp4
+        let discovery = PausedDeviceDiscovery(.inputs(mics: [], cameras: ["A"]))
+        let state = RecordingToolbarState(
+            settings: settings, initialCameraEnabled: true, initialCameraDeviceID: "A", deviceCatalog: discovery.catalog
+        )
+        state.startRecording(forceGIF: true) { _ in XCTFail("Queued GIF overwrote a newer profile") }
+        let pending = try XCTUnwrap(state.pendingRecording)
+        var updated = settings.recordingProfile(for: .gif)
+        updated.resolution = updated.resolution == .gif720 ? .gif1080 : .gif720
+        settings.saveRecordingProfile(updated)
+        settings.recordingFormat = .mp4
+        discovery.resume()
+        await pending.value
+        XCTAssertEqual(settings.recordingProfile(for: .gif), updated)
+        XCTAssertEqual(settings.recordingFormat, .mp4)
+    }
+
     func testEditingAQueuedVideoRequestRequiresAnotherRecordAction() async throws {
         let settings = try makeSettings(mic: "A")
         let discovery = PausedDeviceDiscovery(.inputs(mics: ["A", "B"], cameras: ["first", "second"]))

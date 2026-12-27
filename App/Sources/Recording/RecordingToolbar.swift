@@ -54,21 +54,20 @@ struct RecordingToolbarDraft: Equatable {
 @Observable
 @MainActor
 final class RecordingToolbarState {
-    // Only video waits for discovery. Check both the settings read at submission
-    // and the saved preferences request() would overwrite with the toolbar draft.
+    // Check the settings read at submission and the profile the draft would overwrite.
     private struct CaptureSettings: Equatable {
         let format: RecordingFormat
-        let videoProfile: RecordingProfile
+        let profile: RecordingProfile
         let completion: RecordingCompletion
-        let systemAudioEnabled: Bool
+        let systemAudioEnabled: Bool?
         let options: RecordingCaptureOptions
         let unresolvedMic: RecordingMicSelection?
 
-        init(_ settings: AppSettings, includeMicPreference: Bool) {
+        init(_ settings: AppSettings, target: RecordingFormat, includeMicPreference: Bool) {
             format = settings.recordingFormat
-            videoProfile = settings.recordingProfile(for: .mp4)
+            profile = settings.recordingProfile(for: target)
             completion = settings.recordingCompletion
-            systemAudioEnabled = settings.recordingSystemAudioEnabled
+            systemAudioEnabled = target == .mp4 ? settings.recordingSystemAudioEnabled : nil
             options = RecordingCaptureOptions(settings)
             let enabled = includeMicPreference && settings.recordingMicEnabled
             unresolvedMic = includeMicPreference ? RecordingMicSelection(
@@ -77,7 +76,7 @@ final class RecordingToolbarState {
         }
 
         func matches(_ settings: AppSettings) -> Bool {
-            self == CaptureSettings(settings, includeMicPreference: unresolvedMic != nil)
+            self == CaptureSettings(settings, target: profile.format, includeMicPreference: unresolvedMic != nil)
         }
     }
 
@@ -313,11 +312,13 @@ final class RecordingToolbarState {
 
     func startRecording(forceGIF: Bool = false, onRecord: @escaping (RecordingRequest) -> Void) {
         cancelPendingRecording()
-        let needsMic = hasResolvedMicSelection ? micEnabled : settings.recordingMicEnabled
+        let target = forceGIF ? RecordingFormat.gif : format
+        let withAudio = target == .mp4
+        let needsMic = withAudio && (hasResolvedMicSelection ? micEnabled : settings.recordingMicEnabled)
         let requestedMicID = selectedMicID
         let needsCamera = cameraEnabled
         let requestedCameraID = selectedCameraID
-        guard !forceGIF, format == .mp4, needsMic || needsCamera else {
+        guard needsMic || needsCamera else {
             onRecord(request(forceGIF: forceGIF))
             return
         }
@@ -325,16 +326,21 @@ final class RecordingToolbarState {
         func submit(_ state: RecordingToolbarState, snapshot: CaptureDeviceSnapshot) {
             state.applyInitialDeviceSnapshotIfNeeded(snapshot)
             // Initial discovery may fill in a default ID, but never replace a resolved selection.
-            guard state.micEnabled == needsMic, state.cameraEnabled == needsCamera,
-                  requestedMicID == nil || state.selectedMicID == requestedMicID,
+            guard state.cameraEnabled == needsCamera,
                   requestedCameraID == nil || state.selectedCameraID == requestedCameraID else { return }
-            onRecord(state.request())
+            if withAudio {
+                guard state.micEnabled == needsMic,
+                      requestedMicID == nil || state.selectedMicID == requestedMicID else { return }
+            }
+            onRecord(state.request(forceGIF: forceGIF))
         }
         if let cached = deviceCatalog.cachedSnapshot(allowStale: false) {
             submit(self, snapshot: cached)
             return
         }
-        let captureSettings = CaptureSettings(settings, includeMicPreference: !hasResolvedMicSelection)
+        let captureSettings = CaptureSettings(
+            settings, target: target, includeMicPreference: withAudio && !hasResolvedMicSelection
+        )
         let task = Task { [weak self, deviceCatalog] in
             guard let snapshot = await deviceCatalog.snapshotForSelection(), !Task.isCancelled, let self else { return }
             self.pendingRequest = nil
