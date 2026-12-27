@@ -285,7 +285,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         }
 
         var recorderStartCount = 0
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             recorderStartCount += 1
             throw RecordingError.writerFailedToStart
         }
@@ -371,7 +371,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         }
 
         var recorderStartCount = 0
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             recorderStartCount += 1
         }
 
@@ -439,7 +439,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         }
 
         var recorderStartCount = 0
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             recorderStartCount += 1
         }
 

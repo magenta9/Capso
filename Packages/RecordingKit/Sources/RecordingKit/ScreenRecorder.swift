@@ -6,6 +6,7 @@ import CoreMedia
 import CoreVideo
 import Observation
 import VideoToolbox
+import struct SharedKit.DeliveryFileIdentity
 import enum SharedKit.RecordingResolution
 import enum SharedKit.VideoCodec
 @preconcurrency import ScreenCaptureKit
@@ -22,7 +23,7 @@ func capsoLog(_ msg: String) {
 
 public enum RecordingError: Error, LocalizedError {
     case noMatchingDisplay, writerSetupFailed(String), writerFailedToStart
-    case writerFailed(Error?), notRecording, alreadyRecording, noFramesCaptured
+    case writerFailed(Error?, canRecover: Bool = false), notRecording, alreadyRecording, noFramesCaptured
     case windowNotFound(CGWindowID)
 
     public var errorDescription: String? {
@@ -30,7 +31,7 @@ public enum RecordingError: Error, LocalizedError {
         case .noMatchingDisplay: return "No matching display."
         case .writerSetupFailed(let r): return "Writer setup: \(r)"
         case .writerFailedToStart: return "Writer failed to start."
-        case .writerFailed(let e): return "Writer: \(e?.localizedDescription ?? "?")"
+        case .writerFailed(let e, _): return "Writer: \(e?.localizedDescription ?? "?")"
         case .notRecording: return "Not recording."
         case .alreadyRecording: return "Already recording."
         case .noFramesCaptured: return "No frames captured."
@@ -60,6 +61,19 @@ public final class ScreenRecorder {
     @ObservationIgnored
     public var onDiskSpaceLow: (@MainActor () -> Void)?
 
+    /// Delivery settings can change before the user stops the recording.
+    @ObservationIgnored
+    public var exportDirectoryForDiskChecks: (@MainActor () -> URL?)?
+
+    /// Terminal encoder or file errors end the session even after a loss warning was dismissed.
+    @ObservationIgnored
+    public var onWriterFailure: (@MainActor (Error) -> Void)?
+
+    /// Fires once on the first unrecoverable loss of an eligible video sample.
+    @ObservationIgnored
+    public var onVideoFrameLoss: (@MainActor () -> Void)?
+    public private(set) var lastVideoWriteReport = RecordingVideoWriteReport()
+
     /// Fires at most once per recording for each kind of audio problem.
     @ObservationIgnored
     public var onAudioIssue: (@MainActor (AudioIssue) -> Void)?
@@ -77,10 +91,9 @@ public final class ScreenRecorder {
     @ObservationIgnored
     private(set) var pauseTimeline = PauseTimeline()
 
-    nonisolated private static var inProgressDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Capso/InProgress", isDirectory: true)
-    }
+    nonisolated private static let inProgressDirectory = FileManager.default
+        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Capso/InProgress", isDirectory: true)
 
     /// Where recordings are written until they are finished. Unlike the temporary
     /// directory, the system never empties it between a crash and the next launch.
@@ -96,20 +109,15 @@ public final class ScreenRecorder {
         }
     }
 
-    /// Deletes files that failed recordings left behind long enough ago that nothing can still use them.
+    /// Prune only verified leftovers in the local recording directory.
     nonisolated public static func removeStaleRecordings() {
         removeStaleRecordings(in: inProgressDirectory, before: Date(timeIntervalSinceNow: -3 * 24 * 60 * 60))
     }
 
-    nonisolated static func removeStaleRecordings(in directory: URL, before cutoff: Date) {
-        let files = (try? FileManager.default.contentsOfDirectory(
-            at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
-        )) ?? []
-        for file in files {
-            guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  modified < cutoff else { continue }
-            try? FileManager.default.removeItem(at: file)
-        }
+    nonisolated static func removeStaleRecordings(
+        in directory: URL, before cutoff: Date, defaults: UserDefaults = .standard
+    ) {
+        InterruptedRecording.removeStaleRecordings(in: directory, before: cutoff, defaults: defaults)
     }
 
     static let diskSpaceCheckInterval: TimeInterval = 10
@@ -117,14 +125,19 @@ public final class ScreenRecorder {
 
     @ObservationIgnored
     var availableDiskBytes: @Sendable (URL) -> Int64? = DiskSpace.availableBytes(at:)
-    @ObservationIgnored
-    private let diskSpaceQueue = DispatchQueue(label: "com.capso.recording.diskspace", qos: .utility)
+
+    private enum DiskVolume { case recording, export }
+
+    private struct DiskSpaceCheck {
+        let directory: URL?
+        var recheckSessionID: UInt64?
+        var superseded = false
+    }
+
     @ObservationIgnored
     private var recordingSessionID: UInt64 = 0
     @ObservationIgnored
-    private var diskSpaceCheckInFlight = false
-    @ObservationIgnored
-    private var pendingDiskSpaceCheckCount = 0
+    private var diskSpaceChecks: [DiskVolume: DiskSpaceCheck] = [:]
     @ObservationIgnored
     private var diskSpaceCheckWaiters: [CheckedContinuation<Void, Never>] = []
     private var lastDiskSpaceCheck: TimeInterval = 0
@@ -140,8 +153,7 @@ public final class ScreenRecorder {
     @ObservationIgnored private var windowUpdateTask: Task<Bool, Never>?
     @ObservationIgnored private var pendingWindowOverlayRetry = false
     private var streamOutput: StreamOutput?
-    private var recordingQueue: DispatchQueue?
-    private let writer = RecordingWriter()
+    private(set) var writer: RecordingWriter
     private var elapsedTimer: Timer?
     @ObservationIgnored
     private var recordingStartUptime: TimeInterval?
@@ -151,8 +163,11 @@ public final class ScreenRecorder {
     var recordingConfig: RecordingConfig?
     private var recordingSourceSize: CGSize?
     private var streamInterrupted = false
+    @ObservationIgnored private var recovery: (defaults: UserDefaults, directory: URL)?
 
-    public init() {}
+    public init() { writer = RecordingWriter() }
+
+    init(writer: RecordingWriter) { self.writer = writer }
 
     /// Returns instantaneous monotonic elapsed recording time (excluding paused intervals).
     public func currentElapsedTime() -> TimeInterval {
@@ -162,11 +177,28 @@ public final class ScreenRecorder {
         return elapsedTimeBase + max(0, ProcessInfo.processInfo.systemUptime - startUptime)
     }
 
+    @discardableResult
     public func startRecording(
         config: RecordingConfig,
         excludeWindowIDs: [CGWindowID] = [],
-        includeWindowIDs: [CGWindowID] = []
-    ) async throws {
+        includeWindowIDs: [CGWindowID] = [],
+        chooseEncoder: (@MainActor (RecordingEncoderWarning) async -> RecordingEncoderWarning.Choice)? = nil
+    ) async throws -> VideoCodec {
+        try await startRecording(
+            config: config, excludeWindowIDs: excludeWindowIDs, includeWindowIDs: includeWindowIDs,
+            canStartCapture: { true }, chooseEncoder: chooseEncoder
+        )
+    }
+
+    /// Check permission immediately before starting the stream and again before accepting its samples.
+    @discardableResult
+    public func startRecording(
+        config: RecordingConfig,
+        excludeWindowIDs: [CGWindowID] = [],
+        includeWindowIDs: [CGWindowID] = [],
+        canStartCapture: @MainActor () -> Bool,
+        chooseEncoder: (@MainActor (RecordingEncoderWarning) async -> RecordingEncoderWarning.Choice)? = nil
+    ) async throws -> VideoCodec {
         capsoLog("startRecording target=\(config.target)")
         guard state == .idle else { throw RecordingError.alreadyRecording }
 
@@ -175,69 +207,141 @@ public final class ScreenRecorder {
         displayedElapsedSeconds = 0
         elapsedTimeBase = 0
         recordingSessionID &+= 1
-        diskSpaceCheckInFlight = false
+        lastVideoWriteReport = RecordingVideoWriteReport()
         recordingConfig = config
+        writer = RecordingWriter()
         pauseTimeline = PauseTimeline()
 
+        let streamSetup: RecordingStreamSetup
+        let captureStream: SCStream
         do {
-            let fileURL = Self.recordingDirectory
-                .appendingPathComponent("capso_recording_\(UUID().uuidString).mov")
-            outputFileURL = fileURL
-
-            // Set up SCStream first (creates the dispatch queue)
-            let streamSetup = try await setupStream(
+            try Task.checkCancellation()
+            streamSetup = try await setupStream(
                 config: config, excludeWindowIDs: excludeWindowIDs, includeWindowIDs: includeWindowIDs
             )
             recordingSourceSize = streamSetup.sourceSize
+            try Task.checkCancellation()
+            var resolved = config
+            resolved.codec = try await RecordingEncoderWarning.resolve(
+                config: config, dimensions: streamSetup.dimensions, choose: chooseEncoder
+            )
+            recordingConfig = resolved
+
+            let fileURL = await Task.detached(priority: .userInitiated) {
+                Self.recordingDirectory.appendingPathComponent("capso_recording_\(UUID().uuidString).mov")
+            }.value
+            try Task.checkCancellation()
+            outputFileURL = fileURL
 
             // Create writer ON the recording dispatch queue (thread affinity —
             // AVAssetWriter's AAC encoder must be created and used on same thread)
             let wr = writer
-            let cfg = config
+            let sessionID = recordingSessionID
+            let frameLoss: @Sendable () -> Void = { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.recordingSessionID == sessionID, self.state.isActive else { return }
+                    self.onVideoFrameLoss?()
+                }
+            }
+            let failed = writerFailureHandler()
+            let cfg = resolved
             let timeline = pauseTimeline
-            let w = streamSetup.dimensions.w; let h = streamSetup.dimensions.h; let url = fileURL
+            let dimensions = streamSetup.dimensions
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                self.recordingQueue!.async {
+                wr.audioQueue.async {
                     do {
                         try wr.setup(
-                            outputURL: url, config: cfg, videoWidth: w, videoHeight: h,
-                            pauseTimeline: timeline
+                            outputURL: fileURL, config: cfg, videoWidth: dimensions.w, videoHeight: dimensions.h,
+                            // The exact video configuration has already been checked or explicitly accepted.
+                            hevcSupported: cfg.format == .video || VideoCodec.hevc.isHardwareSupported,
+                            pauseTimeline: timeline, onVideoFrameLoss: frameLoss, onWriterFailure: { _ = failed($0) }
                         )
                         cont.resume()
                     } catch { cont.resume(throwing: error) }
                 }
             }
-            try await stream?.startCapture()
+            guard let stream else { throw RecordingError.writerFailedToStart }
+            captureStream = stream
+        } catch {
+            await abortPreparation()
+            throw error
+        }
+
+        try await startPreparedCapture(
+            canStartCapture: canStartCapture,
+            start: { try await captureStream.startCapture() },
+            stop: { try await captureStream.stopCapture() }
+        )
+        pendingWindowOverlayRetry = streamSetup.overlayCropUnavailable
+        setWindowTracking(
+            streamSetup.windowCrop,
+            appliedSourceRect: streamSetup.windowCrop?.sourceRect,
+            initialWindowFrame: streamSetup.initialWindowFrame,
+            displays: streamSetup.displays
+        )
+        if let crop = streamSetup.windowCrop {
+            onTrackedWindowFrameChanged?(crop.windowFrame, crop.displayID)
+        } else if let initialWindowFrame = streamSetup.initialWindowFrame {
+            onTrackedWindowFrameChanged?(initialWindowFrame.frame, initialWindowFrame.displayID)
+        }
+        startElapsedTimer()
+        capsoLog("Recording started")
+        return writer.activeCodec
+    }
+
+    func startPreparedCapture(
+        canStartCapture: @MainActor () -> Bool,
+        start: @MainActor () async throws -> Void,
+        stop: @MainActor () async throws -> Void,
+        defaults: UserDefaults = .standard
+    ) async throws {
+        do {
+            guard let config = recordingConfig, let output = writer.output else {
+                throw RecordingError.writerFailedToStart
+            }
+            func validateStart() throws {
+                try Task.checkCancellation()
+                guard output.isCurrent, writer.error == nil else { throw RecordingError.writerFailedToStart }
+                guard canStartCapture(), !Task.isCancelled else { throw CancellationError() }
+            }
+
+            try validateStart()
+            try await start()
+            // Permission may have been withdrawn while ScreenCaptureKit was starting.
+            // Keep the writer inactive and the previous recovery marker intact until this succeeds.
+            do {
+                try validateStart()
+            } catch {
+                try? await stop()
+                throw error
+            }
             writer.activate()
-            InterruptedRecording.mark(
-                fileURL,
-                format: config.format,
-                recordingAreaSize: streamSetup.sourceSize
-            )
+            markForRecovery(output, format: config.format, size: recordingSourceSize ?? .zero, defaults: defaults)
             audioMonitor.start(
                 expectMicrophone: config.captureMicrophone,
                 expectSystemAudio: config.captureSystemAudio,
                 at: Date()
             )
-
             state = .recording
-            pendingWindowOverlayRetry = streamSetup.overlayCropUnavailable
-            setWindowTracking(
-                streamSetup.windowCrop,
-                appliedSourceRect: streamSetup.windowCrop?.sourceRect,
-                initialWindowFrame: streamSetup.initialWindowFrame,
-                displays: streamSetup.displays
-            )
-            if let crop = streamSetup.windowCrop {
-                onTrackedWindowFrameChanged?(crop.windowFrame, crop.displayID)
-            } else if let initialWindowFrame = streamSetup.initialWindowFrame {
-                onTrackedWindowFrameChanged?(initialWindowFrame.frame, initialWindowFrame.displayID)
-            }
-            startElapsedTimer()
-            capsoLog("Recording started")
         } catch {
-            state = .idle; await cleanup(removeOutputFile: true); throw error
+            await abortPreparation()
+            throw error
         }
+    }
+
+    private func abortPreparation() async {
+        await cleanup(removingOutputMatching: writer.output?.initialIdentity)
+        state = .idle
+    }
+
+    func markForRecovery(
+        _ output: RecordingOutputFile, format: RecordingFormat, size: CGSize,
+        defaults: UserDefaults = .standard, inProgressDirectory: URL = ScreenRecorder.inProgressDirectory
+    ) {
+        InterruptedRecording.mark(
+            output.url, format: format, recordingAreaSize: size, fileID: output.id, defaults: defaults
+        )
+        recovery = (defaults, inProgressDirectory)
     }
 
     public func pause() {
@@ -267,9 +371,13 @@ public final class ScreenRecorder {
         guard state == .recording || state == .paused else { throw RecordingError.notRecording }
 
         state = .stopping
+        defer { state = .idle }
         resetWindowCapture()
         stopElapsedTimer()
         writer.deactivate()
+        // A stalled first frame may expire while stopping capture or draining
+        // retries. Never adopt edits made during either wait as our empty file.
+        let cancellationIdentity = writer.cancellationIdentity
         if let s = stream, !streamInterrupted {
             do {
                 try await s.stopCapture()
@@ -278,38 +386,91 @@ public final class ScreenRecorder {
             }
         }
 
+        await writer.finalize()
+        lastVideoWriteReport = writer.videoWriteReport
+        if let error = writer.error {
+            capsoLog("Writer error: \(error)")
+            let canRecover = await finishFailedMovie(cancellationIdentity: cancellationIdentity)
+            throw RecordingError.writerFailed(error, canRecover: canRecover)
+        }
         guard writer.hasWrittenFrames else {
-            capsoLog("No frames written"); await cleanup(removeOutputFile: true); state = .idle
+            capsoLog("No frames written")
+            await cleanup(removingOutputMatching: cancellationIdentity)
             throw RecordingError.noFramesCaptured
         }
-
-        await writer.finalize()
-
-        if let e = writer.error {
-            capsoLog("Writer error: \(e)"); await cleanup(removeOutputFile: true); state = .idle
-            throw RecordingError.writerFailed(e)
+        guard let output = writer.output, output.url == outputFileURL, let cfg = recordingConfig,
+              let identity = output.identity else {
+            await cleanup()
+            throw RecordingError.writerFailed(CocoaError(.fileReadUnknown))
         }
 
-        guard let url = outputFileURL, let cfg = recordingConfig else {
-            await cleanup(); state = .idle; throw RecordingError.notRecording
-        }
-
+        let destination = Self.moveToTemporaryDirectory(output.url)
+        // A collision or cross-volume rename can leave the finished movie in InProgress.
+        let leftover = destination == output.url ? output.snapshot : nil
         let result = RecordingResult(
-            fileURL: Self.moveToTemporaryDirectory(url),
+            fileURL: destination,
             duration: elapsedTime,
             format: cfg.format,
             size: recordingSourceSize ?? .zero
         )
-        capsoLog("Done: \(url.lastPathComponent) \(elapsedTime)s")
-        await cleanup(); state = .idle
+        await cleanup(leftover: result.sourceIdentity == identity ? leftover : nil)
+        guard result.sourceIdentity == identity, DeliveryFileIdentity.of(result.fileURL) == identity else {
+            throw RecordingError.writerFailed(CocoaError(.fileReadUnknown))
+        }
+        capsoLog("Done: \(result.fileURL.lastPathComponent) \(elapsedTime)s")
         return result
+    }
+
+    private func finishFailedMovie(cancellationIdentity: DeliveryFileIdentity?) async -> Bool {
+        guard let output = writer.output, let snapshot = writer.failureSnapshot,
+              DeliveryFileIdentity.of(output.url) == snapshot else {
+            await cleanup()
+            return false
+        }
+        guard writer.hasWrittenMedia, snapshot.fileSize > 0 else {
+            await cleanup(removingOutputMatching: cancellationIdentity)
+            return false
+        }
+        guard let recovery else {
+            await cleanup()
+            return false
+        }
+        let sealed = sealFailedMovie()
+        let content = await Self.inspectFailedMovie(at: output.url)
+        let canRecover = sealed && content == .playable && DeliveryFileIdentity.of(output.url) == snapshot
+        await cleanup(preserveRecovery: canRecover, leftover: content == .incomplete ? snapshot : nil)
+        // A different recording can take the marker while loading the asset or resetting the writer.
+        guard canRecover, DeliveryFileIdentity.of(output.url) == snapshot else { return false }
+        return InterruptedRecording.hasSealedMarker(for: output.url, snapshot: snapshot, defaults: recovery.defaults)
+    }
+
+    private enum FailedMovieContent { case playable, incomplete, unknown }
+
+    private nonisolated static func inspectFailedMovie(at url: URL) async -> FailedMovieContent {
+        let asset = AVURLAsset(url: url)
+        do {
+            let (playable, duration) = try await asset.load(.isPlayable, .duration)
+            guard duration.isNumeric else { return .unknown }
+            guard duration > .zero,
+                  let track = try await asset.loadTracks(withMediaType: .video).first else { return .incomplete }
+            let range = try await track.load(.timeRange)
+            guard range.duration.isNumeric else { return .unknown }
+            guard range.duration > .zero else { return .incomplete }
+            return playable ? .playable : .unknown
+        } catch let error as AVError where error.code == .fileFailedToParse {
+            // The writer failed before the first complete movie fragment.
+            return .incomplete
+        } catch {
+            // A temporary read failure must never authorize expiry of the movie.
+            return .unknown
+        }
     }
 
     /// A finished recording needs no crash protection, so it goes where the system cleans up after us.
     public static func moveToTemporaryDirectory(_ url: URL) -> URL {
         let destination = FileManager.default.temporaryDirectory.appendingPathComponent(url.lastPathComponent)
-        // `rename` fails rather than copying gigabytes when the directories are on different volumes.
-        return rename(url.path, destination.path) == 0 ? destination : url
+        // Never overwrite a collision or copy gigabytes across volumes.
+        return renamex_np(url.path, destination.path, UInt32(RENAME_EXCL)) == 0 ? destination : url
     }
 
     // MARK: - SCStream
@@ -379,9 +540,9 @@ public final class ScreenRecorder {
             }
         }
 
-        let queue = DispatchQueue(label: "com.capso.recording", qos: .userInteractive)
-        self.recordingQueue = queue
-        try captureStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: queue)
+        let queue = wr.audioQueue
+        let videoQueue = DispatchQueue(label: "com.capso.recording.video", qos: .userInteractive)
+        try captureStream.addStreamOutput(output, type: .screen, sampleHandlerQueue: videoQueue)
         if config.captureSystemAudio {
             try captureStream.addStreamOutput(output, type: .audio, sampleHandlerQueue: queue)
         }
@@ -747,6 +908,26 @@ public final class ScreenRecorder {
         return shareableOnScreen
     }
 
+    @discardableResult
+    private func sealFailedMovie() -> Bool {
+        guard let output = writer.output, let snapshot = writer.failureSnapshot, let recovery else { return false }
+        return InterruptedRecording.seal(output.url, snapshot: snapshot, defaults: recovery.defaults)
+    }
+
+    func writerFailureHandler() -> @Sendable (Error) -> Task<Void, Never> {
+        let sessionID = recordingSessionID
+        return { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.recordingSessionID == sessionID else { return }
+                self.sealFailedMovie()
+                guard self.state.isActive else { return }
+                self.writer.deactivate()
+                self.stopElapsedTimer()
+                self.onWriterFailure?(error)
+            }
+        }
+    }
+
     func handleStreamStopped(error: Error) {
         guard state.isActive, !streamInterrupted else {
             capsoLog("Ignoring stream stop in state=\(state.rawValue)")
@@ -795,51 +976,61 @@ public final class ScreenRecorder {
         }
     }
 
+    private var currentExportDirectory: URL? {
+        if let exportDirectoryForDiskChecks { return exportDirectoryForDiskChecks() }
+        return recordingConfig?.exportDirectoryURL
+    }
+
     func scheduleDiskSpaceCheckIfDue(elapsed: TimeInterval) {
-        guard state == .recording, !diskSpaceLowReported, !diskSpaceCheckInFlight,
+        guard state == .recording, !diskSpaceLowReported,
               elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
         lastDiskSpaceCheck = elapsed
-        diskSpaceCheckInFlight = true
-        pendingDiskSpaceCheckCount += 1
-        let capturedSessionID = recordingSessionID
+        checkDiskSpace(.recording)
+        checkDiskSpace(.export)
+    }
+
+    private func checkDiskSpace(_ volume: DiskVolume) {
+        guard state == .recording, !diskSpaceLowReported else { return }
+        let directory = volume == .recording ? outputFileURL?.deletingLastPathComponent() : currentExportDirectory
+        // A network lookup may outlive several timer ticks or even a recording.
+        // Keep one lookup per volume and coalesce missed checks for the newest session.
+        if var running = diskSpaceChecks[volume] {
+            running.recheckSessionID = recordingSessionID
+            if running.directory != directory { running.superseded = true }
+            diskSpaceChecks[volume] = running
+            return
+        }
+        guard volume == .recording || directory != nil else { return }
+        diskSpaceChecks[volume] = DiskSpaceCheck(directory: directory)
+        let sessionID = recordingSessionID
         let provider = availableDiskBytes
-        let exportDirectory = recordingConfig?.exportDirectoryURL
-        let recordingDirectory = Self.recordingDirectory
-        diskSpaceQueue.async { [weak self] in
-            let available = [exportDirectory, recordingDirectory]
-                .compactMap { $0 }
-                .compactMap(provider)
-                .min()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let available = provider(directory ?? Self.recordingDirectory)
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.recordingSessionID == capturedSessionID {
-                    self.diskSpaceCheckInFlight = false
-                }
-                self.applyDiskSpaceCheckResult(available: available, sessionID: capturedSessionID)
-                self.finishPendingDiskSpaceCheck()
+                self?.finishDiskSpaceCheck(volume, sessionID: sessionID, available: available)
             }
         }
     }
 
-    internal func waitForPendingDiskSpaceCheckForTesting() async {
-        guard pendingDiskSpaceCheckCount > 0 else { return }
-        await withCheckedContinuation { continuation in
-            if pendingDiskSpaceCheckCount == 0 {
-                continuation.resume()
-            } else {
-                diskSpaceCheckWaiters.append(continuation)
-            }
+    private func finishDiskSpaceCheck(_ volume: DiskVolume, sessionID: UInt64, available: Int64?) {
+        guard let check = diskSpaceChecks.removeValue(forKey: volume) else { return }
+        let changed = sessionID == recordingSessionID && volume == .export
+            && (check.superseded || check.directory != currentExportDirectory)
+        if !changed {
+            applyDiskSpaceCheckResult(available: available, sessionID: sessionID)
         }
-    }
-
-    private func finishPendingDiskSpaceCheck() {
-        pendingDiskSpaceCheckCount = max(0, pendingDiskSpaceCheckCount - 1)
-        guard pendingDiskSpaceCheckCount == 0, !diskSpaceCheckWaiters.isEmpty else { return }
+        if changed || check.recheckSessionID == recordingSessionID {
+            checkDiskSpace(volume)
+        }
+        guard diskSpaceChecks.isEmpty, !diskSpaceCheckWaiters.isEmpty else { return }
         let waiters = diskSpaceCheckWaiters
         diskSpaceCheckWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume()
-        }
+        for waiter in waiters { waiter.resume() }
+    }
+
+    func waitForPendingDiskSpaceCheckForTesting() async {
+        guard !diskSpaceChecks.isEmpty else { return }
+        await withCheckedContinuation { diskSpaceCheckWaiters.append($0) }
     }
 
     private func applyDiskSpaceCheckResult(available: Int64?, sessionID: UInt64) {
@@ -862,20 +1053,30 @@ public final class ScreenRecorder {
         elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartUptime = nil
     }
 
-    private func cleanup(removeOutputFile: Bool = false) async {
+    private func cleanup(
+        removingOutputMatching identity: DeliveryFileIdentity? = nil, preserveRecovery: Bool = false,
+        leftover: DeliveryFileIdentity? = nil
+    ) async {
         recordingSessionID &+= 1
         resetWindowCapture()
-        diskSpaceCheckInFlight = false
-        if removeOutputFile, let url = outputFileURL {
-            try? FileManager.default.removeItem(at: url)
-        }
+        let output = writer.output
+        let recovery = self.recovery
+        self.recovery = nil
         outputFileURL = nil
-        stream = nil; streamOutput = nil; recordingConfig = nil; recordingQueue = nil; recordingSourceSize = nil
+        stream = nil; streamOutput = nil; recordingConfig = nil; recordingSourceSize = nil
         streamInterrupted = false
         lastDiskSpaceCheck = 0; lastAudioIssueCheck = 0; diskSpaceLowReported = false
         elapsedTimeBase = 0
-        writer.reset(); stopElapsedTimer()
-        InterruptedRecording.clear()
+        stopElapsedTimer()
+        await Task.detached(priority: .userInitiated) { [writer] in
+            writer.reset(cancellingOutputMatching: identity)
+            if let output, let identity, output.identity == identity {
+                _ = unlink(output.url.path)
+            }
+        }.value
+        if let recovery, let output, !preserveRecovery {
+            InterruptedRecording.finish(output, in: recovery.directory, leftover: leftover, defaults: recovery.defaults)
+        }
     }
 }
 
@@ -1070,39 +1271,61 @@ final class RecordingWriter: @unchecked Sendable {
     static let systemAudioTrackTitle = "System Audio"
     static let microphoneTrackTitle = "Microphone"
 
-    /// Narrow lock protecting lightweight control/state flags (`active`, `sessionStarted`,
-    /// `pauseTimeline`, and writer references). Never held across `AVAssetWriterInput.append`
-    /// or `createCleanAudioBuffer` so `@MainActor` `deactivate()`/`hasWrittenFrames`
-    /// never stall behind VideoToolbox encode or fragment flushes.
+    // The video input owns its append lock. Audio and lifecycle changes acquire
+    // audioLock before stateLock and never hold stateLock during media writes.
     private let stateLock = NSLock()
-    /// Serializes `AVAssetWriterInput.append`, `setup`, `finalize` (`markAsFinished`), and `reset`.
-    /// Lock ordering invariant: whenever both locks are acquired, always acquire `appendLock` first.
-    private let appendLock = NSLock()
+    private let audioLock = NSLock()
+    let audioQueue = DispatchQueue(label: "com.capso.recording.audio", qos: .userInteractive)
+    private var startupSystemAudio = RecordingStartupAudio()
+    private var startupMicAudio = RecordingStartupAudio()
     private var assetWriter: AVAssetWriter?
-    private var videoInput: AVAssetWriterInput?
+    private var outputFile: RecordingOutputFile?
+    private var failureMonitor: RecordingWriterFailureMonitor?
+    var failureSnapshot: DeliveryFileIdentity? { stateLock.withLock { failureMonitor?.snapshot } }
+    var output: RecordingOutputFile? { stateLock.withLock { outputFile } }
+    private var videoInput: RecordingVideoInput?
     private var sysAudioInput: AVAssetWriterInput?
     private var micAudioInput: AVAssetWriterInput?
-    private var sessionStarted = false
     private var active = false
     private var _written = false
+    private var wroteAudio = false
     private var _activeCodec: VideoCodec = .h264
     private var pauseTimeline = PauseTimeline()
-
-    // Protected by `stateLock` (written under `appendLock` + `stateLock`):
     private var sessionStartPTS: CMTime = .invalid
-    // Protected exclusively by `appendLock`:
-    private var writtenFlag = false
-    private var lastWrittenVideoPTS: CMTime = .invalid
     private var lastWrittenSysAudioPTS: CMTime = .invalid
     private var lastWrittenMicAudioPTS: CMTime = .invalid
 
-    init() {}
+    private let isVideoReady: @Sendable (AVAssetWriterInput) -> Bool
+    private let startSession: @Sendable (AVAssetWriter, CMTime) -> Void
+
+    init(
+        isVideoReady: @escaping @Sendable (AVAssetWriterInput) -> Bool = { $0.isReadyForMoreMediaData },
+        startSession: @escaping @Sendable (AVAssetWriter, CMTime) -> Void = { $0.startSession(atSourceTime: $1) }
+    ) {
+        self.startSession = startSession
+        self.isVideoReady = isVideoReady
+    }
+
+    var videoWriteReport: RecordingVideoWriteReport {
+        stateLock.withLock { videoInput }?.report ?? RecordingVideoWriteReport()
+    }
 
     var hasWrittenFrames: Bool { stateLock.withLock { _written } }
+    var hasWrittenMedia: Bool { stateLock.withLock { _written || wroteAudio } }
+
+    // Until a media input accepts a sample, the writer cannot account for
+    // any edits to its newly created empty file.
+    var cancellationIdentity: DeliveryFileIdentity? {
+        let (file, hasMedia) = stateLock.withLock { (outputFile, _written || wroteAudio) }
+        return hasMedia ? file?.identity : file?.initialIdentity
+    }
+
     var activeCodec: VideoCodec { stateLock.withLock { _activeCodec } }
     var error: Error? {
         stateLock.withLock {
-            assetWriter?.status == .failed ? assetWriter?.error : nil
+            if let error = failureMonitor?.error { return error }
+            guard assetWriter?.status == .failed else { return nil }
+            return assetWriter?.error ?? CocoaError(.fileWriteUnknown)
         }
     }
 
@@ -1130,33 +1353,23 @@ final class RecordingWriter: @unchecked Sendable {
         let fpsR = Float(min(clampedFPS, 60)) / 30.0
         let baseBitrate = 5_000_000 + pixels / ref * 2_000_000 + fpsR * 5_000_000
 
-        switch resolvedCodec {
-        case .hevc:
-            let hevcBitrate = Int((baseBitrate * hevcBitrateFactor).rounded())
-            return [
-                AVVideoCodecKey: AVVideoCodecType.hevc,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: hevcBitrate,
-                    AVVideoMaxKeyFrameIntervalKey: clampedFPS * 2,
-                    AVVideoAllowFrameReorderingKey: false,
-                    AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
-                ] as [String: Any],
-            ]
-        case .h264:
-            return [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: width,
-                AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: Int(baseBitrate.rounded()),
-                    AVVideoMaxKeyFrameIntervalKey: clampedFPS * 2,
-                    AVVideoAllowFrameReorderingKey: false,
-                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                ] as [String: Any],
-            ]
-        }
+        let hevc = resolvedCodec == .hevc
+        let bitrate = hevc ? baseBitrate * hevcBitrateFactor : baseBitrate
+        return [
+            AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoEncoderSpecificationKey: [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: true
+            ],
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: Int(bitrate.rounded()),
+                AVVideoExpectedSourceFrameRateKey: clampedFPS,
+                AVVideoMaxKeyFrameIntervalKey: clampedFPS * 2,
+                AVVideoAllowFrameReorderingKey: false,
+                AVVideoProfileLevelKey: hevc ? kVTProfileLevel_HEVC_Main_AutoLevel as String : AVVideoProfileLevelH264HighAutoLevel,
+            ] as [String: Any],
+        ]
     }
 
     /// Set up the writer with ALL inputs, then startWriting.
@@ -1166,9 +1379,11 @@ final class RecordingWriter: @unchecked Sendable {
         videoWidth: Int,
         videoHeight: Int,
         hevcSupported: Bool = VideoCodec.hevc.isHardwareSupported,
-        pauseTimeline: PauseTimeline = PauseTimeline()
+        pauseTimeline: PauseTimeline = PauseTimeline(),
+        onVideoFrameLoss: @escaping @Sendable () -> Void = {},
+        onWriterFailure: @escaping @Sendable (Error) -> Void = { _ in }
     ) throws {
-        appendLock.lock(); defer { appendLock.unlock() }
+        audioLock.lock(); defer { audioLock.unlock() }
         stateLock.lock(); defer { stateLock.unlock() }
 
         // .mov container (NOT .mp4)
@@ -1186,11 +1401,30 @@ final class RecordingWriter: @unchecked Sendable {
             hevcSupported: hevcSupported
         )
 
+        guard w.canApply(outputSettings: videoSettings, forMediaType: .video) else {
+            throw RecordingError.writerSetupFailed("Unsupported video settings")
+        }
         let vi = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         vi.expectsMediaDataInRealTime = true
         guard w.canAdd(vi) else { throw RecordingError.writerSetupFailed("Can't add video input") }
         w.add(vi)
-        videoInput = vi
+        videoInput = RecordingVideoInput(
+            writer: w, input: vi, timeline: pauseTimeline, isReady: isVideoReady,
+            startSession: { [weak self] writer, start in
+                guard let self else { return }
+                self.startSession(writer, start)
+                self.stateLock.withLock { self.sessionStartPTS = start }
+                if config.captureSystemAudio || config.captureMicrophone {
+                    self.audioQueue.async { [weak self] in
+                        self?.audioLock.withLock { self?.drainStartupAudio() }
+                    }
+                }
+            },
+            firstFrameWritten: { [weak self] in
+                self?.stateLock.withLock { self?._written = true }
+            },
+            frameLoss: onVideoFrameLoss
+        )
 
         // Two separate audio inputs: one for system audio, one for the microphone.
         let audioSettings: [String: Any] = [
@@ -1222,6 +1456,9 @@ final class RecordingWriter: @unchecked Sendable {
             capsoLog("startWriting FAILED: \(String(describing: w.error))")
             throw RecordingError.writerFailedToStart
         }
+        guard let output = RecordingOutputFile(outputURL) else { throw RecordingError.writerFailedToStart }
+        outputFile = output
+        failureMonitor = RecordingWriterFailureMonitor(writer: w, output: output, onFailure: onWriterFailure)
         _activeCodec = resolvedCodec
         capsoLog("Writer started: \(videoWidth)x\(videoHeight) \(resolvedCodec.rawValue), sysAudio=\(sysAudioInput != nil), mic=\(micAudioInput != nil)")
 
@@ -1230,13 +1467,13 @@ final class RecordingWriter: @unchecked Sendable {
     }
 
     private func resetTimingLocked() {
-        sessionStarted = false
         active = false
         _written = false
-        writtenFlag = false
+        wroteAudio = false
         pauseTimeline = PauseTimeline()
         sessionStartPTS = .invalid
-        lastWrittenVideoPTS = .invalid
+        startupSystemAudio = RecordingStartupAudio()
+        startupMicAudio = RecordingStartupAudio()
         lastWrittenSysAudioPTS = .invalid
         lastWrittenMicAudioPTS = .invalid
         sysAudioLogCount = 0
@@ -1256,135 +1493,61 @@ final class RecordingWriter: @unchecked Sendable {
     }
 
     func appendVideo(_ buf: CMSampleBuffer) {
-        appendLock.withLock {
-            let snapshot: (
-                writer: AVAssetWriter,
-                videoInput: AVAssetWriterInput,
-                sessionStarted: Bool,
-                sessionStartPTS: CMTime,
-                pauseTimeline: PauseTimeline
-            )? = stateLock.withLock {
-                guard active, let w = assetWriter, let vi = videoInput else { return nil }
-                return (w, vi, sessionStarted, sessionStartPTS, pauseTimeline)
-            }
-            guard let snapshot else { return }
-            let w = snapshot.writer
-            let vi = snapshot.videoInput
-            guard w.status == .writing, vi.isReadyForMoreMediaData else { return }
-
-            let rawPTS = CMSampleBufferGetPresentationTimeStamp(buf)
-            guard rawPTS.isValid, !rawPTS.isIndefinite else { return }
-
-            guard let adjustedPTS = snapshot.pauseTimeline.adjustedTime(for: rawPTS),
-                  adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return }
-            if snapshot.sessionStarted {
-                if snapshot.sessionStartPTS.isValid, CMTimeCompare(adjustedPTS, snapshot.sessionStartPTS) < 0 {
-                    return
-                }
-                if lastWrittenVideoPTS.isValid, CMTimeCompare(adjustedPTS, lastWrittenVideoPTS) <= 0 {
-                    return
-                }
-            }
-            // Skip CMSampleBufferCreateCopyWithNewTiming when no pause offset shifted PTS.
-            let bufferToWrite: CMSampleBuffer
-            if CMTimeCompare(adjustedPTS, rawPTS) == 0 {
-                bufferToWrite = buf
-            } else {
-                guard let retimed = Self.copy(buf, presentationTime: adjustedPTS) else { return }
-                bufferToWrite = retimed
-            }
-
-            if !snapshot.sessionStarted {
-                let stillActive = stateLock.withLock { () -> Bool in
-                    guard active else { return false }
-                    sessionStarted = true
-                    sessionStartPTS = adjustedPTS
-                    return true
-                }
-                guard stillActive else { return }
-                w.startSession(atSourceTime: adjustedPTS)
-
-                if let pb = CMSampleBufferGetImageBuffer(buf) {
-                    capsoLog("Session started: \(CVPixelBufferGetWidth(pb))x\(CVPixelBufferGetHeight(pb)) at \(adjustedPTS.seconds)s")
-                }
-            }
-
-            if !vi.append(bufferToWrite) {
-                capsoLog("Video append FAILED: \(String(describing: w.error))")
-            } else {
-                lastWrittenVideoPTS = adjustedPTS
-                if !writtenFlag {
-                    writtenFlag = true
-                    stateLock.withLock { _written = true }
-                }
-            }
-        }
-    }
-
-    private static func copy(_ buf: CMSampleBuffer, presentationTime: CMTime) -> CMSampleBuffer? {
-        var timing = CMSampleTimingInfo(
-            duration: CMSampleBufferGetDuration(buf),
-            presentationTimeStamp: presentationTime,
-            decodeTimeStamp: .invalid
-        )
-        var copy: CMSampleBuffer?
-        guard CMSampleBufferCreateCopyWithNewTiming(
-            allocator: nil, sampleBuffer: buf,
-            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-            sampleBufferOut: &copy
-        ) == noErr else { return nil }
-        return copy
+        let input = stateLock.withLock { active ? videoInput : nil }
+        input?.append(buf)
     }
 
     private var sysAudioLogCount = 0
     private var micAudioLogCount = 0
 
     func appendSystemAudio(_ buf: CMSampleBuffer) {
-        appendLock.lock(); defer { appendLock.unlock() }
-        appendAudio(
-            buf,
-            isMicrophone: false,
-            lastWrittenPTS: &lastWrittenSysAudioPTS,
-            label: "sys",
-            logCount: &sysAudioLogCount
-        )
+        acceptAudio(buf, isMicrophone: false)
     }
 
     func appendMicAudio(_ buf: CMSampleBuffer) {
-        appendLock.lock(); defer { appendLock.unlock() }
-        appendAudio(
-            buf,
-            isMicrophone: true,
-            lastWrittenPTS: &lastWrittenMicAudioPTS,
-            label: "mic",
-            logCount: &micAudioLogCount
-        )
+        acceptAudio(buf, isMicrophone: true)
+    }
+
+    private func acceptAudio(_ buf: CMSampleBuffer, isMicrophone: Bool) {
+        audioLock.lock(); defer { audioLock.unlock() }
+        let (active, start) = stateLock.withLock { (self.active, sessionStartPTS) }
+        guard active, (isMicrophone ? micAudioInput : sysAudioInput) != nil else { return }
+        guard start.isValid else {
+            if isMicrophone { startupMicAudio.append(buf) } else { startupSystemAudio.append(buf) }
+            return
+        }
+        // This callback may have overtaken the flush scheduled by the video queue.
+        drainStartupAudio()
+        writeAudio(buf, isMicrophone: isMicrophone, start: start)
+    }
+
+    private func drainStartupAudio() {
+        guard !startupSystemAudio.samples.isEmpty || !startupMicAudio.samples.isEmpty else { return }
+        let start = stateLock.withLock { sessionStartPTS }
+        guard start.isValid else { return }
+        for sample in startupSystemAudio.take() { writeAudio(sample, isMicrophone: false, start: start) }
+        for sample in startupMicAudio.take() { writeAudio(sample, isMicrophone: true, start: start) }
+    }
+
+    private func writeAudio(_ buf: CMSampleBuffer, isMicrophone: Bool, start: CMTime) {
+        if isMicrophone {
+            appendAudio(buf, input: micAudioInput, start: start, lastWrittenPTS: &lastWrittenMicAudioPTS,
+                        label: "mic", logCount: &micAudioLogCount)
+        } else {
+            appendAudio(buf, input: sysAudioInput, start: start, lastWrittenPTS: &lastWrittenSysAudioPTS,
+                        label: "sys", logCount: &sysAudioLogCount)
+        }
     }
 
     private func appendAudio(
         _ buf: CMSampleBuffer,
-        isMicrophone: Bool,
+        input: AVAssetWriterInput?,
+        start: CMTime,
         lastWrittenPTS: inout CMTime,
         label: String,
         logCount: inout Int
     ) {
-        // Drop audio before video starts the session or when the writer is inactive.
-        let snapshot: (
-            writer: AVAssetWriter,
-            audioInput: AVAssetWriterInput,
-            sessionStartPTS: CMTime,
-            pauseTimeline: PauseTimeline
-        )? = stateLock.withLock {
-            guard active, sessionStarted,
-                  let w = assetWriter,
-                  let ai = isMicrophone ? micAudioInput : sysAudioInput else { return nil }
-            return (w, ai, sessionStartPTS, pauseTimeline)
-        }
-        guard let snapshot else { return }
-        let w = snapshot.writer
-        let ai = snapshot.audioInput
-        guard w.status == .writing else { return }
-
+        guard let w = assetWriter, let ai = input, w.status == .writing else { return }
         guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee,
               asbd.mSampleRate > 0 else { return }
@@ -1392,13 +1555,23 @@ final class RecordingWriter: @unchecked Sendable {
         if logCount == 0 {
             capsoLog("\(label) audio: rate=\(asbd.mSampleRate) ch=\(asbd.mChannelsPerFrame) flags=\(asbd.mFormatFlags) samples=\(sampleCount)")
         }
-        snapshot.pauseTimeline.forEachAudioSegment(
+        pauseTimeline.forEachAudioSegment(
             pts: CMSampleBufferGetPresentationTimeStamp(buf),
             duration: CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(asbd.mSampleRate)),
             sampleCount: sampleCount
         ) { segment in
-            if snapshot.sessionStartPTS.isValid, CMTimeCompare(segment.presentationTime, snapshot.sessionStartPTS) < 0 {
-                return
+            var segment = segment
+            if segment.presentationTime < start {
+                let trim = CMTimeConvertScale(
+                    start - segment.presentationTime, timescale: CMTimeScale(asbd.mSampleRate),
+                    method: .roundTowardPositiveInfinity
+                )
+                guard trim.isNumeric, trim.value >= 0, trim.value < segment.sampleRange.count else { return }
+                let first = segment.sampleRange.lowerBound + Int(trim.value)
+                segment = PauseTimeline.AudioSegment(
+                    sampleRange: first..<segment.sampleRange.upperBound,
+                    presentationTime: segment.presentationTime + trim
+                )
             }
             if lastWrittenPTS.isValid, CMTimeCompare(segment.presentationTime, lastWrittenPTS) <= 0 {
                 return
@@ -1407,6 +1580,7 @@ final class RecordingWriter: @unchecked Sendable {
                   let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
             else { return }
             if ai.append(clean) {
+                if !lastWrittenPTS.isValid { stateLock.withLock { wroteAudio = true } }
                 lastWrittenPTS = segment.presentationTime
                 if logCount == 0 { capsoLog("\(label) append OK"); logCount += 1 }
             } else if logCount < 3 {
@@ -1506,30 +1680,48 @@ final class RecordingWriter: @unchecked Sendable {
         return result
     }
 
-    private struct Refs { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }
-    private func refs() -> Refs {
-        stateLock.withLock {
-            Refs(w: assetWriter, v: videoInput, sa: sysAudioInput, ma: micAudioInput)
-        }
-    }
-
     func finalize() async {
-        stateLock.withLock {
-            active = false
+        deactivate()
+        let (writer, video) = stateLock.withLock { (assetWriter, videoInput) }
+        let retry = video?.stopAccepting()
+        guard let writer, writer.status == .writing, let output, output.isCurrent else {
+            video?.cancel()
+            await retry?.value
+            return
         }
-        // Acquire `appendLock` so any in-flight `appendVideo`/`appendAudio` finishes before
-        // calling `markAsFinished()` on the inputs.
-        let writerToFinish: AVAssetWriter? = appendLock.withLock {
-            let r = refs()
-            r.v?.markAsFinished(); r.sa?.markAsFinished(); r.ma?.markAsFinished()
-            return r.w
+        // Cancellation can unlink the movie. Only reset may do that, using
+        // the full identity captured before stopping.
+        guard stateLock.withLock({ sessionStartPTS.isValid }) else { return }
+        // Finish audio before waiting for a trailing video frame so interleaving
+        // cannot stall a writer that is waiting for the other track to end.
+        audioLock.withLock {
+            drainStartupAudio()
+            sysAudioInput?.markAsFinished()
+            micAudioInput?.markAsFinished()
         }
-        if let w = writerToFinish, w.status == .writing { await w.finishWriting() }
+        await retry?.value
+        if writer.status == .writing, hasWrittenFrames, output.isCurrent {
+            video?.markAsFinished()
+            await writer.finishWriting()
+        }
     }
 
     func reset() {
-        appendLock.lock(); defer { appendLock.unlock() }
+        reset(cancellingOutputMatching: cancellationIdentity)
+    }
+
+    func reset(cancellingOutputMatching identity: DeliveryFileIdentity?) {
+        deactivate()
+        stateLock.withLock { videoInput }?.cancel()
+        audioLock.lock(); defer { audioLock.unlock() }
+        // AVAssetWriter.cancelWriting unlinks its URL, including a replacement file.
+        if let writer = stateLock.withLock({ assetWriter }), writer.status == .writing,
+           let identity, output?.identity == identity {
+            writer.cancelWriting()
+        }
         stateLock.lock(); defer { stateLock.unlock() }
+        outputFile = nil
+        failureMonitor = nil
         assetWriter = nil; videoInput = nil; sysAudioInput = nil; micAudioInput = nil
         _activeCodec = .h264
         resetTimingLocked()

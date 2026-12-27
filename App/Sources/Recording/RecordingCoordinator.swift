@@ -42,6 +42,8 @@ final class RecordingCoordinator {
     private var windowSelectionTask: Task<Void, Never>?
     private var selectionFlowToken: UInt64 = 0
     private var cockpitPanel: RecordingCockpitPanel?
+    private enum FrameLossWarning { case none, pending, ignored }
+    @ObservationIgnored private var frameLossWarning = FrameLossWarning.none
     private var selectionBorderWindow: StageSelectionFrameWindow?
     private var selectionDimensionBadgePanel: CaptureSelectionDimensionBadgePanel?
     private var teleprompterWindow: TeleprompterWindow?
@@ -70,8 +72,11 @@ final class RecordingCoordinator {
     private var pendingRecordingFlowToken: UInt64 = 0
     weak var overlaySessionArbiter: OverlaySessionArbiter?
     private var arbiterHandle: OverlaySessionHandle?
-    @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor { [weak self] in
-        self?.cancelPendingRecordingFlow()
+    @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor(
+        onConsume: { [weak self] in self?.acceptRecordingEscape() }
+    ) { [weak self] in
+        guard let self else { return }
+        if !self.cancelCockpitSheet() { self.cancelPendingRecordingFlow() }
     }
     @ObservationIgnored private lazy var discardConfirmationEscapeMonitor = RecordingEscapeMonitor { [weak self] in
         self?.cancelActiveDiscardConfirmation()
@@ -99,6 +104,8 @@ final class RecordingCoordinator {
     }
     private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
     private var cachedClipboardCopies: [URL: CachedClipboardCopy] = [:]
+    @ObservationIgnored private weak var recordingWarningToast: ToastWindow?
+    @ObservationIgnored private var recordingWarningSession: UInt64 = 0
 
     // Selection state
     private var selectedRect: CGRect = .zero
@@ -119,7 +126,16 @@ final class RecordingCoordinator {
         let result: RecordingResult
         let codec: VideoCodec
         let displayID: CGDirectDisplayID
-        let sourceIdentity: DeliveryFileIdentity?
+    }
+
+    private struct RecordingPreparation {
+        let sessionToken: UInt64
+        let request: RecordingRequest
+        let config: RecordingConfig
+        let displayID: CGDirectDisplayID
+        let restoredCamera: CameraPiPRestorationState?
+        let cameraSession: UInt64
+        let options: RecordingCaptureOptions
     }
 
     private struct RecordingDeliveryConfiguration {
@@ -136,13 +152,15 @@ final class RecordingCoordinator {
     private(set) var isStartingRecording = false
     private var recordingStartupTask: Task<Void, Never>?
     private var recordingSessionToken: UInt64 = 0
-    private var preflightCameraSessionToken: UInt64 = 0
+    @ObservationIgnored private var cancelledPreflightToken: UInt64?
     private var launchedFromSetupCockpit = false
     private var lowDiskPreflightTask: Task<Void, Never>?
     @ObservationIgnored
-    var startRecorderForTesting: (@MainActor (RecordingConfig, [CGWindowID]) async throws -> Void)?
-    @ObservationIgnored
-    var startRecorderWithIncludedWindowsForTesting: (@MainActor (RecordingConfig, [CGWindowID], [CGWindowID]) async throws -> Void)?
+    var preflightAvailableBytes: @Sendable (URL) -> Int64? = DiskSpace.availableBytes(at:)
+    @ObservationIgnored lazy var startRecorder: @MainActor (
+        RecordingConfig, [CGWindowID], [CGWindowID], @MainActor () -> Bool,
+        (@MainActor (RecordingEncoderWarning) async -> RecordingEncoderWarning.Choice)?
+    ) async throws -> VideoCodec = recorder.startRecording
     @ObservationIgnored
     var updateWindowRecordingOverlaysForTesting: (@MainActor ([CGWindowID]) -> Void)?
     @ObservationIgnored
@@ -167,7 +185,9 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var inputMonitoringGrantedProviderForTesting: (@MainActor () -> Bool)?
     @ObservationIgnored
-    var deviceCatalogForTesting: CaptureDeviceCatalog?
+    var installKeyPressMonitor: @MainActor (KeyPressMonitor) -> Void = { monitor in
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { monitor.start() }
+    }
     @ObservationIgnored
     var requestCameraAccessAndStartForTesting: (@MainActor () async throws -> Void)?
     @ObservationIgnored
@@ -175,10 +195,20 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var showDiskSpaceLowToastForTesting: (@MainActor () -> Void)?
     @ObservationIgnored
+    var showRecordingFailureForTesting: (@MainActor () -> Void)?
+    @ObservationIgnored
     var additionalExcludedRecordingWindowsProvider: (@MainActor () -> [NSWindow?])?
     var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var discardConfirmationEscapeMonitorForTesting: RecordingEscapeMonitor { discardConfirmationEscapeMonitor }
-    var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
+    var recordingStartupTaskForTesting: Task<Void, Never>? {
+        guard let check = lowDiskPreflightTask else { return recordingStartupTask }
+        let token = recordingSessionToken
+        return Task { [weak self] in
+            await check.value
+            guard let self, self.recordingSessionToken == token else { return }
+            await self.recordingStartupTask?.value
+        }
+    }
     var recordingSessionTokenForTesting: UInt64 { recordingSessionToken }
     var cameraPiPWindowForTesting: CameraPiPWindow? { cameraPiPWindow }
     var keyPressOverlayWindowForTesting: KeyPressOverlayWindow? { keyPressOverlayWindow }
@@ -210,7 +240,7 @@ final class RecordingCoordinator {
         self.settings = settings
         self.cameraManager = cameraManager ?? CameraManager()
         self.previewStack = previewStack ?? CaptureResultStack(settings: settings)
-        CaptureDeviceCatalog.shared.prewarm()
+        self.cameraManager.deviceCatalog.prewarm()
         Task { @MainActor [weak self] in
             await self?.cameraManager.refreshDevicesAsync()
         }
@@ -223,8 +253,15 @@ final class RecordingCoordinator {
         recorder.onStreamInterrupted = { [weak self] error in
             self?.handleRecordingInterrupted(error: error)
         }
+        recorder.exportDirectoryForDiskChecks = { [weak settings] in settings?.recordingExportDirectory }
         recorder.onDiskSpaceLow = { [weak self] in
             self?.handleDiskSpaceLow()
+        }
+        recorder.onWriterFailure = { [weak self] _ in
+            self?.stopRecording()
+        }
+        recorder.onVideoFrameLoss = { [weak self] in
+            self?.showFrameLossWarning()
         }
         recorder.onAudioIssue = { [weak self] issue in
             self?.showAudioWarning(for: issue)
@@ -241,12 +278,9 @@ final class RecordingCoordinator {
             self?.syncSetupToolbarWindowSourceSizeIfNeeded()
             if let panel = self?.cockpitPanel, panel.state.phase == .setup {
                 panel.toolbarState.syncCodecFromSettings()
+                panel.toolbarState.cancelPendingRecordingIfSettingsChanged()
             }
         }
-    }
-
-    deinit {
-        // RecordingEscapeMonitor cleans up its own tap/monitors in its deinit.
     }
 
     /// Whether a camera PiP is currently live or an activation task is in flight.
@@ -261,22 +295,16 @@ final class RecordingCoordinator {
 
     /// Toggles the floating camera PiP overlay on/off from the menu bar.
     func toggleStandaloneCameraOverlay() {
-        if standaloneCameraOverlayTask != nil {
+        if standaloneCameraOverlayTask != nil || isStandaloneCameraOverlayVisible {
             dismissStandaloneCameraOverlay()
-            reconcileSetupToolbarCameraAfterFailure()
+            if let panel = cockpitPanel, panel.state.phase == .setup || panel.state.phase == .preflighting {
+                panel.syncCameraSelection(enabled: false, deviceID: nil, source: .userAction)
+            }
+            syncSetupToolbarWindowSourceSizeIfNeeded()
             return
         }
 
         if let pip = cameraPiPWindow {
-            if pip.isVisible {
-                if let cockpitPanel, cockpitPanel.state.phase == .setup {
-                    cockpitPanel.setCameraSelection(enabled: false, deviceID: nil)
-                    return
-                }
-                dismissStandaloneCameraOverlay()
-                return
-            }
-
             isCameraOverlayDesired = true
             advanceCameraOverlaySessionToken()
             pip.show()
@@ -301,11 +329,11 @@ final class RecordingCoordinator {
         standaloneCameraOverlayTask = nil
         isCameraOverlayDesired = true
         let token = advanceCameraOverlaySessionToken()
-        if let deviceID {
-            cameraManager.selectedDeviceID = deviceID
-        }
         if stopExistingSession {
             stopCameraSession()
+        }
+        if let deviceID {
+            cameraManager.selectForActivation(deviceID: deviceID)
         }
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
@@ -318,6 +346,9 @@ final class RecordingCoordinator {
                 if deviceID == nil {
                     await self.cameraManager.refreshDevicesAsync(force: true)
                     if self.abortStaleCameraActivation(token: token) { return }
+                    if let resolvedID = self.cameraManager.selectedDeviceID {
+                        self.cameraManager.selectForActivation(deviceID: resolvedID)
+                    }
                 }
                 if let startOverride = self.requestCameraAccessAndStartForTesting {
                     try await startOverride()
@@ -369,9 +400,10 @@ final class RecordingCoordinator {
 
     private func reconcileSetupToolbarCameraAfterLiveShow() {
         if let panel = cockpitPanel, panel.state.phase == .setup {
-            panel.toolbarState.syncCameraSelectionFromLiveState(
+            panel.syncCameraSelection(
                 enabled: true,
-                deviceID: cameraManager.selectedDeviceID
+                deviceID: cameraManager.selectedDeviceID,
+                source: .sessionState(cameraManager.activationConnection)
             )
         }
         syncSetupToolbarWindowSourceSizeIfNeeded()
@@ -379,10 +411,7 @@ final class RecordingCoordinator {
 
     private func reconcileSetupToolbarCameraAfterFailure() {
         if let panel = cockpitPanel, panel.state.phase == .setup {
-            panel.toolbarState.syncCameraSelectionFromLiveState(
-                enabled: false,
-                deviceID: nil
-            )
+            panel.syncCameraSelection(enabled: false, deviceID: nil, source: .sessionState(nil))
         }
         syncSetupToolbarWindowSourceSizeIfNeeded()
     }
@@ -487,7 +516,7 @@ final class RecordingCoordinator {
             kind: .recordingPreFlight,
             canYield: { [weak self] in
                 guard let self else { return true }
-                return self.recorder.state == .idle && !self.isStartingRecording
+                return self.recorder.state == .idle && !self.isStartingRecording && self.countdownWindow == nil
             },
             onPreempt: { [weak self] in
                 self?.preemptPendingRecordingFlow()
@@ -669,10 +698,7 @@ final class RecordingCoordinator {
             in: screenBounds
         )
         dismissOverlay()
-        if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
-            pendingToolbarDraft = draft
-        }
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
+        dismissToolbarUI(.reselect)
         handleAreaSelected(rect: rect, screen: screen, selectionMode: .lastArea)
         return true
     }
@@ -712,10 +738,7 @@ final class RecordingCoordinator {
         }
 
         dismissOverlay()
-        if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
-            pendingToolbarDraft = draft
-        }
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
+        dismissToolbarUI(.reselect)
         handleAreaSelected(
             rect: CGRect(origin: .zero, size: screen.frame.size),
             screen: screen,
@@ -905,9 +928,10 @@ final class RecordingCoordinator {
             recorder: recorder,
             initialCameraEnabled: hasActiveOrPendingCamera,
             initialCameraDeviceID: resolvedInitialCameraID,
+            initialCameraConnection: cameraManager.activationConnection,
             teleprompterEnabled: teleprompterWindow != nil,
             initialDraft: initialDraft,
-            deviceCatalog: deviceCatalogForTesting ?? .shared,
+            deviceCatalog: cameraManager.deviceCatalog,
             onSelectMode: { [weak self] mode in
                 guard let self, self.cockpitSessionToken == panelToken else { return }
                 self.handleCockpitModeSelected(mode)
@@ -970,11 +994,13 @@ final class RecordingCoordinator {
             level: OverlayWindowLevel.selectionOverlay
         )
         if case .displayArea = selectedTarget {
-            border.onSelectionRectChanged = { [weak self] updatedGlobalRect in
-                self?.handleInteractiveSelectionBorderChanged(updatedGlobalRect, on: screen, persistLastArea: false)
+            border.onSelectionRectChanged = { [weak self, weak border] updatedGlobalRect in
+                guard let self, let border, self.selectionBorderWindow === border else { return }
+                self.handleInteractiveSelectionBorderChanged(updatedGlobalRect, on: screen, persistLastArea: false)
             }
-            border.onSelectionRectChangeEnded = { [weak self] finalGlobalRect in
-                self?.handleInteractiveSelectionBorderChanged(finalGlobalRect, on: screen, persistLastArea: true)
+            border.onSelectionRectChangeEnded = { [weak self, weak border] finalGlobalRect in
+                guard let self, let border, self.selectionBorderWindow === border else { return }
+                self.handleInteractiveSelectionBorderChanged(finalGlobalRect, on: screen, persistLastArea: true)
             }
             border.apply(.liveInteractive(selectionRect: globalSelectionRect), dragBounds: screen.frame)
         } else {
@@ -1005,14 +1031,7 @@ final class RecordingCoordinator {
     }
 
     private func handleCockpitModeSelected(_ mode: RecordingSelectionMode) {
-        if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
-            pendingToolbarDraft = draft
-        }
-        dismissToolbarUI(
-            keepCamera: true,
-            keepTeleprompter: true,
-            keepToolbarDraft: true
-        )
+        dismissToolbarUI(.reselect)
         handleRecordingModeRequest(mode)
     }
 
@@ -1021,20 +1040,25 @@ final class RecordingCoordinator {
         on screen: NSScreen,
         persistLastArea: Bool
     ) {
+        guard !isStartingRecording, cockpitPanel?.state.phase == .setup else { return }
         let viewRect = CGRect(
             x: globalRect.origin.x - screen.frame.origin.x,
             y: globalRect.origin.y - screen.frame.origin.y,
             width: globalRect.width,
             height: globalRect.height
         )
-        let flippedY = screen.frame.height - viewRect.maxY
-        selectedRect = CGRect(
+        let updatedRect = CGRect(
             x: viewRect.origin.x,
-            y: flippedY,
+            y: screen.frame.height - viewRect.maxY,
             width: viewRect.width,
             height: viewRect.height
         )
-        selectedTarget = .displayArea(displayID: screen.displayID, rect: selectedRect)
+        let updatedTarget = RecordingTarget.displayArea(displayID: screen.displayID, rect: updatedRect)
+        if updatedTarget != selectedTarget {
+            cockpitPanel?.toolbarState.cancelPendingRecording()
+        }
+        selectedRect = updatedRect
+        selectedTarget = updatedTarget
         cockpitPanel?.updateSelectionRect(globalRect, screen: screen)
         updateSelectionDimensionBadge(globalSelectionRect: globalRect, screen: screen)
         let shouldRepositionPiP = persistLastArea
@@ -1088,7 +1112,22 @@ final class RecordingCoordinator {
         escapeMonitor.stop()
     }
 
+    // The event tap must return before changing windows. A queued preflight result
+    // or final countdown tick must not replace the monitor before it can dismiss them.
+    private func acceptRecordingEscape() {
+        cockpitPanel?.toolbarState.cancelPendingRecording()
+        guard isStartingRecording || countdownWindow != nil else { return }
+        cancelledPreflightToken = recordingSessionToken
+        recordingStartupTask?.cancel()
+    }
+
+    private func canResumePreflight(_ token: UInt64) -> Bool {
+        recordingSessionToken == token && cancelledPreflightToken != token
+            && !escapeMonitor.routePendingGlobalEscapes()
+    }
+
     private func cancelPendingRecordingFlow(allowSoftExit: Bool = true) {
+        cockpitPanel?.toolbarState.cancelPendingRecording()
         // The countdown and startup preflight promise one Escape to cancel, even during a restart.
         if allowSoftExit && countdownWindow == nil && recordingStartupTask == nil && !isStartingRecording {
             if let teleprompterWindow, teleprompterWindow.isVisible, teleprompterWindow.state.isEditing {
@@ -1101,14 +1140,18 @@ final class RecordingCoordinator {
             }
         }
 
+        if recorder.state == .preparing {
+            // Keep the session reserved until ScreenRecorder has unwound its stream and writer.
+            recordingStartupTask?.cancel()
+            cancelCockpitSheet()
+            return
+        }
         guard recorder.state == .idle else { return }
 
         recordingSessionToken &+= 1
         lowDiskPreflightTask?.cancel()
         lowDiskPreflightTask = nil
-        if let sheet = cockpitPanel?.attachedSheet {
-            cockpitPanel?.endSheet(sheet, returnCode: .cancel)
-        }
+        cancelCockpitSheet()
         isStartingRecording = false
         launchedFromSetupCockpit = false
 
@@ -1131,10 +1174,7 @@ final class RecordingCoordinator {
     }
 
     private func enterAreaReselection() {
-        if let draft = cockpitPanel?.toolbarState.draftSnapshot() {
-            pendingToolbarDraft = draft
-        }
-        dismissToolbarUI(keepCamera: true, keepTeleprompter: true, keepToolbarDraft: true)
+        dismissToolbarUI(.reselect)
         showAreaSelectionOverlay()
     }
 
@@ -1151,6 +1191,7 @@ final class RecordingCoordinator {
     }
 
     private func handleToolbarRecord(_ request: RecordingRequest) {
+        guard !escapeMonitor.routePendingGlobalEscapes() else { return }
         if !request.cameraEnabled {
             dismissStandaloneCameraOverlay()
         }
@@ -1186,35 +1227,34 @@ final class RecordingCoordinator {
         selectionBorderWindow = border
     }
 
-    private func dismissToolbarUI(
-        keepCamera: Bool = false,
-        keepTeleprompter: Bool = false,
-        keepSelectionBorder: Bool = false,
-        keepToolbarDraft: Bool = false,
-        removeEscapeMonitors shouldRemoveEscapeMonitors: Bool = true
-    ) {
-        cancelPendingSelectionTasks()
-        if let sheet = cockpitPanel?.attachedSheet {
-            cockpitPanel?.endSheet(sheet, returnCode: .cancel)
-        }
+    @discardableResult
+    private func cancelCockpitSheet() -> Bool {
+        guard let panel = cockpitPanel, let sheet = panel.attachedSheet else { return false }
+        panel.endSheet(sheet, returnCode: .cancel)
+        return true
+    }
+
+    private func closeCockpit() {
+        cancelCockpitSheet()
         cockpitSessionToken &+= 1
         cockpitPanel?.close()
         cockpitPanel = nil
-        if !keepToolbarDraft {
-            pendingToolbarDraft = nil
+    }
+
+    private enum ToolbarDismissal { case exit, reselect, restart }
+
+    private func dismissToolbarUI(_ reason: ToolbarDismissal = .exit) {
+        // A mode change may pass through several selectors before the next toolbar exists.
+        if reason == .reselect, let panel = cockpitPanel {
+            pendingToolbarDraft = panel.toolbarState.draftSnapshot()
         }
-        if !keepSelectionBorder {
-            closeSelectionBorderWindow()
-        }
-        if !keepCamera {
-            dismissStandaloneCameraOverlay()
-        }
-        if !keepTeleprompter {
-            closeTeleprompter()
-        }
-        if shouldRemoveEscapeMonitors {
-            removeEscapeMonitors()
-        }
+        cancelPendingSelectionTasks()
+        closeCockpit()
+        if reason != .reselect { pendingToolbarDraft = nil }
+        closeSelectionBorderWindow()
+        if reason != .reselect { dismissStandaloneCameraOverlay() }
+        if reason == .exit { closeTeleprompter() }
+        removeEscapeMonitors()
     }
 
     private func ensureCockpitPanelForRecording(
@@ -1229,6 +1269,8 @@ final class RecordingCoordinator {
         guard let screen = selectedScreen ?? CaptureOverlayWindow.screenUnderPointer ?? NSScreen.main ?? NSScreen.screens.first else {
             return nil
         }
+        cockpitSessionToken &+= 1
+        let panelToken = cockpitSessionToken
         let panel = RecordingCockpitPanel(
             phase: phase,
             selectionMode: .area,
@@ -1239,8 +1281,13 @@ final class RecordingCoordinator {
             recorder: recorder,
             initialCameraEnabled: request.cameraEnabled,
             initialCameraDeviceID: request.cameraDeviceID,
+            initialCameraConnection: cameraManager.activationConnection,
             teleprompterEnabled: teleprompterWindow != nil,
-            deviceCatalog: deviceCatalogForTesting ?? .shared,
+            deviceCatalog: cameraManager.deviceCatalog,
+            onCancel: { [weak self] in
+                guard let self, self.cockpitSessionToken == panelToken else { return }
+                self.cancelPendingRecordingFlow()
+            },
             onStop: { [weak self] in self?.stopRecording() },
             onPause: { [weak self] in self?.pauseRecording() },
             onResume: { [weak self] in self?.resumeRecording() },
@@ -1288,7 +1335,7 @@ final class RecordingCoordinator {
 
         recordingSessionToken &+= 1
         let sessionToken = recordingSessionToken
-        preflightCameraSessionToken = cameraOverlaySessionToken
+        let cameraSession = cameraOverlaySessionToken
         launchedFromSetupCockpit = fromSetupCockpit && cockpitPanel != nil
         isStartingRecording = true
 
@@ -1296,66 +1343,79 @@ final class RecordingCoordinator {
         // and stays ordered-in (`windowNumber > 0`, `sharingType = .none`).
         let panel = ensureCockpitPanelForRecording(phase: .preflighting, request: request)
 
+        if let frame = appKitRecordingFrame(), let border = selectionBorderWindow {
+            border.onSelectionRectChanged = nil
+            border.onSelectionRectChangeEnded = nil
+            border.apply(.livePassive(selectionRect: frame))
+        }
+        let options = RecordingCaptureOptions(settings)
+        var config = RecordingConfig(
+            target: selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect),
+            profile: request.profile, captureSystemAudio: request.systemAudioEnabled,
+            captureMicrophone: request.micEnabled, showCursor: options.showCursor, codec: request.codec
+        )
+        config.exportDirectoryURL = options.exportDirectory
+        if config.captureMicrophone {
+            config.microphoneDeviceID = request.microphoneDeviceID
+        }
+        let preparation = RecordingPreparation(
+            sessionToken: sessionToken, request: request, config: config, displayID: selectedDisplayID,
+            restoredCamera: restoredCameraPiPState, cameraSession: cameraSession, options: options
+        )
         if let syncConfirm = preflightLowDiskConfirmationForTesting {
             guard syncConfirm() else {
                 handlePreflightCancelledOrFailed(sessionToken: sessionToken)
                 return
             }
-            continueRecordingAfterLowDiskPreflight(
-                request: request,
-                restoredCameraPiPState: restoredCameraPiPState,
-                sessionToken: sessionToken
-            )
-            return
-        }
-
-        if let asyncConfirm = preflightLowDiskConfirmationAsyncForTesting {
-            lowDiskPreflightTask?.cancel()
-            lowDiskPreflightTask = Task { @MainActor [weak self] in
-                let confirmed = await asyncConfirm()
-                guard let self, self.recordingSessionToken == sessionToken else { return }
-                self.lowDiskPreflightTask = nil
-                if confirmed {
-                    self.continueRecordingAfterLowDiskPreflight(
-                        request: request,
-                        restoredCameraPiPState: restoredCameraPiPState,
-                        sessionToken: sessionToken
-                    )
+        } else if settings.warnAboutLowDiskSpace || preflightLowDiskConfirmationAsyncForTesting != nil {
+            let confirm = preflightLowDiskConfirmationAsyncForTesting
+            let provider = preflightAvailableBytes
+            installEscapeMonitors()
+            lowDiskPreflightTask = Task { @MainActor [weak self, weak panel] in
+                let confirmed: Bool
+                let available: Int64?
+                if let confirm {
+                    confirmed = await confirm()
+                    available = nil
                 } else {
-                    self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
+                    confirmed = true
+                    available = await DiskSpace.availableBytesForRecording(
+                        exportingTo: preparation.config.exportDirectoryURL, availableBytes: provider
+                    )
                 }
+                guard let self, !Task.isCancelled, self.canResumePreflight(sessionToken) else { return }
+                self.lowDiskPreflightTask = nil
+                self.removeEscapeMonitors()
+                guard confirmed else {
+                    self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
+                    return
+                }
+                if let available, available < DiskSpace.recommendedToStartRecording {
+                    guard let panel, self.cockpitPanel === panel else {
+                        self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
+                        return
+                    }
+                    self.presentNonModalLowDiskConfirmation(
+                        on: panel,
+                        availableBytes: available,
+                        preparation: preparation
+                    )
+                    return
+                }
+                self.continueRecordingAfterLowDiskPreflight(preparation)
             }
             return
         }
 
-        if settings.warnAboutLowDiskSpace,
-           let available = DiskSpace.availableBytesForRecording(exportingTo: settings.exportLocation),
-           available < DiskSpace.recommendedToStartRecording,
-           let panel {
-            presentNonModalLowDiskConfirmation(
-                on: panel,
-                availableBytes: available,
-                request: request,
-                restoredCameraPiPState: restoredCameraPiPState,
-                sessionToken: sessionToken
-            )
-            return
-        }
-
-        continueRecordingAfterLowDiskPreflight(
-            request: request,
-            restoredCameraPiPState: restoredCameraPiPState,
-            sessionToken: sessionToken
-        )
+        continueRecordingAfterLowDiskPreflight(preparation)
     }
 
     private func presentNonModalLowDiskConfirmation(
         on panel: RecordingCockpitPanel,
         availableBytes: Int64,
-        request: RecordingRequest,
-        restoredCameraPiPState: CameraPiPRestorationState?,
-        sessionToken: UInt64
+        preparation: RecordingPreparation
     ) {
+        let sessionToken = preparation.sessionToken
         // Ensure the pre-recording selection frame never occludes the attached disk-space sheet.
         selectionBorderWindow?.apply(.hidden)
         closeSelectionDimensionBadgePanel()
@@ -1376,11 +1436,7 @@ final class RecordingCoordinator {
                     self.settings.warnAboutLowDiskSpace = false
                 }
                 if response == .alertFirstButtonReturn {
-                    self.continueRecordingAfterLowDiskPreflight(
-                        request: request,
-                        restoredCameraPiPState: restoredCameraPiPState,
-                        sessionToken: sessionToken
-                    )
+                    self.continueRecordingAfterLowDiskPreflight(preparation)
                 } else {
                     self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
                 }
@@ -1398,8 +1454,7 @@ final class RecordingCoordinator {
             restoreSetupCockpitAfterAbort(cockpitPanel)
         } else {
             launchedFromSetupCockpit = false
-            dismissToolbarUI(keepTeleprompter: pendingRestart != nil)
-            closeSelectionBorderWindow()
+            dismissToolbarUI(pendingRestart == nil ? .exit : .restart)
             selectedTarget = nil
             restorePreviousRecording()
             releaseRecordingPreFlightArbiterSlot()
@@ -1424,9 +1479,10 @@ final class RecordingCoordinator {
             selectedScreen = refreshedScreen
         }
         let hasActiveOrPendingCamera = self.hasActiveOrPendingCamera
-        panel.toolbarState.syncCameraSelectionFromLiveState(
+        panel.syncCameraSelection(
             enabled: hasActiveOrPendingCamera,
-            deviceID: hasActiveOrPendingCamera ? cameraManager.selectedDeviceID : nil
+            deviceID: hasActiveOrPendingCamera ? cameraManager.selectedDeviceID : nil,
+            source: .sessionState(cameraManager.activationConnection)
         )
         panel.setPhase(.setup)
         if let screen = selectedScreen {
@@ -1454,76 +1510,52 @@ final class RecordingCoordinator {
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
-    private func reconciledRequest(_ request: RecordingRequest) -> RecordingRequest {
-        guard cameraOverlaySessionToken != preflightCameraSessionToken else {
-            return request
-        }
-        let cameraEnabled = isCameraOverlayDesired || cameraPiPWindow != nil
-        return RecordingRequest(
-            profile: request.profile,
-            completion: request.completion,
-            cameraEnabled: cameraEnabled,
-            cameraDeviceID: cameraEnabled ? (cameraManager.selectedDeviceID ?? request.cameraDeviceID) : nil,
-            micEnabled: request.micEnabled,
-            microphoneDeviceID: request.microphoneDeviceID,
-            systemAudioEnabled: request.systemAudioEnabled,
-            codec: request.codec
-        )
+    private func requestWithLiveCamera(_ request: RecordingRequest) -> RecordingRequest {
+        var updated = request
+        updated.cameraEnabled = isCameraOverlayDesired || cameraPiPWindow != nil
+        updated.cameraDeviceID = updated.cameraEnabled ? (cameraManager.selectedDeviceID ?? request.cameraDeviceID) : nil
+        return updated
     }
 
-    private func continueRecordingAfterLowDiskPreflight(
-        request: RecordingRequest,
-        restoredCameraPiPState: CameraPiPRestorationState?,
-        sessionToken: UInt64
-    ) {
+    private func continueRecordingAfterLowDiskPreflight(_ preparation: RecordingPreparation) {
+        let sessionToken = preparation.sessionToken
+        let options = preparation.options
         guard recordingSessionToken == sessionToken, recorder.state == .idle else {
             isStartingRecording = false
             return
         }
 
-        let keyPressOverlayDecision = prepareKeyPressOverlayPermission()
+        let keyPressOverlayDecision = prepareKeyPressOverlayPermission(enabled: options.showKeyPresses)
         guard keyPressOverlayDecision != .cancelRecording else {
             handlePreflightCancelledOrFailed(sessionToken: sessionToken)
             return
         }
         let keyPressOverlayReady = keyPressOverlayDecision == .showOverlay
 
-        let effectiveRequest = reconciledRequest(request)
-        currentRecording = (effectiveRequest, selectedDisplayID)
+        let effectiveRequest = cameraOverlaySessionToken == preparation.cameraSession
+            ? preparation.request : requestWithLiveCamera(preparation.request)
+        currentRecording = (effectiveRequest, preparation.displayID)
         let cameraEnabled = effectiveRequest.cameraEnabled
-        var config = RecordingConfig(
-            target: selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect),
-            profile: effectiveRequest.profile,
-            captureSystemAudio: effectiveRequest.systemAudioEnabled,
-            captureMicrophone: effectiveRequest.micEnabled,
-            showCursor: settings.showCursor,
-            codec: effectiveRequest.codec
-        )
-        config.exportDirectoryURL = settings.exportLocation
-        if config.captureMicrophone {
-            config.microphoneDeviceID = effectiveRequest.microphoneDeviceID
-                .flatMap { AVCaptureDevice(uniqueID: $0)?.uniqueID }
-        }
 
         // Start camera PiP if still requested and not already running or starting from toolbar/menu preview.
         if cameraEnabled && cameraPiPWindow == nil && standaloneCameraOverlayTask == nil {
             isCameraOverlayDesired = true
             advanceCameraOverlaySessionToken()
             if requestCameraAccessAndStartForTesting != nil {
-                showCameraPiP(restorationState: restoredCameraPiPState)
+                showCameraPiP(restorationState: preparation.restoredCamera)
             } else {
                 try? cameraManager.start()
                 if cameraManager.isRunning {
-                    showCameraPiP(restorationState: restoredCameraPiPState)
+                    showCameraPiP(restorationState: preparation.restoredCamera)
                 } else {
                     dismissStandaloneCameraOverlay()
                     reconcileSetupToolbarCameraAfterFailure()
                 }
             }
         }
-        preflightCameraSessionToken = cameraOverlaySessionToken
+        let cameraSession = cameraOverlaySessionToken
 
-        if settings.hideDesktopIconsWhileRecording {
+        if options.hideDesktopIcons {
             desktopIconsCover?.setHiddenForRecording(true)
         }
 
@@ -1533,7 +1565,7 @@ final class RecordingCoordinator {
             closeSelectionBorderWindow()
         }
 
-        if settings.showCountdown, let screen = selectedScreen {
+        if options.showCountdown, let screen = selectedScreen {
             isStartingRecording = false
             _ = ensureCockpitPanelForRecording(phase: .countdown, request: effectiveRequest)
             installEscapeMonitors()
@@ -1542,54 +1574,45 @@ final class RecordingCoordinator {
             }
             countdownWindow = cd
             cd.runCountdown { [weak self] in
-                guard let self, self.recordingSessionToken == sessionToken else { return }
+                guard let self, self.canResumePreflight(sessionToken) else { return }
                 self.countdownWindow = nil
-                self.removeEscapeMonitors()
-                let countdownRequest = self.reconciledRequest(effectiveRequest)
-                self.currentRecording = (countdownRequest, self.selectedDisplayID)
-                if !self.beginRecordingStartup(
-                    request: countdownRequest,
-                    config: config,
-                    cameraEnabled: countdownRequest.cameraEnabled,
-                    keyPressOverlayReady: keyPressOverlayReady,
-                    sessionToken: sessionToken
-                ) {
-                    self.handlePreflightCancelledOrFailed(sessionToken: sessionToken)
-                }
+                let request = self.cameraOverlaySessionToken == cameraSession
+                    ? effectiveRequest : self.requestWithLiveCamera(effectiveRequest)
+                self.currentRecording = (request, preparation.displayID)
+                self.beginRecordingStartup(preparation, request: request, keyPressOverlayReady: keyPressOverlayReady)
             }
         } else {
-            if !beginRecordingStartup(
-                request: effectiveRequest,
-                config: config,
-                cameraEnabled: cameraEnabled,
-                keyPressOverlayReady: keyPressOverlayReady,
-                sessionToken: sessionToken
-            ) {
-                handlePreflightCancelledOrFailed(sessionToken: sessionToken)
-            }
+            beginRecordingStartup(preparation, request: effectiveRequest, keyPressOverlayReady: keyPressOverlayReady)
         }
     }
 
-    @discardableResult
+    private enum RecordingInputError: Error { case microphoneUnavailable }
+
+    private func validateRecordingMicrophone(_ config: RecordingConfig) async throws {
+        guard config.captureMicrophone, let id = config.microphoneDeviceID else { return }
+        let available = await cameraManager.deviceCatalog.isMicrophoneAvailable(id)
+        try Task.checkCancellation()
+        guard available else { throw RecordingInputError.microphoneUnavailable }
+    }
+
     private func beginRecordingStartup(
+        _ preparation: RecordingPreparation,
         request: RecordingRequest,
-        config: RecordingConfig,
-        cameraEnabled: Bool,
-        keyPressOverlayReady: Bool,
-        sessionToken: UInt64
-    ) -> Bool {
+        keyPressOverlayReady: Bool
+    ) {
+        let sessionToken = preparation.sessionToken
+        let config = preparation.config
+        let options = preparation.options
         guard recordingStartupTask == nil,
               recorder.state == .idle,
               recordingSessionToken == sessionToken else {
-            return false
+            handlePreflightCancelledOrFailed(sessionToken: sessionToken)
+            return
         }
 
-        // Mark startup pending synchronously before any await so repeated
-        // shortcuts cannot open a second setup flow while awaiting wallpaper
-        // capture or stream setup. Release the pre-flight overlay arbiter slot
-        // now so active recording never blocks screenshots, OCR, or translation.
-        releaseRecordingPreFlightArbiterSlot()
+        // Keep the preflight slot and Escape priority through stream and encoder preparation.
         isStartingRecording = true
+        installEscapeMonitors()
 
         // Ensure cockpit panel exists, is ordered-in (`windowNumber > 0`, `sharingType = .none`),
         // non-key, and disabled BEFORE `recorder.startRecording` runs (including restart-without-setup).
@@ -1601,6 +1624,10 @@ final class RecordingCoordinator {
                 if self.recordingSessionToken == sessionToken {
                     self.isStartingRecording = false
                     self.recordingStartupTask = nil
+                    if self.cockpitPanel?.state.phase != .setup {
+                        self.removeEscapeMonitors()
+                        self.releaseRecordingPreFlightArbiterSlot()
+                    }
                     self.restorePreviousRecording()
                 }
             }
@@ -1609,17 +1636,21 @@ final class RecordingCoordinator {
                 guard self.recordingSessionToken == sessionToken, self.recorder.state == .idle else {
                     return
                 }
-                if self.settings.hideDesktopIconsWhileRecording {
+                if options.hideDesktopIcons {
                     await self.desktopIconsCover?.setHiddenForRecordingAndWait(true)
-                    if self.recordingSessionToken != sessionToken || Task.isCancelled {
+                    if self.recordingSessionToken != sessionToken {
                         if self.recorder.state == .idle && !self.isStartingRecording && self.countdownWindow == nil {
                             self.desktopIconsCover?.setHiddenForRecording(false)
                         }
                         return
                     }
+                    try Task.checkCancellation()
                 }
+                // Low-disk confirmation, countdown and desktop preparation may all outlive an input.
+                // An absent explicit ID must fail startup, never become the system default.
+                try await self.validateRecordingMicrophone(config)
                 try Task.checkCancellation()
-                guard self.recordingSessionToken == sessionToken, self.recorder.state == .idle else {
+                guard self.canResumePreflight(sessionToken), self.recorder.state == .idle else {
                     if self.recordingSessionToken == sessionToken {
                         self.closeSelectionBorderWindow()
                     }
@@ -1645,62 +1676,52 @@ final class RecordingCoordinator {
                 self.closeSelectionBorderWindow()
                 CATransaction.commit()
                 if keyPressOverlayReady {
-                    self.startKeyPressOverlay()
+                    self.prepareKeyPressOverlay()
                 }
-                if self.settings.highlightClicks {
+                if options.highlightClicks {
                     self.prepareClickHighlightWindow()
                 }
                 // Capture PiP, click highlights, and keystrokes in the screen stream. Exclude only control windows.
-                var excludedWindows: [NSWindow?] = [
-                    self.cockpitPanel,
-                    self.borderWindow,
-                    self.teleprompterWindow,
-                ]
-                excludedWindows.append(contentsOf: self.additionalExcludedRecordingWindows())
-                let excludeIDs = Self.excludedWindowIDs(for: excludedWindows)
+                let excludeIDs = Self.excludedWindowIDs(
+                    for: [self.cockpitPanel, self.borderWindow, self.teleprompterWindow] + self.additionalExcludedRecordingWindows()
+                )
                 let includeIDs: [CGWindowID]
                 if case .window = config.target {
-                    includeIDs = Self.includedOverlayWindowIDs(for: [
-                        self.cameraPiPWindow,
-                        self.keyPressOverlayWindow,
-                        self.clickHighlightWindow,
-                    ])
+                    includeIDs = self.overlayWindowIDs
                 } else {
                     includeIDs = []
                 }
-                if let startRecorderWithIncludedWindowsForTesting = self.startRecorderWithIncludedWindowsForTesting {
-                    try await startRecorderWithIncludedWindowsForTesting(config, excludeIDs, includeIDs)
-                } else if let startRecorderForTesting = self.startRecorderForTesting {
-                    try await startRecorderForTesting(config, excludeIDs)
-                } else {
-                    try await self.recorder.startRecording(
-                        config: config,
-                        excludeWindowIDs: excludeIDs,
-                        includeWindowIDs: includeIDs
-                    )
+                let startedCodec = try await self.startRecorder(
+                    config, excludeIDs, includeIDs,
+                    { [weak self] in self?.canResumePreflight(sessionToken) == true }
+                ) { [weak self] warning in
+                    guard let self else { return .cancel }
+                    return await self.chooseEncoder(for: warning, sessionToken: sessionToken)
                 }
-                guard self.recordingSessionToken == sessionToken else {
-                    return
+                guard self.recordingSessionToken == sessionToken else { return }
+                if self.recorder.state == .idle {
+                    try Task.checkCancellation()
+                    guard self.canResumePreflight(sessionToken) else { return }
+                }
+                if config.format == .video, startedCodec != request.codec {
+                    // Keep the one-time choice for export and restart only.
+                    var take = request
+                    take.codec = startedCodec
+                    self.currentRecording = (take, self.currentRecording?.displayID ?? self.selectedDisplayID)
                 }
                 if let previous = self.pendingRestart {
                     self.pendingRestart = nil
                     self.removeSourceFileIfIdentityMatches(
                         previous.result.fileURL,
-                        expectedIdentity: previous.sourceIdentity
+                        expectedIdentity: previous.result.sourceIdentity
                     )
                     self.cleanupDeliverySessionIfIdle(for: previous.result.fileURL)
                 }
                 if self.recorder.state.isActive {
-                    self.startClickHighlight()
-                    if case .window = config.target {
-                        let currentIncludeIDs = Self.includedOverlayWindowIDs(for: [
-                            self.cameraPiPWindow,
-                            self.keyPressOverlayWindow,
-                            self.clickHighlightWindow,
-                        ])
-                        if currentIncludeIDs != includeIDs {
-                            self.syncActiveWindowRecordingOverlaysIfNeeded()
-                        }
+                    self.startKeyPressMonitoring(sessionToken: sessionToken)
+                    if options.highlightClicks { self.startClickHighlight() }
+                    if case .window = config.target, self.overlayWindowIDs != includeIDs {
+                        self.syncActiveWindowRecordingOverlaysIfNeeded()
                     }
                 } else {
                     self.stopClickHighlight()
@@ -1709,10 +1730,17 @@ final class RecordingCoordinator {
                 self.launchedFromSetupCockpit = false
                 self.cockpitPanel?.setPhase(.active)
             } catch {
-                if !(error is CancellationError) {
-                    print("Recording failed to start: \(error)")
-                }
                 guard self.recordingSessionToken == sessionToken else { return }
+                if Task.isCancelled || error is CancellationError {
+                    // Preparing kept the slot until ScreenRecorder returned to idle.
+                    self.cancelPendingRecordingFlow(allowSoftExit: false)
+                    return
+                }
+                guard self.canResumePreflight(sessionToken) else { return }
+                if !(error is RecordingEncoderWarning) {
+                    NSLog("[Capso] Could not start recording: %@", error.localizedDescription)
+                    self.showRecordingFailure()
+                }
                 if self.recorder.state == .idle {
                     self.stopClickHighlight()
                     self.stopKeyPressOverlay()
@@ -1721,21 +1749,60 @@ final class RecordingCoordinator {
                     self.borderWindow?.hide()
                     self.borderWindow = nil
 
-                    let isCancelled = error is CancellationError
-                    if !isCancelled, self.launchedFromSetupCockpit, let cockpitPanel = self.cockpitPanel {
+                    if self.launchedFromSetupCockpit, let cockpitPanel = self.cockpitPanel {
                         self.restoreSetupCockpitAfterAbort(cockpitPanel)
                     } else {
                         self.launchedFromSetupCockpit = false
                         self.cockpitPanel?.close()
                         self.cockpitPanel = nil
-                        if cameraEnabled {
+                        if request.cameraEnabled {
                             self.dismissStandaloneCameraOverlay()
                         }
                     }
                 }
             }
         }
-        return true
+    }
+
+    func chooseEncoder(
+        for warning: RecordingEncoderWarning, sessionToken: UInt64
+    ) async -> RecordingEncoderWarning.Choice {
+        guard canResumePreflight(sessionToken), let panel = cockpitPanel,
+              panel.attachedSheet == nil, !Task.isCancelled else { return .cancel }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "This recording may drop frames")
+        let size = warning.dimensions
+        let format = "\(warning.codec.displayName) · \(size.w)×\(size.h) · \(warning.fps) fps"
+        alert.informativeText = String(localized: "Hardware encoding is unavailable for \(format). Try a lower resolution or frame rate.")
+        if warning.canUseHEVC {
+            alert.addButton(withTitle: String(localized: "Use HEVC Once"))
+        }
+        alert.addButton(withTitle: String(localized: "Cancel")).keyEquivalent = "\u{1B}"
+        alert.addButton(withTitle: String(localized: "Record Anyway"))
+        let microphoneID = currentRequest.flatMap { $0.micEnabled ? $0.microphoneDeviceID : nil }
+        let response = await escapeMonitor.presentConfirmation(alert, for: panel, editor: teleprompterWindow)
+        guard canResumePreflight(sessionToken), cockpitPanel === panel, !Task.isCancelled else { return .cancel }
+        let choice: RecordingEncoderWarning.Choice
+        switch (response, warning.canUseHEVC) {
+        case (.alertFirstButtonReturn, true): choice = .useHEVC
+        case (.alertThirdButtonReturn, true), (.alertSecondButtonReturn, false): choice = .recordAnyway
+        default: return .cancel
+        }
+        // The encoder sheet may outlive the input validated before preparing the stream.
+        if let microphoneID {
+            let available = await cameraManager.deviceCatalog.isMicrophoneAvailable(microphoneID)
+            guard canResumePreflight(sessionToken), cockpitPanel === panel, !Task.isCancelled else { return .cancel }
+            guard available else {
+                showRecordingFailure()
+                return .cancel
+            }
+        }
+        return choice
+    }
+
+    private var overlayWindowIDs: [CGWindowID] {
+        Self.includedOverlayWindowIDs(for: [cameraPiPWindow, keyPressOverlayWindow, clickHighlightWindow])
     }
 
     /// Exclude visible controls while keeping live overlays in the screen stream, even when
@@ -1827,8 +1894,8 @@ final class RecordingCoordinator {
     }
 
     /// Calls the completion once capture stops and the selected delivery has been attempted.
-    func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
-        if isStartingRecording, recorder.state == .idle {
+    func stopRecording(diskSpaceLow: Bool = false, afterStop: (@MainActor () -> Void)? = nil) {
+        if isStartingRecording, recorder.state == .idle || recorder.state == .preparing {
             cancelPendingRecordingFlow()
             return
         }
@@ -1836,7 +1903,14 @@ final class RecordingCoordinator {
         // so concurrent settings changes during writer finalization cannot mutate delivery.
         let frozenConfig = captureDeliveryConfiguration()
         stopActiveRecording { [self] result in
+            let dropped = recorder.lastVideoWriteReport.dropped
             hideRecordingUI()
+            let frameLoss = dropped > 0 ? "\(String(localized: "Video frames dropped")) · \(dropped)" : nil
+            if diskSpaceLow {
+                showDiskSpaceLowToast(additionalWarning: frameLoss)
+            } else if let frameLoss {
+                showRecordingToast(frameLoss)
+            }
             let saved = await finishRecording(result, configuration: frozenConfig)
             if let saved {
                 CaptureCoordinator.postNotification(title: String(localized: "Recording saved"), body: saved.path)
@@ -1859,6 +1933,10 @@ final class RecordingCoordinator {
             } catch {
                 NSLog("[Capso] Could not stop recording: %@", error.localizedDescription)
                 hideRecordingUI()
+                showRecordingFailure()
+                if case RecordingError.writerFailed(_, canRecover: true) = error {
+                    recoverInterruptedRecording()
+                }
             }
         }
     }
@@ -1872,7 +1950,7 @@ final class RecordingCoordinator {
             displayID: currentRecording?.displayID ?? selectedDisplayID,
             codec: resolvedExportCodec(),
             quality: .maximum,
-            exportLocation: settings.exportLocation,
+            exportLocation: settings.recordingExportDirectory,
             autoCopyEnabled: settings.recordingAutoCopy
         )
     }
@@ -1890,9 +1968,13 @@ final class RecordingCoordinator {
         _ result: RecordingResult,
         configuration: RecordingDeliveryConfiguration
     ) async -> URL? {
+        let session = recordingSessionToken
         let url = result.fileURL
         let format = result.format
-        let sourceIdentity = DeliveryFileIdentity.of(url)
+        guard let sourceIdentity = result.sourceIdentity, DeliveryFileIdentity.of(url) == sourceIdentity else {
+            showRecordingFailure()
+            return nil
+        }
         expectedSourceIdentities[url] = sourceIdentity
         pendingPresentationURLs.insert(url)
         var didLeavePendingPresentation = false
@@ -1906,10 +1988,20 @@ final class RecordingCoordinator {
             cleanupDeliverySessionIfIdle(for: url)
         }
 
-        startAutomaticClipboardCopyIfNeeded(url: url, format: format, configuration: configuration)
+        startAutomaticClipboardCopyIfNeeded(url: url, format: format, configuration: configuration, session: session)
         var saveFailure: String?
         if configuration.completion == .save {
             do {
+                // The selected destination can change between preflight and stop.
+                if let capacity = await DiskSpace.availableBytesForExport(
+                    at: configuration.exportLocation, availableBytes: preflightAvailableBytes
+                ), capacity <= 0 {
+                    throw CocoaError(.fileWriteOutOfSpace)
+                }
+                guard DeliveryFileIdentity.of(url) == sourceIdentity else {
+                    showRecordingFailure(session: session)
+                    return nil
+                }
                 let saved = try await exportRecording(
                     url,
                     format: format,
@@ -1928,10 +2020,9 @@ final class RecordingCoordinator {
         let take = RecordedTake(
             result: result,
             codec: configuration.codec,
-            displayID: configuration.displayID,
-            sourceIdentity: sourceIdentity
+            displayID: configuration.displayID
         )
-        await showRecordingPreview(take, saveFailure: saveFailure)
+        await showRecordingPreview(take, saveFailure: saveFailure, session: session)
         return nil
     }
 
@@ -1941,17 +2032,7 @@ final class RecordingCoordinator {
     }
 
     private func showAudioWarning(for issue: AudioIssue) {
-        guard let cockpitPanel else { return }
         let message: String
-        let actions: [RecordingCockpitWarningAction] = [
-            .init(title: String(localized: "Ignore"), isProminent: false) { [weak self] in
-                self?.dismissAudioWarning()
-            },
-            .init(title: String(localized: "Stop"), isProminent: true) { [weak self] in
-                self?.dismissAudioWarning()
-                self?.stopRecording()
-            },
-        ]
         switch issue {
         case .microphoneSilent:
             guard settings.warnAboutMutedMicrophone else { return }
@@ -1962,34 +2043,95 @@ final class RecordingCoordinator {
             message = String(localized: "System audio stopped")
         }
 
+        showRecordingWarning(message)
+    }
+
+    private func showFrameLossWarning() {
+        guard let cockpitPanel, frameLossWarning != .ignored else { return }
+        // The writer reports once. Keep the warning pending if audio takes its place.
+        frameLossWarning = .pending
+        guard cockpitPanel.state.activeWarning == nil else { return }
+        showRecordingWarning(String(localized: "Video frames dropped"), isFrameLoss: true)
+    }
+
+    private func showRecordingWarning(_ message: String, isFrameLoss: Bool = false) {
+        guard let cockpitPanel else { return }
+        let session = recordingSessionToken
+        var warningID: UUID?
+        let respond: (Bool) -> Void = { [weak self] stop in
+            guard let self, self.recordingSessionToken == session, let warningID,
+                  self.cockpitPanel?.state.activeWarning?.id == warningID else { return }
+            self.dismissRecordingWarning()
+            if stop {
+                self.stopRecording()
+            } else if isFrameLoss {
+                self.frameLossWarning = .ignored
+            } else if self.frameLossWarning == .pending {
+                self.showFrameLossWarning()
+            }
+        }
+        let actions: [RecordingCockpitWarningAction] = [
+            .init(title: String(localized: "Ignore"), isProminent: false) { respond(false) },
+            .init(title: String(localized: "Stop"), isProminent: true) { respond(true) },
+        ]
         cockpitPanel.showWarning(message: message, actions: actions)
+        warningID = cockpitPanel.state.activeWarning?.id
     }
 
     func showAudioWarningForTesting(_ issue: AudioIssue) {
         showAudioWarning(for: issue)
     }
 
-    private func dismissAudioWarning() {
+    private func dismissRecordingWarning() {
         cockpitPanel?.dismissWarning()
     }
 
     private func handleDiskSpaceLow() {
-        stopRecording(afterStop: { [weak self] in self?.showDiskSpaceLowToast() })
+        stopRecording(diskSpaceLow: true)
     }
 
-    func showDiskSpaceLowToast() {
+    @discardableResult
+    func showDiskSpaceLowToast(additionalWarning: String? = nil) -> ToastWindow? {
         if let showDiskSpaceLowToastForTesting {
             showDiskSpaceLowToastForTesting()
-            return
+            return nil
         }
-        ToastPresenter.shared.show(
-            message: String(localized: "Recording stopped because your disk is almost full"),
+        let reason = String(localized: "Recording stopped because your disk is almost full")
+        return showRecordingToast([reason, additionalWarning].compactMap { $0 }.joined(separator: "\n"))
+    }
+
+    private func showRecordingFailure(session: UInt64? = nil) {
+        if let showRecordingFailureForTesting { return showRecordingFailureForTesting() }
+        showRecordingToast(String(localized: "Recording failed"), session: session)
+    }
+
+    @discardableResult
+    private func showRecordingToast(
+        _ title: String, detail: String? = nil, session: UInt64? = nil
+    ) -> ToastWindow {
+        let presenter = ToastPresenter.shared
+        var message = detail.map { title + " — " + $0 } ?? title
+        // Compare with the visible warning. Opening setup alone also advances the session.
+        if let session, let active = presenter.activeToast, active === recordingWarningToast {
+            if session < recordingWarningSession {
+                presenter.announceAccessibility(message)
+                return active
+            }
+            if session == recordingWarningSession {
+                message = active.toastMessage + "\n" + title
+            }
+        }
+        let toast = presenter.show(
+            message: message,
             icon: "exclamationmark.triangle.fill",
             iconColor: .recoveryWarning,
             screen: selectedScreen,
             surface: .darkHUD,
             autoDismissAfter: 4.0
         )
+        recordingWarningToast = toast
+        recordingWarningSession = session ?? recordingSessionToken
+        return toast
     }
 
     enum DiscardAction { case restart, delete }
@@ -2045,9 +2187,8 @@ final class RecordingCoordinator {
             switch action {
             case .delete:
                 let url = result.fileURL
-                let expectedIdentity = expectedSourceIdentities[url] ?? DeliveryFileIdentity.of(url)
                 hideRecordingUI()
-                removeSourceFileIfIdentityMatches(url, expectedIdentity: expectedIdentity)
+                removeSourceFileIfIdentityMatches(url, expectedIdentity: result.sourceIdentity)
                 cleanupDeliverySessionIfIdle(for: url)
             case .restart:
                 restartAfterStop(result, request: request)
@@ -2059,28 +2200,19 @@ final class RecordingCoordinator {
         _ result: RecordingResult,
         request: RecordingRequest
     ) {
-        let liveCameraEnabled = isCameraOverlayDesired || cameraPiPWindow != nil
-        let restartRequest = RecordingRequest(
-            profile: request.profile,
-            completion: request.completion,
-            cameraEnabled: liveCameraEnabled,
-            cameraDeviceID: liveCameraEnabled ? (cameraManager.selectedDeviceID ?? request.cameraDeviceID) : nil,
-            micEnabled: request.micEnabled,
-            microphoneDeviceID: request.microphoneDeviceID,
-            systemAudioEnabled: request.systemAudioEnabled,
-            codec: request.codec
-        )
-        let camera = liveCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
+        let restartRequest = requestWithLiveCamera(request)
+        let camera = restartRequest.cameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
         let url = result.fileURL
-        let sourceIdentity = expectedSourceIdentities[url] ?? DeliveryFileIdentity.of(url)
-        if let sourceIdentity {
-            expectedSourceIdentities[url] = sourceIdentity
+        guard let sourceIdentity = result.sourceIdentity, DeliveryFileIdentity.of(url) == sourceIdentity else {
+            hideRecordingUI()
+            showRecordingFailure()
+            return
         }
+        expectedSourceIdentities[url] = sourceIdentity
         pendingRestart = RecordedTake(
             result: result,
             codec: restartRequest.codec,
-            displayID: currentRecording?.displayID ?? selectedDisplayID,
-            sourceIdentity: sourceIdentity
+            displayID: currentRecording?.displayID ?? selectedDisplayID
         )
         guard acquireRecordingPreFlightArbiterSlot() else {
             hideRecordingUI()
@@ -2119,12 +2251,7 @@ final class RecordingCoordinator {
             }
             return false
         }
-        do {
-            try FileManager.default.removeItem(at: url)
-            return true
-        } catch {
-            return false
-        }
+        return unlink(url.path) == 0
     }
 
     private func deliverySession(for sourceURL: URL) -> RecordingDeliverySession {
@@ -2169,7 +2296,7 @@ final class RecordingCoordinator {
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         let destURL = destinationOverride ?? FileNaming.generateFileURL(
-            in: exportLocationOverride ?? settings.exportLocation, type: .recording, format: format.fileFormat
+            in: exportLocationOverride ?? settings.recordingExportDirectory, type: .recording, format: format.fileFormat
         )
         guard destURL.resolvingSymlinksInPath() != tempURL.resolvingSymlinksInPath() else {
             throw CocoaError(.fileWriteFileExists)
@@ -2242,44 +2369,48 @@ final class RecordingCoordinator {
     }
 
     @discardableResult
-    func recoverInterruptedRecording(defaults: UserDefaults = .standard) -> Task<Void, Never>? {
-        guard let interrupted = InterruptedRecording.take(defaults: defaults) else {
-            // Defer stale-file cleanup past the synchronous launch critical path
-            // so the menu bar and global shortcuts become live first.
-            DispatchQueue.main.async {
-                ScreenRecorder.removeStaleRecordings()
-            }
-            return nil
-        }
+    func recoverInterruptedRecording(
+        defaults: UserDefaults = .standard,
+        removeStaleRecordings: @escaping @Sendable () -> Void = ScreenRecorder.removeStaleRecordings
+    ) -> Task<Void, Never>? {
+        // A rejected recovery path might now hold a different, older movie.
+        // Only prune on launches with no recovery marker.
+        guard let interrupted = InterruptedRecording.take(defaults: defaults, whenUnmarked: {
+            DispatchQueue.global(qos: .utility).async(execute: removeStaleRecordings)
+        }) else { return nil }
         let url = interrupted.videoURL
-        let initialIdentity = DeliveryFileIdentity.of(url)
+        let initialIdentity = interrupted.sourceIdentity
         let displayID = selectedDisplayID
-        let codec = settings.recordingVideoCodec
+        let fallbackCodec = settings.recordingVideoCodec
         return Task {
-            guard let duration = try? await AVURLAsset(url: url).load(.duration).seconds,
+            guard DeliveryFileIdentity.of(url) == initialIdentity else { return }
+            let asset = AVURLAsset(url: url)
+            guard let duration = try? await asset.load(.duration).seconds,
                   duration.isFinite, duration > 0 else { return }
+            // A one-time encoder choice survives a crash in the recording itself.
+            var codec = fallbackCodec
+            if interrupted.format == .video,
+               let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let description = try? await track.load(.formatDescriptions).first {
+                switch CMFormatDescriptionGetMediaSubType(description) {
+                case kCMVideoCodecType_H264: codec = .h264
+                case kCMVideoCodecType_HEVC, kCMVideoCodecType_HEVCWithAlpha: codec = .hevc
+                default: break
+                }
+            }
             let result = RecordingResult(
                 fileURL: url, duration: duration, format: interrupted.format,
                 size: interrupted.recordingAreaSize ?? .zero
             )
-            let verifiedIdentity: DeliveryFileIdentity? = (initialIdentity != nil && DeliveryFileIdentity.of(url) == initialIdentity)
-                ? initialIdentity
-                : nil
-            expectedSourceIdentities[url] = verifiedIdentity
-            await showRecordingPreview(
-                RecordedTake(
-                    result: result,
-                    codec: codec,
-                    displayID: displayID,
-                    sourceIdentity: verifiedIdentity
-                )
-            )
+            guard result.sourceIdentity == initialIdentity else { return }
+            await showRecordingPreview(RecordedTake(result: result, codec: codec, displayID: displayID))
         }
     }
 
     private func showRecordingCopyFailure(
         for sourceURL: URL,
-        format: RecordingKit.RecordingFormat
+        format: RecordingKit.RecordingFormat,
+        session: UInt64
     ) {
         let kind = format == .gif ? String(localized: "GIF") : String(localized: "video")
         let reason = String(localized: "Copying the \(kind) to the clipboard failed. Try saving or exporting it again.")
@@ -2288,30 +2419,32 @@ final class RecordingCoordinator {
            preview.state.delivery.failed == nil {
             _ = preview.state.delivery.begin(.copy)
             preview.state.delivery.fail(reason)
-        } else {
-            ToastPresenter.shared.show(
-                message: String(localized: "Couldn't copy recording") + " — " + reason,
-                icon: "exclamationmark.triangle.fill",
-                iconColor: .recoveryWarning,
-                screen: selectedScreen,
-                surface: .darkHUD,
-                autoDismissAfter: 4.0
-            )
+            return
         }
+        showRecordingToast(String(localized: "Couldn't copy recording"), detail: reason, session: session)
     }
 
     private func showRecordingPreview(
-        _ take: RecordedTake, saveFailure: String? = nil
+        _ take: RecordedTake, saveFailure: String? = nil, session: UInt64? = nil
     ) async {
+        let session = session ?? recordingSessionToken
         let result = take.result
         let codec = take.codec
         let tempURL = result.fileURL
         let format = result.format
-        let takeSourceIdentity = take.sourceIdentity
-        if let takeSourceIdentity, expectedSourceIdentities[tempURL] == nil {
-            expectedSourceIdentities[tempURL] = takeSourceIdentity
+        guard let takeSourceIdentity = result.sourceIdentity,
+              DeliveryFileIdentity.of(tempURL) == takeSourceIdentity else {
+            cleanupDeliverySessionIfIdle(for: tempURL)
+            showRecordingFailure(session: session)
+            return
         }
+        expectedSourceIdentities[tempURL] = takeSourceIdentity
         let thumbnail = await RecordingThumbnail.extractThumbnail(from: tempURL)
+        guard DeliveryFileIdentity.of(tempURL) == takeSourceIdentity else {
+            cleanupDeliverySessionIfIdle(for: tempURL)
+            showRecordingFailure(session: session)
+            return
+        }
         let state = RecordingPreviewState()
         if let saveFailure {
             state.delivery.begin(.save)
@@ -2419,36 +2552,32 @@ final class RecordingCoordinator {
     private func startAutomaticClipboardCopyIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        configuration: RecordingDeliveryConfiguration
+        configuration: RecordingDeliveryConfiguration,
+        session: UInt64
     ) {
-        guard configuration.autoCopyEnabled else { return }
-
+        guard configuration.autoCopyEnabled, let sourceIdentity = expectedSourceIdentities[url] else { return }
         let copyTask = Task(priority: .utility) { [weak self] () -> Bool in
             guard let self else { return false }
+            var copied = false
             defer {
+                if !copied, self.expectedSourceIdentities[url] == sourceIdentity,
+                   DeliveryFileIdentity.of(url) == sourceIdentity {
+                    self.showRecordingCopyFailure(for: url, format: format, session: session)
+                }
                 self.automaticClipboardCopyTasks[url] = nil
                 self.cleanupDeliverySessionIfIdle(for: url)
             }
-            return await self.copyRecordingToClipboard(
+            guard DeliveryFileIdentity.of(url) == sourceIdentity else { return false }
+            copied = await self.copyRecordingToClipboard(
                 url,
                 format: format,
                 codec: configuration.codec,
                 quality: configuration.quality,
                 reuseExisting: false
             )
+            return copied
         }
         automaticClipboardCopyTasks[url] = copyTask
-
-        Task { [weak self] in
-            let copied = await copyTask.value
-            guard let self else { return }
-            if !copied {
-                showRecordingCopyFailure(
-                    for: url,
-                    format: format
-                )
-            }
-        }
     }
 
     private func exportRecordingToClipboard(
@@ -2599,7 +2728,6 @@ final class RecordingCoordinator {
     }
 
     private func prepareClickHighlightWindow() {
-        guard settings.highlightClicks else { return }
         if let existing = clickHighlightWindow {
             existing.showWindow()
             return
@@ -2610,7 +2738,6 @@ final class RecordingCoordinator {
     }
 
     private func startClickHighlight() {
-        guard settings.highlightClicks else { return }
         prepareClickHighlightWindow()
         guard let window = clickHighlightWindow else { return }
 
@@ -2637,11 +2764,11 @@ final class RecordingCoordinator {
     /// Must run **before** capture starts so permission UI is not recorded.
     /// Returns whether this attempt should show the overlay, continue without
     /// it, or stop so the user can grant access and start recording again.
-    private func prepareKeyPressOverlayPermission() -> KeyPressOverlayPermissionDecision {
+    private func prepareKeyPressOverlayPermission(enabled: Bool) -> KeyPressOverlayPermissionDecision {
         if let preflightKeyPressPermissionForTesting {
             return preflightKeyPressPermissionForTesting()
         }
-        guard settings.showKeyPressesWhileRecording else { return .continueWithoutOverlay }
+        guard enabled else { return .continueWithoutOverlay }
 
         let permissions = PermissionManager()
         if permissions.requestInputMonitoringPermission() {
@@ -2651,8 +2778,7 @@ final class RecordingCoordinator {
         return showInputMonitoringNeededAlert(permissions: permissions)
     }
 
-    private func startKeyPressOverlay() {
-        guard settings.showKeyPressesWhileRecording else { return }
+    private func prepareKeyPressOverlay() {
         guard let recordingFrame = appKitRecordingFrame() else { return }
 
         // Permission was preflighted before capture; never create the HUD without access.
@@ -2674,15 +2800,20 @@ final class RecordingCoordinator {
         let window = KeyPressOverlayWindow(settings: settings, recordingFrame: recordingFrame)
         window.show()
         keyPressOverlayWindow = window
+    }
 
+    private func startKeyPressMonitoring(sessionToken: UInt64) {
+        guard let window = keyPressOverlayWindow else { return }
         let monitor = KeyPressMonitor()
         // Prefer detailed callback so command-ish keys (⌘/⌃) start a new bezel line (KeyCastr).
-        monitor.onKeyDisplayDetailed = { [weak window] label, isCommand in
-            Task { @MainActor in
-                window?.appendChip(label, isCommand: isCommand)
+        monitor.onKeyDisplayDetailed = { [weak self, weak window] label, isCommand in
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.recordingSessionToken == sessionToken,
+                      self.recorder.state == .recording, self.keyPressOverlayWindow === window else { return }
+                window.appendChip(label, isCommand: isCommand)
             }
         }
-        monitor.start()
+        installKeyPressMonitor(monitor)
         keyPressMonitor = monitor
     }
 
@@ -2701,6 +2832,7 @@ final class RecordingCoordinator {
     }
 
     private func stopKeyPressOverlay() {
+        keyPressMonitor?.onKeyDisplayDetailed = nil
         keyPressMonitor?.stop()
         keyPressMonitor = nil
         keyPressOverlayWindow?.hideAndClose()
@@ -2813,11 +2945,7 @@ final class RecordingCoordinator {
 
     private func syncActiveWindowRecordingOverlaysIfNeeded() {
         guard recorder.state.isActive, case .window = selectedTarget else { return }
-        let includeIDs = Self.includedOverlayWindowIDs(for: [
-            cameraPiPWindow,
-            keyPressOverlayWindow,
-            clickHighlightWindow,
-        ])
+        let includeIDs = overlayWindowIDs
         if let updateOverride = updateWindowRecordingOverlaysForTesting {
             updateOverride(includeIDs)
             return
@@ -2840,19 +2968,26 @@ final class RecordingCoordinator {
 
     private func handlePiPCameraSelected(_ deviceID: String?) {
         if let cockpitPanel, cockpitPanel.state.phase == .setup {
-            cockpitPanel.setCameraSelection(enabled: deviceID != nil, deviceID: deviceID)
-            return
+            // A fast reconnect can leave the toolbar showing the same ID across both notifications.
+            guard let connection = cameraManager.activationConnection,
+                  connection.deviceID == deviceID, cameraManager.deviceCatalog.hasDisconnected(connection) else {
+                cockpitPanel.setCameraSelection(enabled: deviceID != nil, deviceID: deviceID)
+                return
+            }
+            cockpitPanel.toolbarState.cancelPendingRecording()
+        }
+        if let cockpitPanel, cockpitPanel.state.phase == .setup || cockpitPanel.state.phase == .preflighting {
+            cockpitPanel.syncCameraSelection(enabled: deviceID != nil, deviceID: deviceID, source: .userAction)
         }
         if let deviceID {
             isCameraOverlayDesired = true
             advanceCameraOverlaySessionToken()
             standaloneCameraOverlayTask?.cancel()
             standaloneCameraOverlayTask = nil
-            cameraManager.selectedDeviceID = deviceID
-            try? cameraManager.start()
-        } else {
-            dismissStandaloneCameraOverlay()
+            if cameraManager.switchCamera(to: deviceID) { return }
         }
+        dismissStandaloneCameraOverlay()
+        reconcileSetupToolbarCameraAfterFailure()
     }
 
     private func showCameraPermissionDeniedAlert() {
@@ -2881,8 +3016,10 @@ final class RecordingCoordinator {
     }
 
     private func hideRecordingUI(keepTeleprompter: Bool = false) {
+        if pendingRestart == nil { releaseRecordingPreFlightArbiterSlot() }
         recordingSessionToken &+= 1
         isStartingRecording = false
+        removeEscapeMonitors()
         recordingStartupTask?.cancel()
         recordingStartupTask = nil
         lowDiskPreflightTask?.cancel()
@@ -2897,14 +3034,10 @@ final class RecordingCoordinator {
         }
         stopClickHighlight()
         stopKeyPressOverlay()
-        if let sheet = cockpitPanel?.attachedSheet {
-            cockpitPanel?.endSheet(sheet, returnCode: .cancel)
-        }
-        cockpitSessionToken &+= 1
-        cockpitPanel?.close()
-        cockpitPanel = nil
+        closeCockpit()
         desktopIconsCover?.setHiddenForRecording(false)
-        dismissAudioWarning()
+        frameLossWarning = .none
+        dismissRecordingWarning()
         closeSelectionBorderWindow()
         borderWindow?.hide()
         borderWindow = nil
@@ -2925,20 +3058,74 @@ final class RecordingEscapeMonitor {
 
     static let escapeKeyCode: UInt16 = UInt16(kVK_Escape)
 
+    private let onConsume: (@MainActor () -> Void)?
     private let onEscape: @MainActor () -> Void
     private let eventTap = MainRunLoopEventTap()
     private nonisolated(unsafe) var globalMonitor: Any?
     private nonisolated(unsafe) var localMonitor: Any?
     private var generation: UInt64 = 0
+    private var pendingGlobalEscapes: [Confirmation?] = []
+    private var resolvedPresses = 0
     private(set) var isRoutingActive = false
     private(set) var suppressingHeldEscape = false
     private var suppressionDeadline: TimeInterval = 0
     nonisolated(unsafe) private var suppressionTimeoutWorkItem: DispatchWorkItem?
 
-    /// Injectable modal/sheet priority check (STD-5): active modal windows and attached sheets
-    /// always take priority over recording Escape routing.
-    var isModalOrSheetActive: @MainActor () -> Bool = {
-        NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
+    @MainActor
+    private final class Confirmation {
+        let sheet: NSWindow
+        let parent: NSWindow
+        weak var editor: NSWindow?
+        var cancelled = false
+
+        init(sheet: NSWindow, parent: NSWindow, editor: NSWindow?) {
+            self.sheet = sheet
+            self.parent = parent
+            self.editor = editor
+        }
+
+        var isAttached: Bool {
+            parent.attachedSheet === sheet && sheet.sheetParent === parent
+        }
+
+        func dismiss() {
+            if isAttached { parent.endSheet(sheet, returnCode: .cancel) }
+        }
+    }
+
+    private var confirmation: Confirmation?
+
+    func presentConfirmation(_ alert: NSAlert, for panel: NSWindow, editor: NSWindow?) async -> NSApplication.ModalResponse {
+        let token = generation
+        let target = Confirmation(sheet: alert.window, parent: panel, editor: editor)
+        confirmation = target
+        defer { if confirmation === target { confirmation = nil } }
+        let response = await alert.beginSheetModal(for: panel)
+        // An affirmative click can detach the sheet before its queued Escape runs.
+        guard token == generation, confirmation === target,
+              !routePendingGlobalEscapes(), !target.cancelled else { return .cancel }
+        return response
+    }
+
+    /// The independent editor can become key while our confirmation is open.
+    /// In that case AppKit would send Escape to the editor instead of the sheet.
+    private var routedConfirmation: Confirmation? {
+        guard let confirmation, confirmation.isAttached,
+              let editor = confirmation.editor, keyWindowProvider() === editor else { return nil }
+        return confirmation
+    }
+
+    var isModalOrSheetActive: (@MainActor () -> Bool)?
+
+    // The original target keeps the press even if it becomes key before delivery.
+    // Only a different sheet, a modal or active text composition can take priority.
+    private func inputTakesPriority(over target: Confirmation?) -> Bool {
+        if isIMEComposing() { return true }
+        if let isModalOrSheetActive { return isModalOrSheetActive() }
+        return NSApp.modalWindow != nil || NSApp.windows.contains { window in
+            guard let sheet = window.attachedSheet else { return false }
+            return sheet !== target?.sheet
+        }
     }
 
     /// Evaluates whether the supplied key window's active text input has marked (uncommitted IME) text.
@@ -2962,17 +3149,23 @@ final class RecordingEscapeMonitor {
         CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape))
     }
 
-    init(onEscape: @escaping @MainActor () -> Void) {
+    init(onConsume: (@MainActor () -> Void)? = nil, onEscape: @escaping @MainActor () -> Void) {
+        self.onConsume = onConsume
         self.onEscape = onEscape
     }
 
     func start() {
         isRoutingActive = true
         generation &+= 1
+        pendingGlobalEscapes.removeAll()
+        confirmation = nil
+        resolvedPresses = 0
         let expectedGeneration = generation
 
         // Reinstall listeners cleanly with the fresh session generation.
         teardownAllListeners()
+        // Host tests feed synthetic events into the same routing function.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
 
         let eventMask = CGEventMask(1 << CGEventType.keyDown.rawValue)
             | CGEventMask(1 << CGEventType.keyUp.rawValue)
@@ -3002,33 +3195,19 @@ final class RecordingEscapeMonitor {
         guard !tapInstalled else { return }
 
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == Self.escapeKeyCode, !event.isARepeat else { return }
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.isRoutingActive,
-                      self.generation == expectedGeneration,
-                      !self.isModalOrSheetActive(),
-                      !self.isIMEComposing() else { return }
-                self.onEscape()
-            }
+            _ = self?.handleGlobalEvent(event, expectedGeneration: expectedGeneration)
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self else { return event }
-            let isKeyDown = (event.type == .keyDown)
-            let isRepeat = isKeyDown && event.isARepeat
-            let action = self.handleKeyEvent(
-                isKeyDown: isKeyDown,
-                keyCode: event.keyCode,
-                isRepeat: isRepeat,
-                expectedGeneration: expectedGeneration
-            )
-            return action == .passThrough ? event : nil
+            return self.handleLocalEvent(event, expectedGeneration: expectedGeneration)
         }
     }
 
     func stop() {
         isRoutingActive = false
         generation &+= 1
+        pendingGlobalEscapes.removeAll()
+        confirmation = nil
         // Global monitor cannot swallow events; always remove immediately on stop.
         if let m = globalMonitor {
             NSEvent.removeMonitor(m)
@@ -3041,6 +3220,29 @@ final class RecordingEscapeMonitor {
         } else {
             teardownAllListeners()
         }
+    }
+
+    func handleGlobalEvent(_ event: NSEvent, expectedGeneration: UInt64? = nil) -> Task<Void, Never>? {
+        let token = expectedGeneration ?? generation
+        guard isRoutingActive, generation == token,
+              event.type == .keyDown, event.keyCode == Self.escapeKeyCode, !event.isARepeat else { return nil }
+        let target = routedConfirmation
+        guard !inputTakesPriority(over: target) else { return nil }
+        pendingGlobalEscapes.append(target)
+        let press = resolvedPresses + pendingGlobalEscapes.count
+        return Task { @MainActor [weak self] in
+            guard let self, self.generation == token else { return }
+            self.routePendingGlobalEscapes(through: press)
+        }
+    }
+
+    func handleLocalEvent(_ event: NSEvent, expectedGeneration: UInt64? = nil) -> NSEvent? {
+        let down = event.type == .keyDown
+        let action = handleKeyEvent(
+            isKeyDown: down, keyCode: event.keyCode, isRepeat: down && event.isARepeat,
+            expectedGeneration: expectedGeneration
+        )
+        return action == .passThrough ? event : nil
     }
 
     /// Processes a keyDown/keyUp event for both EventTap and local NSEvent monitor fallback.
@@ -3065,7 +3267,7 @@ final class RecordingEscapeMonitor {
             if suppressingHeldEscape {
                 return .swallow
             }
-            if isRoutingActive && !isModalOrSheetActive() && !isIMEComposing() {
+            if isRoutingActive && !inputTakesPriority(over: routedConfirmation) {
                 return .swallow
             }
             return .passThrough
@@ -3082,17 +3284,46 @@ final class RecordingEscapeMonitor {
         }
 
         // STD-5: Active modal alerts, attached sheets, and active IME composition always take Escape priority.
-        if isModalOrSheetActive() || isIMEComposing() {
-            return .passThrough
-        }
+        let token = expectedGeneration ?? generation
+        let target = routedConfirmation
+        guard generation == token, !inputTakesPriority(over: target) else { return .passThrough }
 
         armHeldEscapeSuppression()
-        let token = expectedGeneration ?? generation
+        // Record consumption synchronously. AppKit dismissal must wait for the event tap to return.
+        if let target { target.cancelled = true } else { onConsume?() }
         Task { @MainActor [weak self] in
             guard let self, self.isRoutingActive, self.generation == token else { return }
-            self.onEscape()
+            if let target {
+                if self.confirmation === target { target.dismiss() }
+            } else {
+                self.onEscape()
+            }
         }
         return .consumeAndCancel
+    }
+
+    /// A result already queued on the main actor can advance to the next phase
+    /// before the global monitor's task runs. Resolve the press once, while the
+    /// original session still owns it, and preserve modal and IME priority.
+    @discardableResult
+    func routePendingGlobalEscapes(through press: Int? = nil) -> Bool {
+        let token = generation
+        let limit = press ?? (resolvedPresses + pendingGlobalEscapes.count)
+        var routed = false
+        while isRoutingActive, generation == token, resolvedPresses < limit, !pendingGlobalEscapes.isEmpty {
+            let target = pendingGlobalEscapes.removeFirst()
+            resolvedPresses += 1
+            guard !inputTakesPriority(over: target) else { continue }
+            if let target {
+                guard confirmation === target else { continue }
+                target.cancelled = true
+                target.dismiss()
+                continue
+            }
+            onEscape()
+            routed = true
+        }
+        return routed
     }
 
     private func armHeldEscapeSuppression() {

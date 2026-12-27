@@ -1,4 +1,5 @@
 import AppKit
+@testable import CameraKit
 import RecordingKit
 import SharedKit
 import XCTest
@@ -6,6 +7,10 @@ import XCTest
 
 @MainActor
 final class RecordingToolbarShortcutTests: XCTestCase {
+    private let catalog = CaptureDeviceCatalog(notificationCenter: NotificationCenter()) {
+        CaptureDeviceSnapshot(microphones: [], defaultMicrophoneID: nil, cameras: [], camerasIncludingContinuity: [])
+    }
+
     func testReturnStartsVideoRecording() throws {
         let harness = try makeHarness()
         defer { harness.cleanUp() }
@@ -46,6 +51,7 @@ final class RecordingToolbarShortcutTests: XCTestCase {
             screen: screen,
             settings: settings,
             recorder: ScreenRecorder(),
+            deviceCatalog: catalog,
             onRecord: { recordedFormats.append($0.profile.format) },
             onCameraToggled: { _, _ in true },
             onChangeArea: {},
@@ -152,6 +158,7 @@ final class RecordingToolbarShortcutTests: XCTestCase {
             screen: screen,
             settings: settings,
             recorder: ScreenRecorder(),
+            deviceCatalog: catalog,
             onRecord: { request in
                 recordedFormats.append(request.profile.format)
             },

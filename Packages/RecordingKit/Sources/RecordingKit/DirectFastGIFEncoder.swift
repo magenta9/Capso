@@ -495,26 +495,44 @@ final class GIFRawBGRAFrame: @unchecked Sendable {
     }
 }
 
-/// Streaming, multi-core parallel GIF89a writer with identical-frame LZW caching and O(1) memory.
+/// Single-producer GIF89a writer. Workers encode distinct frames in parallel, then I/O writes them in order.
 final class StreamingGIFWriter: @unchecked Sendable {
-    private enum EncodedPayload {
-        case bytes([UInt8])
-        case duplicateOfPrevious
-    }
-
     private struct SharedState {
-        var readyPayloads: [Int: EncodedPayload] = [:]
-        var readyDelays: [Int: UInt16] = [:]
+        var readyPayloads: [Int: [UInt8]] = [:]
+        var readyDelays: [Int: Int] = [:]
         var nextWriteIndex: Int = 0
-        var lastWrittenBytes: [UInt8]?
+        var readyBytes = 0
+        var drainScheduled = false
+        var waitingForWrite: DispatchSemaphore?
         var writeError: Error?
         var cancelled: Bool = false
+
+        mutating func wakeProducer() {
+            waitingForWrite?.signal()
+            waitingForWrite = nil
+        }
+
+        mutating func clearPendingFrames() {
+            readyPayloads.removeAll()
+            readyDelays.removeAll()
+            readyBytes = 0
+            wakeProducer()
+        }
+
+        mutating func requestDrain() -> Bool {
+            guard !drainScheduled, readyDelays[nextWriteIndex] != nil, readyPayloads[nextWriteIndex] != nil else {
+                return false
+            }
+            drainScheduled = true
+            return true
+        }
     }
 
     private let width: Int
     private let height: Int
     private let plan: DirectGIFExportPlan
     private let totalSeconds: Double
+    private let cancellationFlag: BlockingCancellationFlag?
 
     private let file: UnsafeMutablePointer<FILE>?
     private let fileBuffer: UnsafeMutablePointer<CChar>?
@@ -525,40 +543,49 @@ final class StreamingGIFWriter: @unchecked Sendable {
         attributes: .concurrent
     )
     private let workerGroup = DispatchGroup()
-    private let workerSemaphore: DispatchSemaphore
+    let workerCount: Int
+    private let workerSlots: DispatchSemaphore
+    private let readyByteLimit: Int
     private let scratchPoolLock = OSAllocatedUnfairLock(initialState: [GIFWorkerScratch]())
     private let framePoolLock = OSAllocatedUnfairLock(initialState: [GIFRawBGRAFrame]())
     private let state = OSAllocatedUnfairLock(initialState: SharedState())
 
     private var previousFrame: GIFRawBGRAFrame?
-    private var hasPendingFrame: Bool = false
-    private var pendingFrameIndex: Int = 0
+    // Sampling, distinct images and physical GIF frames diverge on repeats and long delays.
+    private(set) var sampleCount = 0
+    private var submittedCount = 0
+    private var outputFrameCount = 0
     private var writtenCentiseconds: Int = 0
-    private(set) var emittedCount: Int = 0
-    private var submittedCount: Int = 0
     private var closed: Bool = false
 
-    convenience init(url: URL, plan: DirectGIFExportPlan, totalSeconds: Double) throws {
+    convenience init(
+        url: URL, plan: DirectGIFExportPlan, totalSeconds: Double, cancellationFlag: BlockingCancellationFlag? = nil
+    ) throws {
         let path = url.path(percentEncoded: false)
         guard let fp = fopen(path, "wb") else {
             throw DirectRecordingExportError.gifCreationFailed
         }
-        try self.init(file: fp, plan: plan, totalSeconds: totalSeconds, bufferSize: 64 * 1024)
+        try self.init(file: fp, plan: plan, totalSeconds: totalSeconds, cancellationFlag: cancellationFlag)
     }
 
     init(
         file fp: UnsafeMutablePointer<FILE>,
         plan: DirectGIFExportPlan,
         totalSeconds: Double,
-        bufferSize: Int = 64 * 1024
+        bufferSize: Int = 64 * 1024,
+        cancellationFlag: BlockingCancellationFlag? = nil
     ) throws {
         self.width = plan.targetWidth
         self.height = plan.targetHeight
         self.plan = plan
         self.totalSeconds = totalSeconds
+        self.cancellationFlag = cancellationFlag
 
         let workerCount = max(2, min(6, ProcessInfo.processInfo.activeProcessorCount))
-        self.workerSemaphore = DispatchSemaphore(value: workerCount)
+        self.workerCount = workerCount
+        self.workerSlots = DispatchSemaphore(value: workerCount)
+        // Pause submissions at two raw frames or 8 MiB. Already running workers can still finish.
+        self.readyByteLimit = min(2 * width * height * 4, 8 * 1024 * 1024)
         self.scratchPoolLock.withLock { pool in
             pool.reserveCapacity(workerCount)
             for _ in 0..<workerCount {
@@ -585,11 +612,27 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     var isAtFrameLimit: Bool {
-        emittedCount + (hasPendingFrame ? 1 : 0) >= plan.maxFrameCount
+        sampleCount >= plan.maxFrameCount
+    }
+
+    private var isCancelled: Bool {
+        cancellationFlag?.isCancelled == true || Task.isCancelled
+    }
+
+    private var isStopped: Bool {
+        isCancelled || state.withLock { $0.cancelled || $0.writeError != nil }
+    }
+
+    private var canAppend: Bool {
+        !isAtFrameLimit && !isStopped
     }
 
     var bufferedPayloadCount: Int {
         state.withLock { $0.readyPayloads.count }
+    }
+
+    var bufferedPayloadBytes: Int {
+        state.withLock { $0.readyBytes }
     }
 
     var bufferedDelayCount: Int {
@@ -619,9 +662,7 @@ final class StreamingGIFWriter: @unchecked Sendable {
     /// downscaling via `vImageScale_ARGB8888` when dimensions differ from `plan.targetSize`.
     @discardableResult
     func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at pts: Double) -> Bool? {
-        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
-            return false
-        }
+        guard canAppend else { return false }
         let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
         let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
         guard srcWidth > 0, srcHeight > 0 else { return nil }
@@ -653,7 +694,8 @@ final class StreamingGIFWriter: @unchecked Sendable {
                 isIdentical = match
             }
             if isIdentical {
-                return appendDuplicate(at: pts)
+                sampleCount += 1
+                return true
             }
         }
 
@@ -698,70 +740,54 @@ final class StreamingGIFWriter: @unchecked Sendable {
         return append(frame, at: pts)
     }
 
-    private func appendDuplicate(at pts: Double) -> Bool {
-        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
-            hasPendingFrame = false
-            return false
+    private func acquireEncoderSlot() -> Bool {
+        // A slow encode may finish after several cheap frames. Allow limited reordering
+        // until I/O can run, then require write progress to keep admitting work.
+        while workerSlots.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
+            if isStopped { return false }
         }
-        if hasPendingFrame {
-            flushPendingDelay(until: pts)
+        while !isCancelled {
+            let wait = state.withLock { s -> DispatchSemaphore? in
+                guard !s.cancelled, s.writeError == nil else { return nil }
+                let limit = s.drainScheduled ? workerCount : 3 * workerCount
+                if submittedCount - s.nextWriteIndex < limit && s.readyBytes < readyByteLimit { return nil }
+                if s.waitingForWrite == nil { s.waitingForWrite = DispatchSemaphore(value: 0) }
+                return s.waitingForWrite
+            }
+            guard let wait else { break }
+            // A blocked fwrite cannot wake the producer on task cancellation.
+            _ = wait.wait(timeout: .now() + .milliseconds(25))
         }
-        guard emittedCount < plan.maxFrameCount else {
-            hasPendingFrame = false
-            return false
-        }
-        let frameIdx = submittedCount
-        submittedCount += 1
-        pendingFrameIndex = frameIdx
-        hasPendingFrame = true
-        let accepted = state.withLock { s -> Bool in
-            guard !s.cancelled, s.writeError == nil else { return false }
-            s.readyPayloads[frameIdx] = .duplicateOfPrevious
-            return true
-        }
-        guard accepted else {
-            hasPendingFrame = false
-            return false
-        }
-        scheduleFlush()
-        return true
+        if !isStopped { return true }
+        workerSlots.signal()
+        return false
     }
 
     @discardableResult
     func append(_ frame: GIFRawBGRAFrame, at pts: Double) -> Bool {
-        if state.withLock({ $0.cancelled || $0.writeError != nil }) {
-            hasPendingFrame = false
+        guard canAppend else {
             recycleFrameBuffer(frame)
             return false
         }
-        if hasPendingFrame {
+        if let prev = previousFrame, frame.equals(prev) {
+            recycleFrameBuffer(frame)
+            sampleCount += 1
+            return true
+        }
+
+        // Only a change or finalization closes the previous hold. Round its absolute
+        // endpoint once, regardless of how many identical samples it contained.
+        if previousFrame != nil {
             flushPendingDelay(until: pts)
         }
-        guard emittedCount < plan.maxFrameCount else {
-            hasPendingFrame = false
+        guard acquireEncoderSlot() else {
             recycleFrameBuffer(frame)
             return false
         }
 
         let frameIdx = submittedCount
         submittedCount += 1
-        pendingFrameIndex = frameIdx
-        hasPendingFrame = true
-
-        if let prev = previousFrame, frame.equals(prev) {
-            recycleFrameBuffer(frame)
-            let accepted = state.withLock { s -> Bool in
-                guard !s.cancelled, s.writeError == nil else { return false }
-                s.readyPayloads[frameIdx] = .duplicateOfPrevious
-                return true
-            }
-            guard accepted else {
-                hasPendingFrame = false
-                return false
-            }
-            scheduleFlush()
-            return true
-        }
+        sampleCount += 1
 
         if let oldPrev = previousFrame, oldPrev.releaseOwner() {
             recycleFrameBuffer(oldPrev)
@@ -769,36 +795,24 @@ final class StreamingGIFWriter: @unchecked Sendable {
         frame.resetOwners(2)
         previousFrame = frame
 
-        workerSemaphore.wait()
-        let aborted = state.withLock { $0.cancelled || $0.writeError != nil }
-        if aborted {
-            if frame.releaseOwner() {
-                recycleFrameBuffer(frame)
-            }
-            hasPendingFrame = false
-            workerSemaphore.signal()
-            return false
-        }
-
-        workerGroup.enter()
         let w = width
         let h = height
-        encodeQueue.async { [self] in
+        encodeQueue.async(group: workerGroup) { [self] in
             defer {
                 if frame.releaseOwner() {
                     recycleFrameBuffer(frame)
                 }
-                workerSemaphore.signal()
-                workerGroup.leave()
+                workerSlots.signal()
             }
-            if state.withLock({ $0.cancelled || $0.writeError != nil }) { return }
+            if isStopped { return }
             let scratch = scratchPoolLock.withLock { $0.popLast() } ?? GIFWorkerScratch()
             let encoded = scratch.encodeFramePayload(bgra: frame.bytes, width: w, height: h)
             scratchPoolLock.withLock { $0.append(scratch) }
             let shouldFlush = state.withLock { s -> Bool in
                 guard !s.cancelled, s.writeError == nil else { return false }
-                s.readyPayloads[frameIdx] = .bytes(encoded)
-                return true
+                s.readyPayloads[frameIdx] = encoded
+                s.readyBytes += encoded.count
+                return s.requestDrain()
             }
             if shouldFlush {
                 scheduleFlush()
@@ -807,37 +821,31 @@ final class StreamingGIFWriter: @unchecked Sendable {
         return true
     }
 
-    func finalize(
-        cancellationFlag: BlockingCancellationFlag? = nil,
-        beforeFinalize: (() -> Void)? = nil
-    ) throws {
+    func finalize(beforeFinalize: (() -> Void)? = nil) throws {
         defer { shutdownAndCloseFile() }
 
-        if hasPendingFrame {
+        if isCancelled { throw DirectRecordingExportError.cancelled }
+        if previousFrame != nil {
             flushPendingDelay(until: totalSeconds)
-            hasPendingFrame = false
         }
-        guard emittedCount > 0 else {
-            if let ioError = state.withLock({ $0.writeError }) {
-                throw ioError
-            }
+        if let ioError = state.withLock({ $0.writeError }) {
+            throw ioError
+        }
+        guard outputFrameCount > 0 else {
             throw DirectRecordingExportError.frameExtractionFailed
-        }
-        if cancellationFlag?.isCancelled == true || Task.isCancelled {
-            throw DirectRecordingExportError.cancelled
         }
 
         beforeFinalize?()
         workerGroup.wait()
 
-        if cancellationFlag?.isCancelled == true || Task.isCancelled {
+        if isCancelled {
             throw DirectRecordingExportError.cancelled
         }
 
         var ioError: Error?
         ioQueue.sync { [self] in
             drainReadyFramesOnIOQueue()
-            ioError = state.withLock { $0.writeError }
+            ioError = isCancelled ? DirectRecordingExportError.cancelled : state.withLock { $0.writeError }
             if ioError == nil, !closed, let fp = file {
                 var trailer: UInt8 = 0x3B
                 if fwrite(&trailer, 1, 1, fp) != 1 || fflush(fp) != 0 {
@@ -857,14 +865,12 @@ final class StreamingGIFWriter: @unchecked Sendable {
             recycleFrameBuffer(prev)
         }
         previousFrame = nil
-        hasPendingFrame = false
     }
 
     private func shutdownAndCloseFile() {
         state.withLock { s in
             s.cancelled = true
-            s.readyPayloads.removeAll()
-            s.readyDelays.removeAll()
+            s.clearPendingFrames()
         }
         workerGroup.wait()
         ioQueue.sync { [self] in
@@ -881,17 +887,24 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     private func flushPendingDelay(until endSeconds: Double) {
-        guard emittedCount < plan.maxFrameCount else { return }
-        let targetCentiseconds = Int((endSeconds * 100.0).rounded())
+        guard let targetCentiseconds = Int(exactly: (endSeconds * 100).rounded()), targetCentiseconds >= 0 else {
+            failWrite()
+            return
+        }
         let delayCentiseconds = max(2, targetCentiseconds - writtenCentiseconds)
-        let clampedDelay = UInt16(min(Int(UInt16.max), delayCentiseconds))
-        let idx = pendingFrameIndex
+        let parts = 1 + (delayCentiseconds - 1) / Int(UInt16.max)
+        // Do not publish a truncated timeline if its minimum number of images exceeds the plan.
+        guard parts <= plan.maxFrameCount - outputFrameCount else {
+            failWrite()
+            return
+        }
+        let idx = submittedCount - 1
         writtenCentiseconds += delayCentiseconds
-        emittedCount += 1
+        outputFrameCount += parts
         let shouldFlush = state.withLock { s -> Bool in
             guard !s.cancelled, s.writeError == nil else { return false }
-            s.readyDelays[idx] = clampedDelay
-            return true
+            s.readyDelays[idx] = delayCentiseconds
+            return s.requestDrain()
         }
         if shouldFlush {
             scheduleFlush()
@@ -906,51 +919,60 @@ final class StreamingGIFWriter: @unchecked Sendable {
 
     private func drainReadyFramesOnIOQueue() {
         guard !closed, let fp = file else { return }
-        while true {
-            let next: (delay: UInt16, bytes: [UInt8])? = state.withLock { s in
+        while !isCancelled {
+            let next: (delay: Int, bytes: [UInt8])? = state.withLock { s in
                 guard !s.cancelled, s.writeError == nil else { return nil }
                 let idx = s.nextWriteIndex
                 guard let delay = s.readyDelays[idx], let payload = s.readyPayloads[idx] else {
+                    s.drainScheduled = false
+                    s.wakeProducer()
                     return nil
-                }
-                let frameBytes: [UInt8]
-                switch payload {
-                case .bytes(let b):
-                    frameBytes = b
-                    s.lastWrittenBytes = b
-                case .duplicateOfPrevious:
-                    guard let prev = s.lastWrittenBytes else { return nil }
-                    frameBytes = prev
                 }
                 s.readyDelays.removeValue(forKey: idx)
                 s.readyPayloads.removeValue(forKey: idx)
-                s.nextWriteIndex += 1
-                return (delay, frameBytes)
+                s.readyBytes -= payload.count
+                return (delay, payload)
             }
             guard let item = next else { return }
 
-            var gce: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
-                0x21, 0xF9, 0x04, 0x00,
-                UInt8(item.delay & 0xFF),
-                UInt8((item.delay >> 8) & 0xFF),
-                0x00, 0x00
-            )
-            let gceOK = withUnsafeBytes(of: &gce) { raw -> Bool in
-                guard let base = raw.baseAddress else { return false }
-                return fwrite(base, 1, 8, fp) == 8
-            }
-            let bodyOK = item.bytes.withUnsafeBytes { raw -> Bool in
-                guard let base = raw.baseAddress else { return false }
-                return fwrite(base, 1, raw.count, fp) == raw.count
-            }
-            if !gceOK || !bodyOK {
-                state.withLock { s in
-                    s.writeError = DirectRecordingExportError.gifCreationFailed
-                    s.readyPayloads.removeAll()
-                    s.readyDelays.removeAll()
+            var remaining = item.delay
+            while remaining > 0 {
+                // Leave at least 2 cs for the last image even when the remainder would be 1 cs.
+                var delay = min(remaining, Int(UInt16.max))
+                if remaining - delay == 1 { delay -= 1 }
+                guard writeFrame(item.bytes, delay: delay, to: fp) else {
+                    if !isStopped { failWrite() }
+                    return
                 }
-                return
+                remaining -= delay
+                if remaining > 0 && isStopped { return }
             }
+            state.withLock { s in
+                s.nextWriteIndex += 1
+                s.wakeProducer()
+            }
+        }
+    }
+
+    private func writeFrame(_ bytes: [UInt8], delay: Int, to fp: UnsafeMutablePointer<FILE>) -> Bool {
+        var gce: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0x21, 0xF9, 0x04, 0x00,
+            UInt8(delay & 0xFF), UInt8(delay >> 8),
+            0x00, 0x00
+        )
+        let gceOK = withUnsafeBytes(of: &gce) { raw in
+            fwrite(raw.baseAddress, 1, raw.count, fp) == raw.count
+        }
+        guard gceOK, !isStopped else { return false }
+        return bytes.withUnsafeBytes { raw in
+            fwrite(raw.baseAddress, 1, raw.count, fp) == raw.count
+        }
+    }
+
+    private func failWrite() {
+        state.withLock { s in
+            s.writeError = DirectRecordingExportError.gifCreationFailed
+            s.clearPendingFrames()
         }
     }
 

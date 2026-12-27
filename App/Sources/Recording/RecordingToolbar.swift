@@ -1,5 +1,4 @@
 // App/Sources/Recording/RecordingToolbar.swift
-import AVFoundation
 import CameraKit
 import CaptureKit
 import Observation
@@ -12,31 +11,30 @@ import struct RecordingKit.RecordingVideoDimensions
 struct RecordingRequest {
     let profile: RecordingProfile
     let completion: RecordingCompletion
-    let cameraEnabled: Bool
-    let cameraDeviceID: String?
+    var cameraEnabled: Bool
+    var cameraDeviceID: String?
     let micEnabled: Bool
     let microphoneDeviceID: String?
     let systemAudioEnabled: Bool
-    let codec: VideoCodec
+    var codec: VideoCodec = .h264
+}
 
-    init(
-        profile: RecordingProfile,
-        completion: RecordingCompletion,
-        cameraEnabled: Bool,
-        cameraDeviceID: String?,
-        micEnabled: Bool,
-        microphoneDeviceID: String?,
-        systemAudioEnabled: Bool,
-        codec: VideoCodec = .h264
-    ) {
-        self.profile = profile
-        self.completion = completion
-        self.cameraEnabled = cameraEnabled
-        self.cameraDeviceID = cameraDeviceID
-        self.micEnabled = micEnabled
-        self.microphoneDeviceID = microphoneDeviceID
-        self.systemAudioEnabled = systemAudioEnabled
-        self.codec = codec
+/// The preferences a queued request must recheck and a started preflight must freeze.
+struct RecordingCaptureOptions: Equatable {
+    let showCursor: Bool
+    let showCountdown: Bool
+    let hideDesktopIcons: Bool
+    let highlightClicks: Bool
+    let showKeyPresses: Bool
+    let exportDirectory: URL
+
+    init(_ settings: AppSettings) {
+        showCursor = settings.showCursor
+        showCountdown = settings.showCountdown
+        hideDesktopIcons = settings.hideDesktopIconsWhileRecording
+        highlightClicks = settings.highlightClicks
+        showKeyPresses = settings.showKeyPressesWhileRecording
+        exportDirectory = settings.recordingExportDirectory
     }
 }
 
@@ -47,39 +45,95 @@ struct RecordingToolbarDraft: Equatable {
     let codec: VideoCodec
     let completion: RecordingCompletion
     let systemAudioEnabled: Bool
-    let micEnabled: Bool
-    let selectedMicID: String?
-    let userModifiedMicSelection: Bool
-    let hasResolvedMicSelection: Bool
+    /// nil means discovery is pending. A resolved, disabled microphone is an explicit choice.
+    let microphone: RecordingMicSelection?
+    var pendingMicConnection: CaptureDeviceCatalog.Connection?
+    var pendingCameraActivation: CaptureDeviceCatalog.Connection?
 }
 
 @Observable
 @MainActor
 final class RecordingToolbarState {
-    private let settings: AppSettings
-    private var video: RecordingProfile
-    private var gif: RecordingProfile
-    var sourceSize: CGSize
-    var displayScale: CGFloat
-    let isHEVCSupported: Bool
-    var format: RecordingFormat
-    @ObservationIgnored private var isSyncingExternalCodec = false
-    var codec: VideoCodec {
-        didSet {
-            guard !isSyncingExternalCodec else { return }
-            settings.recordingVideoCodec = codec
+    // Only video waits for discovery. Check both the settings read at submission
+    // and the saved preferences request() would overwrite with the toolbar draft.
+    private struct CaptureSettings: Equatable {
+        let format: RecordingFormat
+        let videoProfile: RecordingProfile
+        let completion: RecordingCompletion
+        let systemAudioEnabled: Bool
+        let options: RecordingCaptureOptions
+        let unresolvedMic: RecordingMicSelection?
+
+        init(_ settings: AppSettings, includeMicPreference: Bool) {
+            format = settings.recordingFormat
+            videoProfile = settings.recordingProfile(for: .mp4)
+            completion = settings.recordingCompletion
+            systemAudioEnabled = settings.recordingSystemAudioEnabled
+            options = RecordingCaptureOptions(settings)
+            let enabled = includeMicPreference && settings.recordingMicEnabled
+            unresolvedMic = includeMicPreference ? RecordingMicSelection(
+                enabled: enabled, deviceID: enabled ? settings.recordingMicDeviceID : nil
+            ) : nil
+        }
+
+        func matches(_ settings: AppSettings) -> Bool {
+            self == CaptureSettings(settings, includeMicPreference: unresolvedMic != nil)
         }
     }
-    var completion: RecordingCompletion
+
+    private let settings: AppSettings
+    private let deviceCatalog: CaptureDeviceCatalog
+    @ObservationIgnored private var pendingMicConnection: CaptureDeviceCatalog.Connection?
+    @ObservationIgnored private var pendingRequest: (task: Task<Void, Never>, settings: CaptureSettings)?
+    var pendingRecording: Task<Void, Never>? { pendingRequest?.task }
+    private var video: RecordingProfile
+    private var gif: RecordingProfile
+    var sourceSize: CGSize {
+        didSet { if oldValue != sourceSize { cancelPendingRecording() } }
+    }
+    var displayScale: CGFloat {
+        didSet { if oldValue != displayScale { cancelPendingRecording() } }
+    }
+    private let hevcSupport: () -> Bool
+    var isHEVCSupported: Bool { hevcSupport() }
+    var format: RecordingFormat {
+        didSet {
+            if oldValue != format { cancelPendingRecording() }
+        }
+    }
+    private var selectedCodec: VideoCodec {
+        didSet { if oldValue != selectedCodec { cancelPendingRecording() } }
+    }
+    var codec: VideoCodec {
+        get { selectedCodec }
+        set {
+            selectedCodec = newValue
+            settings.recordingVideoCodec = newValue
+        }
+    }
+    var completion: RecordingCompletion {
+        didSet { if oldValue != completion { cancelPendingRecording() } }
+    }
     var cameraEnabled = false
     var selectedCameraID: String?
-    @ObservationIgnored var onCameraSelectionAction: (@MainActor (Bool, String?) -> Void)?
-    var micEnabled: Bool
+    @ObservationIgnored private var cameraConnection: CaptureDeviceCatalog.Connection?
+    @ObservationIgnored private var awaitingCameraDiscovery = false
+    @ObservationIgnored private var pendingCameraDisconnect = false
+    @ObservationIgnored var onCameraSelectionAction: (@MainActor (Bool, String?) -> Void)? {
+        didSet {
+            if let onCameraSelectionAction, pendingCameraDisconnect {
+                pendingCameraDisconnect = false
+                onCameraSelectionAction(false, nil)
+            }
+        }
+    }
+    var micEnabled = false
     var selectedMicID: String?
-    var systemAudioEnabled: Bool
+    var systemAudioEnabled: Bool {
+        didSet { if oldValue != systemAudioEnabled { cancelPendingRecording() } }
+    }
     var teleprompterEnabled: Bool = false
-    @ObservationIgnored private var hasAppliedInitialMicCatalog = false
-    @ObservationIgnored private var userModifiedMicSelection = false
+    @ObservationIgnored private var hasResolvedMicSelection = false
 
     init(
         settings: AppSettings,
@@ -87,75 +141,51 @@ final class RecordingToolbarState {
         displayScale: CGFloat = 1,
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
+        initialCameraConnection: CaptureDeviceCatalog.Connection? = nil,
         teleprompterEnabled: Bool = false,
         initialDraft: RecordingToolbarDraft? = nil,
         availableMicDeviceIDs: [String]? = nil,
         defaultMicDeviceID: String? = nil,
         deviceCatalog: CaptureDeviceCatalog = .shared,
-        isHEVCSupported: Bool = VideoCodec.hevc.isHardwareSupported
+        isHEVCSupported: @autoclosure @escaping () -> Bool = VideoCodec.hevc.isHardwareSupported
     ) {
         self.settings = settings
+        self.deviceCatalog = deviceCatalog
+        if initialDraft?.microphone == nil, settings.recordingMicEnabled,
+           let savedID = settings.recordingMicDeviceID {
+            pendingMicConnection = initialDraft?.pendingMicConnection ?? deviceCatalog.trackConnection(to: savedID)
+        }
         self.sourceSize = sourceSize
         self.displayScale = displayScale
-        self.isHEVCSupported = isHEVCSupported
+        self.hevcSupport = isHEVCSupported
         self.teleprompterEnabled = teleprompterEnabled
         video = initialDraft?.videoProfile ?? settings.recordingProfile(for: .mp4)
         gif = initialDraft?.gifProfile ?? settings.recordingProfile(for: .gif)
         format = initialDraft?.format ?? settings.recordingFormat
         let storedCodec = initialDraft?.codec ?? settings.recordingVideoCodec
-        codec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
+        selectedCodec = (storedCodec == .hevc && !isHEVCSupported()) ? .h264 : storedCodec
         completion = initialDraft?.completion ?? settings.recordingCompletion
         systemAudioEnabled = initialDraft?.systemAudioEnabled ?? settings.recordingSystemAudioEnabled
         if initialCameraEnabled {
             cameraEnabled = true
             selectedCameraID = initialCameraDeviceID
+            cameraConnection = initialCameraConnection ?? initialDraft?.pendingCameraActivation
+            awaitingCameraDiscovery = cameraConnection != nil
         }
-        let availableMics: [String]
-        let defaultMic: String?
-        let hasMicCatalogSnapshot: Bool
+        if let microphone = initialDraft?.microphone {
+            micEnabled = microphone.enabled
+            selectedMicID = microphone.deviceID
+            hasResolvedMicSelection = true
+        }
         if let availableMicDeviceIDs {
-            availableMics = availableMicDeviceIDs
-            defaultMic = defaultMicDeviceID
-            hasMicCatalogSnapshot = true
-        } else if let cached = deviceCatalog.cachedSnapshot() {
-            availableMics = cached.microphones.map(\.id)
-            defaultMic = defaultMicDeviceID ?? cached.defaultMicrophoneID
-            hasMicCatalogSnapshot = true
-            deviceCatalog.prewarm()
+            restoreMicrophoneIfNeeded(ids: availableMicDeviceIDs, defaultID: defaultMicDeviceID)
+            removeDisconnectedMic(ids: availableMicDeviceIDs)
+        } else if let cached = deviceCatalog.cachedSnapshot(allowStale: false) {
+            applyInitialDeviceSnapshotIfNeeded(cached, defaultMicDeviceID: defaultMicDeviceID)
+            // The panel installs its camera callback after constructing the toolbar.
+            pendingCameraDisconnect = initialCameraEnabled && !cameraEnabled
         } else {
-            availableMics = []
-            defaultMic = defaultMicDeviceID
-            hasMicCatalogSnapshot = false
             deviceCatalog.prewarm()
-        }
-        // Only treat a Change Area draft's microphone state as authoritative if either the user
-        // explicitly changed it or the initial device catalog had already resolved; otherwise a
-        // cold-discovery placeholder must not override the user's saved microphone intent.
-        let hasAuthoritativeDraftMic = initialDraft.map {
-            $0.hasResolvedMicSelection || $0.userModifiedMicSelection
-        } ?? false
-        let micSourceEnabled = hasAuthoritativeDraftMic
-            ? (initialDraft?.micEnabled ?? settings.recordingMicEnabled)
-            : settings.recordingMicEnabled
-        let micSourceDeviceID = hasAuthoritativeDraftMic
-            ? initialDraft?.selectedMicID
-            : settings.recordingMicDeviceID
-        if let initialDraft, hasAuthoritativeDraftMic, !hasMicCatalogSnapshot {
-            micEnabled = initialDraft.micEnabled
-            selectedMicID = initialDraft.selectedMicID
-        } else {
-            let mic = RecordingMicSelection.restored(
-                enabled: micSourceEnabled,
-                storedDeviceID: micSourceDeviceID,
-                availableDeviceIDs: availableMics,
-                defaultDeviceID: defaultMic
-            )
-            micEnabled = mic.enabled
-            selectedMicID = mic.deviceID
-        }
-        hasAppliedInitialMicCatalog = hasMicCatalogSnapshot || (initialDraft?.hasResolvedMicSelection == true)
-        if let initialDraft, initialDraft.userModifiedMicSelection {
-            userModifiedMicSelection = true
         }
     }
 
@@ -167,33 +197,45 @@ final class RecordingToolbarState {
             codec: codec,
             completion: completion,
             systemAudioEnabled: systemAudioEnabled,
-            micEnabled: micEnabled,
-            selectedMicID: selectedMicID,
-            userModifiedMicSelection: userModifiedMicSelection,
-            hasResolvedMicSelection: hasAppliedInitialMicCatalog || userModifiedMicSelection
+            microphone: hasResolvedMicSelection ? .init(enabled: micEnabled, deviceID: selectedMicID) : nil,
+            pendingMicConnection: pendingMicConnection,
+            pendingCameraActivation: awaitingCameraDiscovery ? cameraConnection : nil
         )
     }
 
-    func applyInitialDeviceSnapshotIfNeeded(_ snapshot: CaptureDeviceSnapshot) {
-        guard !hasAppliedInitialMicCatalog, !userModifiedMicSelection else { return }
-        hasAppliedInitialMicCatalog = true
+    func applyInitialDeviceSnapshotIfNeeded(_ snapshot: CaptureDeviceSnapshot, defaultMicDeviceID: String? = nil) {
+        let ids = snapshot.microphones.map(\.id)
+        restoreMicrophoneIfNeeded(ids: ids, defaultID: defaultMicDeviceID ?? snapshot.defaultMicrophoneID)
+        removeDisconnectedInputs(microphoneIDs: ids, cameraIDs: snapshot.cameras.map(\.id))
+    }
+
+    private func restoreMicrophoneIfNeeded(ids: [String], defaultID: String?) {
+        guard !hasResolvedMicSelection else { return }
+        hasResolvedMicSelection = true
+        defer { pendingMicConnection = nil }
+        let savedID = settings.recordingMicDeviceID
+        // A missing preference can fall back at cold startup. Unplugging a selected
+        // microphone during setup must never redirect this take to another input.
+        if let pendingMicConnection, deviceCatalog.hasDisconnected(pendingMicConnection),
+           let savedID, savedID == pendingMicConnection.deviceID, !ids.contains(savedID) { return }
         let mic = RecordingMicSelection.restored(
-            enabled: settings.recordingMicEnabled,
-            storedDeviceID: settings.recordingMicDeviceID,
-            availableDeviceIDs: snapshot.microphones.map(\.id),
-            defaultDeviceID: snapshot.defaultMicrophoneID
+            enabled: settings.recordingMicEnabled, storedDeviceID: savedID,
+            availableDeviceIDs: ids, defaultDeviceID: defaultID
         )
         micEnabled = mic.enabled
         selectedMicID = mic.deviceID
     }
 
     func markUserModifiedMicSelection() {
-        userModifiedMicSelection = true
+        cancelPendingRecording()
+        pendingMicConnection = nil
+        hasResolvedMicSelection = true
     }
 
     var profile: RecordingProfile {
         get { format == .mp4 ? video : gif }
         set {
+            if newValue != profile { cancelPendingRecording() }
             if newValue.format == .mp4 { video = newValue } else { gif = newValue }
         }
     }
@@ -208,12 +250,23 @@ final class RecordingToolbarState {
 
     /// Unplugging an input disarms this take without changing the saved preference.
     func removeDisconnectedInputs(microphoneIDs: [String], cameraIDs: [String]) {
-        if microphoneIDs.isEmpty || selectedMicID.map({ !microphoneIDs.contains($0) }) == true {
+        removeDisconnectedMic(ids: microphoneIDs)
+        guard cameraIDs.isEmpty || selectedCameraID.map({ !cameraIDs.contains($0) }) == true else {
+            // Discovery confirms the ID, but the connection must still distinguish a later reconnect.
+            awaitingCameraDiscovery = false
+            return
+        }
+        // The roster can predate a live PiP or an activation in progress across Change Area.
+        // Reuse the original watch so a disconnect between panels still wins.
+        if awaitingCameraDiscovery, let cameraConnection, cameraConnection.deviceID == selectedCameraID,
+           !deviceCatalog.hasDisconnected(cameraConnection) { return }
+        setCameraSelectionFromAction(enabled: false, deviceID: nil)
+    }
+
+    private func removeDisconnectedMic(ids: [String]) {
+        if ids.isEmpty || selectedMicID.map({ !ids.contains($0) }) == true {
             micEnabled = false
             selectedMicID = nil
-        }
-        if let selectedCameraID, !cameraIDs.contains(selectedCameraID) {
-            setCameraSelectionFromAction(enabled: false, deviceID: nil)
         }
     }
 
@@ -222,7 +275,17 @@ final class RecordingToolbarState {
         return String(localized: "Return to record the selected format · ⌥Return for GIF")
     }
 
-    func syncCameraSelectionFromLiveState(enabled: Bool, deviceID: String?) {
+    func syncCameraSelectionFromLiveState(
+        enabled: Bool, deviceID: String?, connection: CaptureDeviceCatalog.Connection? = nil
+    ) {
+        if enabled, let connection, connection.deviceID == deviceID {
+            // Restoring a session after preflight must preserve its actual connection, even if it was unplugged.
+            if deviceID != selectedCameraID { awaitingCameraDiscovery = false }
+            cameraConnection = connection
+        } else if !enabled || deviceID != selectedCameraID || cameraConnection.map(deviceCatalog.hasDisconnected) != false {
+            cameraConnection = enabled ? deviceCatalog.trackConnection(to: deviceID) : nil
+            awaitingCameraDiscovery = false
+        }
         cameraEnabled = enabled
         selectedCameraID = deviceID
     }
@@ -230,7 +293,12 @@ final class RecordingToolbarState {
     func setCameraSelectionFromAction(enabled: Bool, deviceID: String?) {
         let wasEnabled = cameraEnabled
         let previousDeviceID = selectedCameraID
-        guard wasEnabled != enabled || previousDeviceID != deviceID else { return }
+        if wasEnabled == enabled && previousDeviceID == deviceID {
+            guard enabled, let cameraConnection, deviceCatalog.hasDisconnected(cameraConnection) else { return }
+        }
+        cancelPendingRecording()
+        cameraConnection = enabled ? deviceCatalog.trackConnection(to: deviceID) : nil
+        awaitingCameraDiscovery = enabled
         cameraEnabled = enabled
         selectedCameraID = deviceID
         guard enabled || wasEnabled else { return }
@@ -240,10 +308,50 @@ final class RecordingToolbarState {
     func syncCodecFromSettings() {
         let storedCodec = settings.recordingVideoCodec
         let resolved: VideoCodec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
-        guard codec != resolved else { return }
-        isSyncingExternalCodec = true
-        defer { isSyncingExternalCodec = false }
-        codec = resolved
+        if selectedCodec != resolved { selectedCodec = resolved }
+    }
+
+    func startRecording(forceGIF: Bool = false, onRecord: @escaping (RecordingRequest) -> Void) {
+        cancelPendingRecording()
+        let needsMic = hasResolvedMicSelection ? micEnabled : settings.recordingMicEnabled
+        let requestedMicID = selectedMicID
+        let needsCamera = cameraEnabled
+        let requestedCameraID = selectedCameraID
+        guard !forceGIF, format == .mp4, needsMic || needsCamera else {
+            onRecord(request(forceGIF: forceGIF))
+            return
+        }
+
+        func submit(_ state: RecordingToolbarState, snapshot: CaptureDeviceSnapshot) {
+            state.applyInitialDeviceSnapshotIfNeeded(snapshot)
+            // Initial discovery may fill in a default ID, but never replace a resolved selection.
+            guard state.micEnabled == needsMic, state.cameraEnabled == needsCamera,
+                  requestedMicID == nil || state.selectedMicID == requestedMicID,
+                  requestedCameraID == nil || state.selectedCameraID == requestedCameraID else { return }
+            onRecord(state.request())
+        }
+        if let cached = deviceCatalog.cachedSnapshot(allowStale: false) {
+            submit(self, snapshot: cached)
+            return
+        }
+        let captureSettings = CaptureSettings(settings, includeMicPreference: !hasResolvedMicSelection)
+        let task = Task { [weak self, deviceCatalog] in
+            guard let snapshot = await deviceCatalog.snapshotForSelection(), !Task.isCancelled, let self else { return }
+            self.pendingRequest = nil
+            guard captureSettings.matches(self.settings) else { return }
+            submit(self, snapshot: snapshot)
+        }
+        pendingRequest = (task, captureSettings)
+    }
+
+    func cancelPendingRecordingIfSettingsChanged() {
+        guard let pendingRequest, !pendingRequest.settings.matches(settings) else { return }
+        cancelPendingRecording()
+    }
+
+    func cancelPendingRecording() {
+        pendingRecording?.cancel()
+        pendingRequest = nil
     }
 
     func request(forceGIF: Bool = false) -> RecordingRequest {
@@ -387,54 +495,49 @@ struct RecordingToolbarView: View {
     let onToggleTeleprompter: () -> Void
 
     @State private var showsOutputPopover = false
-    @State private var deviceRefreshTask: Task<Void, Never>?
-    @State private var pendingRemoveDisconnected = false
+    @State private var deviceRefreshID: UInt64 = 0
     @State private var availableMics: [CaptureDeviceDescriptor] = []
     @State private var availableCameras: [CaptureDeviceDescriptor] = []
 
     var body: some View {
         HStack(spacing: 6) {
-            modeDimensionChip
+            Group {
+                modeDimensionChip
 
-            cockpitDivider
+                cockpitDivider
 
-            HStack(spacing: 3) {
-                micMenuButton
-                systemAudioButton
-                cameraMenuButton
-                teleprompterButton
+                HStack(spacing: 3) {
+                    micMenuButton
+                    systemAudioButton
+                    cameraMenuButton
+                    teleprompterButton
+                }
+
+                cockpitDivider
+
+                outputSummaryButton
+
+                cockpitDivider
+
+                recordButton
             }
-
-            cockpitDivider
-
-            outputSummaryButton
-
-            cockpitDivider
-
-            recordButton
+            .disabled(controlsDisabled)
+            .opacity(controlsDisabled ? 0.65 : 1.0)
 
             cancelButton
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
         .frame(height: RecordingCockpitLayout.barHeight)
-        .disabled(controlsDisabled)
-        .opacity(controlsDisabled ? 0.65 : 1.0)
         .onChange(of: controlsDisabled) { _, disabled in
             if disabled {
+                state.cancelPendingRecording()
                 showsOutputPopover = false
             }
         }
-        .onAppear { refreshAvailableDevices(forceRefresh: false, removeDisconnected: false) }
-        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
-            refreshAvailableDevices(forceRefresh: true, removeDisconnected: false)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
-            refreshAvailableDevices(forceRefresh: true, removeDisconnected: true)
-        }
-        .onDisappear {
-            deviceRefreshTask?.cancel()
-        }
+        .onDisappear { state.cancelPendingRecording() }
+        .onReceive(deviceCatalog.deviceChanges) { _ in deviceRefreshID &+= 1 }
+        .task(id: deviceRefreshID) { await refreshAvailableDevices() }
     }
 
     private var cockpitDivider: some View {
@@ -601,7 +704,7 @@ struct RecordingToolbarView: View {
                 }
                 .labelsHidden()
                 .frame(width: 132)
-                .help(state.completion == .save ? settings.exportLocation.path : String(localized: "After Recording"))
+                .help(state.completion == .save ? settings.recordingExportDirectory.path : String(localized: "After Recording"))
             }
         }
         .padding(12)
@@ -613,7 +716,7 @@ struct RecordingToolbarView: View {
 
     private var recordButton: some View {
         Button {
-            onRecord(state.request())
+            state.startRecording(onRecord: onRecord)
         } label: {
             HStack(spacing: 6) {
                 Circle()
@@ -634,7 +737,10 @@ struct RecordingToolbarView: View {
     }
 
     private var cancelButton: some View {
-        Button(action: onCancel) {
+        Button {
+            state.cancelPendingRecording()
+            onCancel()
+        } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.85))
@@ -720,7 +826,9 @@ struct RecordingToolbarView: View {
     }
 
     private var cameraMenuButton: some View {
-        let input = RecordingInputControl(device: .camera, available: !availableCameras.isEmpty, enabled: state.cameraEnabled)
+        let input = RecordingInputControl(
+            device: .camera, available: state.cameraEnabled || !availableCameras.isEmpty, enabled: state.cameraEnabled
+        )
         return CameraMenuToolbarButton(
             input: input,
             settings: settings,
@@ -772,31 +880,11 @@ struct RecordingToolbarView: View {
         settings.recordingMicDeviceID = state.micEnabled ? state.selectedMicID : nil
     }
 
-    private func refreshAvailableDevices(forceRefresh: Bool, removeDisconnected: Bool) {
-        if removeDisconnected {
-            pendingRemoveDisconnected = true
-        }
-        if !forceRefresh, let cached = deviceCatalog.cachedSnapshot() {
-            availableMics = cached.microphones
-            availableCameras = cached.cameras
-            state.applyInitialDeviceSnapshotIfNeeded(cached)
-        }
-        deviceRefreshTask?.cancel()
-        let catalog = deviceCatalog
-        deviceRefreshTask = Task { @MainActor in
-            let snapshot = await catalog.snapshotAsync(forceRefresh: forceRefresh)
-            guard !Task.isCancelled else { return }
-            availableMics = snapshot.microphones
-            availableCameras = snapshot.cameras
-            state.applyInitialDeviceSnapshotIfNeeded(snapshot)
-            if pendingRemoveDisconnected {
-                pendingRemoveDisconnected = false
-                state.removeDisconnectedInputs(
-                    microphoneIDs: snapshot.microphones.map(\.id),
-                    cameraIDs: snapshot.cameras.map(\.id)
-                )
-            }
-        }
+    private func refreshAvailableDevices() async {
+        guard let snapshot = await deviceCatalog.snapshotForSelection() else { return }
+        availableMics = snapshot.microphones
+        availableCameras = snapshot.cameras
+        state.applyInitialDeviceSnapshotIfNeeded(snapshot)
     }
 }
 
@@ -849,7 +937,7 @@ private struct CameraMenuToolbarButton: NSViewRepresentable {
     func updateNSView(_ nsView: CameraMenuButtonNSView, context: Context) {
         nsView.configure(
             symbol: input.symbol,
-            enabled: input.available,
+            enabled: context.environment.isEnabled && input.available,
             settings: settings,
             availableCameras: availableCameras,
             selectedCameraID: selectedCameraID,

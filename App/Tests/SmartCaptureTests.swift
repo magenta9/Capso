@@ -125,7 +125,7 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(selections, [CGRect(origin: .zero, size: screen.frame.size)])
     }
 
-    func testQuickScreenshotCopiesTheFrozenSelectionAndCommandKeepsToolsAvailable() throws {
+    func testQuickScreenshotCopiesTheFrozenSelectionAndCommandKeepsToolsAvailable() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
@@ -145,13 +145,18 @@ final class SmartCaptureTests: XCTestCase {
         settings.quickScreenshot = true
         coordinator.finishSmartSelection(rect: rect, screen: screen, frozenImage: frame, modifiers: [])
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
+
+        // A second copy would supersede the first one before it can write to the pasteboard.
+        let commandRect = rect.insetBy(dx: 20, dy: 10)
+        coordinator.finishSmartSelection(rect: commandRect, screen: screen, frozenImage: frame, modifiers: .command)
+        XCTAssertTrue(coordinator.isCaptureSelectionActive)
+        let copied = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in pasteboard.data(forType: .png) != nil }, object: nil
+        )
+        await fulfillment(of: [copied], timeout: 3)
         let image = try XCTUnwrap(NSImage(pasteboard: pasteboard))
         XCTAssertEqual(image.representations.first?.pixelsWide, 360)
         XCTAssertEqual(image.representations.first?.pixelsHigh, 210)
-        let originalChangeCount = pasteboard.changeCount
-        coordinator.finishSmartSelection(rect: rect, screen: screen, frozenImage: frame, modifiers: .command)
-        XCTAssertTrue(coordinator.isCaptureSelectionActive)
-        XCTAssertEqual(pasteboard.changeCount, originalChangeCount)
     }
 
     func testBothLongCapturesReuseCurrentSelectionIncludingFullScreen() throws {
@@ -660,7 +665,7 @@ final class SmartCaptureTests: XCTestCase {
             withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 360), screen: try XCTUnwrap(NSScreen.main)
         )
         let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
-        recording.startRecorderForTesting = { _, _ in
+        recording.stubRecorderStart { _, _, _ in
             XCTFail("Escape should prevent the next recorder from starting")
             throw CancellationError()
         }
@@ -702,7 +707,7 @@ final class SmartCaptureTests: XCTestCase {
         )
         let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
         recording.stopRecorderForTesting = { result }
-        recording.startRecorderForTesting = { config, _ in
+        recording.stubRecorderStart { config, _, _ in
             XCTAssertTrue(config.showCursor)
             throw RecordingError.writerFailedToStart
         }
@@ -813,14 +818,14 @@ final class SmartCaptureTests: XCTestCase {
                 screen: screen
             )
             let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
-            recording.startRecorderForTesting = { _, _ in }
+            recording.stubRecorderStart { _, _, _ in }
             recording.startRecordingForTesting(request)
             if outcome == "cancel" {
                 recording.cancelPendingRecordingFlowForTesting()
             } else {
                 await recording.recordingStartupTaskForTesting?.value
             }
-            recording.startRecorderForTesting = { _, _ in
+            recording.stubRecorderStart { _, _, _ in
                 XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
                 XCTAssertNotEqual(outcome, "cancel")
                 if outcome == "failure" { throw CocoaError(.fileWriteUnknown) }

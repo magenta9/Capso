@@ -3,6 +3,7 @@ import Foundation
 import CoreGraphics
 import enum SharedKit.RecordingResolution
 import struct SharedKit.RecordingProfile
+import struct SharedKit.DeliveryFileIdentity
 import enum SharedKit.VideoCodec
 
 public enum RecordingState: String, Sendable {
@@ -62,12 +63,14 @@ public struct RecordingConfig: Sendable {
 
 public struct RecordingResult: Sendable {
     public let fileURL: URL
+    public let sourceIdentity: DeliveryFileIdentity?
     public let duration: TimeInterval
     public let format: RecordingFormat
     public let size: CGSize
 
     public init(fileURL: URL, duration: TimeInterval, format: RecordingFormat, size: CGSize) {
         self.fileURL = fileURL
+        self.sourceIdentity = DeliveryFileIdentity.of(fileURL)
         self.duration = duration
         self.format = format
         self.size = size

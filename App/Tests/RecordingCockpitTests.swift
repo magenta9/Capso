@@ -80,7 +80,7 @@ final class RecordingCockpitTests: XCTestCase {
         var canBecomeKeyDuringStart: Bool?
         var borderWindowIDDuringStart: CGWindowID = 0
 
-        coordinator.startRecorderForTesting = { [weak coordinator] _, excludeIDs in
+        coordinator.stubRecorderStart { [weak coordinator] _, excludeIDs, _ in
             capturedExcludeIDs = excludeIDs
             phaseDuringStart = coordinator?.cockpitPanelForTesting?.state.phase
             controlsDisabledDuringStart = coordinator?.cockpitPanelForTesting?.state.isActionControlsDisabled
@@ -161,7 +161,7 @@ final class RecordingCockpitTests: XCTestCase {
 
         // 2. Stale async preflight completion after cancel is ignored via `recordingSessionToken`.
         var startCalled = false
-        coordinator.startRecorderForTesting = { _, _ in startCalled = true }
+        coordinator.stubRecorderStart { _, _, _ in startCalled = true }
         var continuation2: CheckedContinuation<Bool, Never>?
         coordinator.preflightLowDiskConfirmationAsyncForTesting = {
             await withCheckedContinuation { continuation2 = $0 }
@@ -204,7 +204,7 @@ final class RecordingCockpitTests: XCTestCase {
         var restartCockpitID: CGWindowID = 0
         var restartExcludedIDs: [CGWindowID] = []
         var restartPhaseBeforeUnlock: RecordingCockpitState.Phase?
-        coordinator.startRecorderForTesting = { [weak coordinator] _, excludeIDs in
+        coordinator.stubRecorderStart { [weak coordinator] _, excludeIDs, _ in
             restartExcludedIDs = excludeIDs
             restartPhaseBeforeUnlock = coordinator?.cockpitPanelForTesting?.state.phase
             if let num = coordinator?.cockpitPanelForTesting?.windowNumber, num > 0 {
@@ -237,7 +237,7 @@ final class RecordingCockpitTests: XCTestCase {
         try Data("video2".utf8).write(to: tempSource2)
         defer { try? FileManager.default.removeItem(at: tempSource2) }
 
-        coordinator.startRecorderForTesting = { _, _ in throw RestartStartFailure() }
+        coordinator.stubRecorderStart { _, _, _ in throw RestartStartFailure() }
         let previousResult2 = RecordingResult(
             fileURL: tempSource2,
             duration: 1.0,
@@ -283,7 +283,7 @@ final class RecordingCockpitTests: XCTestCase {
         let initialTeleprompterMaxY = teleprompter.frame.maxY
 
         // Start recording -> morphs from setup (<=560pt) to active (<=400pt)
-        coordinator.startRecorderForTesting = { [weak coordinator] _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
         }
         coordinator.startRecordingForTesting(cockpit.toolbarState.request())

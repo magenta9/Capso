@@ -1,6 +1,7 @@
 import AppKit
-import CameraKit
+@testable import CameraKit
 import CaptureKit
+import Observation
 import RecordingKit
 import SharedKit
 import XCTest
@@ -51,7 +52,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         let settings = try makeSettings()
         settings.showCountdown = true
 
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         coordinator.preflightLowDiskConfirmationForTesting = { true }
         coordinator.preflightKeyPressPermissionForTesting = { .continueWithoutOverlay }
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
@@ -121,11 +122,11 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         let settings = try makeSettings()
         settings.showCountdown = false
 
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         coordinator.preflightLowDiskConfirmationForTesting = { true }
         coordinator.preflightKeyPressPermissionForTesting = { .continueWithoutOverlay }
         var didStartRecorder = false
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             didStartRecorder = true
         }
         defer {
@@ -156,7 +157,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         // Startup error must close the recording border and restore `.setup` on the cockpit.
         struct MockStartError: Error {}
         var didAttemptThrow = false
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             didAttemptThrow = true
             throw MockStartError()
         }
@@ -172,7 +173,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
 
     func testInPlaceAreaWindowSwitchReusesOverlayWindowsAndPreservesPointerOverPanel() throws {
         let settings = try makeSettings()
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         coordinator.showAreaSelectionOverlayForTesting()
@@ -216,13 +217,15 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
     func testRecordingChangeAreaPreservesLiveCameraPiPAcrossModesAndYieldsEscape() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let settings = try makeSettings()
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 400, height: 300)
-        coordinator.requestCameraAccessAndStartForTesting = {}
         coordinator.toggleStandaloneCameraOverlay()
         await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        await coordinator.cameraManager.waitForPendingOperations()
+        XCTAssertTrue(coordinator.cameraManager.isSessionRunning)
+        XCTAssertEqual(coordinator.cameraManager.selectedDeviceID, "mock-cam")
         let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
 
@@ -261,10 +264,17 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         XCTAssertNil(coordinator.toolbarWindowForTesting)
     }
 
-    func testRecordingToolbarInitialCameraEnabledDoesNotRetriggerOnCameraToggledAndPiPUpdateAvoidsCornerSnap() throws {
+    func testRecordingToolbarInitialCameraEnabledDoesNotRetriggerOnCameraToggledAndPiPUpdateAvoidsCornerSnap() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let settings = try makeSettings()
 
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "mock-mic"
+        let release = DispatchGroup()
+        release.enter()
+        let cameraManager = RecordingTestCameraSession.makeManager(microphones: ["mock-mic"]) {
+            _ = release.wait(timeout: .now() + 5)
+        }
         var toggleCount = 0
         let toolbar = RecordingCockpitPanel(
             phase: .setup,
@@ -274,6 +284,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             recorder: ScreenRecorder(),
             initialCameraEnabled: true,
             initialCameraDeviceID: "mock-cam",
+            deviceCatalog: cameraManager.deviceCatalog,
             onRecord: { _ in },
             onCameraToggled: { _, _ in
                 toggleCount += 1
@@ -284,15 +295,25 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
             onCameraSettingsChanged: {}
         )
         defer { toolbar.close() }
+        // The microphone is resolved only when the mounted toolbar applies its first snapshot.
+        let applied = expectation(description: "Initial toolbar devices applied")
+        withObservationTracking {
+            _ = toolbar.toolbarState.selectedMicID
+        } onChange: {
+            applied.fulfill()
+        }
         toolbar.show()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertNil(toolbar.toolbarState.selectedMicID)
+        release.leave()
+        await fulfillment(of: [applied], timeout: 3)
+        await toolbar.cameraToggleTask?.value
+        XCTAssertEqual(toolbar.toolbarState.selectedMicID, "mock-mic")
         XCTAssertTrue(toolbar.toolbarState.cameraEnabled)
         XCTAssertEqual(toolbar.toolbarState.selectedCameraID, "mock-cam")
         XCTAssertEqual(toggleCount, 0, "Mounting toolbar with initialCameraEnabled must not fire onCameraToggled")
 
         // Repositioning PiP near the bottom-left edge (within 60pt corner-snap radius) must honor
         // CameraPiPPlacement rather than being hijacked by handleWindowMoved corner snapping.
-        let cameraManager = CameraManager()
         let initialArea = CGRect(
             x: screen.visibleFrame.midX - 200,
             y: screen.visibleFrame.midY - 150,
@@ -435,7 +456,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         arbiter.isModalBlocked = { modalBlocked }
 
         let capture = CaptureCoordinator(settings: settings, capturePasteboard: .withUniqueName())
-        let recording = RecordingCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         capture.overlaySessionArbiter = arbiter
         recording.overlaySessionArbiter = arbiter
         capture.recordingCoordinator = recording
@@ -478,13 +499,15 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         settings.cameraSize = .small
         settings.cameraCustomSizePt = 0
 
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: RecordingTestCameraSession.makeManager())
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         let initialRect = CGRect(x: 80, y: 80, width: 420, height: 300)
-        coordinator.requestCameraAccessAndStartForTesting = {}
         coordinator.toggleStandaloneCameraOverlay()
         await coordinator.standaloneCameraOverlayTaskForTesting?.value
+        await coordinator.cameraManager.waitForPendingOperations()
+        XCTAssertTrue(coordinator.cameraManager.isSessionRunning)
+        XCTAssertEqual(coordinator.cameraManager.selectedDeviceID, "mock-cam")
         let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
         coordinator.startRecordingFlow(withSelectedArea: initialRect, screen: screen)
 
@@ -773,7 +796,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         // 10. Live-path `needsReposition` rejects a grazing circular PiP (0.0284 pt penetration)
         //     and triggers repositioning into the selected recording area.
         settings.cameraShape = .circle
-        let grazingPiP = CameraPiPWindow(cameraManager: CameraManager(), settings: settings)
+        let grazingPiP = CameraPiPWindow(cameraManager: RecordingTestCameraSession.makeManager(), settings: settings)
         defer { grazingPiP.close() }
         let grazingRect = CGRect(
             x: visible.minX + 100,
@@ -831,7 +854,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         settings.cameraCustomSizePt = 400
         let liveCornerArea = CGRect(x: visible.minX, y: visible.minY, width: 40, height: 40)
         let cornerPiP = CameraPiPWindow(
-            cameraManager: CameraManager(),
+            cameraManager: RecordingTestCameraSession.makeManager(),
             settings: settings,
             recordingFrame: liveCornerArea
         )
@@ -910,7 +933,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         )
         let tinyCorner8x8 = CGRect(x: visible.minX, y: visible.minY, width: 8, height: 8)
         let normalRecoverPiP = CameraPiPWindow(
-            cameraManager: CameraManager(),
+            cameraManager: RecordingTestCameraSession.makeManager(),
             settings: settings,
             recordingFrame: largeCenterArea
         )
@@ -932,7 +955,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         // Presentation mode: shrinking storedPiPFrame in 8x8 corner and moving back to large center
         // must also restore storedPiPFrame to 220x220.
         let presRecoverPiP = CameraPiPWindow(
-            cameraManager: CameraManager(),
+            cameraManager: RecordingTestCameraSession.makeManager(),
             settings: settings,
             recordingFrame: largeCenterArea,
             restorationState: CameraPiPRestorationState(
@@ -963,7 +986,7 @@ final class PhaseCRecordingCountdownTests: XCTestCase {
         //     must derive `isAutomaticallyScaled` from `storedPiPFrame` (not `recordingFrame`)
         //     so the very first move to a large area restores the full requested 220x220 size.
         let restartedPresPiP = CameraPiPWindow(
-            cameraManager: CameraManager(),
+            cameraManager: RecordingTestCameraSession.makeManager(),
             settings: settings,
             recordingFrame: largeCenterArea,
             restorationState: CameraPiPRestorationState(

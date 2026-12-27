@@ -83,70 +83,251 @@ struct DirectGIFExporterTests {
         return names.filter { $0.hasPrefix(".capso-export-") }
     }
 
-    @Test("StreamingGIFWriter clears buffered payloads and rejects further appends on terminal write failure or cancellation")
-    func streamingGIFWriterStopsAndClearsBuffersOnTerminalWriteFailure() async throws {
-        final class FailingWriteCookie {
-            var remainingHeaderWrites = 1
-            let framesSubmitted = DispatchGroup()
+    private static func delays(in images: CGImageSource) throws -> [Int] {
+        try (0..<CGImageSourceGetCount(images)).map { index in
+            let properties = try #require(CGImageSourceCopyPropertiesAtIndex(images, index, nil) as? [CFString: Any])
+            let gif = try #require(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+            let seconds = try #require(gif[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            return Int((seconds * 100).rounded())
         }
-        let cookie = FailingWriteCookie()
-        let cookiePtr = Unmanaged.passRetained(cookie).toOpaque()
+    }
 
-        guard let fp = funopen(
-            cookiePtr,
-            nil,
-            { rawCookie, _, len -> Int32 in
-                guard let rawCookie else { return -1 }
-                let state = Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).takeUnretainedValue()
-                if state.remainingHeaderWrites > 0 {
-                    state.remainingHeaderWrites -= 1
-                    return len
+    @Test("Dense and sparse inputs produce the same two-frame GIF, timing and infinite loop")
+    func coalescesIdenticalPixelBuffers() throws {
+        try withTemporaryDirectory(prefix: "direct-gif-holds") { dir in
+            // H.264 can introduce small changes to solid fills. Use exact BGRA samples with padded rows.
+            let black = try makeBGRAPixelBuffer(width: 17, height: 16, fill: .black)
+            let white = try makeBGRAPixelBuffer(width: 17, height: 16, fill: .white)
+            let plan = DirectGIFExportPlan.make(
+                sourceSize: CGSize(width: 17, height: 16), quality: .maximum, totalSeconds: 4
+            )
+            var outputs = [Data]()
+            for count in [100, 2] {
+                let gif = dir.url(named: "\(count).gif")
+                let writer = try StreamingGIFWriter(url: gif, plan: plan, totalSeconds: plan.totalSeconds)
+                defer { writer.discard() }
+                for index in 0..<count {
+                    let frame = index < count / 2 ? black : white
+                    try #require(writer.appendPixelBuffer(frame, at: Double(index * 4) / Double(count)) == true)
                 }
-                state.framesSubmitted.wait()
-                errno = ENOSPC
-                return -1
-            },
-            nil,
-            { rawCookie -> Int32 in
-                if let rawCookie {
-                    Unmanaged<FailingWriteCookie>.fromOpaque(rawCookie).release()
-                }
-                return 0
+                #expect(writer.isAtFrameLimit == (count == plan.maxFrameCount))
+                try writer.finalize()
+                let images = try #require(CGImageSourceCreateWithURL(gif as CFURL, nil))
+                try #require(CGImageSourceGetCount(images) == 2)
+                #expect(try Self.delays(in: images) == [200, 200])
+                let first = try #require(CGImageSourceCreateImageAtIndex(images, 0, nil))
+                let last = try #require(CGImageSourceCreateImageAtIndex(images, 1, nil))
+                #expect(sampleCenterRGBA(first).r < 40)
+                #expect(sampleCenterRGBA(last).r > 200)
+                let properties = try #require(CGImageSourceCopyProperties(images, nil) as? [CFString: Any])
+                let info = try #require(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+                #expect(info[kCGImagePropertyGIFLoopCount] as? Int == 0)
+                outputs.append(try Data(contentsOf: gif))
             }
-        ) else {
-            Unmanaged<FailingWriteCookie>.fromOpaque(cookiePtr).release()
-            Issue.record("Failed to open funopen FILE*")
+            #expect(outputs[0] == outputs[1])
+        }
+    }
+
+    @Test("Rejects long delays that cannot fit the output frame budget")
+    func rejectsDelayBeyondFrameBudget() throws {
+        try withTemporaryDirectory(prefix: "direct-gif-overflow") { dir in
+            let plan = DirectGIFExportPlan.make(
+                sourceSize: CGSize(width: 16, height: 16), quality: .maximum, totalSeconds: 655.36, maxFrames: 1
+            )
+            let writer = try StreamingGIFWriter(
+                url: dir.url(named: "overflow.gif"), plan: plan, totalSeconds: plan.totalSeconds
+            )
+            defer { writer.discard() }
+            let frame = try makeBGRAPixelBuffer(width: 16, height: 16)
+            try #require(writer.appendPixelBuffer(frame, at: 0) == true)
+            #expect(throws: DirectRecordingExportError.gifCreationFailed) { try writer.finalize() }
+        }
+    }
+
+    @Test("Only adjacent byte-identical frames merge, and duplicate samples still count toward the plan")
+    func preservesSmallChangesAndLastFrameAtLimit() throws {
+        try withTemporaryDirectory(prefix: "direct-gif-raw") { dir in
+            let plan = DirectGIFExportPlan.make(
+                sourceSize: CGSize(width: 16, height: 16), quality: .maximum, totalSeconds: 0.6, maxFrames: 6
+            )
+            let url = dir.url(named: "raw.gif")
+            let writer = try StreamingGIFWriter(url: url, plan: plan, totalSeconds: plan.totalSeconds)
+            defer { writer.discard() }
+            // The one-bit change disappears in palette quantization but must still start a new frame.
+            for (index, byte) in [UInt8(0), 0, 1, 0, 0, 255].enumerated() {
+                let frame = try #require(writer.dequeueFrameBuffer())
+                let color: UInt8 = byte == 255 ? 255 : 0
+                memset_pattern4(frame.bytes, [color, color, color, 255], frame.byteCount)
+                frame.bytes[frame.byteCount - 4] = byte
+                #expect(!writer.isAtFrameLimit)
+                try #require(writer.append(frame, at: Double(index) / 10))
+            }
+            #expect(writer.isAtFrameLimit)
+            let extra = try #require(writer.dequeueFrameBuffer())
+            memset(extra.bytes, 255, extra.byteCount)
+            #expect(!writer.append(extra, at: 0.51))
+            try writer.finalize()
+            let images = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            #expect(try Self.delays(in: images) == [20, 10, 20, 10])
+            let last = try #require(CGImageSourceCreateImageAtIndex(images, CGImageSourceGetCount(images) - 1, nil))
+            #expect(sampleCenterRGBA(last).r > 200)
+        }
+    }
+
+    @Test("Long holds split into legal delays without losing the transition or the final centisecond")
+    func splitsLongDelays() throws {
+        try withTemporaryDirectory(prefix: "direct-gif-delays") { dir in
+            let plan = DirectGIFExportPlan.make(
+                sourceSize: CGSize(width: 16, height: 16), quality: .maximum, totalSeconds: 1_966.07, maxFrames: 5
+            )
+            let url = dir.url(named: "long.gif")
+            let writer = try StreamingGIFWriter(url: url, plan: plan, totalSeconds: plan.totalSeconds)
+            defer { writer.discard() }
+            for pts in [0.0, 400, 655.36, 1_000] {
+                let frame = try #require(writer.dequeueFrameBuffer())
+                memset(frame.bytes, pts < 655.36 ? 0 : 255, frame.byteCount)
+                try #require(writer.append(frame, at: pts))
+            }
+            try writer.finalize()
+            let images = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let delays = try Self.delays(in: images)
+            #expect(delays.count == plan.maxFrameCount)
+            #expect(delays.allSatisfy { (2...65_535).contains($0) })
+            #expect(delays.reduce(0, +) == 196_607)
+            var elapsed = 0
+            for (index, delay) in delays.enumerated() {
+                let image = try #require(CGImageSourceCreateImageAtIndex(images, index, nil))
+                #expect((sampleCenterRGBA(image).r > 200) == (elapsed >= 65_536))
+                if index == 2 { #expect(elapsed == 65_536) }
+                elapsed += delay
+            }
+        }
+    }
+
+    private final class StalledSink {
+        let started = AsyncSignal()
+        let resume = DispatchSemaphore(value: 0)
+        let fail: Bool
+        private(set) var data = Data()
+        private(set) var writes = 0
+
+        init(fail: Bool) {
+            self.fail = fail
+        }
+
+        func open() throws -> UnsafeMutablePointer<FILE> {
+            let cookie = Unmanaged.passRetained(self).toOpaque()
+            guard let file = funopen(cookie, nil, { raw, bytes, length -> Int32 in
+                guard let raw, let bytes else { return -1 }
+                let sink = Unmanaged<StalledSink>.fromOpaque(raw).takeUnretainedValue()
+                sink.writes += 1
+                if sink.writes == 2 {
+                    sink.started.signal()
+                    guard sink.resume.wait(timeout: .now() + 5) == .success, !sink.fail else {
+                        errno = ENOSPC
+                        return -1
+                    }
+                }
+                sink.data.append(contentsOf: UnsafeRawBufferPointer(start: bytes, count: Int(length)))
+                return length
+            }, nil, { raw -> Int32 in
+                if let raw { Unmanaged<StalledSink>.fromOpaque(raw).release() }
+                return 0
+            }) else {
+                Unmanaged<StalledSink>.fromOpaque(cookie).release()
+                throw DirectRecordingExportError.gifCreationFailed
+            }
+            return file
+        }
+    }
+
+    enum WriteOutcome: CaseIterable, Sendable { case success, failure, cancellation }
+
+    @Test("Stalled output bounds queued frames and bytes, then resumes or rejects the producer",
+          arguments: WriteOutcome.allCases, [2, 16])
+    func boundsPendingWrites(outcome: WriteOutcome, side: Int) async throws {
+        let sink = StalledSink(fail: outcome == .failure)
+        let flag = BlockingCancellationFlag()
+        let plan = DirectGIFExportPlan.make(
+            sourceSize: CGSize(width: side, height: side), quality: .maximum, totalSeconds: 1
+        )
+        let writer = try StreamingGIFWriter(
+            file: sink.open(), plan: plan, totalSeconds: 1, bufferSize: 0, cancellationFlag: flag
+        )
+        try #require((2...6).contains(writer.workerCount))
+        // Two queued 2×2 payloads exceed the byte threshold. Larger solid frames hit the count limit.
+        let capacity = side == 2 ? min(3, writer.workerCount) : writer.workerCount
+        let producer = DispatchQueue(label: "com.capso.recordingkit.tests.gif-producer")
+        let finished = AsyncSignal()
+        let accepted = OSAllocatedUnfairLock(initialState: 0)
+        defer {
+            flag.cancel()
+            sink.resume.signal()
+            producer.sync { writer.discard() }
+        }
+        @Sendable func append(_ index: Int) -> Bool {
+            guard let frame = writer.dequeueFrameBuffer() else { return false }
+            memset(frame.bytes, Int32(index * 10), frame.byteCount)
+            guard writer.append(frame, at: Double(index) / 25) else { return false }
+            accepted.withLock { $0 += 1 }
+            return true
+        }
+        try #require(append(0))
+        try #require(append(1))
+        try #require(try await sink.started.wait(timeout: .seconds(2)))
+        for index in 2..<capacity { try #require(append(index)) }
+        try #require(try await waitUntil { writer.bufferedPayloadCount == capacity - 1 })
+        if capacity < writer.workerCount {
+            #expect(writer.bufferedPayloadBytes >= 2 * side * side * 4)
+        }
+        producer.async {
+            defer { finished.signal() }
+            for index in capacity..<plan.maxFrameCount {
+                guard append(index) else { return }
+            }
+        }
+        // The first image is inside fwrite. The producer publishes the last pending delay
+        // when attempting the next image, then has to wait for a write to finish.
+        let saturated = try await waitUntil {
+            finished.isSignaled
+                || (writer.bufferedPayloadCount >= capacity - 1 && writer.bufferedDelayCount >= capacity - 1)
+        }
+        try #require(saturated)
+        #expect(!finished.isSignaled)
+        #expect(accepted.withLock { $0 } == capacity)
+        #expect(writer.bufferedPayloadCount == capacity - 1)
+        #expect(writer.bufferedPayloadBytes > 0)
+        #expect(writer.bufferedDelayCount == capacity - 1)
+        if outcome == .cancellation {
+            flag.cancel()
+            // The producer must notice cancellation even while fwrite is still blocked.
+            try #require(try await finished.wait(timeout: .seconds(2)))
+            #expect(accepted.withLock { $0 } == capacity)
+            sink.resume.signal()
+            #expect(throws: DirectRecordingExportError.cancelled) { try writer.finalize() }
+            #expect(sink.writes == 2, "Cancellation during the control block must not start the image write")
+            #expect(!writer.hasWriteError)
+            #expect(writer.bufferedPayloadCount == 0)
+            #expect(writer.bufferedPayloadBytes == 0)
+            #expect(writer.bufferedDelayCount == 0)
             return
         }
-
-        let plan = DirectGIFExportPlan.make(
-            sourceSize: CGSize(width: 64, height: 64),
-            quality: .web,
-            totalSeconds: 1.0,
-            maxFrames: 20
-        )
-        // Unbuffered I/O makes the first frame write fail instead of deferring the failure to fclose.
-        let writer = try StreamingGIFWriter(file: fp, plan: plan, totalSeconds: 1.0, bufferSize: 0)
-        defer { writer.discard() }
-
-        // Hold the I/O callback until a duplicate payload and a delay are queued behind the failing write.
-        cookie.framesSubmitted.enter()
-        do {
-            defer { cookie.framesSubmitted.leave() }
-            for (index, byte) in [Int32(10), 90, 90].enumerated() {
-                let frame = try #require(writer.dequeueFrameBuffer())
-                memset(frame.bytes, byte, frame.byteCount)
-                #expect(writer.append(frame, at: Double(index) * 0.1))
+        sink.resume.signal()
+        try #require(try await finished.wait(timeout: .seconds(2)))
+        if outcome == .success {
+            try writer.finalize()
+            #expect(writer.bufferedPayloadBytes == 0)
+            let images = try #require(CGImageSourceCreateWithData(sink.data as CFData, nil))
+            #expect(try Self.delays(in: images) == Array(repeating: 4, count: plan.maxFrameCount))
+            for index in 0..<plan.maxFrameCount {
+                let frame = try #require(CGImageSourceCreateImageAtIndex(images, index, nil))
+                #expect(abs(Int(sampleCenterRGBA(frame).r) - index * 10) <= 1)
             }
-            #expect(writer.bufferedPayloadCount > 0)
-            #expect(writer.bufferedDelayCount > 0)
+            return
         }
-
-        // Wait briefly for encode + ioQueue to observe ENOSPC and clear ready buffers.
-        let sawWriteError = try await waitUntil(timeout: .seconds(5), pollInterval: .milliseconds(5)) {
-            writer.hasWriteError
-        }
-        #expect(sawWriteError && writer.hasWriteError, "Expected ioQueue write failure to set writeError")
+        #expect(accepted.withLock { $0 } == capacity)
+        #expect(writer.hasWriteError)
+        #expect(writer.bufferedPayloadBytes == 0)
         #expect(writer.bufferedPayloadCount == 0, "Expected readyPayloads to be cleared on write failure")
         #expect(writer.bufferedDelayCount == 0, "Expected readyDelays to be cleared on write failure")
 
@@ -157,10 +338,10 @@ struct DirectGIFExporterTests {
         #expect(writer.append(f2, at: 0.3) == false)
 
         let fDup = try #require(writer.dequeueFrameBuffer())
-        memset(fDup.bytes, 90, fDup.byteCount)
+        memset(fDup.bytes, Int32((capacity - 1) * 10), fDup.byteCount)
         #expect(writer.append(fDup, at: 0.4) == false)
 
-        let pb = try makeBGRAPixelBuffer(width: 64, height: 64)
+        let pb = try makeBGRAPixelBuffer(width: side, height: side)
         #expect(writer.appendPixelBuffer(pb, at: 0.5) == false)
         #expect(writer.bufferedPayloadCount == 0)
         #expect(writer.bufferedDelayCount == 0)
@@ -180,7 +361,7 @@ struct DirectGIFExporterTests {
         #expect(cancelledWriter.appendPixelBuffer(pb, at: 0.1) == false)
     }
 
-    @Test("Exports unscaled GIF preserving red RGB channel order and frame count", .timeLimit(.minutes(1)))
+    @Test("Exports unscaled GIF preserving red RGB channel order and duration", .timeLimit(.minutes(1)))
     func exportsUnscaledGIFWithAccurateRedColors() async throws {
         try await withTemporaryDirectory(prefix: "direct-gif-unscaled") { dir in
             let source = try await makeVideoFile(
@@ -202,8 +383,7 @@ struct DirectGIFExporterTests {
 
             #expect(outputURL == dest)
             let imageSource = try #require(CGImageSourceCreateWithURL(outputURL as CFURL, nil))
-            let count = CGImageSourceGetCount(imageSource)
-            #expect(count >= 2)
+            #expect(try Self.delays(in: imageSource).reduce(0, +) == 40)
 
             let firstFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
             #expect(firstFrame.width == 160)
@@ -243,7 +423,7 @@ struct DirectGIFExporterTests {
             )
 
             let imageSource = try #require(CGImageSourceCreateWithURL(outputURL as CFURL, nil))
-            #expect(CGImageSourceGetCount(imageSource) >= 2)
+            #expect(try Self.delays(in: imageSource).reduce(0, +) == 30)
 
             let firstFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
             #expect(firstFrame.width == 720)
@@ -283,7 +463,7 @@ struct DirectGIFExporterTests {
             )
 
             let imageSource = try #require(CGImageSourceCreateWithURL(outputURL as CFURL, nil))
-            #expect(CGImageSourceGetCount(imageSource) >= 2)
+            #expect(try Self.delays(in: imageSource).reduce(0, +) == 40)
 
             let firstFrame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
             try #require(firstFrame.width == 120 && firstFrame.height == 160)
@@ -323,15 +503,9 @@ struct DirectGIFExporterTests {
             let last = try #require(CGImageSourceCreateImageAtIndex(images, count - 1, nil))
             #expect(sampleCenterRGBA(first).r > 200)
             #expect(sampleCenterRGBA(last).b > 200)
-            var elapsed = 0.0
-            for index in 0..<count {
-                let properties = try #require(CGImageSourceCopyPropertiesAtIndex(images, index, nil) as? [CFString: Any])
-                let gifInfo = try #require(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-                let delay = try #require(gifInfo[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-                if index == count - 1 { #expect(abs(elapsed - 41.2) <= 0.01) }
-                elapsed += delay
-            }
-            #expect(abs(elapsed - duration) <= 0.01)
+            let delays = try Self.delays(in: images)
+            #expect(abs(delays.dropLast().reduce(0, +) - 4_120) <= 1)
+            #expect(abs(delays.reduce(0, +) - Int((duration * 100).rounded())) <= 1)
         }
     }
 
@@ -486,6 +660,30 @@ struct DirectGIFExporterTests {
                 #expect(error == .cancelled)
             }
 
+            #expect(try Data(contentsOf: dest) == sentinel)
+            #expect(Self.stagingEntries(in: dir.url).isEmpty)
+
+            let finalizing = AsyncSignal()
+            let resume = DispatchSemaphore(value: 0)
+            let active = Task {
+                try await DirectRecordingExporter.export(
+                    source: source, options: .init(format: .gif, quality: .web, destination: dest),
+                    progress: { fraction in
+                        guard fraction == 0.98 else { return }
+                        finalizing.signal()
+                        _ = resume.wait(timeout: .now() + 10)
+                    }
+                )
+            }
+            defer {
+                active.cancel()
+                resume.signal()
+            }
+            try #require(try await finalizing.wait(timeout: .seconds(5)))
+            #expect(Self.stagingEntries(in: dir.url).count == 1)
+            active.cancel()
+            resume.signal()
+            await #expect(throws: DirectRecordingExportError.cancelled) { try await active.value }
             #expect(try Data(contentsOf: dest) == sentinel)
             #expect(Self.stagingEntries(in: dir.url).isEmpty)
         }

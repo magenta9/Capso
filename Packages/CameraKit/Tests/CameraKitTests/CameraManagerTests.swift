@@ -202,6 +202,8 @@ struct CameraManagerTests {
 
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
+        let connection = try #require(manager.activationConnection)
+        #expect(connection.deviceID == "cam-1")
         #expect(backend.snapshotEvents() == [
             .configure(deviceID: "cam-1", onMainThread: false),
             .startRunning(onMainThread: false),
@@ -211,8 +213,10 @@ struct CameraManagerTests {
         try manager.start()
         await flush(manager)
         #expect(backend.snapshotEvents().count == 2)
+        #expect(manager.activationConnection === connection)
 
         manager.stop()
+        #expect(manager.activationConnection == nil)
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
 
@@ -341,6 +345,102 @@ struct CameraManagerTests {
         ])
     }
 
+    @Test("A late permission grant cannot revive a camera that disconnected and reconnected")
+    @MainActor
+    func reselectingIsRequiredAfterDisconnectDuringPermission() async throws {
+        let center = NotificationCenter()
+        let catalog = cameraCatalogForReselection(center)
+        let backend = MockSessionController()
+        let manager = CameraManager(
+            backend: backend, deviceCatalog: catalog, authorizationStatus: { .notDetermined },
+            requestVideoAccess: {
+                center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: TestCamera(uniqueID: "A"))
+                center.post(name: AVCaptureDevice.wasConnectedNotification, object: TestCamera(uniqueID: "A"))
+                _ = await catalog.snapshotForSelection()
+                return true
+            }
+        )
+        manager.selectForActivation(deviceID: "A")
+        try await manager.requestAccessAndStart()
+        await flush(manager)
+        #expect(!manager.isRunning)
+        #expect(backend.snapshotEvents().isEmpty)
+        #expect(manager.switchCamera(to: "A"))
+        await flush(manager)
+        #expect(manager.isSessionRunning)
+    }
+
+    @Test("Only an explicit reselection renews a lost camera connection", arguments: [false, true])
+    @MainActor
+    func reselectingAReconnectedCameraReconfiguresTheInput(hardwareStopped: Bool) async throws {
+        let center = NotificationCenter()
+        let catalog = cameraCatalogForReselection(center)
+        let backend = MockSessionController()
+        let queue = DispatchQueue(label: "test.camera.reconnect")
+        let manager = CameraManager(backend: backend, deviceCatalog: catalog, sessionQueue: queue)
+        manager.selectForActivation(deviceID: "A")
+        try manager.start()
+        await flush(manager)
+        let original = try #require(manager.activationConnection)
+        let initialEvents = backend.snapshotEvents()
+
+        center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: TestCamera(uniqueID: "B"))
+        manager.selectForActivation(deviceID: "A")
+        try manager.start()
+        await flush(manager)
+        #expect(manager.activationConnection === original)
+        #expect(backend.snapshotEvents() == initialEvents)
+
+        center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: TestCamera(uniqueID: "A"))
+        if hardwareStopped { queue.sync { backend.stopRunningAndTeardown() } }
+        center.post(name: AVCaptureDevice.wasConnectedNotification, object: TestCamera(uniqueID: "A"))
+        await manager.refreshDevicesAsync()
+        #expect(catalog.hasDisconnected(original))
+        let offset = backend.snapshotEvents().count
+        manager.selectForActivation(deviceID: "A")
+        try manager.start()
+        await flush(manager)
+        let renewed = try #require(manager.activationConnection)
+        #expect(renewed !== original)
+        #expect(!catalog.hasDisconnected(renewed))
+        #expect(backend.snapshotEvents().dropFirst(offset).elementsEqual(initialEvents))
+        #expect(backend.isRunningSnapshot)
+        #expect(manager.isSessionRunning)
+    }
+
+    @Test("A late failure from the disconnected input cannot stop its replacement")
+    @MainActor
+    func reselectingWhileTheOldCameraIsConfiguringSupersedesItsFailure() async throws {
+        let center = NotificationCenter()
+        let catalog = cameraCatalogForReselection(center)
+        let backend = MockSessionController()
+        let entered = AsyncSignal()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        backend.onConfigureHook = { [weak backend] in
+            entered.signal()
+            _ = release.wait(timeout: .now() + 5)
+            backend?.configureResult = false
+            backend?.onConfigureHook = { [weak backend] in backend?.configureResult = true }
+        }
+        let manager = CameraManager(backend: backend, deviceCatalog: catalog)
+        var failures = 0
+        manager.onSessionStartFailed = { failures += 1 }
+        manager.selectForActivation(deviceID: "A")
+        try manager.start()
+        try #require(await entered.wait(timeout: .seconds(3)))
+        center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: TestCamera(uniqueID: "A"))
+        center.post(name: AVCaptureDevice.wasConnectedNotification, object: TestCamera(uniqueID: "A"))
+        await manager.refreshDevicesAsync()
+        manager.selectForActivation(deviceID: "A")
+        try manager.start()
+        release.signal()
+        await flush(manager)
+        #expect(failures == 0)
+        #expect(manager.isSessionRunning)
+        #expect(backend.activeConfiguredDeviceID == "A")
+    }
+
     @Test("switching selectedDeviceID while running reconfigures to the new device")
     @MainActor
     func switchingDeviceWhileRunningReconfigures() async throws {
@@ -380,6 +480,7 @@ struct CameraManagerTests {
         #expect(manager.isRunning == false)
         #expect(manager.isSessionRunning == false)
         #expect(backend.isRunningSnapshot == false)
+        #expect(manager.activationConnection == nil)
 
         // Device recovers; retrying start() with the same deviceID must succeed.
         backend.configureResult = true
@@ -509,6 +610,109 @@ struct CameraManagerTests {
         #expect(s4.microphones.first?.id == "mic-3")
     }
 
+    @Test("Hot-plug prewarming and readers share one discovery for each device change")
+    func hotPlugPrewarmSharesDiscoveryWithReaders() async throws {
+        let center = NotificationCenter()
+        let started = AsyncSignal()
+        let queries = OSAllocatedUnfairLock(initialState: 0)
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            let count = queries.withLock { $0 += 1; return $0 }
+            let camera = CaptureDeviceDescriptor(id: "\(count)", name: "Camera", isBuiltIn: false)
+            started.signal()
+            return CaptureDeviceSnapshot(
+                microphones: [], defaultMicrophoneID: nil, cameras: [camera], camerasIncludingContinuity: [camera]
+            )
+        }
+
+        let events = [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification]
+        for (index, event) in events.enumerated() {
+            started.reset()
+            center.post(name: event, object: nil)
+            try #require(await started.wait(timeout: .seconds(5)))
+            let snapshot = await catalog.snapshotAsync()
+            #expect(snapshot.cameras.first?.id == String(index + 1))
+            #expect(await catalog.snapshotAsync() == snapshot)
+            #expect(queries.withLock { $0 } == index + 1)
+        }
+    }
+
+    @Test("A camera selection waits for the latest device generation unless cancelled", arguments: [true, false])
+    @MainActor
+    func cameraSelectionIgnoresSupersededDiscovery(cancelInFlight: Bool) async throws {
+        let center = NotificationCenter()
+        let started = AsyncSignal()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let queries = OSAllocatedUnfairLock(initialState: 0)
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            let count = queries.withLock { $0 += 1; return $0 }
+            if count == 1 {
+                started.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            let camera = CaptureDeviceDescriptor(id: "cam-\(count)", name: "Camera", isBuiltIn: false)
+            return CaptureDeviceSnapshot(
+                microphones: [], defaultMicrophoneID: nil, cameras: [camera], camerasIncludingContinuity: [camera]
+            )
+        }
+        let manager = CameraManager(backend: MockSessionController(), deviceCatalog: catalog)
+        let refresh = Task { await manager.refreshDevicesAsync() }
+        try #require(await started.wait(timeout: .seconds(5)))
+        if cancelInFlight { refresh.cancel() }
+        center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
+        release.signal()
+        await refresh.value
+        let expected = cancelInFlight ? nil : "cam-2"
+        #expect(manager.selectedDeviceID == expected)
+        #expect(await catalog.snapshotAsync().cameras.first?.id == "cam-2")
+
+        let cancelled = Task { await manager.refreshDevicesAsync(force: true) }
+        cancelled.cancel()
+        await cancelled.value
+        #expect(manager.selectedDeviceID == expected)
+        #expect(queries.withLock { $0 } == 2)
+    }
+
+    @Test("Cancelling a forced refresh waiting behind prewarm does not start a second discovery")
+    @MainActor
+    func cancelledQueuedCameraRefreshSkipsDiscovery() async throws {
+        let started = AsyncSignal()
+        let queued = AsyncSignal()
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let queries = OSAllocatedUnfairLock(initialState: 0)
+        let catalog = CaptureDeviceCatalog(notificationCenter: NotificationCenter()) {
+            if queries.withLock({ $0 += 1; return $0 }) == 1 {
+                started.signal()
+                _ = release.wait(timeout: .now() + 5)
+            }
+            let camera = CaptureDeviceDescriptor(id: "cam", name: "Camera", isBuiltIn: false)
+            return CaptureDeviceSnapshot(
+                microphones: [], defaultMicrophoneID: nil, cameras: [camera], camerasIncludingContinuity: [camera]
+            )
+        }
+        let manager = CameraManager(backend: MockSessionController(), deviceCatalog: catalog)
+        catalog.prewarm()
+        try #require(await started.wait(timeout: .seconds(5)))
+        let refresh = Task { @MainActor in
+            queued.signal()
+            await manager.refreshDevicesAsync(force: true)
+        }
+        // The main actor resumes this test only after the refresh has suspended.
+        try #require(await queued.wait(timeout: .seconds(5)))
+        refresh.cancel()
+        release.signal()
+        await refresh.value
+
+        #expect(manager.selectedDeviceID == nil)
+        #expect(await catalog.snapshotAsync().cameras.first?.id == "cam")
+        #expect(queries.withLock { $0 } == 1)
+
+        await manager.refreshDevicesAsync(force: true)
+        #expect(manager.selectedDeviceID == "cam")
+        #expect(queries.withLock { $0 } == 2)
+    }
+
     @Test("CaptureDeviceCatalog reflects system default microphone switch without connect/disconnect events")
     func deviceCatalogTracksDefaultMicrophoneSwitchWithoutDeviceListRefresh() async {
         let center = NotificationCenter()
@@ -636,9 +840,11 @@ struct CameraManagerTests {
         // Invalidate and prewarm asynchronously; cachedSnapshot() still returns stale value immediately.
         catalog.invalidate()
         #expect(catalog.cachedSnapshot()?.cameras.first?.id == "cam-1")
+        #expect(catalog.cachedSnapshot(allowStale: false) == nil)
         catalog.prewarm()
         let refreshed = await catalog.snapshotAsync()
         #expect(refreshed.cameras.first?.id == "cam-2")
+        #expect(catalog.cachedSnapshot(allowStale: false) == refreshed)
         #expect(queryCount.withLock { $0 } == 2)
     }
 
@@ -651,6 +857,15 @@ struct CameraManagerTests {
 
     // MARK: - Helpers
 
+    private func cameraCatalogForReselection(_ center: NotificationCenter) -> CaptureDeviceCatalog {
+        let camera = CaptureDeviceDescriptor(id: "A", name: "Camera A", isBuiltIn: false)
+        return CaptureDeviceCatalog(notificationCenter: center) {
+            CaptureDeviceSnapshot(
+                microphones: [], defaultMicrophoneID: nil, cameras: [camera], camerasIncludingContinuity: [camera]
+            )
+        }
+    }
+
     @MainActor
     private func flush(_ manager: CameraManager) async {
         await manager.waitForPendingOperations()
@@ -658,6 +873,10 @@ struct CameraManagerTests {
             await Task.yield()
         }
     }
+}
+
+private struct TestCamera: CaptureDeviceIdentifying {
+    let uniqueID: String
 }
 
 private final class MockSessionController: CameraSessionControlling, @unchecked Sendable {

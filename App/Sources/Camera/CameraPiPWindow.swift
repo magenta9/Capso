@@ -437,14 +437,10 @@ final class CameraPiPWindow: NSPanel {
             onCameraSelected(deviceID)
             return
         }
-        if let deviceID {
-            cameraManager.selectedDeviceID = deviceID
-            try? cameraManager.start()
-        } else {
-            cameraManager.stop()
-            orderOut(nil)
-            close()
-        }
+        if let deviceID, cameraManager.switchCamera(to: deviceID) { return }
+        cameraManager.stop()
+        orderOut(nil)
+        close()
     }
 
     override func mouseDown(with event: NSEvent) {

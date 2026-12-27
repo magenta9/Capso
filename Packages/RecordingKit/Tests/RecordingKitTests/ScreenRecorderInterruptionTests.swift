@@ -76,7 +76,12 @@ struct ScreenRecorderInterruptionTests {
         try await withTemporaryDirectory(prefix: "capso-empty-stop") { dir in
             let recorder = ScreenRecorder()
             let tempFile = dir.url(named: "empty.mov")
-            try Data([0x01, 0x02]).write(to: tempFile)
+            let config = RecordingConfig(
+                target: .window(windowID: 1), profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: false, captureMicrophone: false, showCursor: true
+            )
+            try recorder.writer.setup(outputURL: tempFile, config: config, videoWidth: 160, videoHeight: 120)
+            #expect(FileManager.default.fileExists(atPath: tempFile.path))
 
             recorder.state = .recording
             recorder.outputFileURL = tempFile
