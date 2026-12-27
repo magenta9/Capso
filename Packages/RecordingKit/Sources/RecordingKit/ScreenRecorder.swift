@@ -427,7 +427,7 @@ public final class ScreenRecorder {
             await cleanup()
             return false
         }
-        guard writer.hasWrittenMedia, snapshot.fileSize > 0 else {
+        guard writer.hasWrittenFrames, snapshot.fileSize > 0 else {
             await cleanup(removingOutputMatching: cancellationIdentity)
             return false
         }
@@ -1288,7 +1288,6 @@ final class RecordingWriter: @unchecked Sendable {
     private var micAudioInput: AVAssetWriterInput?
     private var active = false
     private var _written = false
-    private var wroteAudio = false
     private var _activeCodec: VideoCodec = .h264
     private var pauseTimeline = PauseTimeline()
     private var sessionStartPTS: CMTime = .invalid
@@ -1311,13 +1310,12 @@ final class RecordingWriter: @unchecked Sendable {
     }
 
     var hasWrittenFrames: Bool { stateLock.withLock { _written } }
-    var hasWrittenMedia: Bool { stateLock.withLock { _written || wroteAudio } }
 
-    // Until a media input accepts a sample, the writer cannot account for
+    // Until the video input accepts a frame, the writer cannot account for
     // any edits to its newly created empty file.
     var cancellationIdentity: DeliveryFileIdentity? {
-        let (file, hasMedia) = stateLock.withLock { (outputFile, _written || wroteAudio) }
-        return hasMedia ? file?.identity : file?.initialIdentity
+        let (file, hasVideo) = stateLock.withLock { (outputFile, _written) }
+        return hasVideo ? file?.identity : file?.initialIdentity
     }
 
     var activeCodec: VideoCodec { stateLock.withLock { _activeCodec } }
@@ -1414,14 +1412,15 @@ final class RecordingWriter: @unchecked Sendable {
                 guard let self else { return }
                 self.startSession(writer, start)
                 self.stateLock.withLock { self.sessionStartPTS = start }
+            },
+            firstFrameWritten: { [weak self] in
+                guard let self else { return }
+                self.stateLock.withLock { self._written = true }
                 if config.captureSystemAudio || config.captureMicrophone {
                     self.audioQueue.async { [weak self] in
                         self?.audioLock.withLock { self?.drainStartupAudio() }
                     }
                 }
-            },
-            firstFrameWritten: { [weak self] in
-                self?.stateLock.withLock { self?._written = true }
             },
             frameLoss: onVideoFrameLoss
         )
@@ -1469,7 +1468,6 @@ final class RecordingWriter: @unchecked Sendable {
     private func resetTimingLocked() {
         active = false
         _written = false
-        wroteAudio = false
         pauseTimeline = PauseTimeline()
         sessionStartPTS = .invalid
         startupSystemAudio = RecordingStartupAudio()
@@ -1510,7 +1508,9 @@ final class RecordingWriter: @unchecked Sendable {
 
     private func acceptAudio(_ buf: CMSampleBuffer, isMicrophone: Bool) {
         audioLock.lock(); defer { audioLock.unlock() }
-        let (active, start) = stateLock.withLock { (self.active, sessionStartPTS) }
+        // An audio-only fragment can change the file during cancellation. Keep
+        // audio in the bounded startup buffers until the first video append succeeds.
+        let (active, start) = stateLock.withLock { (self.active, _written ? sessionStartPTS : .invalid) }
         guard active, (isMicrophone ? micAudioInput : sysAudioInput) != nil else { return }
         guard start.isValid else {
             if isMicrophone { startupMicAudio.append(buf) } else { startupSystemAudio.append(buf) }
@@ -1523,7 +1523,7 @@ final class RecordingWriter: @unchecked Sendable {
 
     private func drainStartupAudio() {
         guard !startupSystemAudio.samples.isEmpty || !startupMicAudio.samples.isEmpty else { return }
-        let start = stateLock.withLock { sessionStartPTS }
+        let start = stateLock.withLock { _written ? sessionStartPTS : .invalid }
         guard start.isValid else { return }
         for sample in startupSystemAudio.take() { writeAudio(sample, isMicrophone: false, start: start) }
         for sample in startupMicAudio.take() { writeAudio(sample, isMicrophone: true, start: start) }
@@ -1580,7 +1580,6 @@ final class RecordingWriter: @unchecked Sendable {
                   let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
             else { return }
             if ai.append(clean) {
-                if !lastWrittenPTS.isValid { stateLock.withLock { wroteAudio = true } }
                 lastWrittenPTS = segment.presentationTime
                 if logCount == 0 { capsoLog("\(label) append OK"); logCount += 1 }
             } else if logCount < 3 {
@@ -1691,7 +1690,10 @@ final class RecordingWriter: @unchecked Sendable {
         }
         // Cancellation can unlink the movie. Only reset may do that, using
         // the full identity captured before stopping.
-        guard stateLock.withLock({ sessionStartPTS.isValid }) else { return }
+        if !hasWrittenFrames {
+            await retry?.value
+            guard hasWrittenFrames else { return }
+        }
         // Finish audio before waiting for a trailing video frame so interleaving
         // cannot stall a writer that is waiting for the other track to end.
         audioLock.withLock {
@@ -1700,7 +1702,7 @@ final class RecordingWriter: @unchecked Sendable {
             micAudioInput?.markAsFinished()
         }
         await retry?.value
-        if writer.status == .writing, hasWrittenFrames, output.isCurrent {
+        if writer.status == .writing, output.isCurrent {
             video?.markAsFinished()
             await writer.finishWriting()
         }

@@ -40,7 +40,7 @@ struct RecordingCaptureActivationTests {
             #expect(recorder.writer.output != nil)
             #expect(defaults.string(forKey: InterruptedRecording.key) == previous.path)
             recorder.writer.appendVideo(try makeNV12VideoSampleBuffer(pts: .zero))
-            #expect(!recorder.writer.hasWrittenMedia)
+            #expect(!recorder.writer.hasWrittenFrames)
         }
 
         func checkRollback(keeping replacement: Data? = nil) throws {

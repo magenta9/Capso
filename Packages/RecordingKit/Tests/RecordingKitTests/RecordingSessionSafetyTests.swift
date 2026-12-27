@@ -563,15 +563,15 @@ struct RecordingSessionSafetyTests {
     enum Change: CaseIterable, Sendable { case none, editBeforeStop, edit, replace }
 
     @Test("The first frame times out during stop and only an unchanged empty movie can be deleted",
-          arguments: Change.allCases)
+          arguments: Change.allCases, [false, true])
     @MainActor
-    func changedDuringFinalization(change: Change) async throws {
+    func changedDuringFinalization(change: Change, withAudio: Bool) async throws {
         try await withTemporaryDirectory(prefix: "capso-finalizing") { dir in
-            let url = dir.url(named: "silent.mov")
+            let url = dir.url(named: "stalled.mov")
             let writer = RecordingWriter { _ in false }
             let recorder = ScreenRecorder(writer: writer)
             let replacement = Data([12, 34, 56])
-            let config = config()
+            let config = config(audio: withAudio)
             @Sendable func edit() throws {
                 let handle = try FileHandle(forWritingTo: url)
                 try handle.truncate(atOffset: 0)
@@ -593,8 +593,17 @@ struct RecordingSessionSafetyTests {
             recorder.state = .recording
             writer.activate()
             writer.appendVideo(try makeNV12VideoSampleBuffer(pts: .zero, duration: pts(1)))
-            #expect(!writer.hasWrittenMedia)
+            // A five-second audio fragment must not materialize during zero-frame cancellation.
+            if withAudio {
+                for i in 0..<150 {
+                    let audio = try makeAudioSampleBuffer(frameCount: 1600, pts: pts(i))
+                    writer.appendSystemAudio(audio)
+                    writer.appendMicAudio(audio)
+                }
+            }
+            #expect(!writer.hasWrittenFrames)
             if change == .editBeforeStop { try edit() }
+            #expect(writer.cancellationIdentity == writer.output?.initialIdentity)
             do {
                 _ = try await recorder.stopRecording()
                 Issue.record("An empty movie was published")
