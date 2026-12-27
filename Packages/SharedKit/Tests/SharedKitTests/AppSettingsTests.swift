@@ -51,6 +51,73 @@ struct AppSettingsTests {
         }
     }
 
+    @Test("Recording export paths keep their directory identity without asking UserDefaults to resolve a URL")
+    func recordingExportDirectoryDoesNotResolveURLs() throws {
+        final class DirectoryDefaults: UserDefaults {
+            var urlReads = 0
+
+            override func url(forKey defaultName: String) -> URL? {
+                if defaultName == "exportLocation" { urlReads += 1 }
+                return super.url(forKey: defaultName)
+            }
+        }
+
+        let isolated = try IsolatedUserDefaults(prefix: "test.recordingExportDirectory")
+        defer { isolated.cleanup() }
+        let defaults = try #require(DirectoryDefaults(suiteName: isolated.suiteName))
+        let settings = AppSettings(defaults: defaults)
+        let legacy = AppSettings(defaults: isolated.defaults)
+        try withTemporaryDirectory { folder in
+            let destination = folder.url.appendingPathComponent("录制 #1 ? %2F ", isDirectory: true)
+            settings.setExportLocation(destination)
+            let snapshot = settings.recordingExportDirectory
+            #expect(snapshot.isFileURL)
+            #expect(snapshot.hasDirectoryPath)
+            #expect(snapshot.path == destination.path)
+            #expect(!FileManager.default.fileExists(atPath: snapshot.path))
+            try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+            #expect(settings.recordingExportDirectory == snapshot)
+            #expect(snapshot == legacy.exportLocation)
+            #expect(defaults.urlReads == 0)
+        }
+    }
+
+    @Test("Recording export directories follow setter and other suite handles, including home-relative paths")
+    func recordingExportDirectoryFollowsPreferences() throws {
+        let isolated = try IsolatedUserDefaults(prefix: "test.recordingExportDirectory.changes")
+        defer { isolated.cleanup() }
+        let settings = AppSettings(defaults: isolated.defaults)
+        let other = try #require(UserDefaults(suiteName: isolated.suiteName))
+        let desktop = settings.exportLocation
+        #expect(settings.recordingExportDirectory == desktop)
+        settings.setExportLocation(FileManager.default.temporaryDirectory)
+        #expect(settings.recordingExportDirectory == settings.exportLocation)
+        let home = NSHomeDirectory()
+        for (path, expected) in [("~", home), ("~/", home), ("~/Movies/Capso #1", home + "/Movies/Capso #1")] {
+            other.set(path, forKey: "exportLocation")
+            #expect(settings.recordingExportDirectory.path == expected)
+            #expect(settings.recordingExportDirectory.hasDirectoryPath)
+        }
+        other.removeObject(forKey: "exportLocation")
+        #expect(settings.recordingExportDirectory == desktop)
+    }
+
+    @Test("Invalid recording export paths fall back to the default desktop without rewriting the preference")
+    func recordingExportDirectoryRejectsInvalidPreferences() throws {
+        try withIsolatedAppSettings(prefix: "test.recordingExportDirectory.invalid") { settings, defaults in
+            let desktop = settings.exportLocation
+            for invalid in ["", " ", "relative/path", "file:///tmp/example", "https://example.invalid", "/tmp/a\0b"] {
+                defaults.set(invalid, forKey: "exportLocation")
+                #expect(settings.recordingExportDirectory == desktop)
+                #expect(defaults.string(forKey: "exportLocation") == invalid)
+            }
+            for invalid in [42, ["/tmp"], Data([0, 1])] as [Any] {
+                defaults.set(invalid, forKey: "exportLocation")
+                #expect(settings.recordingExportDirectory == desktop)
+            }
+        }
+    }
+
     @Test("Low disk space warning defaults on and persists")
     func lowDiskSpaceWarningPersists() throws {
         try withIsolatedAppSettings(prefix: "test.warnAboutLowDiskSpace") { first, defaults in

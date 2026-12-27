@@ -83,4 +83,29 @@ struct VideoCodecAndSettingsContractTests {
             #expect(settings.recordingVideoCodec == expectedCodec)
         }
     }
+
+    @Test("Only an effective HEVC preference needs hardware discovery")
+    func hardwareDiscoveryFollowsCodecResolution() {
+        var queries = 0
+        func supportsHEVC() -> Bool {
+            queries += 1
+            return true
+        }
+        func resolve(_ stored: String?, legacy: String? = nil) -> VideoCodec {
+            AppSettings.resolvedRecordingVideoCodec(
+                stored: stored, legacy: legacy, isHEVCSupported: supportsHEVC()
+            )
+        }
+
+        #expect(resolve(nil) == .h264)
+        #expect(resolve(nil, legacy: "h264") == .h264)
+        #expect(resolve("h264", legacy: "hevc") == .h264)
+        #expect(resolve("unknown", legacy: "hevc") == .h264)
+        #expect(queries == 0)
+
+        #expect(resolve("hevc", legacy: "h264") == .hevc)
+        #expect(queries == 1)
+        #expect(resolve(nil, legacy: "hevc") == .hevc)
+        #expect(queries == 2)
+    }
 }
