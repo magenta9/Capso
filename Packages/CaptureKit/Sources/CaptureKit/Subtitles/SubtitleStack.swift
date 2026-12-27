@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 
 /// The first frame stays intact. Each subsequent capture contributes only its
@@ -68,10 +69,20 @@ public struct SubtitleStack: Sendable {
     ) throws -> Strip {
         let width = crop.width
         let height = crop.height
+        let image = try makeBitmap(width: width, height: height, colorSpace: colorSpace, shouldInterpolate: false) {
+            $0.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return Strip(image: image)
+    }
+
+    private static func makeBitmap(
+        width: Int, height: Int, colorSpace: CGColorSpace?, shouldInterpolate: Bool,
+        draw: (CGContext) -> Void
+    ) throws -> CGImage {
         guard width > 0, height > 0 else { throw Failure.invalidFrame }
         let bytesPerRow = width * 4
         let byteCount = bytesPerRow * height
-        guard let rawBuffer = malloc(byteCount) else { throw Failure.renderingFailed }
+        guard let rawBuffer = calloc(height, bytesPerRow) else { throw Failure.renderingFailed }
         let space = colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
 
@@ -88,7 +99,7 @@ public struct SubtitleStack: Sendable {
             throw Failure.renderingFailed
         }
         context.setBlendMode(.copy)
-        context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+        draw(context)
 
         guard let provider = CGDataProvider(
             dataInfo: nil,
@@ -102,7 +113,7 @@ public struct SubtitleStack: Sendable {
             throw Failure.renderingFailed
         }
         // `provider` now owns `rawBuffer`; releasing `provider` frees it if `CGImage` fails.
-        guard let strip = CGImage(
+        guard let image = CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
@@ -112,12 +123,12 @@ public struct SubtitleStack: Sendable {
             bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
             provider: provider,
             decode: nil,
-            shouldInterpolate: false,
+            shouldInterpolate: shouldInterpolate,
             intent: .defaultIntent
         ) else {
             throw Failure.renderingFailed
         }
-        return Strip(image: strip)
+        return image
     }
 
     mutating func appendPreparedStrip(_ strip: Strip) throws {
@@ -147,34 +158,41 @@ public struct SubtitleStack: Sendable {
 
     public func render() throws -> CGImage {
         guard !strips.isEmpty else { return firstFrame }
-        let total = height
-        let context = try makeContext(height: total)
-        var y = total - firstFrame.height
-        context.draw(firstFrame, in: CGRect(x: 0, y: y, width: firstFrame.width, height: firstFrame.height))
-        for strip in strips {
-            let image = strip.image
-            y -= image.height
-            context.draw(image, in: CGRect(x: 0, y: y, width: image.width, height: image.height))
+        return try Self.makeBitmap(
+            width: firstFrame.width, height: height, colorSpace: firstFrame.colorSpace, shouldInterpolate: true
+        ) { context in
+            var row = firstFrame.height
+            context.draw(firstFrame, in: CGRect(x: 0, y: height - row, width: firstFrame.width, height: row))
+            for strip in strips {
+                let image = strip.image
+                if !Self.copyStripPages(image, into: context, at: row) {
+                    let y = height - row - image.height
+                    context.draw(image, in: CGRect(x: 0, y: y, width: image.width, height: image.height))
+                }
+                row += image.height
+            }
         }
-        guard let result = context.makeImage() else { throw Failure.renderingFailed }
-        return result
     }
 
-    private func makeContext(height: Int) throws -> CGContext {
-        try Self.makeContext(width: firstFrame.width, height: height, colorSpace: firstFrame.colorSpace)
-    }
+    /// A whole-page copy lets Darwin share the immutable strip's backing pages
+    /// with the result until written. Never round into an adjacent strip.
+    private static func copyStripPages(_ image: CGImage, into context: CGContext, at row: Int) -> Bool {
+        let pageSize = Int(getpagesize())
+        let length = context.bytesPerRow * image.height
+        guard length.isMultiple(of: pageSize),
+              image.bytesPerRow == context.bytesPerRow,
+              image.bitsPerComponent == context.bitsPerComponent, image.bitsPerPixel == context.bitsPerPixel,
+              image.bitmapInfo == context.bitmapInfo, image.colorSpace == context.colorSpace,
+              image.decode == nil, let base = context.data else { return false }
 
-    private nonisolated static func makeContext(
-        width: Int,
-        height: Int,
-        colorSpace: CGColorSpace?
-    ) throws -> CGContext {
-        let space = colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
-        guard let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: space ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { throw Failure.renderingFailed }
-        return context
+        let destination = UInt(bitPattern: base + row * context.bytesPerRow)
+        guard destination.isMultiple(of: UInt(pageSize)),
+              let data = image.dataProvider?.data, CFDataGetLength(data) == length,
+              let bytes = CFDataGetBytePtr(data) else { return false }
+        let source = UInt(bitPattern: bytes)
+        guard source.isMultiple(of: UInt(pageSize)) else { return false }
+        return withExtendedLifetime(data) {
+            vm_copy(mach_task_self_, source, vm_size_t(length), destination) == KERN_SUCCESS
+        }
     }
 }

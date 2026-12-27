@@ -11,6 +11,7 @@ final class PreferencesViewModel {
     private let permissionManager: PermissionManager
     private let readShortcuts: () -> ShortcutAvailability
     private(set) var shortcutAvailability: ShortcutAvailability
+    @ObservationIgnored private var shortcutObserver: ShortcutDefaultsObserver?
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
@@ -36,6 +37,7 @@ final class PreferencesViewModel {
         settings: AppSettings,
         permissionManager: PermissionManager,
         networkPolicy: NetworkPolicy = .process,
+        shortcutDefaults: UserDefaults = .standard,
         readShortcuts: @escaping () -> ShortcutAvailability = { ShortcutAvailability() }
     ) {
         self.settings = settings
@@ -49,12 +51,15 @@ final class PreferencesViewModel {
         self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
             self?.syncExternalRecordingSettings()
+        }
+        self.shortcutObserver = ShortcutDefaultsObserver(defaults: shortcutDefaults) { [weak self] in
             self?.refreshShortcutAvailability()
         }
     }
 
     func refreshShortcutAvailability() {
-        shortcutAvailability = readShortcuts()
+        let current = readShortcuts()
+        if current != shortcutAvailability { shortcutAvailability = current }
     }
 
     private func syncExternalRecordingSettings() {
@@ -584,5 +589,35 @@ final class PreferencesViewModel {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(version) (\(build))"
+    }
+}
+
+// KeyboardShortcuts 3.1 stores each binding separately. Its own notifications omit
+// external writes, while UserDefaults.didChangeNotification omits the changed key.
+private final class ShortcutDefaultsObserver: NSObject {
+    private let defaults: UserDefaults
+    private let keys = SettingsSearch.shortcutNames.map { "KeyboardShortcuts_" + $0.rawValue }
+    private let onChange: @MainActor @Sendable () -> Void
+
+    init(defaults: UserDefaults, onChange: @escaping @MainActor @Sendable () -> Void) {
+        self.defaults = defaults
+        self.onChange = onChange
+        super.init()
+        for key in keys {
+            defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
+        }
+    }
+
+    override func observeValue(
+        forKeyPath keyPath: String?, of object: Any?,
+        change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
+    ) {
+        let onChange = self.onChange
+        if Thread.isMainThread { MainActor.assumeIsolated { onChange() } }
+        else { Task { @MainActor in onChange() } }
+    }
+
+    deinit {
+        for key in keys { defaults.removeObserver(self, forKeyPath: key) }
     }
 }

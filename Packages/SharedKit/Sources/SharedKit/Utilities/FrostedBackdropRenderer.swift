@@ -6,8 +6,8 @@ import Foundation
 /// High-throughput CPU SIMD (`CoreGraphics` + `vImage`) renderer for frosted / liquid-glass
 /// blurred backdrops. Downsamples directly via CoreGraphics's vectorized `.high` resampler
 /// (avoiding full-resolution Metal texture upload and `CGDataProviderCopyData` copies),
-/// applies fused NEON saturation/contrast + 3-pass separable box blur (Gaussian approximation)
-/// on a frequency-safe working grid, and upscales via NEON `vImageScale_ARGB8888`.
+/// applies saturation and contrast followed by three box blurs, and scales the result
+/// with `vImageScale_ARGB8888`.
 public enum FrostedBackdropRenderer {
     private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -16,24 +16,29 @@ public enum FrostedBackdropRenderer {
         let width: Int
         let height: Int
         let bytesPerRow: Int
-        let downsample: CGFloat
     }
 
+    /// For a reduced frame, pass the original blur radius and the unrounded
+    /// scaled size to preserve the full-resolution color sampling grid.
     public static func render(
         from image: CGImage,
         targetSize: CGSize,
         overshoot: CGFloat,
         saturation: CGFloat,
         contrast: CGFloat,
-        blurRadius: CGFloat
+        blurRadius: CGFloat,
+        fullResolutionBlurRadius: CGFloat? = nil
     ) -> CGImage? {
+        let colorSpace = resolvedColorSpace(for: image)
         guard let working = makeBlurredWorkingBuffer(
             from: image,
+            colorSpace: colorSpace,
             targetSize: targetSize,
             overshoot: overshoot,
             saturation: saturation,
             contrast: contrast,
             blurRadius: blurRadius,
+            fullResolutionBlurRadius: fullResolutionBlurRadius,
             matchWorkSize: false
         ) else {
             return nil
@@ -41,8 +46,6 @@ public enum FrostedBackdropRenderer {
 
         let targetW = max(1, Int(targetSize.width.rounded()))
         let targetH = max(1, Int(targetSize.height.rounded()))
-        let colorSpace = resolvedColorSpace(for: image)
-
         if working.width == targetW && working.height == targetH {
             return makeCGImageTakingOwnership(
                 data: working.data,
@@ -66,25 +69,32 @@ public enum FrostedBackdropRenderer {
     }
 
     /// Renders the frosted backdrop at the downsampled working resolution
-    /// (up to 4× smaller per axis when `max(targetSize.width, targetSize.height) >= 320`).
+    /// (up to 4× smaller per axis). Pass the corresponding blur radii for
+    /// the target and the original frame when rendering a reduced image.
     /// Callers drawing directly into a target `CGContext` can let Core Graphics
     /// upscale in a single draw pass instead of materializing a full-resolution
-    /// intermediate `CGImage`.
+    /// intermediate `CGImage`. Pass the compositing color space to apply
+    /// saturation and contrast in that space when sampling a raw source.
     public static func renderWorkingImage(
         from image: CGImage,
         targetSize: CGSize,
         overshoot: CGFloat,
         saturation: CGFloat,
         contrast: CGFloat,
-        blurRadius: CGFloat
+        blurRadius: CGFloat,
+        workingColorSpace: CGColorSpace? = nil,
+        fullResolutionBlurRadius: CGFloat = 120
     ) -> CGImage? {
+        let colorSpace = workingColorSpace ?? resolvedColorSpace(for: image)
         guard let working = makeBlurredWorkingBuffer(
             from: image,
+            colorSpace: colorSpace,
             targetSize: targetSize,
             overshoot: overshoot,
             saturation: saturation,
             contrast: contrast,
             blurRadius: blurRadius,
+            fullResolutionBlurRadius: fullResolutionBlurRadius,
             matchWorkSize: true
         ) else {
             return nil
@@ -95,7 +105,7 @@ public enum FrostedBackdropRenderer {
             width: working.width,
             height: working.height,
             bytesPerRow: working.bytesPerRow,
-            colorSpace: resolvedColorSpace(for: image)
+            colorSpace: colorSpace
         )
     }
 
@@ -152,39 +162,111 @@ public enum FrostedBackdropRenderer {
         ((width * 4) + 63) & ~63
     }
 
+    struct Sampling {
+        let workWidth: Int
+        let workHeight: Int
+        let width: Int
+        let height: Int
+        let sigma: CGFloat
+        let isReduced: Bool
+        let spacing: CGSize
+        let boxRadius: CGSize
+
+        init(targetSize: CGSize, blurRadius: CGFloat, fullResolutionBlurRadius: CGFloat?) {
+            // Evaluate the original renderer's reductions in full-resolution coordinates.
+            // Saturation clips channels, so halving the input grid when the *output*
+            // crosses a blur threshold would change colors even after a heavy blur.
+            // Multiplying the frame and radius by the same scale can still turn
+            // 320 into 319.99999999999994. Restore integer pixels before branching.
+            func snap(_ value: CGFloat) -> CGFloat {
+                let nearest = value.rounded()
+                return abs(value - nearest) <= 2 * value.ulp ? nearest : value
+            }
+            let radius = blurRadius > 0 ? max(blurRadius, fullResolutionBlurRadius ?? blurRadius) : 0
+            let scale = blurRadius > 0 ? blurRadius / radius : 1
+            let frameWidth = snap(targetSize.width / scale)
+            let frameHeight = snap(targetSize.height / scale)
+            let canDownsample = fullResolutionBlurRadius == nil || blurRadius > 0
+            let downsample: CGFloat = canDownsample && max(frameWidth, frameHeight) >= 320 ? 4 : 1
+            func pixels(_ value: CGFloat) -> Int { max(1, Int(ceil(snap(value)))) }
+            workWidth = pixels(min(targetSize.width, frameWidth / downsample))
+            workHeight = pixels(min(targetSize.height, frameHeight / downsample))
+            isReduced = scale < 1
+
+            let studio = fullResolutionBlurRadius != nil && radius > 0
+            let step: CGFloat
+            if studio {
+                // Keep at least four samples per blur radius where possible.
+                // A narrower crop must not halve the samples on the other axis.
+                step = min(16, max(1, floor(radius / 4)))
+                func interval(_ side: CGFloat) -> CGFloat { min(step, max(1, side / 16)) }
+                spacing = CGSize(width: interval(frameWidth), height: interval(frameHeight))
+            } else {
+                let workSigma = radius / downsample
+                let shortSide = ceil(min(frameWidth, frameHeight) / downsample)
+                if workSigma >= 8 && shortSide >= 64 {
+                    step = downsample * min(4, floor(workSigma / 4))
+                } else if workSigma >= 6 && shortSide >= 32 {
+                    step = downsample * 2
+                } else {
+                    step = downsample
+                }
+                spacing = CGSize(width: step, height: step)
+            }
+
+            let nativeWidth = frameWidth / spacing.width
+            let nativeHeight = frameHeight / spacing.height
+            var colorScale: CGFloat = 1
+            if studio {
+                // Fit each color buffer in 4 MiB. When a new 64-byte row block
+                // would cost several rows, also try keeping the previous stride.
+                let maxBytes = 4 * 1024 * 1024
+                let maxPixels = CGFloat(maxBytes / 4)
+                let fit = min(1, sqrt(maxPixels / (nativeWidth * nativeHeight)), maxPixels / nativeWidth)
+                let stride = alignedBytesPerRow(width: pixels(nativeWidth * fit))
+                let narrower = max(64, stride - 64)
+                let fitWidth = min(CGFloat(narrower / 4) / nativeWidth, CGFloat(maxBytes / narrower) / nativeHeight)
+                colorScale = min(fit, max(fitWidth, CGFloat(maxBytes / stride) / nativeHeight))
+            }
+            width = pixels(nativeWidth * colorScale)
+            height = pixels(nativeHeight * colorScale)
+            sigma = radius / step
+            // Preserve the blur's physical reach even when the two axes use
+            // different sample spacing or the memory budget shrinks the grid.
+            let standardRadius = CGFloat(gaussianBoxKernelWidth(sigma: sigma) / 2)
+            func halfWidth(spacing: CGFloat) -> CGFloat {
+                let gridSigma = radius * colorScale / spacing
+                let variance = gridSigma * gridSigma
+                // Three passes of [r, 1, r] normalized to unit sum have variance 6r / (1 + 2r).
+                if studio && variance < 2 { return variance / (6 - 2 * variance) }
+                return standardRadius * step * colorScale / spacing
+            }
+            boxRadius = CGSize(width: halfWidth(spacing: spacing.width), height: halfWidth(spacing: spacing.height))
+        }
+    }
+
     private static func makeBlurredWorkingBuffer(
         from image: CGImage,
+        colorSpace: CGColorSpace,
         targetSize: CGSize,
         overshoot: CGFloat,
         saturation: CGFloat,
         contrast: CGFloat,
         blurRadius: CGFloat,
+        fullResolutionBlurRadius: CGFloat?,
         matchWorkSize: Bool
     ) -> WorkingBuffer? {
         let srcW = CGFloat(image.width)
         let srcH = CGFloat(image.height)
-        guard srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
+        guard !Task.isCancelled, srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
 
-        // Public working resolution (4× downsampled when max axis >= 320).
-        let downsample: CGFloat = max(targetSize.width, targetSize.height) >= 320 ? 4.0 : 1.0
-        let workW = Int(max(1, (targetSize.width / downsample).rounded(.up)))
-        let workH = Int(max(1, (targetSize.height / downsample).rounded(.up)))
-        let workSigma = blurRadius / downsample
-
-        // For large blur radii (e.g., workSigma = 20..30), Gaussian frequencies above Nyquist/4
-        // are attenuated below 1e-100, so blurring at an extra internal downscale (sigma ~ 4..8)
-        // is visually identical while running 16× faster in L1/L2 cache.
-        let extraDownsample: CGFloat
-        if workSigma >= 8.0 && workW >= 64 && workH >= 64 {
-            extraDownsample = min(4.0, (workSigma / 4.0).rounded(.down))
-        } else if workSigma >= 6.0 && workW >= 32 && workH >= 32 {
-            extraDownsample = 2.0
-        } else {
-            extraDownsample = 1.0
-        }
-
-        let procW = max(1, Int((CGFloat(workW) / extraDownsample).rounded(.up)))
-        let procH = max(1, Int((CGFloat(workH) / extraDownsample).rounded(.up)))
+        let sampling = Sampling(
+            targetSize: targetSize, blurRadius: blurRadius, fullResolutionBlurRadius: fullResolutionBlurRadius
+        )
+        let workW = sampling.workWidth
+        let workH = sampling.workHeight
+        let procW = sampling.width
+        let procH = sampling.height
         let procWf = CGFloat(procW)
         let procHf = CGFloat(procH)
 
@@ -192,7 +274,6 @@ public enum FrostedBackdropRenderer {
         let byteCount = bytesPerRow * procH
         let primaryPtr = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
 
-        let colorSpace = resolvedColorSpace(for: image)
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let ctx = CGContext(
             data: primaryPtr,
@@ -207,9 +288,13 @@ public enum FrostedBackdropRenderer {
             return nil
         }
 
-        let coverScale = max(procWf / srcW, procHf / srcH) * overshoot
-        let drawnW = srcW * coverScale
-        let drawnH = srcH * coverScale
+        // Studio's framing follows the unrounded canvas, independent of sampling-grid changes.
+        let exactAspect = fullResolutionBlurRadius != nil
+        let fillWidth = exactAspect ? targetSize.width : procWf * sampling.spacing.width
+        let fillHeight = exactAspect ? targetSize.height : procHf * sampling.spacing.height
+        let coverScale = max(fillWidth / srcW, fillHeight / srcH) * overshoot
+        let drawnW = srcW * coverScale * (procWf / fillWidth)
+        let drawnH = srcH * coverScale * (procHf / fillHeight)
         let tx = (procWf - drawnW) * 0.5
         let ty = (procHf - drawnH) * 0.5
 
@@ -223,6 +308,10 @@ public enum FrostedBackdropRenderer {
         ctx.setBlendMode(.copy)
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: tx, y: ty, width: drawnW, height: drawnH))
+        guard !Task.isCancelled else {
+            primaryPtr.deallocate()
+            return nil
+        }
 
         let needsContrast = abs(contrast - 1.0) > 1e-4
         let needsColorAdjust = abs(saturation - 1.0) > 1e-4 || needsContrast
@@ -230,14 +319,20 @@ public enum FrostedBackdropRenderer {
         let sourceIsOpaque = sourceAlpha == .none
             || sourceAlpha == .noneSkipFirst
             || sourceAlpha == .noneSkipLast
-        let bufferIsGuaranteedOpaque = overshoot >= 1.0 && tx <= 0 && ty <= 0 && sourceIsOpaque
-        let procSigma = workSigma / extraDownsample
-        let boxKernel = gaussianBoxKernelWidth(sigma: procSigma)
-        let needsBlur = boxKernel >= 3
+        // Studio may sample a raw CGImage with a separate mask even when
+        // its pixel format has no alpha. Honor the alpha produced by the draw.
+        let bufferIsGuaranteedOpaque = fullResolutionBlurRadius == nil
+            && overshoot >= 1.0 && tx <= 0 && ty <= 0 && sourceIsOpaque
+        let needsBlur = sampling.boxRadius.width > 0
 
         var finalPtr = primaryPtr
         if needsColorAdjust || needsBlur {
             let secondaryPtr = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
+            func discardBuffers() -> WorkingBuffer? {
+                primaryPtr.deallocate()
+                secondaryPtr.deallocate()
+                return nil
+            }
             var bufA = vImage_Buffer(data: primaryPtr, height: vImagePixelCount(procH), width: vImagePixelCount(procW), rowBytes: bytesPerRow)
             var bufB = vImage_Buffer(data: secondaryPtr, height: vImagePixelCount(procH), width: vImagePixelCount(procW), rowBytes: bytesPerRow)
             var currentIsA = true
@@ -291,25 +386,44 @@ public enum FrostedBackdropRenderer {
                         currentIsA = false
                     }
                 }
+                guard !currentIsA else { return discardBuffers() }
             }
 
             if needsBlur {
+                // Always extend the edges on each of the three passes. A single
+                // Gaussian pass gives a different result near the image border.
+                let radius = sampling.boxRadius
+                let fractional = radius.width != floor(radius.width) || radius.height != floor(radius.height)
+                let horizontal = fractional ? boxWeights(radius: radius.width) : []
+                let vertical = fractional ? boxWeights(radius: radius.height) : []
+                func convolve(
+                    _ src: inout vImage_Buffer, _ dst: inout vImage_Buffer,
+                    _ temporary: UnsafeMutableRawPointer?, _ flags: vImage_Flags
+                ) -> vImage_Error {
+                    if fractional {
+                        return vImageSepConvolve_ARGB8888(
+                            &src, &dst, temporary, 0, 0,
+                            horizontal, UInt32(horizontal.count), vertical, UInt32(vertical.count), 0, nil, flags
+                        )
+                    }
+                    return vImageBoxConvolve_ARGB8888(
+                        &src, &dst, temporary, 0, 0, UInt32(radius.height * 2 + 1), UInt32(radius.width * 2 + 1),
+                        nil, flags
+                    )
+                }
                 let flags = vImage_Flags(kvImageEdgeExtend)
-                let tempSize = vImageBoxConvolve_ARGB8888(
-                    &bufA, &bufB, nil, 0, 0, boxKernel, boxKernel, nil,
-                    flags | vImage_Flags(kvImageGetTempBufferSize)
-                )
+                let tempSize = convolve(&bufA, &bufB, nil, flags | vImage_Flags(kvImageGetTempBufferSize))
+                guard tempSize >= 0 else { return discardBuffers() }
                 let tempBuf: UnsafeMutableRawPointer? = tempSize > 0
                     ? UnsafeMutableRawPointer.allocate(byteCount: tempSize, alignment: 64)
                     : nil
                 defer { tempBuf?.deallocate() }
 
                 for _ in 0..<3 {
-                    if currentIsA {
-                        _ = vImageBoxConvolve_ARGB8888(&bufA, &bufB, tempBuf, 0, 0, boxKernel, boxKernel, nil, flags)
-                    } else {
-                        _ = vImageBoxConvolve_ARGB8888(&bufB, &bufA, tempBuf, 0, 0, boxKernel, boxKernel, nil, flags)
-                    }
+                    var src = currentIsA ? bufA : bufB
+                    var dst = currentIsA ? bufB : bufA
+                    guard !Task.isCancelled, convolve(&src, &dst, tempBuf, flags) == kvImageNoError
+                    else { return discardBuffers() }
                     currentIsA.toggle()
                 }
             }
@@ -333,10 +447,18 @@ public enum FrostedBackdropRenderer {
                 outPtr.deallocate()
                 return nil
             }
-            return WorkingBuffer(data: outPtr, width: workW, height: workH, bytesPerRow: outRowBytes, downsample: downsample)
+            return WorkingBuffer(data: outPtr, width: workW, height: workH, bytesPerRow: outRowBytes)
         }
 
-        return WorkingBuffer(data: finalPtr, width: procW, height: procH, bytesPerRow: bytesPerRow, downsample: downsample)
+        return WorkingBuffer(data: finalPtr, width: procW, height: procH, bytesPerRow: bytesPerRow)
+    }
+
+    private static func boxWeights(radius: CGFloat) -> [Float] {
+        // A fractional radius adds partial outer taps without rounding to a wider box.
+        let edge = Int(ceil(radius))
+        return (-edge...edge).map { index in
+            Float(min(1, radius + 1 - CGFloat(abs(index))) / (2 * radius + 1))
+        }
     }
 
     @inline(__always)

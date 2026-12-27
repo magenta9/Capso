@@ -70,13 +70,14 @@ final class TranslationPanelState {
         sourceImage != nil && (mode == .recognizing || mode == .translating)
     }
 
-    var canCopyTranslation: Bool {
-        guard mode == .translating else { return false }
-        if case .done(let regions) = phase {
-            return !(regions.first?.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-        }
-        return false
+    private var copyableTranslation: String? {
+        guard mode == .translating, case .done(let regions) = phase,
+              let text = regions.first?.translation,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
     }
+
+    var canCopyTranslation: Bool { copyableTranslation != nil }
 
     var isTranslationInFlight: Bool {
         mode == .translating && phase.isInFlight
@@ -257,6 +258,13 @@ final class TranslationPanelState {
     func retryTranslation() {
         onTranslationStarted?()
         startTranslation()
+    }
+
+    @discardableResult
+    func copyTranslation() -> Bool {
+        guard let text = copyableTranslation else { return false }
+        copyText(text)
+        return true
     }
 
     func copyText(_ text: String) {
@@ -494,7 +502,7 @@ struct TranslationResultView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header(detectedCode: currentDetectedCode)
+            header(detectedCode: currentRegion?.detectedSource.languageCode?.identifier)
 
             if state.showExternalProviderNotice && state.provider != .apple {
                 externalProviderNoticeBanner
@@ -729,14 +737,8 @@ struct TranslationResultView: View {
             .padding(.vertical, 36)
         case .done, .streaming:
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if case .done(let regions) = state.phase {
-                        doneSections(region: regions.first)
-                    } else if case .streaming(let region) = state.phase {
-                        streamingSection(region: region)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                resultSections
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         case .cancelled:
             VStack(spacing: 12) {
@@ -779,22 +781,28 @@ struct TranslationResultView: View {
         }
     }
 
-    private func doneSections(region: TranslatedRegion?) -> some View {
+    private var resultSections: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let region {
+            if let region = currentRegion {
                 sectionLabel("TRANSLATION")
-                renderedBlocks(
-                    state.parsedTranslationBlocks,
-                    bodyFont: .system(size: 15, weight: .medium),
-                    bodyColor: .primary,
-                    markerColor: .tertiary
-                )
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
+                translatedText
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
 
-                Divider().padding(.horizontal, 12)
+                if isDone {
+                    Divider().padding(.horizontal, 12)
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Translating…")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
 
-                if state.showOriginal {
+                if isDone && state.showOriginal {
                     HStack(spacing: 8) {
                         Button(action: toggleOriginal) {
                             HStack(spacing: 8) {
@@ -842,27 +850,28 @@ struct TranslationResultView: View {
         }
     }
 
-    private func streamingSection(region: TranslatedRegion) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            sectionLabel("TRANSLATION")
-            Text(region.translation)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineSpacing(3)
-                .textSelection(.enabled)
+    @ViewBuilder
+    private var translatedText: some View {
+        if let text = translationParagraph {
+            TranslationParagraphView(text: text)
+                .id(state.translationRunID)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 14)
-
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
-                Text("Translating…")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+        } else {
+            renderedBlocks(
+                state.parsedTranslationBlocks,
+                bodyFont: .system(size: 15, weight: .medium),
+                bodyColor: .primary,
+                markerColor: .tertiary
+            )
         }
+    }
+
+    // Keep the same text view and selection when a stream finishes as one paragraph.
+    private var translationParagraph: String? {
+        if case .streaming(let region) = state.phase { return region.translation }
+        let blocks = state.parsedTranslationBlocks
+        guard blocks.count == 1, case .paragraph(let text) = blocks[0] else { return nil }
+        return text
     }
 
     @ViewBuilder
@@ -873,8 +882,8 @@ struct TranslationResultView: View {
         markerColor: MC
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
+            ForEach(blocks.indices, id: \.self) { blockIndex in
+                switch blocks[blockIndex] {
                 case .paragraph(let body):
                     Text(body)
                         .font(bodyFont)
@@ -884,14 +893,14 @@ struct TranslationResultView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                 case .bulletList(let items):
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(items.indices, id: \.self) { index in
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text("•")
                                     .font(bodyFont)
                                     .foregroundStyle(markerColor)
                                     .frame(width: 10, alignment: .center)
-                                Text(item)
+                                Text(items[index])
                                     .font(bodyFont)
                                     .foregroundStyle(bodyColor)
                                     .lineSpacing(3)
@@ -902,13 +911,16 @@ struct TranslationResultView: View {
                     }
 
                 case .numberedList(let items):
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(items.indices, id: \.self) { index in
+                            let item = items[index]
                             HStack(alignment: .firstTextBaseline, spacing: 10) {
                                 Text("\(item.number).")
                                     .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
                                     .foregroundStyle(markerColor)
-                                    .frame(width: 22, alignment: .trailing)
+                                    .fixedSize()
+                                    .frame(minWidth: 22, alignment: .trailing)
                                 Text(item.text)
                                     .font(bodyFont)
                                     .foregroundStyle(bodyColor)
@@ -956,7 +968,9 @@ struct TranslationResultView: View {
 
             Spacer(minLength: 0)
 
-            Button(action: copyCurrent) {
+            Button {
+                state.copyTranslation()
+            } label: {
                 Image(systemName: "doc.on.doc")
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
@@ -966,7 +980,7 @@ struct TranslationResultView: View {
             .opacity(canCopyTranslation ? 1 : 0.35)
             .accessibilityLabel("Copy translation")
             .help(String(localized: "Copy translation") + " (⇧⌘C)")
-            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .accessibilityHint(Text(verbatim: "⇧⌘C"))
 
             FloatingCloseButton {
                 state.onClose?()
@@ -1089,15 +1103,13 @@ struct TranslationResultView: View {
 
     // MARK: - Derived state
 
-    private var currentDetectedCode: String? {
+    private var currentRegion: TranslatedRegion? {
         guard state.mode == .translating else { return nil }
-        if case .done(let regions) = state.phase {
-            return regions.first?.detectedSource.languageCode?.identifier
+        switch state.phase {
+        case .done(let regions): return regions.first
+        case .streaming(let region): return region
+        default: return nil
         }
-        if case .streaming(let region) = state.phase {
-            return region.detectedSource.languageCode?.identifier
-        }
-        return nil
     }
 
     private var isDone: Bool {
@@ -1125,13 +1137,6 @@ struct TranslationResultView: View {
             return nil
         }
         return error.localizedDescription
-    }
-
-    private func copyCurrent() {
-        guard canCopyTranslation,
-              case .done(let regions) = state.phase,
-              let region = regions.first else { return }
-        state.copyText(region.translation)
     }
 }
 

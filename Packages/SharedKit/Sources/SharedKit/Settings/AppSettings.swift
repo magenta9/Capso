@@ -479,11 +479,11 @@ public final class AppSettings: @unchecked Sendable {
     static func resolvedRecordingVideoCodec(
         stored: String?,
         legacy: String?,
-        isHEVCSupported: Bool
+        isHEVCSupported: @autoclosure () -> Bool
     ) -> VideoCodec {
         let raw = stored ?? legacy
         guard let raw, let codec = VideoCodec(rawValue: raw) else { return .h264 }
-        return (codec == .hevc && !isHEVCSupported) ? .h264 : codec
+        return (codec == .hevc && !isHEVCSupported()) ? .h264 : codec
     }
 
     @Setting("teleprompterText", default: "") public var teleprompterText: String
@@ -862,6 +862,16 @@ public final class AppSettings: @unchecked Sendable {
     // MARK: Export Location
     public var exportLocation: URL { defaults.url(forKey: "exportLocation") ?? Self.defaultDesktopURL }
     public func setExportLocation(_ url: URL) { defaults.set(url, forKey: "exportLocation") }
+
+    /// UserDefaults stores file URLs as paths, sometimes relative to the home directory.
+    /// Recording always expects a directory, so avoid probing a potentially offline volume.
+    public var recordingExportDirectory: URL {
+        guard let path = defaults.object(forKey: "exportLocation") as? String,
+              path.hasPrefix("/") || path == "~" || path.hasPrefix("~/"),
+              !path.utf8.contains(0) else { return Self.defaultDesktopURL }
+        return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+    }
+
     @Setting("openedImageSaveBehavior", default: .ask) public var openedImageSaveBehavior: OpenedImageSaveBehavior
 
     public init(defaults: UserDefaults = .standard) {

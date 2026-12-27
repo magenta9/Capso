@@ -138,7 +138,7 @@ final class OCRSessionTests: XCTestCase {
         defer { window.close() }
         window.show()
         window.session.display([TextRegion(text: "Original", boundingBox: .zero, confidence: 1)],
-                               separator: "\n", detectLinks: false)
+                               separator: "\n", links: [])
         let editor = try await focusedEditor(in: window)
         let padding = try XCTUnwrap(editor.textContainer).lineFragmentPadding
         XCTAssertEqual(editor.textContainerInset.width + padding, 18)
@@ -331,7 +331,9 @@ final class OCRSessionTests: XCTestCase {
         XCTAssertEqual(editor.string, "See \(address)")
         editor.insertText(" now", replacementRange: editor.selectedRange())
         XCTAssertTrue(opened.isEmpty)
-        window.session.open(try XCTUnwrap(window.session.links.first))
+        let link = try XCTUnwrap(window.session.links.first)
+        XCTAssertTrue(link.isQRCode)
+        window.session.open(link)
         XCTAssertEqual(opened.map(\.absoluteString), [address])
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(editor.string, "See \(address) now")

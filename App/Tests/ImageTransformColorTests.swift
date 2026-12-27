@@ -54,6 +54,20 @@ final class ImageTransformColorTests: XCTestCase {
         try assertOrientations(of: decoded)
     }
 
+    func testRGB48PreservesAllSixBytesAcrossPaddedRowsAndOffsetCrops() throws {
+        let width = 137, height = 71
+        let samples = (0..<((width * 3 + 5) * height)).map { UInt16(truncatingIfNeeded: $0 * 997) }
+        let parent = try image(
+            width: width, height: height, space: CGColorSpace.linearDisplayP3,
+            info: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue,
+            samples: samples, channels: 3
+        )
+        try assertOrientations(of: parent)
+        let visible = try pixels(of: parent)
+        let crop = try XCTUnwrap(parent.cropping(to: CGRect(x: 3, y: 2, width: 131, height: 67)))
+        try assertOrientations(of: crop, visible: visible[2...68].map { Array($0[3...133]) })
+    }
+
     func testPaddedStraightAlphaAndOffsetCropsKeepVisiblePixels() throws {
         var samples = Array(UInt8(0)..<160)
         samples[2 * 32 + 3 * 4 + 3] = 0 // Invisible RGB still belongs to this pixel.

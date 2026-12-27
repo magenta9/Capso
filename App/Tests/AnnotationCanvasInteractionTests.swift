@@ -1601,6 +1601,350 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(canvas.cursorSetCount, 1)
     }
 
+    func testShrinkingReopenedTextAboveViewportTrimsExportedFill() throws {
+        let viewport = CGRect(x: 0, y: 0, width: 800, height: 480)
+        let window = NSWindow(contentRect: viewport, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let scroll = NSScrollView(frame: viewport)
+        window.contentView?.addSubview(scroll)
+        let canvas = AnnotationCanvasNSView(frame: CGRect(x: 0, y: 0, width: 800, height: 3200))
+        let document = AnnotationDocument(imageSize: canvas.bounds.size)
+        let image = try makeImage(width: 800, height: 3200)
+        canvas.document = document
+        canvas.sourceImage = image
+        scroll.documentView = canvas
+        canvas.currentTool = .text
+        canvas.currentTextFontSize = 96
+        canvas.currentTextFillColor = .blue
+        let origin = CGPoint(x: 660, y: 12)
+        click(canvas, at: canvas.convert(origin, to: nil), windowNumber: window.windowNumber)
+        let input = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        input.insertText("A\nB\nHello world\nHi", replacementRange: NSRange(location: 0, length: 0))
+        canvas.commitTextEditingIfNeeded()
+        let originalSize = try XCTUnwrap((document.objects.first as? TextObject)?.boxSize)
+
+        canvas.currentTool = .select
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: 160))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let point = canvas.convert(CGPoint(x: 690, y: 220), to: nil)
+        click(canvas, at: point, clickCount: 2, windowNumber: window.windowNumber)
+        let editor = try XCTUnwrap(canvas.firstSubview(of: AnnotationTextEditor.self))
+        let text = try XCTUnwrap(editor.documentView as? NSTextView)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let bitmap = try XCTUnwrap(text.bitmapImageRepForCachingDisplay(in: text.bounds))
+        text.cacheDisplay(in: text.bounds, to: bitmap)
+        XCTAssertGreaterThan(text.visibleRect.minY, 0)
+        canvas.currentTextFontSize = 48
+        let storage = try XCTUnwrap(text.textStorage)
+        let measured = storage.boundingRect(
+            with: CGSize(width: 120, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        let expected = CGSize(width: 128, height: ceil(measured.height) + 8)
+        XCTAssertEqual(editor.boxSize, expected)
+        canvas.commitTextEditingIfNeeded()
+        let label = try XCTUnwrap(document.objects.first as? TextObject)
+        XCTAssertEqual(label.boxSize, expected)
+        try assertExportedFill(of: label, on: image, endsAt: origin.y + expected.height)
+        document.undo()
+        XCTAssertEqual((document.objects.first as? TextObject)?.boxSize, originalSize)
+        document.redo()
+        XCTAssertEqual((document.objects.first as? TextObject)?.boxSize, expected)
+    }
+
+    func testCommittedBoundaryParagraphPaintsOnlyItsMeasuredBackground() throws {
+        let (canvas, document) = makeCanvas(tool: .text)
+        let image = try makeImage(width: 800, height: 600)
+        canvas.sourceImage = image
+        canvas.currentTextFontSize = 22
+        canvas.currentTextFillColor = .blue
+        canvas.currentTextOutlineColor = .black
+        click(canvas, at: NSPoint(x: 120, y: 520))
+        let editor = try XCTUnwrap(canvas.firstSubview(of: AnnotationTextEditor.self))
+        editor.resizeBox(to: CGRect(origin: editor.imageOrigin, size: CGSize(width: 128, height: 34)))
+        let view = try XCTUnwrap(editor.documentView as? NSTextView)
+        let storage = try XCTUnwrap(view.textStorage)
+        view.insertText("Address Edit\nAddress Edit", replacementRange: NSRange(location: 0, length: 0))
+        view.setSelectedRange(NSRange(location: storage.length, length: 0))
+        editor.fontSize = 21
+        editor.fontSize = 22
+        view.insertText("!", replacementRange: view.selectedRange())
+        let measured = storage.boundingRect(
+            with: CGSize(width: 120, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        )
+        canvas.commitTextEditingIfNeeded()
+        let label = try XCTUnwrap(document.objects.first as? TextObject)
+        let expected = CGSize(width: 128, height: ceil(measured.height) + 8)
+        XCTAssertEqual(label.boxSize, expected)
+        try assertExportedFill(of: label, on: image, endsAt: label.origin.y + expected.height)
+    }
+
+    private func assertExportedFill(
+        of label: TextObject, on image: CGImage, endsAt y: CGFloat, line: UInt = #line
+    ) throws {
+        let rendered = try XCTUnwrap(AnnotationRenderer.render(sourceImage: image, objects: [label.copyForRendering()]))
+        let data = try XCTUnwrap(ImageUtilities.pngData(from: rendered))
+        let png = try XCTUnwrap(NSBitmapImageRep(data: data))
+        let x = Int(label.origin.x + 8)
+        XCTAssertGreaterThan(try XCTUnwrap(png.colorAt(x: x, y: Int(y) - 2)).alphaComponent, 0, line: line)
+        XCTAssertEqual(try XCTUnwrap(png.colorAt(x: x, y: Int(y) + 12)).alphaComponent, 0, line: line)
+    }
+
+    func testCommittedWrappedTextExportsLastWordWithLoupeAndRedaction() throws {
+        let secret = CGRect(x: 180, y: 180, width: 40, height: 40)
+        let source = try makeImage(width: 800, height: 600, red: secret)
+        for (fixed, scale) in [(false, CGFloat(1)), (true, 1), (true, 2)] {
+            let (canvas, document) = makeCanvas(tool: .text)
+            canvas.sourceImage = source
+            canvas.currentTextFontSize = 22
+            canvas.zoomScale = scale
+            let mask = PixelateObject(rect: secret, mode: .solid)
+            mask.style.color = .black
+            document.addObjects([LoupeObject(center: CGPoint(x: 200, y: 200), radius: 160), mask])
+            document.clearSelection()
+            click(canvas, at: NSPoint(x: 660, y: 540))
+            let editor = try XCTUnwrap(canvas.firstSubview(of: AnnotationTextEditor.self))
+            if fixed {
+                editor.resizeBox(to: CGRect(origin: editor.imageOrigin, size: CGSize(width: 128, height: 34)))
+            }
+            let view = try XCTUnwrap(editor.documentView as? NSTextView)
+            view.insertText("Title\nAddress Edit", replacementRange: NSRange(location: 0, length: 0))
+            let liveHeight = editor.boxSize.height
+            canvas.commitTextEditingIfNeeded()
+            let label = try XCTUnwrap(document.objects.last as? TextObject)
+            XCTAssertEqual(label.text, "Title\nAddress Edit")
+            XCTAssertEqual(label.boxSize?.width, 128)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(label.boxSize?.height), liveHeight)
+            func render(_ text: TextObject) throws -> CGImage {
+                let snapshot = (document.objects.dropLast() + [text]).map { $0.copyForRendering() }
+                let output = try XCTUnwrap(AnnotationRenderer.render(sourceImage: source, objects: snapshot))
+                let png = try XCTUnwrap(ImageUtilities.pngData(from: output))
+                return try XCTUnwrap(NSBitmapImageRep(data: png)?.cgImage)
+            }
+            let actual = try render(label)
+            let pixel = try XCTUnwrap(NSBitmapImageRep(cgImage: actual).colorAt(x: 170, y: 200)?.usingColorSpace(.deviceRGB))
+            XCTAssertLessThan(pixel.redComponent, 0.01)
+            XCTAssertLessThan(pixel.greenComponent, 0.01)
+            XCTAssertLessThan(pixel.blueComponent, 0.01)
+            XCTAssertEqual(pixel.alphaComponent, 1)
+            let reference = try XCTUnwrap(label.copy() as? TextObject)
+            reference.boxSize = CGSize(width: 128, height: 360)
+            let complete = try render(reference)
+            reference.text = "Title\nAddress"
+            let missingWord = try render(reference)
+            let bytes = try XCTUnwrap(actual.dataProvider?.data) as Data
+            XCTAssertTrue(bytes == (try XCTUnwrap(complete.dataProvider?.data) as Data))
+            XCTAssertFalse(bytes == (try XCTUnwrap(missingWord.dataProvider?.data) as Data))
+        }
+    }
+
+    func testLoupeResizeSettlesAfterEscapeAndLockedRelease() throws {
+        enum End: CaseIterable { case release, deselected, escape, lock, focusLoss }
+        for end in End.allCases {
+            let (canvas, document) = makeCanvas(tool: .select)
+            let window = try XCTUnwrap(canvas.window)
+            canvas.sourceImage = try makeTwoToneImage(width: 800, height: 600)
+            let loupe = LoupeObject(center: CGPoint(x: 400, y: 300), radius: 260)
+            document.addObject(loupe)
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            let release = try beginLoupeResize(loupe, on: canvas)
+            let layer = try XCTUnwrap(canvas.annotationDrawingView.layer)
+            func shadowAlpha() throws -> UInt8 {
+                let pixels = try renderLayerPixels(layer, size: canvas.bounds.size)
+                return pixelRGBA(in: pixels, width: 800, x: Int(400 + loupe.radius) + 5, y: 300).a
+            }
+            XCTAssertEqual(try shadowAlpha(), 0, "\(end)")
+            canvas.resetInvalidationTracking()
+            var changes = 0
+            canvas.onDocumentChanged = { changes += 1 }
+            switch end {
+            case .release: break
+            case .deselected: document.clearSelection()
+            case .escape:
+                XCTAssertFalse(canvas.handleEscapeDuringDrag())
+                document.clearSelection()
+            case .lock: canvas.isInteractionDisabled = true
+            case .focusLoss: NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+            }
+            if end != .focusLoss { canvas.mouseUp(with: release) }
+            flushLayerDisplay(canvas)
+            XCTAssertTrue(canvas.canSwitchTool, "\(end)")
+            XCTAssertEqual(canvas.lastDrawnObjectIDs, [loupe.id], "\(end)")
+            XCTAssertGreaterThan(try shadowAlpha(), 0, "\(end)")
+            XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+            canvas.isInteractionDisabled = false
+            if end == .focusLoss { canvas.mouseUp(with: release) }
+            XCTAssertEqual(changes, 1, "\(end)")
+            document.undo()
+            XCTAssertEqual((document.objects.first as? LoupeObject)?.radius, 260, "\(end)")
+        }
+    }
+
+    func testInterruptedMaskMoveReplacesPreparedDragFileAfterSaveAsCancellation() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+        UserDefaults.standard.set(AnnotationTool.select.rawValue, forKey: "annotationLastTool")
+        let frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let image = try makeImage(width: 400, height: 300, red: frame)
+        let window = try makeEditor(image: image)
+        var present: (@MainActor () -> Void)?
+        defer {
+            present?()
+            window.close()
+        }
+        window.savePanelPresentation = .init(schedule: { present = $0 }, chooseURL: { _ in nil })
+        let original = CGRect(x: 60, y: 130, width: 40, height: 40)
+        let mask = PixelateObject(rect: original, mode: .solid)
+        mask.style.color = .black
+        let lens = LoupeObject(center: CGPoint(x: 200, y: 150), radius: 76)
+        window.document.addObjects([lens, mask])
+        window.show()
+        XCTAssertTrue(waitUntil(window: window) {
+            window.contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.currentTool == .select
+        })
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let source = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationDragSourceNSView.self))
+        let controller = try XCTUnwrap(source.dragController)
+        let locations = [80, 200, 230]
+        source.onPrepareDrag()
+        XCTAssertTrue(waitUntil(window: window) { controller.readyDragForCurrentRevision() != nil })
+        let warm = try XCTUnwrap(controller.readyDragForCurrentRevision())
+        let black = [0, 0, 0, 255]
+        let before = try dragSamples(in: warm.fileURL, at: locations)
+        XCTAssertEqual(before[0], black)
+        XCTAssertEqual(before[1][0], 255)
+        XCTAssertEqual(before[1], before[2])
+
+        let zoom = canvas.zoomScale
+        let press = canvas.convert(NSPoint(x: 80 * zoom, y: 150 * zoom), to: nil)
+        let end = NSPoint(x: press.x + 120 * zoom, y: press.y)
+        canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: press, windowNumber: window.windowNumber))
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: end, windowNumber: window.windowNumber))
+        XCTAssertEqual(mask.rect.midX, 200, accuracy: 0.01)
+        XCTAssertTrue(window.performKeyEquivalent(with: keyEvent(
+            keyCode: 1, characters: "s", modifierFlags: [.command, .shift], windowNumber: window.windowNumber
+        )))
+        XCTAssertTrue(window.exportController.isInteractionLocked)
+        canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: end, windowNumber: window.windowNumber))
+        XCTAssertTrue(waitUntil(window: window) { present != nil })
+        try XCTUnwrap(present)()
+        present = nil
+        XCTAssertFalse(window.exportController.isInteractionLocked)
+
+        let file = try beginPreparedDrag(from: source, in: window)
+        defer { source.completeDragSession(didDrop: false) }
+        XCTAssertNotEqual(file.fileID, warm.fileID)
+        XCTAssertGreaterThan(file.revision, warm.revision)
+        XCTAssertEqual(try dragSamples(in: file.fileURL, at: locations), [before[1], black, black])
+        XCTAssertTrue(canvas.canSwitchTool)
+        window.document.undo()
+        XCTAssertEqual((window.document.objects.last as? PixelateObject)?.rect, original)
+        window.document.redo()
+        XCTAssertEqual((window.document.objects.last as? PixelateObject)?.rect, original.offsetBy(dx: 120, dy: 0))
+    }
+
+    func testInterruptedLoupeCreationDropsPreviewAndIgnoresLateMouseUp() throws {
+        enum End: CaseIterable { case focusLoss, lock, escape, switchTool }
+        for end in End.allCases {
+            let (canvas, document) = makeCanvas(tool: .loupe)
+            let window = try XCTUnwrap(canvas.window)
+            canvas.sourceImage = try makeTwoToneImage(width: 800, height: 600)
+            document.addObject(RectangleObject(rect: .zero))
+            document.undo()
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            flushLayerDisplay(canvas)
+            let layer = try XCTUnwrap(canvas.dynamicOverlayView.layer)
+            let start = NSPoint(x: 400, y: 300)
+            let release = NSPoint(x: 500, y: 300)
+            canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: start))
+            canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: release))
+            flushLayerDisplay(canvas)
+            func previewAlpha() throws -> UInt8 {
+                let pixels = try renderLayerPixels(layer, size: canvas.bounds.size)
+                return pixelRGBA(in: pixels, width: 800, x: 400, y: 300).a
+            }
+            XCTAssertGreaterThan(try previewAlpha(), 0)
+            canvas.resetInvalidationTracking()
+            switch end {
+            case .focusLoss: NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+            case .lock: canvas.isInteractionDisabled = true
+            case .escape: _ = canvas.handleEscapeDuringDrag()
+            case .switchTool: canvas.currentTool = .select
+            }
+            canvas.isInteractionDisabled = false
+            flushLayerDisplay(canvas)
+            XCTAssertTrue(canvas.canSwitchTool)
+            XCTAssertGreaterThan(canvas.dynamicInvalidationCount, 0)
+            XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+            XCTAssertEqual(try previewAlpha(), 0)
+            XCTAssertTrue(document.canRedo, "\(end)")
+            XCTAssertFalse(document.canUndo, "\(end)")
+            XCTAssertTrue(document.objects.isEmpty)
+            canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: release))
+            canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: release))
+            XCTAssertTrue(document.canRedo, "\(end)")
+            XCTAssertFalse(document.canUndo, "\(end)")
+            XCTAssertTrue(document.objects.isEmpty)
+        }
+    }
+
+    func testInterruptedSelectionWithoutMovementPreservesRedo() throws {
+        let (canvas, document) = makeCanvas(tool: .select)
+        let window = try XCTUnwrap(canvas.window)
+        document.addObject(PixelateObject(rect: CGRect(x: 80, y: 80, width: 40, height: 40), mode: .solid))
+        document.addObject(RectangleObject(rect: .zero))
+        document.undo()
+        let press = NSPoint(x: 100, y: 500)
+        canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: press))
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: press))
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertTrue(canvas.canSwitchTool)
+        XCTAssertTrue(document.selectedObject is PixelateObject)
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 180, y: 500)))
+        canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: press))
+        XCTAssertEqual((document.selectedObject as? PixelateObject)?.rect.midX, 100)
+        XCTAssertTrue(document.canRedo)
+        document.undo()
+        XCTAssertTrue(document.objects.isEmpty)
+    }
+
+    func testCancellingSaveAsAfterLoupeResizeDoesNotLeaveThePreviewOnCanvas() throws {
+        let image = try makeTwoToneImage(width: 800, height: 600)
+        let window = try makeEditor(image: image)
+        var present: (@MainActor () -> Void)?
+        defer {
+            present?()
+            window.close()
+        }
+        window.savePanelPresentation = .init(schedule: { present = $0 }, chooseURL: { _ in nil })
+        window.show()
+        XCTAssertTrue(waitUntil(window: window) {
+            window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil
+        })
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<AnnotationEditorView>)
+        let canvas = try XCTUnwrap(host.firstSubview(of: AnnotationCanvasNSView.self))
+        let loupe = LoupeObject(center: CGPoint(x: 400, y: 300), radius: 260)
+        window.document.addObject(loupe)
+        canvas.currentTool = .select
+        let release = try beginLoupeResize(loupe, on: canvas)
+        canvas.resetInvalidationTracking()
+        host.rootView.onSaveAs(AnnotationEditorOutput(image: image, edits: nil), { true })
+        XCTAssertTrue(window.exportController.isInteractionLocked)
+        canvas.mouseUp(with: release)
+        try XCTUnwrap(present)()
+        present = nil
+        XCTAssertFalse(window.exportController.isInteractionLocked)
+        flushLayerDisplay(canvas)
+        XCTAssertTrue(canvas.canSwitchTool)
+        XCTAssertTrue(canvas.lastDrawnObjectIDs.contains(loupe.id))
+        window.document.undo()
+        XCTAssertEqual((window.document.objects.first as? LoupeObject)?.radius, 260)
+    }
+
     func testOptionCopyRedrawsTheSettledLoupeLocallyAfterLosingFocus() throws {
         let (canvas, document) = makeCanvas(tool: .select)
         canvas.sourceImage = try makeTwoToneImage(width: 800, height: 600)
@@ -1865,22 +2209,12 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         let source = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationDragSourceNSView.self))
         let controller = try XCTUnwrap(source.dragController)
-        func samples(in file: URL) throws -> [[Int]] {
-            let image = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
-            XCTAssertEqual(image.pixelsWide, 400)
-            XCTAssertEqual(image.pixelsHigh, 300)
-            return try [80, 180, 280].map { x in
-                let color = try XCTUnwrap(image.colorAt(x: x, y: 150)?.usingColorSpace(.deviceRGB))
-                return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
-                    .map { Int((255 * $0).rounded()) }
-            }
-        }
-
+        let locations = [80, 180, 280]
         source.onPrepareDrag()
         XCTAssertTrue(waitUntil(window: window) { controller.readyDragForCurrentRevision() != nil })
         let warm = try XCTUnwrap(controller.readyDragForCurrentRevision())
         let black = [0, 0, 0, 255]
-        let before = try samples(in: warm.fileURL)
+        let before = try dragSamples(in: warm.fileURL, at: locations)
         XCTAssertEqual(before[0], black)
         XCTAssertEqual(before[1][0], 255)
         XCTAssertEqual(before[1][3], 255)
@@ -1898,19 +2232,10 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: late))
         canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: late))
         XCTAssertTrue(waitUntil(window: window) { controller.revision > warm.revision })
-        var delivered: AnnotationDragController.PreparedDrag?
-        source.beginDragSessionHandler = { payload, _, _ in
-            delivered = payload
-            return true
-        }
+        let file = try beginPreparedDrag(from: source, in: window)
         defer { source.completeDragSession(didDrop: false) }
-        source.isPrimaryMouseButtonPressed = { true }
-        source.mouseDown(with: mouseEvent(.leftMouseDown, at: .zero, windowNumber: window.windowNumber))
-        source.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 12, y: 0), windowNumber: window.windowNumber))
-        XCTAssertTrue(waitUntil(window: window) { delivered != nil })
-        let file = try XCTUnwrap(delivered)
         XCTAssertNotEqual(file.fileID, warm.fileID)
-        XCTAssertEqual(try samples(in: file.fileURL), [black, black, before[2]])
+        XCTAssertEqual(try dragSamples(in: file.fileURL, at: locations), [black, black, before[2]])
         window.document.undo()
         XCTAssertEqual(window.document.objects.map(\.id), [mask.id])
         window.document.redo()
@@ -2132,6 +2457,33 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         view.keyDown(with: keyEvent(
             keyCode: keyCode, characters: String(key.unicodeScalar), modifierFlags: modifiers.union([.numericPad, .function])
         ))
+    }
+
+    private func dragSamples(in file: URL, at locations: [Int]) throws -> [[Int]] {
+        let image = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
+        XCTAssertEqual(image.pixelsWide, 400)
+        XCTAssertEqual(image.pixelsHigh, 300)
+        return try locations.map { x in
+            let color = try XCTUnwrap(image.colorAt(x: x, y: 150)?.usingColorSpace(.deviceRGB))
+            return [color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent]
+                .map { Int((255 * $0).rounded()) }
+        }
+    }
+
+    private func beginPreparedDrag(
+        from source: AnnotationDragSourceNSView, in window: AnnotationEditorWindow
+    ) throws -> AnnotationDragController.PreparedDrag {
+        XCTAssertTrue(waitUntil(window: window) { !source.isDragDisabled })
+        var delivered: AnnotationDragController.PreparedDrag?
+        source.beginDragSessionHandler = { payload, _, _ in
+            delivered = payload
+            return true
+        }
+        source.isPrimaryMouseButtonPressed = { true }
+        source.mouseDown(with: mouseEvent(.leftMouseDown, at: .zero, windowNumber: window.windowNumber))
+        source.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 12, y: 0), windowNumber: window.windowNumber))
+        XCTAssertTrue(waitUntil(window: window) { delivered != nil })
+        return try XCTUnwrap(delivered)
     }
 
     private func makeEditor(image: CGImage? = nil) throws -> AnnotationEditorWindow {
@@ -2357,6 +2709,22 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
         let outsidePixel = pixelRGBA(in: pixels, width: 400, x: 166, y: 126)
         XCTAssertEqual(outsidePixel.a, 0, "drawDynamicInteraction must clip drawing to dirtyRect")
+    }
+
+    private func beginLoupeResize(_ loupe: LoupeObject, on canvas: AnnotationCanvasNSView) throws -> NSEvent {
+        let number = try XCTUnwrap(canvas.window).windowNumber
+        let zoom = canvas.zoomScale
+        let radius = loupe.radius
+        let offset = (radius + loupe.style.lineWidth / 2 + 6 / zoom) / 2.0.squareRoot()
+        let handle = NSPoint(x: (loupe.center.x + offset) * zoom, y: (loupe.center.y + offset) * zoom)
+        let start = canvas.convert(handle, to: nil)
+        let last = NSPoint(x: start.x + 8 * zoom, y: start.y - 8 * zoom)
+        flushLayerDisplay(canvas)
+        canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: start, windowNumber: number))
+        canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: last, windowNumber: number))
+        flushLayerDisplay(canvas)
+        XCTAssertGreaterThan(loupe.radius, radius + 10)
+        return mouseEvent(.leftMouseUp, at: last, windowNumber: number)
     }
 
     private func click(

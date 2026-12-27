@@ -1,5 +1,6 @@
 import CapsoTestSupport
 import Foundation
+import struct SharedKit.DeliveryFileIdentity
 import Testing
 @testable import RecordingKit
 
@@ -46,17 +47,64 @@ struct InterruptedRecordingTests {
         }
     }
 
+    @Test("An unfinished writer may grow its marked movie before a crash")
+    func growingMovie() throws {
+        try withIsolatedUserDefaults { defaults in
+            try withTemporaryDirectory { dir in
+                let movie = try makeFile(in: dir)
+                InterruptedRecording.mark(movie, defaults: defaults)
+                let file = try FileHandle(forWritingTo: movie)
+                try file.seekToEnd()
+                try file.write(contentsOf: Data([2, 3, 4]))
+                try file.close()
+                let interrupted = try #require(InterruptedRecording.take(defaults: defaults))
+                #expect(interrupted.sourceIdentity.fileSize == 4)
+                #expect(interrupted.videoURL == movie)
+            }
+        }
+    }
+
     @Test("A marked file that no longer exists is dropped")
     func missingFileIsDropped() throws {
         try withIsolatedUserDefaults(prefix: "InterruptedRecordingTests") { defaults in
             try withTemporaryDirectory(prefix: "capso-interrupted") { dir in
-                let missing = dir.url(named: "missing.mov")
+                let missing = try makeFile(in: dir, named: "missing.mov")
 
                 InterruptedRecording.mark(missing, defaults: defaults)
+                try #require(defaults.string(forKey: InterruptedRecording.key) == missing.path)
+                try FileManager.default.removeItem(at: missing)
 
                 #expect(InterruptedRecording.take(defaults: defaults) == nil)
                 #expect(defaults.string(forKey: InterruptedRecording.key) == nil)
             }
+        }
+    }
+
+    @Test("A background prune cannot forget an abandoned movie registered during the scan")
+    func overlappingCleanup() async throws {
+        try await withTemporaryDirectory { dir in
+            let settings = try IsolatedUserDefaults()
+            defer { settings.cleanup() }
+            let next = try makeFile(in: dir)
+            let count = 128
+            for _ in 0..<count {
+                let file = try makeFile(in: dir)
+                InterruptedRecording.mark(file, defaults: settings.defaults)
+                _ = try #require(InterruptedRecording.take(defaults: settings.defaults))
+            }
+            let scan = Task.detached {
+                ScreenRecorder.removeStaleRecordings(in: dir.url, before: .distantFuture, defaults: settings.defaults)
+            }
+            try #require(try await waitUntil(pollInterval: .milliseconds(1)) {
+                let remaining = try? FileManager.default.contentsOfDirectory(atPath: dir.url.path).count
+                return (remaining ?? count + 1) <= count
+            })
+            let snapshot = try #require(DeliveryFileIdentity.of(next))
+            InterruptedRecording.registerLeftover(next, snapshot: snapshot, defaults: settings.defaults)
+            await scan.value
+            #expect(FileManager.default.fileExists(atPath: next.path))
+            ScreenRecorder.removeStaleRecordings(in: dir.url, before: .distantFuture, defaults: settings.defaults)
+            #expect(!FileManager.default.fileExists(atPath: next.path))
         }
     }
 

@@ -45,7 +45,8 @@ public struct SubtitleFrameGate: Sendable {
     /// Seeds the gate with a subtitle band that has already been recognized so
     /// immediately following identical frames can skip redundant OCR.
     public mutating func seed(with bandCrop: CGImage) {
-        guard let dimensions = rasterize(bandCrop, into: &previousPixels) else {
+        let data = directPixelData(of: bandCrop)
+        guard let dimensions = rasterize(bandCrop, data: data, into: &previousPixels) else {
             reset()
             return
         }
@@ -65,19 +66,13 @@ public struct SubtitleFrameGate: Sendable {
             return Evaluation(shouldRecognize: true, pixels: nil, width: 0, height: 0, wasIdentical: false)
         }
 
-        // Zero-write direct BGRA fast path: compare row-by-row directly against
-        // `previousPixels` without allocating a CGContext or touching `scratchPixels`
-        // when the frame is identical (90%+ of subtitle scan ticks).
-        if width == lastWidth,
-           height == lastHeight,
-           !previousPixels.isEmpty,
-           let directMatch = compareDirectBGRA(bandCrop, against: previousPixels, width: width, height: height) {
-            if directMatch {
-                return identicalEvaluation(width: width, height: height)
-            }
+        let data = directPixelData(of: bandCrop)
+        let directMatch = compareDirectBGRA(bandCrop, data: data)
+        if directMatch == true {
+            return identicalEvaluation(width: width, height: height)
         }
 
-        guard let dimensions = rasterize(bandCrop, into: &scratchPixels) else {
+        guard let dimensions = rasterize(bandCrop, data: data, into: &scratchPixels) else {
             return Evaluation(
                 shouldRecognize: true,
                 pixels: nil,
@@ -87,7 +82,10 @@ public struct SubtitleFrameGate: Sendable {
             )
         }
 
-        if dimensions.width == lastWidth,
+        // A direct mismatch already compared these exact BGRA bytes. Only
+        // converted images still need comparison after rasterization.
+        if directMatch == nil,
+           dimensions.width == lastWidth,
            dimensions.height == lastHeight,
            previousPixels.count == scratchPixels.count,
            !previousPixels.isEmpty {
@@ -160,33 +158,34 @@ public struct SubtitleFrameGate: Sendable {
         return evaluation.shouldRecognize
     }
 
-    /// Returns `true`/`false` if `bandCrop` is an uncropped BGRA8888 `premultipliedFirst`
-    /// buffer that can be directly compared row-by-row (ignoring trailing row padding),
-    /// or `nil` when full rasterization is needed.
-    private func compareDirectBGRA(
-        _ bandCrop: CGImage,
-        against previous: [UInt8],
-        width: Int,
-        height: Int
-    ) -> Bool? {
+    private func directPixelData(of bandCrop: CGImage) -> CFData? {
+        let (length, overflow) = bandCrop.bytesPerRow.multipliedReportingOverflow(by: bandCrop.height)
+        let littleEndian = bandCrop.bitmapInfo.contains(.byteOrder32Little)
         guard bandCrop.bitsPerComponent == 8,
               bandCrop.bitsPerPixel == 32,
               !bandCrop.bitmapInfo.contains(.floatComponents),
-              bandCrop.bitmapInfo.contains(.byteOrder32Little),
-              bandCrop.alphaInfo == .premultipliedFirst,
-              bandCrop.colorSpace?.model == .rgb else {
+              bandCrop.colorSpace?.model == .rgb,
+              bandCrop.alphaInfo == (littleEndian ? .premultipliedFirst : .premultipliedLast),
+              bandCrop.bytesPerRow / 4 >= bandCrop.width, !overflow,
+              let data = bandCrop.dataProvider?.data, CFDataGetLength(data) == length else {
             return nil
         }
-        let tightBPR = width * 4
-        guard previous.count == tightBPR * height,
-              bandCrop.bytesPerRow >= tightBPR,
-              let data = bandCrop.dataProvider?.data,
-              CFDataGetLength(data) == bandCrop.bytesPerRow * height,
+        return data
+    }
+
+    /// Compare visible bytes only. A nil result requires a normalized comparison.
+    private func compareDirectBGRA(_ bandCrop: CGImage, data: CFData?) -> Bool? {
+        guard let data, bandCrop.width == lastWidth, bandCrop.height == lastHeight,
+              bandCrop.bitmapInfo.contains(.byteOrder32Little),
+              bandCrop.alphaInfo == .premultipliedFirst,
               let srcBase = CFDataGetBytePtr(data) else {
             return nil
         }
+        let tightBPR = bandCrop.width * 4
+        let height = bandCrop.height
         let srcBPR = bandCrop.bytesPerRow
-        return previous.withUnsafeBytes { prevRaw in
+        guard previousPixels.count == tightBPR * height else { return nil }
+        return previousPixels.withUnsafeBytes { prevRaw in
             guard let prevBase = prevRaw.baseAddress else { return false }
             if srcBPR == tightBPR {
                 return memcmp(prevBase, srcBase, tightBPR * height) == 0
@@ -200,7 +199,9 @@ public struct SubtitleFrameGate: Sendable {
         }
     }
 
-    private func rasterize(_ bandCrop: CGImage, into buffer: inout [UInt8]) -> (width: Int, height: Int)? {
+    private func rasterize(
+        _ bandCrop: CGImage, data: CFData?, into buffer: inout [UInt8]
+    ) -> (width: Int, height: Int)? {
         let width = bandCrop.width
         let height = bandCrop.height
         guard width > 0, height > 0 else { return nil }
@@ -214,14 +215,7 @@ public struct SubtitleFrameGate: Sendable {
         }
 
         // Fast path: direct copy / SIMD RGBA->BGRA permute for uncropped 8-bit 32bpp RGB buffers.
-        if bandCrop.bitsPerComponent == 8,
-           bandCrop.bitsPerPixel == 32,
-           !bandCrop.bitmapInfo.contains(.floatComponents),
-           bandCrop.colorSpace?.model == .rgb,
-           bandCrop.bytesPerRow >= bytesPerRow,
-           let data = bandCrop.dataProvider?.data,
-           CFDataGetLength(data) == bandCrop.bytesPerRow * height,
-           let srcBase = CFDataGetBytePtr(data) {
+        if let data, let srcBase = CFDataGetBytePtr(data) {
             let srcBPR = bandCrop.bytesPerRow
             let isLittle = bandCrop.bitmapInfo.contains(.byteOrder32Little)
             let alphaInfo = bandCrop.alphaInfo

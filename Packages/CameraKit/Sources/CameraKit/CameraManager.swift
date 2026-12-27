@@ -1,6 +1,7 @@
 // Packages/CameraKit/Sources/CameraKit/CameraManager.swift
 import Foundation
 import AVFoundation
+import Combine
 import CoreAudio
 import Observation
 import os
@@ -101,18 +102,49 @@ public struct CaptureDeviceSnapshot: Sendable, Equatable {
     }
 }
 
+protocol CaptureDeviceIdentifying {
+    var uniqueID: String { get }
+}
+
+extension AVCaptureDevice: CaptureDeviceIdentifying {}
+
 /// Shared, thread-safe capture device catalog that reuses `AVCaptureDevice.DiscoverySession`
 /// instances and caches immutable device lists until invalidated by connect/disconnect or
 /// default-input change events, while always resolving the live system default microphone ID.
 public final class CaptureDeviceCatalog: @unchecked Sendable {
     public static let shared = CaptureDeviceCatalog()
 
+    public enum DeviceChange: Sendable {
+        case connected, disconnected
+    }
+
+    /// Kept by an unresolved selection, including while its toolbar is being rebuilt.
+    public final class Connection: Sendable, Equatable {
+        public let deviceID: String?
+
+        fileprivate init(deviceID: String?) { self.deviceID = deviceID }
+
+        public static func == (lhs: Connection, rhs: Connection) -> Bool { lhs === rhs }
+    }
+
+    private struct TrackedConnection: Sendable {
+        weak var connection: Connection?
+    }
+
+    /// Delivered on the main queue after this catalog has invalidated its snapshot.
+    public let deviceChanges: AnyPublisher<DeviceChange, Never>
+    private let changeSubject = PassthroughSubject<DeviceChange, Never>()
+
     private struct CacheState: Sendable {
         var snapshot: CaptureDeviceSnapshot?
         /// Monotonically incremented on every `invalidate()`.
         var generation: UInt64 = 0
+        var connections: [TrackedConnection] = []
         /// Generation at which `snapshot` was queried. Valid iff `snapshot != nil && snapshotGeneration == generation`.
         var snapshotGeneration: UInt64?
+        var currentSnapshot: CaptureDeviceSnapshot? {
+            snapshotGeneration == generation ? snapshot : nil
+        }
         /// Cached system default microphone unique ID updated off `@MainActor` via
         /// `queryLiveDevicesOnQueue()` and the CoreAudio `kAudioHardwarePropertyDefaultInputDevice` listener.
         var cachedDefaultMicrophoneID: String?
@@ -143,6 +175,7 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         provider: (@Sendable () -> CaptureDeviceSnapshot)?
     ) {
         self.notificationCenter = notificationCenter
+        self.deviceChanges = changeSubject.receive(on: DispatchQueue.main).eraseToAnyPublisher()
         let liveDiscovery = (provider == nil)
         self.useLiveDiscovery = liveDiscovery
         if let provider {
@@ -189,44 +222,61 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
     /// Asynchronously returns the device snapshot, executing any needed `AVCaptureDevice.DiscoverySession`
     /// queries (including Continuity Camera) on `discoveryQueue` without blocking the caller or `@MainActor`.
     public func snapshotAsync(forceRefresh: Bool = false) async -> CaptureDeviceSnapshot {
-        if !forceRefresh, let cached = validCachedSnapshot() {
-            return applyDefaultMicrophone(to: cached)
+        if !forceRefresh, let cached = cachedSnapshot(allowStale: false) {
+            return cached
         }
-        let base = await withCheckedContinuation { continuation in
-            discoveryQueue.async { [self] in
-                let result = self.fetchDeviceListOnQueue(forceRefresh: forceRefresh)
-                continuation.resume(returning: result)
-            }
-        }
+        let base = await onDiscoveryQueue { self.fetchDeviceListOnQueue(forceRefresh: forceRefresh) }
         return applyDefaultMicrophone(to: base)
     }
 
-    /// Immediately returns the most recently cached snapshot (even if an invalidation refresh is
-    /// still in flight) without blocking on `discoveryQueue` or calling AVFoundation on the caller's thread.
-    public func cachedSnapshot() -> CaptureDeviceSnapshot? {
-        let cached: CaptureDeviceSnapshot? = cacheLock.withLock { state in
-            guard let snapshot = state.snapshot else { return nil }
-            if state.hasCachedDefaultMicrophoneID,
-               snapshot.defaultMicrophoneID != state.cachedDefaultMicrophoneID {
-                return CaptureDeviceSnapshot(
-                    microphones: snapshot.microphones,
-                    defaultMicrophoneID: state.cachedDefaultMicrophoneID,
-                    cameras: snapshot.cameras,
-                    camerasIncludingContinuity: snapshot.camerasIncludingContinuity
-                )
+    /// Revalidate an explicit input immediately before recording. A warm menu snapshot
+    /// may predate the device's removal, even before its notification arrives.
+    @MainActor
+    public func isMicrophoneAvailable(_ deviceID: String) async -> Bool {
+        let connection = trackConnection(to: deviceID)
+        let available = await onDiscoveryQueue {
+            guard self.useLiveDiscovery else {
+                return self.provider().microphones.contains { $0.id == deviceID }
             }
-            return snapshot
+            guard let device = AVCaptureDevice(uniqueID: deviceID) else { return false }
+            return device.isConnected && device.hasMediaType(.audio)
         }
-        guard let cached else { return nil }
-        return applyDefaultMicrophone(to: cached)
+        return available && !hasDisconnected(connection)
+    }
+
+    /// Recheck the generation on the UI actor after each suspension. A hot-plug can
+    /// supersede an in-flight result, in which case we share the next prewarm.
+    @MainActor
+    public func snapshotForSelection(forceRefresh: Bool = false) async -> CaptureDeviceSnapshot? {
+        var force = forceRefresh
+        while !Task.isCancelled {
+            if !force, let snapshot = cachedSnapshot(allowStale: false) { return snapshot }
+            let cancelled = OSAllocatedUnfairLock(initialState: false)
+            await withTaskCancellationHandler {
+                await onDiscoveryQueue { [force] in
+                    guard !cancelled.withLock({ $0 }) else { return }
+                    _ = self.fetchDeviceListOnQueue(forceRefresh: force)
+                }
+            } onCancel: {
+                cancelled.withLock { $0 = true }
+            }
+            force = false
+        }
+        return nil
+    }
+
+    /// Menus can display the previous list while discovery runs. Resolving or removing
+    /// a selection requires the current generation, so pass `allowStale: false` there.
+    public func cachedSnapshot(allowStale: Bool = true) -> CaptureDeviceSnapshot? {
+        let cached = cacheLock.withLock { allowStale ? $0.snapshot : $0.currentSnapshot }
+        return cached.map(applyDefaultMicrophone)
     }
 
     /// Schedules an asynchronous, coalesced refresh on `discoveryQueue` if the cache is empty or dirty.
     /// Safe to call from `@MainActor` at app startup or menu open without blocking.
     public func prewarm() {
         let shouldSchedule = cacheLock.withLock { state -> Bool in
-            let isFresh = state.snapshot != nil && state.snapshotGeneration == state.generation
-            guard !isFresh, !state.backgroundRefreshScheduled else { return false }
+            guard state.currentSnapshot == nil, !state.backgroundRefreshScheduled else { return false }
             state.backgroundRefreshScheduled = true
             return true
         }
@@ -270,11 +320,7 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         guard useLiveDiscovery else {
             return (await snapshotAsync()).cameras.first?.id
         }
-        return await withCheckedContinuation { continuation in
-            discoveryQueue.async {
-                continuation.resume(returning: AVCaptureDevice.default(for: .video)?.uniqueID)
-            }
-        }
+        return await onDiscoveryQueue { AVCaptureDevice.default(for: .video)?.uniqueID }
     }
 
     public func cameras(includeContinuity: Bool = false, forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
@@ -290,17 +336,22 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
     /// Marks the cached snapshot dirty by advancing the monotonic generation so any
     /// in-flight concurrent query cannot mark the cache clean with stale results.
     public func invalidate() {
-        cacheLock.withLock { state in
-            state.generation &+= 1
-        }
+        cacheLock.withLock { $0.generation &+= 1 }
     }
 
-    private func validCachedSnapshot() -> CaptureDeviceSnapshot? {
+    /// Track only outstanding selections. A new setup never inherits a previous disconnect.
+    public func trackConnection(to deviceID: String?) -> Connection {
+        let connection = Connection(deviceID: deviceID)
         cacheLock.withLock { state in
-            guard let snapshot = state.snapshot, state.snapshotGeneration == state.generation else {
-                return nil
-            }
-            return snapshot
+            state.connections.removeAll { $0.connection == nil }
+            state.connections.append(TrackedConnection(connection: connection))
+        }
+        return connection
+    }
+
+    public func hasDisconnected(_ connection: Connection) -> Bool {
+        cacheLock.withLock { state in
+            !state.connections.contains { $0.connection === connection }
         }
     }
 
@@ -329,7 +380,7 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
     }
 
     private func cachedDeviceListSnapshot(forceRefresh: Bool) -> CaptureDeviceSnapshot {
-        if !forceRefresh, let cached = validCachedSnapshot() {
+        if !forceRefresh, let cached = cacheLock.withLock({ $0.currentSnapshot }) {
             return cached
         }
 
@@ -338,11 +389,15 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         }
     }
 
+    private func onDiscoveryQueue<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
+        await withCheckedContinuation { continuation in
+            discoveryQueue.async { continuation.resume(returning: work()) }
+        }
+    }
+
     private func fetchDeviceListOnQueue(forceRefresh: Bool) -> CaptureDeviceSnapshot {
         let check: (cached: CaptureDeviceSnapshot?, generation: UInt64) = cacheLock.withLock { state in
-            if !forceRefresh,
-               let snapshot = state.snapshot,
-               state.snapshotGeneration == state.generation {
+            if !forceRefresh, let snapshot = state.currentSnapshot {
                 return (snapshot, state.generation)
             }
             return (nil, state.generation)
@@ -354,15 +409,13 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         let queryGeneration = check.generation
         let fresh = useLiveDiscovery ? queryLiveDevicesOnQueue() : provider()
         cacheLock.withLock { state in
+            guard state.generation == queryGeneration else { return }
             if useLiveDiscovery {
                 state.cachedDefaultMicrophoneID = fresh.defaultMicrophoneID
                 state.hasCachedDefaultMicrophoneID = true
             }
-            // Only mark the cache clean if no `invalidate()` occurred while querying.
-            if state.generation == queryGeneration {
-                state.snapshot = fresh
-                state.snapshotGeneration = queryGeneration
-            }
+            state.snapshot = fresh
+            state.snapshotGeneration = queryGeneration
         }
         return fresh
     }
@@ -408,29 +461,27 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
     }
 
     private func installObservers(on center: NotificationCenter) {
-        let connected = center.addObserver(
-            forName: AVCaptureDevice.wasConnectedNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.invalidate()
-            if self.useLiveDiscovery {
+        let events: [(Notification.Name, DeviceChange)] = [
+            (AVCaptureDevice.wasConnectedNotification, .connected),
+            (AVCaptureDevice.wasDisconnectedNotification, .disconnected),
+        ]
+        notificationTokens = events.map { name, change in
+            center.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
+                guard let self else { return }
+                let deviceID = (notification.object as? CaptureDeviceIdentifying)?.uniqueID
+                self.cacheLock.withLock { state in
+                    state.generation &+= 1
+                    guard change == .disconnected else { return }
+                    state.connections.removeAll {
+                        // An unidentified disconnect cannot safely exclude the selected device.
+                        guard let trackedID = $0.connection?.deviceID, let deviceID else { return true }
+                        return trackedID == deviceID
+                    }
+                }
                 self.prewarm()
+                self.changeSubject.send(change)
             }
         }
-        let disconnected = center.addObserver(
-            forName: AVCaptureDevice.wasDisconnectedNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.invalidate()
-            if self.useLiveDiscovery {
-                self.prewarm()
-            }
-        }
-        notificationTokens = [connected, disconnected]
     }
 
     private func queryLiveDevicesOnQueue() -> CaptureDeviceSnapshot {
@@ -468,7 +519,7 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
 /// never overrides a newer start/stop/switch intent.
 enum CameraDesiredState: Equatable, Sendable {
     case stopped
-    case running(deviceID: String)
+    case running(deviceID: String, connection: CaptureDeviceCatalog.Connection)
 }
 
 /// Internal hardware abstraction so `CameraManager` lifecycle ordering and
@@ -497,6 +548,11 @@ public final class CameraManager {
 
     public var selectedDeviceID: String?
 
+    /// Tracks the selected camera from the permission prompt through the lifetime
+    /// of PiP, including intervals when there is no recording toolbar.
+    @ObservationIgnored
+    public private(set) var activationConnection: CaptureDeviceCatalog.Connection?
+
     /// Read-only `AVCaptureSession` for zero-copy hardware preview via
     /// `AVCaptureVideoPreviewLayer(session:)`. All mutating configuration and
     /// `startRunning()`/`stopRunning()` calls run on a dedicated serial queue.
@@ -513,7 +569,7 @@ public final class CameraManager {
     @ObservationIgnored
     private let coordinator: CameraSessionCoordinator
     @ObservationIgnored
-    private let deviceCatalog: CaptureDeviceCatalog
+    public let deviceCatalog: CaptureDeviceCatalog
     private let authorizationStatus: () -> AVAuthorizationStatus
     private let requestVideoAccess: () async -> Bool
 
@@ -555,51 +611,63 @@ public final class CameraManager {
     }
 
     deinit {
+        deviceRefreshTask?.cancel()
         coordinator.shutdown()
     }
 
     public func refreshDevices(force: Bool = false) {
-        if let cached = deviceCatalog.cachedSnapshot() {
+        let generation = beginDeviceRefresh()
+        if let cached = deviceCatalog.cachedSnapshot(allowStale: false) {
             applyDiscoveredCameras(cached.cameras)
-            if !force {
-                deviceCatalog.prewarm()
-                return
-            }
+            if !force { return }
         }
-        deviceRefreshGeneration &+= 1
-        let generation = deviceRefreshGeneration
-        deviceRefreshTask?.cancel()
         let catalog = deviceCatalog
         deviceRefreshTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let discovered = await catalog.camerasAsync(
-                includeContinuity: false,
-                forceRefresh: force
-            )
-            guard !Task.isCancelled, self.deviceRefreshGeneration == generation else { return }
-            self.applyDiscoveredCameras(discovered)
+            guard let snapshot = await catalog.snapshotForSelection(forceRefresh: force),
+                  let self, self.deviceRefreshGeneration == generation else { return }
+            self.applyDiscoveredCameras(snapshot.cameras)
         }
     }
 
     public func refreshDevicesAsync(force: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        let generation = beginDeviceRefresh()
+        guard let snapshot = await deviceCatalog.snapshotForSelection(forceRefresh: force),
+              deviceRefreshGeneration == generation else { return }
+        applyDiscoveredCameras(snapshot.cameras)
+    }
+
+    private func beginDeviceRefresh() -> UInt64 {
         deviceRefreshGeneration &+= 1
-        let generation = deviceRefreshGeneration
         deviceRefreshTask?.cancel()
         deviceRefreshTask = nil
-        let discovered = await deviceCatalog.camerasAsync(
-            includeContinuity: false,
-            forceRefresh: force
-        )
-        guard !Task.isCancelled, deviceRefreshGeneration == generation else { return }
-        applyDiscoveredCameras(discovered)
+        return deviceRefreshGeneration
     }
 
     private func applyDiscoveredCameras(_ discovered: [CaptureDeviceDescriptor]) {
         availableDevices = discovered.map(\.asCameraDevice)
+        // Discovery may finish after the user selected a device or PiP started.
+        guard activationConnection == nil else { return }
         if selectedDeviceID == nil
             || !availableDevices.contains(where: { $0.id == selectedDeviceID }) {
             selectedDeviceID = availableDevices.first?.id
         }
+    }
+
+    /// Preserve an explicit selection while camera access is pending. A caller
+    /// abandoning the activation must call stop() to release the selection.
+    public func selectForActivation(deviceID: String) {
+        selectedDeviceID = deviceID
+        if let activationConnection, activationConnection.deviceID == deviceID,
+           !deviceCatalog.hasDisconnected(activationConnection) { return }
+        activationConnection = deviceCatalog.trackConnection(to: deviceID)
+    }
+
+    /// An explicit choice in an authorized PiP can renew a disconnected camera.
+    /// Resuming an older permission request through start() must keep its original connection.
+    public func switchCamera(to deviceID: String) -> Bool {
+        selectForActivation(deviceID: deviceID)
+        return (try? start()) != nil && isRunning
     }
 
     /// Requests camera permission without starting a capture session.
@@ -627,13 +695,24 @@ public final class CameraManager {
     /// serial background queue without blocking the main thread.
     public func start() throws {
         guard let deviceID = selectedDeviceID else { return }
-        let desired = CameraDesiredState.running(deviceID: deviceID)
+        let connection: CaptureDeviceCatalog.Connection
+        if let activationConnection, activationConnection.deviceID == deviceID {
+            connection = activationConnection
+        } else {
+            connection = deviceCatalog.trackConnection(to: deviceID)
+        }
+        guard !deviceCatalog.hasDisconnected(connection) else {
+            stop()
+            return
+        }
+        let desired = CameraDesiredState.running(deviceID: deviceID, connection: connection)
 
         guard let generation = coordinator.commitIntent(desired) else { return }
 
         activeGeneration = generation
         completionEpoch &+= 1
         let startEpoch = completionEpoch
+        activationConnection = connection
         isRunning = true
         isSessionRunning = false
 
@@ -647,6 +726,7 @@ public final class CameraManager {
                       self.completionEpoch == startEpoch else { return }
                 self.isSessionRunning = sessionRunning
                 if !sessionRunning {
+                    self.activationConnection = nil
                     self.isRunning = false
                     self.onSessionStartFailed?()
                 }
@@ -663,6 +743,7 @@ public final class CameraManager {
     /// Immediately marks capture stopped and schedules hardware teardown on the
     /// dedicated serial background queue without blocking the main thread.
     public func stop() {
+        activationConnection = nil
         isRunning = false
         isSessionRunning = false
         // Advance the MainActor-only completion epoch so any queued start completion
@@ -696,7 +777,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
     private let intentLock = OSAllocatedUnfairLock(initialState: IntentState())
 
     // Accessed exclusively on `sessionQueue`.
-    private var activeDeviceID: String?
+    private var activeConnection: CaptureDeviceCatalog.Connection?
 
     var captureSession: AVCaptureSession {
         backend.captureSession
@@ -780,19 +861,18 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
         switch expectedDesired {
         case .stopped:
             backend.stopRunningAndTeardown()
-            activeDeviceID = nil
+            activeConnection = nil
             guard isCurrent(generation) else { return }
             onCompleted?(generation, false)
 
-        case let .running(deviceID):
-            let needsConfigure =
-                activeDeviceID != deviceID
-                || !backend.isRunningOnSessionQueue
+        case let .running(deviceID, connection):
+            // A reconnected USB camera can reuse its ID while the old input is still running.
+            let needsConfigure = activeConnection !== connection || !backend.isRunningOnSessionQueue
 
             if needsConfigure {
                 let configured = backend.configure(deviceID: deviceID)
                 guard configured else {
-                    activeDeviceID = nil
+                    activeConnection = nil
                     resetDesiredToStoppedIfCurrent(generation)
                     guard isCurrent(generation) else { return }
                     onCompleted?(generation, false)
@@ -801,13 +881,13 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
 
                 // Immediately record the hardware configuration that was just committed
                 // so any newer intent sees the true active device even if we bail out below.
-                activeDeviceID = deviceID
+                activeConnection = connection
 
                 // A newer stop/switch may have arrived while opening the device input.
                 guard isCurrent(generation) else {
                     if intentLock.withLock({ $0.desired }) == .stopped {
                         backend.stopRunningAndTeardown()
-                        activeDeviceID = nil
+                        activeConnection = nil
                     }
                     return
                 }
@@ -819,7 +899,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             guard isCurrent(generation) else {
                 if intentLock.withLock({ $0.desired }) == .stopped {
                     backend.stopRunningAndTeardown()
-                    activeDeviceID = nil
+                    activeConnection = nil
                 }
                 return
             }
@@ -827,7 +907,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             let runningNow = backend.isRunningOnSessionQueue
             if !runningNow {
                 backend.stopRunningAndTeardown()
-                activeDeviceID = nil
+                activeConnection = nil
                 resetDesiredToStoppedIfCurrent(generation)
             }
             onCompleted?(generation, runningNow)

@@ -24,12 +24,6 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         let scaleHundredths: Int
     }
 
-    private struct GlassSprite: @unchecked Sendable {
-        let key: GlassSpriteKey
-        let image: CGImage
-        let pad: CGFloat
-    }
-
     private struct RingSpriteKey: Hashable {
         let radiusQuarterPx: Int
         let lineWidthQuarterPx: Int
@@ -38,16 +32,53 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         let scaleHundredths: Int
     }
 
-    private struct RingSprite: @unchecked Sendable {
-        let key: RingSpriteKey
-        let image: CGImage
-        let pad: CGFloat
+    private typealias Sprite = (image: CGImage, pad: CGFloat)
+
+    // At a 512 px diameter each new radius would allocate two bitmaps over 1 MiB each.
+    private static let directDrawingDiameter: CGFloat = 512
+
+    // Each cache can hold a 2× sprite at the maximum cached radius. Apply the
+    // same allowance to full-resolution composites before clipping them.
+    private static let bitmapByteBudget = 16 * 1024 * 1024
+
+    private struct SpriteCache<Key: Equatable & Sendable>: Sendable {
+        private struct State: Sendable {
+            var entries: [(key: Key, sprite: Sprite, bytes: Int)] = []
+            var bytes = 0
+        }
+
+        private let state = OSAllocatedUnfairLock(initialState: State())
+        let countLimit: Int
+
+        var bytes: Int { state.withLock { $0.bytes } }
+
+        func sprite(for key: Key, render: () -> Sprite?) -> Sprite? {
+            if let hit = state.withLock({ $0.entries.first { $0.key == key }?.sprite }) {
+                return hit
+            }
+
+            // Draw outside the lock. Oversized images are still drawn at the requested precision.
+            guard let sprite = render() else { return nil }
+            let (cost, overflow) = sprite.image.bytesPerRow.multipliedReportingOverflow(by: sprite.image.height)
+            guard !overflow, cost > 0, cost <= bitmapByteBudget else { return sprite }
+            state.withLock { state in
+                guard !state.entries.contains(where: { $0.key == key }) else { return }
+                while state.entries.count >= countLimit || state.bytes > bitmapByteBudget - cost {
+                    state.bytes -= state.entries.removeFirst().bytes
+                }
+                state.entries.append((key, sprite, cost))
+                state.bytes += cost
+            }
+            return sprite
+        }
     }
 
-    private static let glassSpriteCache = OSAllocatedUnfairLock(initialState: [GlassSprite]())
-    private static let ringSpriteCache = OSAllocatedUnfairLock(initialState: [RingSprite]())
-    private static let maxGlassSpriteCacheEntries = 16
-    private static let maxRingSpriteCacheEntries = 24
+    private static let glassSpriteCache = SpriteCache<GlassSpriteKey>(countLimit: 16)
+    private static let ringSpriteCache = SpriteCache<RingSpriteKey>(countLimit: 24)
+
+    internal static var cachedSpriteBytes: (glass: Int, ring: Int) {
+        (glassSpriteCache.bytes, ringSpriteCache.bytes)
+    }
 
     public let id = ObjectID()
     internal let spatialTag = AnnotationMutationTracker.allocateTag()
@@ -126,6 +157,25 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         return CGRect(x: center.x - half, y: center.y - half, width: half * 2, height: half * 2).integral
     }
 
+    /// Keep the original bitmap geometry for ordinary samples to preserve
+    /// Quartz's interpolation and color conversion at the edges of a crop.
+    func sampleRect(visibleIn clip: CGRect) -> CGRect {
+        let visible = circle.intersection(clip)
+        guard !visible.isEmpty else { return .null }
+        let full = sampleRect
+        guard visible != circle, full.width * full.height * 4 > CGFloat(Self.bitmapByteBudget) else { return full }
+        let source = CGRect(
+            x: center.x + (visible.minX - center.x) / magnification,
+            y: center.y + (visible.minY - center.y) / magnification,
+            width: visible.width / magnification,
+            height: visible.height / magnification
+        )
+        // In addition to the two-pixel interpolation margin, keep 16 source
+        // rows on either side to avoid changing the outer Display P3 scanlines.
+        let extraRows: CGFloat = 16
+        return source.insetBy(dx: -2, dy: -(2 + extraRows)).integral.intersection(full)
+    }
+
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
         let dx = point.x - center.x
         let dy = point.y - center.y
@@ -135,26 +185,42 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
 
     /// Without pixels to enlarge, only the dark glass and its ring are drawn.
     public func render(in ctx: CGContext) {
-        drawGlass(in: ctx)
-        drawRing(in: ctx)
+        render(in: ctx, isInteractive: false)
+    }
+
+    func render(in ctx: CGContext, isInteractive: Bool) {
+        let preview = isInteractive && deviceDiameter(in: ctx) >= Self.directDrawingDiameter
+        drawGlass(in: ctx, preview: preview)
+        drawRing(in: ctx, preview: preview)
+    }
+
+    private func deviceDiameter(in ctx: CGContext) -> CGFloat {
+        let ctm = ctx.ctm
+        return radius * 2 * hypot(ctm.a, ctm.b)
     }
 
     /// Draws the magnifier. `sourceOrigin` is where the top-left corner of `sourceImage` sits
     /// in image coordinates. Like the other objects, this expects a flipped context.
-    /// Pass `isInteractive: true` during live drags to use fast bilinear interpolation and
-    /// cached glass/ring sprites instead of CPU bicubic resampling.
+    /// During live drags, large loupes draw the base and ring directly and defer the shadow
+    /// until the canvas redraws the settled object. The largest previews show individual source pixels.
     public func renderWithSource(
         in ctx: CGContext,
         sourceImage: CGImage,
         sourceOrigin: CGPoint = .zero,
         isInteractive: Bool = false
     ) {
-        drawGlass(in: ctx)
+        let previewDiameter = isInteractive ? deviceDiameter(in: ctx) : 0
+        let preview = previewDiameter >= Self.directDrawingDiameter
+        drawGlass(in: ctx, preview: preview)
 
         ctx.saveGState()
         ctx.addEllipse(in: circle)
         ctx.clip()
-        ctx.interpolationQuality = isInteractive ? .medium : .high
+        if previewDiameter >= 1024 {
+            ctx.interpolationQuality = .none
+        } else {
+            ctx.interpolationQuality = isInteractive ? .medium : .high
+        }
         // Scaling the whole image around `center` keeps proportions right past its edges too.
         let height = CGFloat(sourceImage.height) * magnification
         ctx.translateBy(
@@ -167,13 +233,13 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         ))
         ctx.restoreGState()
 
-        drawRing(in: ctx)
+        drawRing(in: ctx, preview: preview)
     }
 
     private static func rasterizeGlassSprite(
         radius: CGFloat,
         scale: CGFloat
-    ) -> (image: CGImage, pad: CGFloat)? {
+    ) -> Sprite? {
         guard radius > 0, radius.isFinite else { return nil }
         // Shadow blur is 10 user-space units (10 * scale device pixels); 24 units clears >99.9% of Gaussian tail.
         let pad: CGFloat = 24
@@ -205,7 +271,7 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         radius: CGFloat,
         style: StrokeStyle,
         scale: CGFloat
-    ) -> (image: CGImage, pad: CGFloat)? {
+    ) -> Sprite? {
         guard radius > 0, radius.isFinite else { return nil }
         let pad: CGFloat = ceil(style.lineWidth * 0.5) + 3
         let logicalSpan = (radius + pad) * 2
@@ -238,32 +304,18 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
         return (image, pad)
     }
 
-    private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> GlassSprite? {
+    private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> Sprite? {
         guard radius > 0, radius <= 400, scale >= 0.25, scale <= 4 else { return nil }
         let key = GlassSpriteKey(
             radiusQuarterPx: Int((radius * 4).rounded()),
             scaleHundredths: Int((scale * 100).rounded())
         )
-        if let hit = glassSpriteCache.withLock({ entries -> GlassSprite? in
-            for entry in entries where entry.key == key { return entry }
-            return nil
-        }) {
-            return hit
+        return glassSpriteCache.sprite(for: key) {
+            rasterizeGlassSprite(radius: radius, scale: scale)
         }
-
-        guard let rendered = rasterizeGlassSprite(radius: radius, scale: scale) else { return nil }
-
-        let sprite = GlassSprite(key: key, image: rendered.image, pad: rendered.pad)
-        glassSpriteCache.withLock { entries in
-            if entries.count >= maxGlassSpriteCacheEntries {
-                entries.removeFirst()
-            }
-            entries.append(sprite)
-        }
-        return sprite
     }
 
-    private static func cachedRingSprite(radius: CGFloat, style: StrokeStyle, scale: CGFloat) -> RingSprite? {
+    private static func cachedRingSprite(radius: CGFloat, style: StrokeStyle, scale: CGFloat) -> Sprite? {
         guard radius > 0, radius <= 400, scale >= 0.25, scale <= 4 else { return nil }
         let key = RingSpriteKey(
             radiusQuarterPx: Int((radius * 4).rounded()),
@@ -272,50 +324,38 @@ public final class LoupeObject: AnnotationObject, TrackedAnnotationObject, @unch
             opacityHundredths: Int((style.opacity * 100).rounded()),
             scaleHundredths: Int((scale * 100).rounded())
         )
-        if let hit = ringSpriteCache.withLock({ entries -> RingSprite? in
-            for entry in entries where entry.key == key { return entry }
-            return nil
-        }) {
-            return hit
+        return ringSpriteCache.sprite(for: key) {
+            rasterizeRingSprite(radius: radius, style: style, scale: scale)
         }
-
-        guard let rendered = rasterizeRingSprite(radius: radius, style: style, scale: scale) else { return nil }
-
-        let sprite = RingSprite(key: key, image: rendered.image, pad: rendered.pad)
-        ringSpriteCache.withLock { entries in
-            if entries.count >= maxRingSpriteCacheEntries {
-                entries.removeFirst()
-            }
-            entries.append(sprite)
-        }
-        return sprite
     }
 
     /// The soft shadow, and the dark base seen where the circle reaches past the image.
-    private func drawGlass(in ctx: CGContext) {
+    private func drawGlass(in ctx: CGContext, preview: Bool) {
         let ctm = ctx.ctm
         let scale = (ctm.a * ctm.a + ctm.b * ctm.b).squareRoot()
         let isAxisAligned = abs(ctm.b) < 1e-4 && abs(ctm.c) < 1e-4
             && abs(abs(ctm.a) - abs(ctm.d)) < 0.01
-        if isAxisAligned, let sprite = Self.cachedGlassSprite(radius: radius, scale: scale) {
+        if !preview, isAxisAligned, let sprite = Self.cachedGlassSprite(radius: radius, scale: scale) {
             ctx.draw(sprite.image, in: circle.insetBy(dx: -sprite.pad, dy: -sprite.pad))
             return
         }
 
         ctx.saveGState()
-        // Shadows ignore the context's scale, so apply it here to match any zoom level.
-        ctx.setShadow(offset: .zero, blur: 10 * scale, color: Self.shadowColor)
+        if !preview {
+            // Shadows ignore the context's scale, so apply it here to match any zoom level.
+            ctx.setShadow(offset: .zero, blur: 10 * scale, color: Self.shadowColor)
+        }
         ctx.setFillColor(Self.glassFillColor)
         ctx.fillEllipse(in: circle)
         ctx.restoreGState()
     }
 
-    private func drawRing(in ctx: CGContext) {
+    private func drawRing(in ctx: CGContext, preview: Bool) {
         let ctm = ctx.ctm
         let scale = (ctm.a * ctm.a + ctm.b * ctm.b).squareRoot()
         let isAxisAligned = abs(ctm.b) < 1e-4 && abs(ctm.c) < 1e-4
             && abs(abs(ctm.a) - abs(ctm.d)) < 0.01
-        if isAxisAligned, let sprite = Self.cachedRingSprite(radius: radius, style: style, scale: scale) {
+        if !preview, isAxisAligned, let sprite = Self.cachedRingSprite(radius: radius, style: style, scale: scale) {
             ctx.draw(sprite.image, in: circle.insetBy(dx: -sprite.pad, dy: -sprite.pad))
             return
         }

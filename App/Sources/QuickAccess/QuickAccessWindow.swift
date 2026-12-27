@@ -8,14 +8,48 @@ import SharedKit
 @MainActor
 @Observable
 final class QuickAccessPreferredFileState {
-    var file: SavedScreenshotFile?
-    var isAutoSavePending: Bool
-    var canShowInFinder: Bool = false
-    var dragPreparationRequestCount: UInt64 = 0
+    struct TemporaryDragFile {
+        enum State { case ready, dragging, closing, dropped }
 
-    init(file: SavedScreenshotFile?, isAutoSavePending: Bool) {
+        let id = UUID()
+        var url: URL?
+        var state = State.ready
+    }
+
+    var file: SavedScreenshotFile?
+    var canShowInFinder: Bool = false
+    @ObservationIgnored var preparedPNG: Data?
+    // AppKit can keep the drag source alive after the hosting view disappears.
+    @ObservationIgnored var temporaryDragFile: TemporaryDragFile?
+    let initialOutput: QuickAccessInitialOutput
+    private let owner = UUID()
+
+    init(file: SavedScreenshotFile?, initialOutput: QuickAccessInitialOutput = QuickAccessInitialOutput()) {
         self.file = file
-        self.isAutoSavePending = isAutoSavePending
+        self.initialOutput = initialOutput
+    }
+
+    func requestPNG() -> @Sendable () async -> QuickAccessPNGSource {
+        let receive = initialOutput.subscribe(owner: owner)
+        let prepared = preparedPNG
+        // The store can finish a cancelled drag after the URL waiter has gone away.
+        let dragID = temporaryDragFile?.id
+        return {
+            let output = await receive?()
+            return QuickAccessPNGSource(prepared: output?.png ?? prepared, privateDragID: dragID)
+        }
+    }
+
+    func waitForDrag(matching output: ScreenshotOutputOptions) async -> QuickAccessInitialOutput.Output? {
+        guard let receive = initialOutput.subscribe(owner: owner, drag: output) else {
+            return .init(png: preparedPNG)
+        }
+        return await receive()
+    }
+
+    func close() {
+        preparedPNG = nil
+        initialOutput.cancel(owner: owner)
     }
 }
 
@@ -68,6 +102,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
     override func beginClosing() -> UUID? {
         historyPlacement = nil
+        preferredFileState.close()
         onSaveAs = nil
         onRetrySaveAs = nil
         onShowHistory = nil
@@ -77,7 +112,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     }
 
     let delivery = CaptureDelivery()
-    private let preferredFileState: QuickAccessPreferredFileState
+    let preferredFileState: QuickAccessPreferredFileState
     private let targetLanguageDisplay: String?
 
     var isHistoryOpen = false {
@@ -119,6 +154,11 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
     var preferredFileURL: URL? { savedFile?.currentURL }
 
+    var preparedPNG: Data? {
+        get { preferredFileState.preparedPNG }
+        set { preferredFileState.preparedPNG = newValue }
+    }
+
     var savedFile: SavedScreenshotFile? {
         get { preferredFileState.file }
         set {
@@ -127,17 +167,29 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         }
     }
 
-    func finishAutoSave(file: SavedScreenshotFile?, failureReason: String?) {
-        preferredFileState.isAutoSavePending = false
-        guard !isClosing else { return }
-        if let file {
+    func acceptSavedFile(_ file: SavedScreenshotFile, confirmation: ScreenshotSavePanel.Confirmation? = nil) -> Bool {
+        guard !isClosing else { return false }
+        let destination = file.currentURL
+        if destination != nil {
+            let previous = savedFile
             savedFile = file
-            delivery.finish(showSuccess: false)
-            resumeAutoDismiss()
-        } else {
-            delivery.fail(failureReason)
-            preferredFileState.dragPreparationRequestCount &+= 1
+            // Updating the observed file can run callbacks before delivery commits.
+            if file.currentURL != nil { return true }
+            savedFile = previous?.currentURL == nil ? nil : previous
         }
+        delivery.fail(String(localized: "Failed to save screenshot"), screenshot: confirmation)
+        return false
+    }
+
+    func finishAutoSave(file: SavedScreenshotFile?, failureReason: String?) {
+        guard !isClosing else { return }
+        guard let file else {
+            delivery.fail(failureReason)
+            return
+        }
+        guard acceptSavedFile(file) else { return }
+        delivery.finish(showSuccess: false)
+        resumeAutoDismiss()
     }
 
     /// Preserve the full frame, including subtitles. Crop only extreme aspect
@@ -184,14 +236,13 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
         precomputedThumbnail: CGImage? = nil,
         savedFile: SavedScreenshotFile? = nil,
         isAutoSavePending: Bool = false,
-        dragFileStore: QuickAccessDragFileStore = .shared
+        exportID: UUID = UUID(),
+        dragFileStore: QuickAccessDragFileStore = .shared,
+        initialOutput: QuickAccessInitialOutput = QuickAccessInitialOutput()
     ) {
         let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
         self.targetLanguageDisplay = Self.targetLanguageDisplay(settings: settings)
-        self.preferredFileState = QuickAccessPreferredFileState(
-            file: savedFile,
-            isAutoSavePending: isAutoSavePending
-        )
+        self.preferredFileState = QuickAccessPreferredFileState(file: savedFile, initialOutput: initialOutput)
         super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
         let displayScale = max(2, targetScreen.backingScaleFactor)
         let thumbnail = precomputedThumbnail ?? Self.makeThumbnail(
@@ -234,6 +285,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
             onClose:     { [weak self] in self?.requestClose() },
             dragFileStore: dragFileStore,
+            exportID: exportID,
             preferredFileState: preferredFileState,
             delivery: delivery,
             page: page,

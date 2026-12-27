@@ -1,10 +1,36 @@
 import CapsoTestSupport
+import Darwin
 import Foundation
 import Testing
 @testable import SharedKit
 
 @Suite("SavedScreenshotFile")
 struct SavedScreenshotFileTests {
+    @Test("A receipt survives publication but rejects same-size edits with restored mtime", arguments: [false, true])
+    func rejectsRewrittenFileWithRestoredTimestamp(overwrite: Bool) throws {
+        try withTemporaryDirectory(prefix: "SavedScreenshotFileTests") { root in
+            let url = root.url(named: "Shot.png")
+            if overwrite { try Data([0]).write(to: url) }
+            let destination = overwrite ? ScreenshotFileDestination(chosen: url) : .init(suggested: url)
+            let written = try destination.write(Data([1]))
+            let adopted = try #require(SavedScreenshotFile(url))
+            let choice = ScreenshotFileDestination(chosen: url)
+            #expect(written.currentURL == url)
+            #expect(adopted == written)
+            var info = stat()
+            try #require(lstat(url.path, &info) == 0)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.write(contentsOf: Data([2]))
+            try #require(futimens(handle.fileDescriptor, [info.st_atimespec, info.st_mtimespec]) == 0)
+            try handle.close()
+            #expect(DeliveryFileIdentity.of(url) == written.identity)
+            #expect(written.currentURL == nil)
+            #expect(adopted.currentURL == nil)
+            #expect(throws: CocoaError(.fileWriteFileExists)) { try choice.write(Data([3])) }
+            #expect(try Data(contentsOf: url) == Data([2]))
+        }
+    }
+
     @Test("Save As cannot replace a directory and its contents")
     func preservesDirectory() throws {
         try withTemporaryDirectory(prefix: "SavedScreenshotFileTests") { root in

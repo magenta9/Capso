@@ -184,7 +184,7 @@ public enum AnnotationRenderer {
             let imageBounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
             let overlap = area.intersection(imageBounds)
             if overlap.isNull || overlap.isEmpty {
-                loupe.render(in: ctx)
+                loupe.render(in: ctx, isInteractive: isInteractive)
                 return
             }
             if let cropped = sourceImage.cropping(to: overlap) {
@@ -198,13 +198,19 @@ public enum AnnotationRenderer {
             }
         }
 
-        guard let sample = loupeSample(area: area, visible: visible, sourceImage: sourceImage) else {
+        // Limit only the bitmap. Keep the redactions selected against the full
+        // sample, including masks above the loupe and those along the crop edge.
+        let sampleArea = loupe.sampleRect(visibleIn: ctx.boundingBoxOfClipPath)
+        guard !sampleArea.isEmpty,
+              let sample = loupeSample(area: sampleArea, visible: visible, sourceImage: sourceImage) else {
+            // A failed composite must never fall back to unredacted pixels.
+            loupe.render(in: ctx, isInteractive: isInteractive)
             return
         }
         loupe.renderWithSource(
             in: ctx,
             sourceImage: sample,
-            sourceOrigin: area.origin,
+            sourceOrigin: sampleArea.origin,
             isInteractive: isInteractive
         )
     }

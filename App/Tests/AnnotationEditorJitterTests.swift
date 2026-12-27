@@ -674,6 +674,69 @@ final class AnnotationEditorJitterTests: XCTestCase {
 
     // MARK: - P0-7: Async Drag Preparation & File Lifecycle
 
+    func testStudioDragUsesTheSettledMaskBeforeTheNextSwiftUIUpdate() throws {
+        let window = AnnotationEditorWindow(
+            image: try Self.makeSolidCGImage(width: 400, height: 300),
+            anchorScreen: try XCTUnwrap(NSScreen.main),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.9),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { window.close() }
+        let mask = PixelateObject(rect: CGRect(x: 60, y: 130, width: 40, height: 40), mode: .solid)
+        mask.style.color = .black
+        window.document.addObject(mask)
+        window.show()
+        XCTAssertTrue(waitUntil { window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil })
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let source = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationDragSourceNSView.self))
+        let controller = try XCTUnwrap(source.dragController)
+        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 0), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        func isMasked(_ file: URL, at x: Int) throws -> Bool {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: 150)?.usingColorSpace(.deviceRGB))
+            return pixel.blueComponent == 0 && pixel.alphaComponent == 1
+        }
+
+        var delivered: AnnotationDragController.PreparedDrag?
+        source.isPrimaryMouseButtonPressed = { true }
+        source.beginDragSessionHandler = { payload, _, _ in delivered = payload; return true }
+        source.onPrepareDrag()
+        XCTAssertTrue(waitUntil { controller.readyDragForCurrentRevision() != nil })
+        let warm = try XCTUnwrap(controller.readyDragForCurrentRevision())
+        let oldFile = try XCTUnwrap(SavedScreenshotFile(warm.fileURL))
+        XCTAssertTrue(try isMasked(warm.fileURL, at: 80))
+        XCTAssertFalse(try isMasked(warm.fileURL, at: 200))
+        window.beginExternalSave()
+        XCTAssertNil(controller.readyDragForCurrentRevision())
+        window.endExternalSave()
+        XCTAssertEqual(controller.readyDragForCurrentRevision()?.fileID, warm.fileID)
+
+        // An edit in place retains its object ID. Send the same notification as
+        // a completed canvas gesture and drag before SwiftUI delivers onChange.
+        window.document.beginDrag()
+        mask.move(by: CGSize(width: 120, height: 0))
+        window.document.endDrag()
+        canvas.onDocumentChanged?()
+        XCTAssertNil(controller.readyDragForCurrentRevision())
+        source.mouseDown(with: try mouse(.leftMouseDown, x: 0))
+        source.mouseDragged(with: try mouse(.leftMouseDragged, x: 16))
+        defer { source.completeDragSession(didDrop: false) }
+        XCTAssertTrue(waitUntil { delivered != nil })
+        let file = try XCTUnwrap(delivered)
+        XCTAssertNotEqual(file.fileID, warm.fileID)
+        XCTAssertGreaterThan(file.revision, warm.revision)
+        XCTAssertFalse(try isMasked(file.fileURL, at: 80))
+        XCTAssertTrue(try isMasked(file.fileURL, at: 200))
+        // The new file may have reused the same suggested name.
+        XCTAssertTrue(waitUntil { oldFile.currentURL == nil })
+    }
+
     func testAnnotationDragControllerPreparesOffMainThreadReleasesFullImageAndPreservesDroppedFile() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("CapsoDragControllerTests-\(UUID().uuidString)", isDirectory: true)
@@ -712,15 +775,12 @@ final class AnnotationEditorJitterTests: XCTestCase {
             AnnotationDragController.maxThumbnailPixelDimension
         )
 
-        // Successful drop keeps the file on disk even after controller.close()!
         controller.handleDragStarted(fileID: prepared.fileID)
         controller.handleDragEnded(didDrop: true, fileID: prepared.fileID)
+        XCTAssertNil(controller.preparedDrag)
+        XCTAssertNil(store.cachedFileURL(for: prepared.fileID, output: prepared.output))
         controller.close()
-        try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: prepared.fileURL.path),
-            "Dropped file must survive editor close so the receiving app can read it"
-        )
+        XCTAssertEqual(ImageFileReader.image(at: prepared.fileURL)?.width, largeImage.width)
     }
 
     func testAnnotationDragControllerRemovesTempFileOnCancelAndDiscardsStaleRevision() async throws {
@@ -997,10 +1057,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
         }
 
         let payload0 = AnnotationDragController.PreparedDrag(
-            revision: controller.revision,
-            fileID: UUID(),
-            fileURL: dummyURL,
-            thumbnail: fallback
+            revision: controller.revision, fileID: UUID(), fileURL: dummyURL,
+            output: .init(format: .png, quality: 0.9), thumbnail: fallback
         )
 
         // 1. User releases mouse without mouseUp reaching dragView -> tryCompletePendingDrag must clear press state
@@ -1026,10 +1084,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
         window.orderBack(nil)
         try armPendingDrag()
         let mismatchedPayload = AnnotationDragController.PreparedDrag(
-            revision: controller.revision + 99,
-            fileID: UUID(),
-            fileURL: dummyURL,
-            thumbnail: fallback
+            revision: controller.revision + 99, fileID: UUID(), fileURL: dummyURL,
+            output: .init(format: .png, quality: 0.9), thumbnail: fallback
         )
         dragView.tryCompletePendingDrag(with: mismatchedPayload)
         XCTAssertEqual(startCount, 0)
@@ -1109,10 +1165,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
         // 1. Failed drag session start pre-registers then cleanly rolls back.
         let failID = UUID()
         let failPayload = AnnotationDragController.PreparedDrag(
-            revision: controller.revision,
-            fileID: failID,
-            fileURL: dummyURL,
-            thumbnail: fallback
+            revision: controller.revision, fileID: failID, fileURL: dummyURL,
+            output: .init(format: .png, quality: 0.9), thumbnail: fallback
         )
         dragView.beginDragSessionHandler = { payload, _, _ in
             XCTAssertTrue(dragView.isDraggingActive)
@@ -1129,10 +1183,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
         events.removeAll()
         let reentrantID = UUID()
         let reentrantPayload = AnnotationDragController.PreparedDrag(
-            revision: controller.revision,
-            fileID: reentrantID,
-            fileURL: dummyURL,
-            thumbnail: fallback
+            revision: controller.revision, fileID: reentrantID, fileURL: dummyURL,
+            output: .init(format: .png, quality: 0.9), thumbnail: fallback
         )
         dragView.beginDragSessionHandler = { [weak dragView] payload, _, _ in
             events.append("session-reentrant-end")
@@ -1148,10 +1200,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
         events.removeAll()
         let activeID = UUID()
         let activePayload = AnnotationDragController.PreparedDrag(
-            revision: controller.revision,
-            fileID: activeID,
-            fileURL: dummyURL,
-            thumbnail: fallback
+            revision: controller.revision, fileID: activeID, fileURL: dummyURL,
+            output: .init(format: .png, quality: 0.9), thumbnail: fallback
         )
         dragView.beginDragSessionHandler = { _, _, _ in
             events.append("session-active")
@@ -1176,6 +1226,13 @@ final class AnnotationEditorJitterTests: XCTestCase {
         XCTAssertEqual(events, ["started:\(activeID.uuidString)", "session-active"])
 
         dragView.completeDragSession(didDrop: false)
+        XCTAssertFalse(dragView.isDraggingActive)
+
+        // Starting a drag can reenter AppKit and settle another edit before handoff.
+        events.removeAll()
+        dragView.onDragStarted = { _ in controller.invalidate() }
+        try triggerPendingDrag(payload: activePayload)
+        XCTAssertEqual(events, ["ended:false:\(activeID.uuidString)"])
         XCTAssertFalse(dragView.isDraggingActive)
         controller.close()
     }

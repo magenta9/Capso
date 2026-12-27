@@ -46,16 +46,36 @@ enum SettingsSearch {
     }
 
     @MainActor
+    final class MatchCache {
+        fileprivate var last: (phrase: String, locale: Locale, language: String?, entries: [Entry], matches: [Entry])?
+    }
+
+    @MainActor
     static func matches(
         _ query: String,
         viewModel: PreferencesViewModel,
         updateManager: UpdateManager?,
+        cache: MatchCache? = nil,
+        locale: Locale = .current,
         localize: (String) -> String = { NSLocalizedString($0, comment: "") }
     ) -> [Entry] {
         let phrase = normalize(query)
         guard !phrase.isEmpty else { return [] }
-        let words = phrase.split(separator: " ")
+        // Read the current rows even on a hit so SwiftUI keeps observing their
+        // availability and a key press cannot open a control that just disappeared.
+        let entries = entries(viewModel: viewModel, updateManager: updateManager)
+        let language = viewModel.interfaceLanguage.selection
+        if let last = cache?.last, last.phrase == phrase, last.locale == locale,
+           last.language == language, last.entries == entries {
+            return last.matches
+        }
+        let matches = matches(phrase, in: entries, localize: localize)
+        cache?.last = (phrase, locale, language, entries, matches)
+        return matches
+    }
 
+    private static func matches(_ phrase: String, in entries: [Entry], localize: (String) -> String) -> [Entry] {
+        let words = phrase.split(separator: " ")
         var cache = [String: [String]]()
         func fields(_ key: String) -> [String] {
             if let cached = cache[key] { return cached }
@@ -67,7 +87,7 @@ enum SettingsSearch {
 
         var exact = [Entry](), aliases = [Entry](), prefixes = [Entry]()
         var substrings = [Entry](), reordered = [Entry](), other = [Entry]()
-        for entry in entries(viewModel: viewModel, updateManager: updateManager) {
+        for entry in entries {
             let labels = entry.verbatim ? [normalize(entry.label)] : fields(entry.label)
             let keywords = entry.keywords.flatMap(fields)
             if labels.contains(phrase) {

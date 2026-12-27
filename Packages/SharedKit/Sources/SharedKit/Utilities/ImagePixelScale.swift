@@ -31,8 +31,9 @@ public enum ImagePixelScale {
 
     /// Rounds away float noise and falls back to 1 for anything unusable.
     public static func normalized(_ scale: CGFloat) -> CGFloat {
-        guard scale.isFinite, scale > 0 else { return 1 }
         let rounded = (scale * 100).rounded() / 100
+        // Cache keys must stay stable when rounded again, even at the limits of CGFloat precision.
+        guard rounded.isFinite, rounded > 0, rounded.ulp < 0.005 else { return 1 }
         return abs(rounded - 1) < 0.01 ? 1 : rounded
     }
 

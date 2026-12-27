@@ -50,10 +50,10 @@ final class OCRSession {
         onOpen?(link.url)
     }
 
-    func display(_ regions: [TextRegion], separator: String, detectLinks: Bool) {
+    func display(_ regions: [TextRegion], separator: String, links: [OCRContent.Link]) {
+        self.links = links
         self.regions = regions
         text = OCRContent.joinedText(regions, separator: separator)
-        links = OCRContent.links(in: regions, detectLinks: detectLinks)
         state = text.isEmpty ? .empty : .ready
     }
 }

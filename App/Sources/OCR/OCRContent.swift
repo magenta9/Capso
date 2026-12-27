@@ -77,8 +77,8 @@ enum OCRContent {
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// A printed line may contain several links. A QR payload must itself be a web URL.
-    static func links(in regions: [TextRegion], detectLinks: Bool) -> [Link] {
-        guard detectLinks else { return [] }
+    @concurrent
+    static func links(in regions: [TextRegion]) async -> [Link] {
         var links: [Link] = []
         var indexByURL: [URL: Int] = [:]
 
@@ -96,6 +96,7 @@ enum OCRContent {
         }
 
         for region in regions {
+            if Task.isCancelled { return [] }
             if region.isQRCode {
                 append(region.text.trimmingCharacters(in: .whitespacesAndNewlines), isQRCode: true)
             } else if region.isURL, let linkDetector {

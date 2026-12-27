@@ -559,7 +559,9 @@ final class RecordingConsolidationTests: XCTestCase {
         settings.showCountdown = false
         settings.showCursor = true
         settings.hideDesktopIconsWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings, cameraManager: RecordingTestCameraSession.makeManager()
+        )
         defer {
             coordinator.recorder.state = .idle
             coordinator.hideRecordingUIForTesting()
@@ -573,7 +575,7 @@ final class RecordingConsolidationTests: XCTestCase {
         coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 480), screen: screen)
         let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
         XCTAssertTrue(request.cameraEnabled)
-        coordinator.startRecorderForTesting = { [weak coordinator] config, excluded in
+        coordinator.stubRecorderStart { [weak coordinator] config, excluded, _ in
             XCTAssertTrue(config.showCursor)
             XCTAssertTrue(pip.isVisible)
             XCTAssertGreaterThan(pip.windowNumber, 0)
@@ -596,7 +598,10 @@ final class RecordingConsolidationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings,
+            cameraManager: RecordingTestCameraSession.makeManager()
+        )
         defer { coordinator.hideRecordingUIForTesting() }
 
         var stopCount = 0

@@ -247,6 +247,47 @@ struct SubtitleSessionTests {
         #expect(afterSeekCalls == 1)
     }
 
+    @Test("A one-pixel, single-sample cue is retried after recognition fails")
+    func retriesOnePixelCue() async throws {
+        enum RecognitionError: Error { case interrupted }
+        func frame(marked: Bool) throws -> CGImage {
+            let context = try makeBitmapContext(
+                width: 35, height: 40,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 35, height: 40))
+            if marked {
+                context.setFillColor(red: 0, green: 0, blue: 1.0 / 255, alpha: 1)
+                context.fill(CGRect(x: 34, y: 0, width: 1, height: 1))
+            }
+            return try #require(context.makeImage())
+        }
+        func cue(_ image: CGImage) -> String {
+            samplePixel(image, x: image.width - 1, y: image.height - 1).b == 1 ? "乙" : "甲"
+        }
+
+        let normal = try frame(marked: false)
+        let marked = try frame(marked: true)
+        let source = SubtitleSource(duration: 2.0 / 3, frameInterval: 1 / 30) { time in
+            Int((time * 3).rounded()) == 1 ? marked : normal
+        }
+        let session = try await SubtitleSession(source: source)
+        do {
+            try await session.scan { image in
+                if cue(image) == "乙" { throw RecognitionError.interrupted }
+                return "甲"
+            }
+            Issue.record("The changed pixel should have triggered recognition")
+        } catch RecognitionError.interrupted {}
+        #expect(session.stack.strips.isEmpty)
+        #expect(session.position == 0)
+
+        try await session.scan { cue($0) }
+        #expect(session.stack.strips.map { cue($0.image) } == ["乙", "甲"])
+        #expect(session.position == source.duration)
+    }
+
     @Test("SubtitleFrameGate two-phase evaluation never advances baseline until commit")
     func testSubtitleFrameGateTwoPhaseDoesNotAdvanceUntilCommit() throws {
         var gate = SubtitleFrameGate(forceRecheckInterval: 2)

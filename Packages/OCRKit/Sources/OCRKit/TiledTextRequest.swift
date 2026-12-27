@@ -165,7 +165,7 @@ enum TiledTextRequest {
         return lines
     }
 
-    /// Cover previous reads in the overlap. Uniform tiles can skip Vision entirely.
+    /// Cover previous reads in the overlap before testing for blank backgrounds.
     private static func painting(over lines: [RecognizedLine], in image: CGImage, tile: CGRect) -> CGImage? {
         let width = Int(tile.width), height = Int(tile.height)
         guard let crop = image.cropping(to: tile),
@@ -192,7 +192,56 @@ enum TiledTextRequest {
             context.draw(background, in: area)
             context.restoreGState()
         }
-        let isBlank = memcmp(data, data + 4, (width * height - 1) * 4) == 0
-        return isBlank ? nil : context.makeImage()
+        if memcmp(data, data + 4, (width * height - 1) * 4) == 0 { return nil }
+        if isFaintGrid(data, width: width, height: height) { return nil }
+        return context.makeImage()
+    }
+
+    /// Only skip exact, evenly spaced one-pixel rules. A single different pixel,
+    /// even one with less contrast than the grid, must still reach Vision.
+    private static func isFaintGrid(_ data: UnsafeMutableRawPointer, width: Int, height: Int) -> Bool {
+        guard min(width, height) >= overlap else { return false }
+        typealias Pixel = SIMD4<UInt8>
+        let pixels = data.bindMemory(to: Pixel.self, capacity: width * height)
+        let rowBytes = width * 4
+        // At most one of the first three rows or columns can be a rule.
+        let pattern = memcmp(pixels, pixels + width, rowBytes) == 0 ? pixels : pixels + 2 * width
+        let column = pattern[0] == pattern[1] ? 0 : 2
+        let background = pattern[column]
+        guard background[3] == 255 else { return false }
+        var rule: Pixel?
+
+        func regular(_ length: Int, pixel: (Int) -> Pixel) -> Bool {
+            var positions: [Int] = []
+            for i in 0..<length {
+                let color = pixel(i)
+                if color == background { continue }
+                if let rule {
+                    guard color == rule else { return false }
+                } else {
+                    guard color[3] == 255,
+                          (0..<3).allSatisfy({ abs(Int(color[$0]) - Int(background[$0])) <= 16 }) else { return false }
+                    rule = color
+                }
+                positions.append(i)
+            }
+            if positions.isEmpty { return true }
+            guard positions.count >= 3 else { return false }
+            let step = positions[1] - positions[0]
+            guard step >= 8, positions[0] < step, positions[0] + positions.count * step >= length else { return false }
+            return positions.enumerated().allSatisfy { $1 == positions[0] + $0 * step }
+        }
+
+        guard regular(width, pixel: { pattern[$0] }),
+              regular(height, pixel: { pixels[$0 * width + column] }), rule != nil else { return false }
+        for y in 0..<height {
+            let row = pixels + y * width
+            if row[column] == background {
+                if memcmp(row, pattern, rowBytes) != 0 { return false }
+            } else if memcmp(row, row + 1, rowBytes - 4) != 0 {
+                return false
+            }
+        }
+        return true
     }
 }

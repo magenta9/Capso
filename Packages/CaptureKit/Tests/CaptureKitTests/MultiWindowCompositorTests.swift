@@ -59,6 +59,49 @@ struct MultiWindowCompositorTests {
         #expect(backOnly.b < 128)
     }
 
+    @Test("Display P3 windows retain their gamut, transparency and z-order across display scales")
+    func compositeDisplayP3() throws {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let front = try makeSolidImage(width: 80, height: 80, r: 242, g: 58, b: 16, a: 128, colorSpace: p3)
+        let back = try makeSolidImage(width: 40, height: 40, rgba: .blue, colorSpace: p3)
+        let image = try #require(MultiWindowCompositor.composite(layers: [
+            .init(image: front, frame: CGRect(x: 0, y: -20, width: 40, height: 40)),
+            .init(image: back, frame: CGRect(x: -20, y: 0, width: 40, height: 40)),
+        ], cornerRadiusPoints: 0))
+
+        #expect(image.colorSpace == p3)
+        #expect(image.width == 120 && image.height == 120)
+        let foreground = samplePixel(image, x: 100, y: 20)
+        #expect(abs(Int(foreground.r) - 242) <= 2)
+        #expect(abs(Int(foreground.g) - 58) <= 2)
+        #expect(abs(Int(foreground.b) - 16) <= 2)
+        #expect(foreground.a == 128)
+        let overlap = samplePixel(image, x: 60, y: 60)
+        #expect(abs(Int(overlap.r) - 121) <= 2)
+        #expect(abs(Int(overlap.b) - 135) <= 2)
+        #expect(overlap.a == 255)
+        #expect(samplePixel(image, x: 20, y: 20).a == 0)
+        #expect(samplePixel(image, x: 20, y: 100).b == 255)
+    }
+
+    @Test("Mixed color spaces keep the existing device RGB canvas regardless of window order")
+    func compositeMixedColorSpaces() throws {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let wide = try makeSolidImage(width: 40, height: 40, rgba: .green, colorSpace: p3)
+        let standard = try makeSolidImage(width: 40, height: 40, rgba: .red)
+        for (left, right) in [(wide, standard), (standard, wide)] {
+            let image = try #require(MultiWindowCompositor.composite(layers: [
+                .init(image: left, frame: CGRect(x: 0, y: 0, width: 40, height: 40)),
+                .init(image: right, frame: CGRect(x: 50, y: 0, width: 40, height: 40)),
+            ]))
+            #expect(image.colorSpace == CGColorSpaceCreateDeviceRGB())
+            #expect(samplePixel(image, x: left === wide ? 20 : 70, y: 20).g > 230)
+            #expect(samplePixel(image, x: left === standard ? 20 : 70, y: 20).r > 230)
+            #expect(samplePixel(image, x: 45, y: 20).a == 0)
+            #expect(samplePixel(image, x: 0, y: 0).a == 0)
+        }
+    }
+
     @Test("prepareLayerImage clears soft fringe outside continuous corners")
     func prepareClearsCornerFringe() throws {
         // Opaque white square — after continuous masking, corner pixels that

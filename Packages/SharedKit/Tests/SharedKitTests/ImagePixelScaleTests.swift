@@ -47,6 +47,17 @@ struct ImagePixelScaleTests {
         #expect(ImagePixelScale.ofDisplay(0xDEAD_BEEF) == 1)
     }
 
+    @Test("Finite extremes normalize to a stable positive scale", arguments: [
+        CGFloat.leastNonzeroMagnitude, 0.001, 0.005, 1.333333, 2, 43_762_373_684_218.375,
+        CGFloat.greatestFiniteMagnitude
+    ])
+    func normalizationIsIdempotent(_ input: CGFloat) {
+        let scale = ImagePixelScale.normalized(input)
+        #expect(scale.isFinite)
+        #expect(scale > 0)
+        #expect(ImagePixelScale.normalized(scale) == scale)
+    }
+
     @Test("A file's scale is read back from its DPI")
     func readsScaleFromFile() throws {
         try withTemporaryDirectory(prefix: "ImagePixelScaleTests") { dir in

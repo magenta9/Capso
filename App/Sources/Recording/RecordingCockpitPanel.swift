@@ -69,6 +69,10 @@ final class RecordingCockpitState {
     @ObservationIgnored var onConfirmDiscard: (() -> Void)?
     @ObservationIgnored var onCancelDiscard: (() -> Void)?
 
+    var isStopControlDisabled: Bool {
+        (isActionControlsDisabled && phase != .starting) || pendingDiscard != nil
+    }
+
     var isActionControlsDisabled: Bool {
         phase == .preflighting || phase == .countdown || phase == .starting
     }
@@ -102,8 +106,15 @@ final class RecordingCockpitPanel: NSPanel {
     private var targetScreen: NSScreen
     private let onCancelAction: () -> Void
     private let onRecordAction: (RecordingRequest) -> Void
-    private var onCameraToggledAction: ((Bool, String?) async -> Bool)?
-    private var cameraToggleTask: Task<Void, Never>?
+    private typealias CameraSelection = (enabled: Bool, deviceID: String?)
+    private var cameraSelection: CameraSelection { (toolbarState.cameraEnabled, toolbarState.selectedCameraID) }
+    private var queuedCameraSelection: CameraSelection?
+    private var currentQueuedCameraSelection: CameraSelection? {
+        guard let queuedCameraSelection, queuedCameraSelection == cameraSelection else { return nil }
+        return queuedCameraSelection
+    }
+    private var onCameraToggledAction: (@MainActor (Bool, String?) async -> Bool)?
+    private(set) var cameraToggleTask: Task<Void, Never>?
     private let hostingView: NSHostingView<RecordingCockpitView>
     private var isApplyingProgrammaticFrame = false
     private var moveObserver: NSObjectProtocol?
@@ -122,12 +133,13 @@ final class RecordingCockpitPanel: NSPanel {
         recorder: ScreenRecorder,
         initialCameraEnabled: Bool = false,
         initialCameraDeviceID: String? = nil,
+        initialCameraConnection: CaptureDeviceCatalog.Connection? = nil,
         teleprompterEnabled: Bool = false,
         initialDraft: RecordingToolbarDraft? = nil,
         deviceCatalog: CaptureDeviceCatalog = .shared,
         onSelectMode: @escaping (RecordingSelectionMode) -> Void = { _ in },
         onRecord: @escaping (RecordingRequest) -> Void = { _ in },
-        onCameraToggled: @escaping (Bool, String?) async -> Bool = { _, _ in false },
+        onCameraToggled: @escaping @MainActor (Bool, String?) async -> Bool = { _, _ in false },
         onChangeArea: @escaping () -> Void = {},
         onCancel: @escaping () -> Void = {},
         onCameraSettingsChanged: @escaping () -> Void = {},
@@ -144,6 +156,7 @@ final class RecordingCockpitPanel: NSPanel {
             displayScale: screen.backingScaleFactor,
             initialCameraEnabled: initialCameraEnabled,
             initialCameraDeviceID: initialCameraDeviceID,
+            initialCameraConnection: initialCameraConnection,
             teleprompterEnabled: teleprompterEnabled,
             initialDraft: initialDraft,
             deviceCatalog: deviceCatalog
@@ -304,16 +317,43 @@ final class RecordingCockpitPanel: NSPanel {
         state.toolbarState.setCameraSelectionFromAction(enabled: enabled, deviceID: deviceID)
     }
 
+    enum CameraSelectionSource {
+        case userAction
+        case sessionState(CaptureDeviceCatalog.Connection?)
+    }
+
+    func syncCameraSelection(enabled: Bool, deviceID: String?, source: CameraSelectionSource) {
+        let connection: CaptureDeviceCatalog.Connection?
+        switch source {
+        case .userAction:
+            // Menu and PiP actions handled directly by the coordinator supersede queued work.
+            cameraToggleTask?.cancel()
+            if cameraSelection != (enabled, deviceID) { toolbarState.cancelPendingRecording() }
+            connection = nil
+        case .sessionState(let activation):
+            // The session still describes the previous camera until a queued switch or disconnect runs.
+            guard currentQueuedCameraSelection == nil else { return }
+            connection = activation
+        }
+        queuedCameraSelection = nil
+        toolbarState.syncCameraSelectionFromLiveState(enabled: enabled, deviceID: deviceID, connection: connection)
+    }
+
+    private func takeCurrentCameraSelection() -> CameraSelection? {
+        defer { queuedCameraSelection = nil }
+        return currentQueuedCameraSelection
+    }
+
     private func handleCameraSelectionAction(enabled: Bool, deviceID: String?) {
         cameraToggleTask?.cancel()
         guard let onCameraToggled = onCameraToggledAction else { return }
+        queuedCameraSelection = (enabled, deviceID)
         cameraToggleTask = Task { @MainActor [weak self] in
-            let didApply = await onCameraToggled(enabled, deviceID)
+            guard !Task.isCancelled, let selection = self?.takeCurrentCameraSelection() else { return }
+            let didApply = await onCameraToggled(selection.enabled, selection.deviceID)
             guard let self, !Task.isCancelled else { return }
-            if enabled && !didApply,
-               self.state.toolbarState.cameraEnabled == enabled,
-               self.state.toolbarState.selectedCameraID == deviceID {
-                self.state.toolbarState.syncCameraSelectionFromLiveState(enabled: false, deviceID: nil)
+            if selection.enabled && !didApply && selection == self.cameraSelection {
+                self.toolbarState.syncCameraSelectionFromLiveState(enabled: false, deviceID: nil)
             }
         }
     }
@@ -353,6 +393,9 @@ final class RecordingCockpitPanel: NSPanel {
     /// Resizes width cleanly while locking `frame.minY` (`0 pt` vertical shift) so docked
     /// `TeleprompterWindow`'s reading guide never shifts.
     func resizeToFitContent(recenterTop: Bool = false) {
+        // installContent leaves sizing off, so fittingSize would clip the setup strip to its minimum width.
+        let measuresToolbar = state.phase == .setup || state.phase == .preflighting
+        hostingView.sizingOptions = measuresToolbar ? [.intrinsicContentSize] : []
         hostingView.layoutSubtreeIfNeeded()
         let fitting = hostingView.fittingSize
         let screenRef = screen ?? targetScreen
@@ -406,6 +449,7 @@ final class RecordingCockpitPanel: NSPanel {
         if event.keyCode == 53 {
             if !event.isARepeat {
                 EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+                toolbarState.cancelPendingRecording()
                 onCancelAction()
             }
             return
@@ -414,7 +458,7 @@ final class RecordingCockpitPanel: NSPanel {
         if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty || modifiers == .option {
             if !event.isARepeat {
                 EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
-                onRecordAction(state.toolbarState.request(forceGIF: modifiers == .option))
+                toolbarState.startRecording(forceGIF: modifiers == .option, onRecord: onRecordAction)
             }
             return
         }
@@ -422,8 +466,10 @@ final class RecordingCockpitPanel: NSPanel {
     }
 
     override func close() {
+        toolbarState.cancelPendingRecording()
         cameraToggleTask?.cancel()
         cameraToggleTask = nil
+        queuedCameraSelection = nil
         onCameraToggledAction = nil
         state.toolbarState.onCameraSelectionAction = nil
         if let moveObserver {
@@ -566,8 +612,9 @@ private struct RecordingActiveCockpitRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(String(localized: "Stop recording"))
-            .accessibilityLabel(String(localized: "Stop recording"))
+            .disabled(state.isStopControlDisabled || recorder.state == .stopping)
+            .help(state.phase == .starting ? String(localized: "Cancel") : String(localized: "Stop recording"))
+            .accessibilityLabel(state.phase == .starting ? String(localized: "Cancel") : String(localized: "Stop recording"))
 
             HStack(spacing: 5) {
                 Circle()
@@ -605,6 +652,8 @@ private struct RecordingActiveCockpitRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(actionsDisabled)
+            .opacity(state.phase == .starting ? 0.55 : 1.0)
             .help(isPaused ? String(localized: "Resume recording") : String(localized: "Pause recording"))
             .accessibilityLabel(isPaused ? String(localized: "Resume recording") : String(localized: "Pause recording"))
 
@@ -620,6 +669,8 @@ private struct RecordingActiveCockpitRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(actionsDisabled)
+            .opacity(state.phase == .starting ? 0.55 : 1.0)
             .help(String(localized: "Discard and restart recording…"))
             .accessibilityLabel(String(localized: "Discard and restart recording…"))
 
@@ -631,11 +682,12 @@ private struct RecordingActiveCockpitRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(actionsDisabled)
+            .opacity(state.phase == .starting ? 0.55 : 1.0)
             .help(String(localized: "Delete recording…"))
             .accessibilityLabel(String(localized: "Delete recording…"))
         }
-        .disabled(actionsDisabled)
-        .opacity(actionsDisabled ? 0.55 : 1.0)
+        .opacity(actionsDisabled && state.phase != .starting ? 0.55 : 1.0)
     }
 
     private func sideDockedWarningExtension(_ warning: RecordingCockpitState.WarningBanner) -> some View {

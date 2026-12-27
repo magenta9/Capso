@@ -651,7 +651,7 @@ final class WindowScreenPlacementTests: XCTestCase {
         let movedFrames = windows.map(\.frame)
         NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
         ocr.session.display(
-            [TextRegion(text: "Sample text", boundingBox: .zero, confidence: 1)], separator: "\n", detectLinks: false
+            [TextRegion(text: "Sample text", boundingBox: .zero, confidence: 1)], separator: "\n", links: []
         )
         ocr.show()
         ocr.contentView?.layoutSubtreeIfNeeded()

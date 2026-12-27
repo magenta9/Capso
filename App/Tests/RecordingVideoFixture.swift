@@ -10,14 +10,15 @@ enum RecordingVideoFixture {
     static func make(
         frames: [(tick: Int64, shade: UInt8)] = (0..<6).map { (Int64($0), 0x44) },
         timescale: Int32 = 15,
-        width: Int = 160, height: Int = 120
+        width: Int = 160, height: Int = 120,
+        codec: AVVideoCodecType = .h264
     ) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-recording-source-\(UUID().uuidString)")
             .appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: codec,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
         ])

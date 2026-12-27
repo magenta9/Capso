@@ -83,7 +83,10 @@ final class W2RecordingUXTests: XCTestCase {
         }
         let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings,
+            cameraManager: RecordingTestCameraSession.makeManager(cameras: [])
+        )
 
         let initialViewRect = CGRect(x: 100, y: 100, width: 400, height: 300)
         coordinator.startRecordingFlow(withSelectedArea: initialViewRect, screen: screen)
@@ -148,7 +151,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         var capturedConfig: RecordingConfig?
         var capturedExcludes: [CGWindowID] = []
-        coordinator.startRecorderForTesting = { config, excludeIDs in
+        coordinator.stubRecorderStart { config, excludeIDs, _ in
             capturedConfig = config
             capturedExcludes = excludeIDs
         }
@@ -312,7 +315,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.startRecorderForTesting = { [weak coordinator] _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
         }
 
@@ -360,7 +363,7 @@ final class W2RecordingUXTests: XCTestCase {
             withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300),
             screen: screen
         )
-        coordinator.startRecorderForTesting = { _, _ in }
+        coordinator.stubRecorderStart { _, _, _ in }
 
         let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
         toolbar.toolbarState.codec = .hevc
@@ -1049,7 +1052,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.startRecorderForTesting = { [weak coordinator] _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
         }
 
@@ -1340,8 +1343,8 @@ final class W2RecordingUXTests: XCTestCase {
 
         // 1. Cold start before discovery finishes: initial toolbar holds a disabled placeholder.
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.deviceCatalogForTesting = catalog
+        let cameraManager = CameraManager(deviceCatalog: catalog)
+        let coordinator = RecordingCoordinator(settings: settings, cameraManager: cameraManager)
         defer { coordinator.cancelPendingRecordingFlowForTesting() }
 
         coordinator.startRecordingFlow(
@@ -1351,7 +1354,7 @@ final class W2RecordingUXTests: XCTestCase {
         let coldToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
         XCTAssertFalse(coldToolbar.toolbarState.micEnabled, "Cold start placeholder starts disabled until discovery completes")
         XCTAssertNil(coldToolbar.toolbarState.selectedMicID)
-        XCTAssertFalse(coldToolbar.toolbarState.draftSnapshot().hasResolvedMicSelection)
+        XCTAssertNil(coldToolbar.toolbarState.draftSnapshot().microphone)
 
         // 2. User triggers Change Area while discovery is STILL pending; discovery completes DURING reselection.
         coordinator.triggerChangeAreaForTesting()
@@ -1366,7 +1369,7 @@ final class W2RecordingUXTests: XCTestCase {
         let rebuiltToolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
         XCTAssertTrue(rebuiltToolbar.toolbarState.micEnabled)
         XCTAssertEqual(rebuiltToolbar.toolbarState.selectedMicID, "mic-usb")
-        XCTAssertTrue(rebuiltToolbar.toolbarState.draftSnapshot().hasResolvedMicSelection)
+        XCTAssertNotNil(rebuiltToolbar.toolbarState.draftSnapshot().microphone)
 
         // 4. Discovery completing AFTER rebuild (still cold when rebuilt) also restores saved mic intent.
         let stillColdGate = DispatchSemaphore(value: 0)
@@ -1380,7 +1383,7 @@ final class W2RecordingUXTests: XCTestCase {
         }
         let firstColdState = RecordingToolbarState(settings: settings, deviceCatalog: stillColdCatalog)
         let coldDraft = firstColdState.draftSnapshot()
-        XCTAssertFalse(coldDraft.hasResolvedMicSelection)
+        XCTAssertNil(coldDraft.microphone)
         let rebuiltColdState = RecordingToolbarState(
             settings: settings,
             initialDraft: coldDraft,
@@ -1398,8 +1401,7 @@ final class W2RecordingUXTests: XCTestCase {
         explicitOffState.micEnabled = false
         explicitOffState.selectedMicID = nil
         let explicitOffDraft = explicitOffState.draftSnapshot()
-        XCTAssertTrue(explicitOffDraft.userModifiedMicSelection)
-        XCTAssertTrue(explicitOffDraft.hasResolvedMicSelection)
+        XCTAssertEqual(explicitOffDraft.microphone, RecordingMicSelection(enabled: false, deviceID: nil))
 
         let rebuiltAfterExplicitOff = RecordingToolbarState(
             settings: settings,
@@ -1523,7 +1525,7 @@ final class W2RecordingUXTests: XCTestCase {
         coordinator.hideRecordingUIForTesting()
 
         var releaseRestartStart: CheckedContinuation<Void, Never>?
-        coordinator.startRecorderForTesting = { _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             await withCheckedContinuation { continuation in
                 releaseRestartStart = continuation
             }
@@ -1671,7 +1673,7 @@ final class W2RecordingUXTests: XCTestCase {
         var capturedIncludeIDs: [CGWindowID] = []
         let started = expectation(description: "window recording started with overlay IDs")
 
-        coordinator.startRecorderWithIncludedWindowsForTesting = { config, excludeIDs, includeIDs in
+        coordinator.stubRecorderStart { config, excludeIDs, includeIDs in
             capturedTarget = config.target
             capturedExcludeIDs = excludeIDs
             capturedIncludeIDs = includeIDs
@@ -1921,7 +1923,10 @@ final class W2RecordingUXTests: XCTestCase {
         }
 
         let settings = AppSettings(defaults: defaults)
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings,
+            cameraManager: RecordingTestCameraSession.makeManager(cameras: ["cam-stale-off", "cam-1", "cam-2"])
+        )
         defer { coordinator.hideRecordingUIForTesting() }
 
         var stopCount = 0
@@ -2068,7 +2073,7 @@ final class W2RecordingUXTests: XCTestCase {
         var capturedIncludeIDs: [CGWindowID] = []
         let started = expectation(description: "window recording started with key press overlay ID")
 
-        coordinator.startRecorderWithIncludedWindowsForTesting = { config, excludeIDs, includeIDs in
+        coordinator.stubRecorderStart { config, excludeIDs, includeIDs in
             capturedTarget = config.target
             capturedExcludeIDs = excludeIDs
             capturedIncludeIDs = includeIDs
@@ -2135,7 +2140,7 @@ final class W2RecordingUXTests: XCTestCase {
         }
 
         let started = expectation(description: "window recording started")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             started.fulfill()
         }
@@ -2266,7 +2271,7 @@ final class W2RecordingUXTests: XCTestCase {
         let pip = try XCTUnwrap(coordinator.cameraPiPWindowForTesting)
 
         let started = expectation(description: "window recording started")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             started.fulfill()
         }
@@ -2464,7 +2469,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.showCountdown = false
         settings.highlightClicks = true
         settings.showKeyPressesWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings, cameraManager: RecordingTestCameraSession.makeManager()
+        )
         coordinator.requestCameraAccessAndStartForTesting = {}
         defer {
             coordinator.recorder.state = .idle
@@ -2504,7 +2511,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         // 3. Tracked window move updates currentRecording.displayID from a stale pre-move display ID.
         let started = expectation(description: "started")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             started.fulfill()
         }
@@ -2526,7 +2533,9 @@ final class W2RecordingUXTests: XCTestCase {
         // 4. Starting a GIF recording never overwrites an external Settings codec change with a stale snapshot.
         if VideoCodec.hevc.isHardwareSupported {
             settings.recordingVideoCodec = .h264
-            let gifToolbarState = RecordingToolbarState(settings: settings)
+            let gifToolbarState = RecordingToolbarState(
+                settings: settings, deviceCatalog: coordinator.cameraManager.deviceCatalog
+            )
             gifToolbarState.format = .gif
             settings.recordingVideoCodec = .hevc
             _ = gifToolbarState.request()
@@ -2565,7 +2574,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.showCountdown = false
         settings.highlightClicks = false
         settings.showKeyPressesWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings, cameraManager: RecordingTestCameraSession.makeManager()
+        )
         coordinator.requestCameraAccessAndStartForTesting = {}
         defer { coordinator.hideRecordingUIForTesting() }
 
@@ -2679,7 +2690,8 @@ final class W2RecordingUXTests: XCTestCase {
         let scaleState = RecordingToolbarState(
             settings: settings,
             sourceSize: CGSize(width: 800, height: 500),
-            displayScale: 2.0
+            displayScale: 2.0,
+            deviceCatalog: coordinator.cameraManager.deviceCatalog
         )
         scaleState.profile.resolution = .original
         XCTAssertEqual(scaleState.displayedOutputDimensions.w, 1600)
@@ -2756,7 +2768,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.showCountdown = false
         settings.highlightClicks = false
         settings.showKeyPressesWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings, cameraManager: RecordingTestCameraSession.makeManager()
+        )
         coordinator.requestCameraAccessAndStartForTesting = {}
         defer {
             coordinator.recorder.state = .idle
@@ -2776,7 +2790,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         var recordedIncludeIDs: [CGWindowID]?
         let startedAfterDismiss = expectation(description: "started after PiP dismiss during preflight")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, includeIDs in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, includeIDs in
             recordedIncludeIDs = includeIDs
             coordinator?.recorder.state = .recording
             startedAfterDismiss.fulfill()
@@ -2817,7 +2831,7 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertFalse(areaToolbar.toolbarState.cameraEnabled)
 
         let startedWithMenuBarPiP = expectation(description: "started area recording after menu-bar PiP enable")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             startedWithMenuBarPiP.fulfill()
         }
@@ -2860,7 +2874,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         var failedCamIncludeIDs: [CGWindowID]?
         let startedAfterCamFail = expectation(description: "started after toolbar camera failure during preflight")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, includeIDs in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, includeIDs in
             failedCamIncludeIDs = includeIDs
             coordinator?.recorder.state = .recording
             startedAfterCamFail.fulfill()
@@ -2908,7 +2922,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         // Direction 1: started with PiP ON, disabled via menu bar during recording -> Restart keeps PiP OFF.
         let restartOffStarted = expectation(description: "restarted with PiP staying off")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             restartOffStarted.fulfill()
         }
@@ -2937,7 +2951,7 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertNotNil(coordinator.cameraPiPWindowForTesting)
         coordinator.recorder.state = .idle
         let restartOnStarted = expectation(description: "restarted with PiP staying on")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             restartOnStarted.fulfill()
         }
@@ -2975,7 +2989,10 @@ final class W2RecordingUXTests: XCTestCase {
         settings.showCountdown = false
         settings.highlightClicks = false
         settings.showKeyPressesWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings,
+            cameraManager: RecordingTestCameraSession.makeManager(cameras: ["mock-cam-pending", "mock-cam-change-area"])
+        )
         defer {
             coordinator.recorder.state = .idle
             coordinator.hideRecordingUIForTesting()
@@ -3020,7 +3037,7 @@ final class W2RecordingUXTests: XCTestCase {
         // Press Record BEFORE resuming activation: must NOT cancel activation.
         coordinator.preflightLowDiskConfirmationAsyncForTesting = nil
         let startedAfterRetry = expectation(description: "started before camera activation resolved")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             startedAfterRetry.fulfill()
         }
@@ -3065,7 +3082,7 @@ final class W2RecordingUXTests: XCTestCase {
         )
 
         let startedAfterChangeArea = expectation(description: "started after change area before camera resolved")
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, _ in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, _ in
             coordinator?.recorder.state = .recording
             startedAfterChangeArea.fulfill()
         }
@@ -3205,7 +3222,10 @@ final class W2RecordingUXTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         settings.highlightClicks = false
         settings.showKeyPressesWhileRecording = false
-        let coordinator = RecordingCoordinator(settings: settings)
+        let coordinator = RecordingCoordinator(
+            settings: settings,
+            cameraManager: RecordingTestCameraSession.makeManager(cameras: ["mock-cam-broken"])
+        )
         coordinator.requestCameraAccessAndStartForTesting = {}
         defer { coordinator.hideRecordingUIForTesting() }
 
@@ -3259,7 +3279,6 @@ final class W2RecordingUXTests: XCTestCase {
         let cameraManager = CameraManager(deviceCatalog: catalog)
         let settings = AppSettings(defaults: defaults)
         let coordinator = RecordingCoordinator(settings: settings, cameraManager: cameraManager)
-        coordinator.deviceCatalogForTesting = catalog
         coordinator.requestCameraAccessAndStartForTesting = {}
         defer { coordinator.hideRecordingUIForTesting() }
 
@@ -3353,7 +3372,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         let enteredStart = expectation(description: "Session 1 entered startRecording")
         var releaseStart: CheckedContinuation<Void, Error>?
-        coordinator.startRecorderWithIncludedWindowsForTesting = { _, _, _ in
+        coordinator.stubRecorderStart { _, _, _ in
             try await withCheckedThrowingContinuation { continuation in
                 releaseStart = continuation
                 enteredStart.fulfill()
@@ -3454,7 +3473,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         var releaseStart: CheckedContinuation<Void, Never>?
         var initialIncludeIDs: [CGWindowID] = []
-        coordinator.startRecorderWithIncludedWindowsForTesting = { [weak coordinator] _, _, includeIDs in
+        coordinator.stubRecorderStart { [weak coordinator] _, _, includeIDs in
             initialIncludeIDs = includeIDs
             coordinator?.recorder.state = .preparing
             await withCheckedContinuation { continuation in
@@ -3542,7 +3561,7 @@ final class W2RecordingUXTests: XCTestCase {
             return true
         }
         let restartActive = expectation(description: "restarted recording reached active")
-        restartCoordinator.startRecorderWithIncludedWindowsForTesting = { [weak restartCoordinator] _, _, _ in
+        restartCoordinator.stubRecorderStart { [weak restartCoordinator] _, _, _ in
             restartCoordinator?.recorder.state = .recording
             restartActive.fulfill()
         }
@@ -3563,8 +3582,8 @@ final class W2RecordingUXTests: XCTestCase {
         )
         XCTAssertEqual(try Data(contentsOf: restartFile), replacementRestartBytes)
 
-        // 2. Failed restart after external replacement must preserve replacement B
-        //    on both Preview Save (success) and failed Save -> Discard.
+        // 2. Replacement after restoration must be preserved on both explicit
+        //    Preview Save (success) and failed Save -> Discard.
         for shouldFailSave in [false, true] {
             let previewSuite = "W2RecordingUXTests.RestartAbortPreview.\(shouldFailSave).\(UUID().uuidString)"
             let previewDefaults = try XCTUnwrap(UserDefaults(suiteName: previewSuite))
@@ -3606,10 +3625,7 @@ final class W2RecordingUXTests: XCTestCase {
             let takeBBytes = Data("external-replacement-B".utf8)
             try takeABytes.write(to: takeURL)
 
-            previewCoordinator.preflightLowDiskConfirmationForTesting = {
-                try? takeBBytes.write(to: takeURL, options: .atomic)
-                return false
-            }
+            previewCoordinator.preflightLowDiskConfirmationForTesting = { false }
             previewCoordinator.restartAfterStop(
                 RecordingResult(fileURL: takeURL, duration: 1.0, format: .video, size: CGSize(width: 320, height: 240)),
                 request: previewRequest
@@ -3620,6 +3636,7 @@ final class W2RecordingUXTests: XCTestCase {
             }
             let restoredPreview = try XCTUnwrap(previewCoordinator.recordingPreviewWindow)
 
+            try takeBBytes.write(to: takeURL, options: .atomic)
             restoredPreview.onSave?()
             let saveDeadline = Date(timeIntervalSinceNow: 3.0)
             while (shouldFailSave ? restoredPreview.state.delivery.failed == nil : previewCoordinator.recordingPreviewWindow != nil)
@@ -3643,7 +3660,7 @@ final class W2RecordingUXTests: XCTestCase {
 
         // 3. Atomically replacing an interrupted recording synchronously after
         //    `recoverInterruptedRecording()` returns (before its async Task executes) must
-        //    fail the initialIdentity check so confirming Discard preserves replacement video B.
+        //    reject the replacement before it can appear in a recovery preview.
         let recoverySuite = "W2RecordingUXTests.RecoveryReplace.\(UUID().uuidString)"
         let recoveryDefaults = try XCTUnwrap(UserDefaults(suiteName: recoverySuite))
         defer { UserDefaults.standard.removePersistentDomain(forName: recoverySuite) }
@@ -3666,7 +3683,14 @@ final class W2RecordingUXTests: XCTestCase {
         _ = try FileManager.default.replaceItemAt(recoveredTakeA, withItemAt: replacementVideoB)
         await recoveryTask?.value
 
+        XCTAssertNil(recoveryCoordinator.recordingPreviewWindow)
+        XCTAssertEqual(try Data(contentsOf: recoveredTakeA), replacementVideoBBytes)
+
+        // A later replacement, once a valid recovery preview exists, must also survive Discard.
+        InterruptedRecording.mark(recoveredTakeA, format: .video, defaults: recoveryDefaults)
+        await recoveryCoordinator.recoverInterruptedRecording(defaults: recoveryDefaults)?.value
         let recoveredPreview = try XCTUnwrap(recoveryCoordinator.recordingPreviewWindow)
+        try replacementVideoBBytes.write(to: recoveredTakeA, options: .atomic)
         recoveredPreview.requestClose()
         recoveredPreview.onDiscard?()
         await recoveryCoordinator.lastDiscardCleanupTaskForTesting?.value

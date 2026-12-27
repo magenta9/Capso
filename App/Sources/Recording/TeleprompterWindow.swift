@@ -42,6 +42,10 @@ final class TeleprompterState {
         }
     }
     var isEditing: Bool = false {
+        willSet {
+            // The reader cancels pending layout when the editor replaces it.
+            if newValue && !isEditing { reader?.refreshScrollLimit() }
+        }
         didSet {
             if oldValue && !isEditing {
                 flushScriptPersistence()
@@ -49,16 +53,19 @@ final class TeleprompterState {
         }
     }
     @ObservationIgnored var onScrollingChanged: ((Bool) -> Void)?
+    @ObservationIgnored fileprivate weak var reader: TeleprompterScrollNSView?
+    @ObservationIgnored private var pendingPlaybackStart = false
     var isScrolling = false {
         didSet {
-            if oldValue != isScrolling { onScrollingChanged?(isScrolling) }
+            guard oldValue != isScrolling else { return }
+            if !isScrolling { pendingPlaybackStart = false }
+            onScrollingChanged?(isScrolling)
         }
     }
-    @ObservationIgnored var onScrollOffsetChanged: ((CGFloat) -> Void)?
     @ObservationIgnored var scrollOffset: CGFloat = 0 {
         didSet {
             if oldValue != scrollOffset {
-                onScrollOffsetChanged?(scrollOffset)
+                reader?.applyScrollOffset(scrollOffset)
             }
         }
     }
@@ -119,10 +126,22 @@ final class TeleprompterState {
         if isEditing {
             isEditing = false
         }
-        if !isScrolling && maxScrollOffset > 0 && scrollOffset >= maxScrollOffset {
-            scrollOffset = 0
+        if !isScrolling {
+            // Leaving the editor can start playback before SwiftUI installs the reader.
+            pendingPlaybackStart = true
+            reader?.refreshScrollLimit()
         }
         isScrolling.toggle()
+    }
+
+    fileprivate func updateScrollLimit(_ limit: CGFloat) {
+        maxScrollOffset = limit
+        if pendingPlaybackStart && scrollOffset >= limit {
+            scrollOffset = 0
+        } else if scrollOffset > limit {
+            scrollOffset = limit
+        }
+        pendingPlaybackStart = false
     }
 
     func toggleEditing() {
@@ -138,13 +157,20 @@ final class TeleprompterState {
     }
 
     func advanceScroll(byDeltaTime dt: TimeInterval) {
-        guard isScrolling, !isEditing, dt > 0 else { return }
+        guard isScrolling, !isEditing, dt > 0, !pendingPlaybackStart,
+              let reader, reader.hasLayout else { return }
+        let next = scrollOffset + CGFloat(scrollSpeed * dt)
+        // A pending resize can move the end of the script beyond the current limit.
+        if next >= maxScrollOffset {
+            reader.refreshScrollLimit()
+            // A synchronous frame notification can replace the reader or interrupt playback.
+            guard self.reader === reader, reader.hasLayout, isScrolling, !isEditing, !pendingPlaybackStart else { return }
+        }
         guard maxScrollOffset > 0 else {
             isScrolling = false
             scrollOffset = 0
             return
         }
-        let next = scrollOffset + CGFloat(scrollSpeed * dt)
         if next >= maxScrollOffset {
             scrollOffset = maxScrollOffset
             isScrolling = false
@@ -662,16 +688,25 @@ private final class TeleprompterReadOnlyTextView: NSTextView {
 }
 
 @MainActor
-private final class TeleprompterScrollNSView: NSScrollView {
+final class TeleprompterScrollNSView: NSScrollView {
+    private struct Content: Equatable {
+        let text: String
+        let readable: Bool
+        let fontSize: CGFloat
+    }
+
     private static let horizontalPadding: CGFloat = 18
     private static let topPadding: CGFloat = 14
+    private static let longScriptLength = 8_000
 
     private weak var state: TeleprompterState?
     private let documentContainer = TeleprompterFlippedDocumentView()
     private let textView = TeleprompterReadOnlyTextView()
 
     private var lastLayoutSize: CGSize = .zero
-    private var lastContentSignature: (text: String, readable: Bool, fontSize: CGFloat)?
+    private var requestedContent: Content?
+    private var displayedContent: Content?
+    private var pendingReflow: Task<Void, Never>?
 
     override var mouseDownCanMoveWindow: Bool { true }
 
@@ -713,55 +748,102 @@ private final class TeleprompterScrollNSView: NSScrollView {
     }
 
     func bind(state: TeleprompterState) {
-        if self.state !== state {
-            self.state?.onScrollOffsetChanged = nil
-            self.state = state
-        }
-        state.onScrollOffsetChanged = { [weak self] offset in
-            self?.applyScrollOffset(offset)
-        }
+        guard self.state !== state else { return }
+        unbindState()
+        // SwiftUI may create a replacement before dismantling the previous reader.
+        state.reader?.unbindState()
+        self.state = state
+        state.reader = self
     }
 
     func unbindState() {
-        state?.onScrollOffsetChanged = nil
+        pendingReflow?.cancel()
+        pendingReflow = nil
+        requestedContent = nil
+        displayedContent = nil
+        if state?.reader === self { state?.reader = nil }
         state = nil
     }
 
     func updateContent(text: String, hasReadableText: Bool, fontSize: CGFloat) {
-        let changed = lastContentSignature.map {
-            $0.text != text || $0.readable != hasReadableText || $0.fontSize != fontSize
-        } ?? true
-        guard changed else { return }
+        let content = Content(text: text, readable: hasReadableText, fontSize: fontSize)
+        guard requestedContent != content else { return }
+        requestedContent = content
+        relayoutDocument()
+    }
 
-        lastContentSignature = (text, hasReadableText, fontSize)
-
+    private func display(_ content: Content) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 6
-        let color: NSColor = hasReadableText ? .white : NSColor.white.withAlphaComponent(0.45)
+        let color: NSColor = content.readable ? .white : NSColor.white.withAlphaComponent(0.45)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
+            .font: NSFont.systemFont(ofSize: content.fontSize, weight: .medium),
             .foregroundColor: color,
             .paragraphStyle: paragraph,
         ]
-        textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes))
-        relayoutDocument(force: true)
+        // TextKit sizes the extra line after a trailing newline using the typing font.
+        textView.typingAttributes = attributes
+        textView.textStorage?.setAttributedString(NSAttributedString(string: content.text, attributes: attributes))
     }
 
     override func layout() {
         super.layout()
-        relayoutDocument(force: false)
+        relayoutDocument()
     }
 
-    private func relayoutDocument(force: Bool) {
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        refreshScrollLimit()
+    }
+
+    fileprivate func refreshScrollLimit() {
+        relayoutDocument(coalescing: false)
+    }
+
+    private func scheduleReflow() {
+        // Keep a fixed deadline during a drag, even if input never pauses.
+        guard pendingReflow == nil else { return }
+        pendingReflow = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingReflow = nil
+            self.relayoutDocument(coalescing: false)
+        }
+    }
+
+    private var hasViewport: Bool { bounds.width > 1 && bounds.height > 1 }
+    fileprivate var hasLayout: Bool { displayedContent != nil && hasViewport }
+
+    private func relayoutDocument(coalescing: Bool = true) {
+        guard let state, let content = requestedContent, hasViewport else { return }
         let viewportSize = bounds.size
-        guard viewportSize.width > 1, viewportSize.height > 1 else { return }
-        guard force || lastLayoutSize != viewportSize else { return }
-        lastLayoutSize = viewportSize
-
-        let textWidth = max(1, viewportSize.width - Self.horizontalPadding * 2)
-        let bottomPadding = max(60, viewportSize.height * 0.6)
-
-        if let textContainer = textView.textContainer, let layoutManager = textView.layoutManager {
+        if coalescing, let displayedContent,
+           lastLayoutSize.width != viewportSize.width || displayedContent.fontSize != content.fontSize,
+           displayedContent.text == content.text, displayedContent.readable == content.readable,
+           (textView.textStorage?.length ?? 0) >= Self.longScriptLength {
+            scheduleReflow()
+        } else {
+            pendingReflow?.cancel()
+            pendingReflow = nil
+        }
+        let contentChanged = displayedContent != content
+        let limit: CGFloat
+        if pendingReflow != nil || (!contentChanged && lastLayoutSize == viewportSize) {
+            // Keep the old layout scrollable even when a drag returns to its original size.
+            limit = state.maxScrollOffset
+            let height = limit + viewportSize.height
+            if documentContainer.frame.height != height {
+                documentContainer.setFrameSize(NSSize(width: documentContainer.frame.width, height: height))
+            }
+        } else {
+            guard let textContainer = textView.textContainer, let layoutManager = textView.layoutManager else { return }
+            lastLayoutSize = viewportSize
+            if contentChanged {
+                displayedContent = content
+                display(content)
+            }
+            let textWidth = max(1, viewportSize.width - Self.horizontalPadding * 2)
+            let bottomPadding = max(60, viewportSize.height * 0.6)
             textContainer.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
             layoutManager.ensureLayout(for: textContainer)
             let usedRect = layoutManager.usedRect(for: textContainer)
@@ -779,15 +861,13 @@ private final class TeleprompterScrollNSView: NSScrollView {
                 width: viewportSize.width,
                 height: max(viewportSize.height, documentHeight)
             )
-            if let state {
-                let maxOffset = max(0, documentHeight - viewportSize.height)
-                state.maxScrollOffset = maxOffset
-                if state.scrollOffset > maxOffset {
-                    state.scrollOffset = maxOffset
-                }
-                applyScrollOffset(state.scrollOffset)
-            }
+            limit = max(0, documentHeight - viewportSize.height)
         }
+        // Frame notifications can synchronously replace this reader.
+        guard state.reader === self else { return }
+        if pendingReflow == nil { state.updateScrollLimit(limit) }
+        // The clip view may have clamped a scroll tick between two resizes.
+        applyScrollOffset(state.scrollOffset)
     }
 
     func applyScrollOffset(_ offset: CGFloat) {

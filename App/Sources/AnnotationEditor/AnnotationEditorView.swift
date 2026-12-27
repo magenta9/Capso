@@ -112,7 +112,16 @@ struct AnnotationEditorView: View {
             initialOutputSize: outputState.outputSize,
             canTransformImage: document.objects.isEmpty
         ))
-        self._exportController = State(initialValue: exportController ?? AnnotationExportController())
+        let export = exportController ?? AnnotationExportController()
+        self._exportController = State(initialValue: export)
+        self._dragController = State(initialValue: AnnotationDragController(
+            editRevision: { toolSession.editRevision },
+            canDrag: {
+                !toolSession.isEditingText && !autoRedactor.isRunning && !studioState.isCropMode
+                    && !export.isInteractionLocked && !export.isClosed
+                    && !closePromptState.isShowingDiscardConfirmation && !studioState.isShowingCropGuard
+            }
+        ))
         self._zoomScale = State(initialValue: seededZoom)
         self._cropZoomScale = State(initialValue: seededZoom)
     }
@@ -159,7 +168,7 @@ struct AnnotationEditorView: View {
         get { outputState.outputSize }
         nonmutating set { outputState.outputSize = newValue }
     }
-    @State private var dragController = AnnotationDragController()
+    @State private var dragController: AnnotationDragController
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
     @State private var exportController: AnnotationExportController
 
@@ -196,13 +205,52 @@ struct AnnotationEditorView: View {
         let cropRect: CGRect?
     }
 
-    private struct RenderSnapshot: Sendable {
+    struct RenderSnapshot: Sendable {
         let sourceImage: CGImage
         let objects: [any AnnotationObject]
         let cropRect: CGRect?
         let beautifySettings: BeautifySettings
         let precomputedBalanceRect: CGRect?
         let outputSize: CGSize?
+
+        private var sourceSize: CGSize { CGSize(width: sourceImage.width, height: sourceImage.height) }
+
+        private var pixelCrop: CGRect? {
+            cropRect.flatMap { AnnotationRenderer.pixelCropRect($0, imageSize: sourceSize) }
+        }
+
+        private var canResizeSourceDirectly: Bool {
+            guard objects.isEmpty, let outputSize else { return false }
+            let size = pixelCrop?.size ?? sourceSize
+            return outputSize.width.rounded() < size.width || outputSize.height.rounded() < size.height
+        }
+
+        func fitsBitmapBudget(_ budget: UInt64 = BeautifyRenderPlan.workingMemory) -> Bool {
+            if let outputSize, !BeautifyRenderPlan.fitsBitmapBudget(outputSize, budget: budget) { return false }
+            if canResizeSourceDirectly { return true }
+            let annotationSize: CGSize
+            if cropRect != nil {
+                annotationSize = pixelCrop?.size ?? sourceSize
+            } else {
+                annotationSize = AnnotationRenderer.canvasRect(imageSize: sourceSize, objects: objects).size
+            }
+            // A resized export can have a much larger logical frame than its bitmap.
+            if outputSize != nil { return BeautifyRenderPlan.fitsBitmapBudget(annotationSize, budget: budget) }
+            return BeautifyRenderPlan.fitsNaturalOutput(
+                contentSize: annotationSize, settings: beautifySettings, balanceRect: precomputedBalanceRect, budget: budget
+            )
+        }
+
+        func renderContent() -> CGImage? {
+            if canResizeSourceDirectly {
+                guard let pixelCrop else { return sourceImage }
+                return sourceImage.cropping(to: pixelCrop)
+            }
+            // Resolve redactions, loupes and fine strokes before a backdrop or resize samples them.
+            return AnnotationRenderer.render(
+                sourceImage: sourceImage, objects: objects, cropRect: cropRect, expandsCanvas: true
+            )
+        }
     }
 
     private struct EditorExportExtra: Equatable {
@@ -436,7 +484,7 @@ struct AnnotationEditorView: View {
         }
         .onChange(of: session.editRevision) { _, _ in
             cropDraft.canTransformImage = document.objects.isEmpty
-            invalidateDragCache()
+            dragController.synchronizeEdits()
         }
         .onChange(of: session.isEditingText) { _, isEditing in
             if !isEditing {
@@ -677,7 +725,7 @@ struct AnnotationEditorView: View {
             onPrepareDrag: prepareDragIfNeeded,
             onDragStarted: handleDragStarted,
             onDragEnded: handleDragEnded,
-            isDragDisabled: session.isEditingText || autoRedactor.isRunning || studioState.isCropMode || isEditorLocked,
+            isDragDisabled: !dragController.canDrag(),
             isTransformingImage: studioState.isTransformingImage,
             areActionShortcutsEnabled: areActionShortcutsEnabled
         )
@@ -1157,37 +1205,26 @@ struct AnnotationEditorView: View {
         )
     }
 
-    nonisolated private static func renderOutputImage(from snapshot: RenderSnapshot) -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(
-            sourceImage: snapshot.sourceImage,
-            objects: snapshot.objects,
-            cropRect: snapshot.cropRect,
-            expandsCanvas: true
-        ) else {
-            return nil
-        }
-        guard let rendered = BeautifyRenderer.render(
+    nonisolated static func renderOutputImage(from snapshot: RenderSnapshot) -> CGImage? {
+        guard !Task.isCancelled, snapshot.fitsBitmapBudget(),
+              let annotated = snapshot.renderContent(), !Task.isCancelled else { return nil }
+
+        return BeautifyRenderer.render(
             image: annotated,
             settings: snapshot.beautifySettings,
-            precomputedBalanceRect: snapshot.precomputedBalanceRect
-        ) else {
-            return nil
-        }
-        guard let outputSize = snapshot.outputSize else { return rendered }
-
-        let width = max(1, Int(outputSize.width.rounded()))
-        let height = max(1, Int(outputSize.height.rounded()))
-        guard width != rendered.width || height != rendered.height else {
-            return rendered
-        }
-        return ImageUtilities.resized(rendered, width: width, height: height) ?? rendered
+            precomputedBalanceRect: snapshot.precomputedBalanceRect,
+            outputSize: snapshot.outputSize
+        )
     }
 
     private func prepareDragIfNeeded() {
-        guard !isEditorLocked, !session.isEditingText, !studioState.isCropMode, !autoRedactor.isRunning else { return }
+        guard dragController.canDrag() else { return }
         flushPendingBeautifyChanges()
         dragController.prepareIfNeeded(
-            makeSnapshot: { makeRenderSnapshot() },
+            makeSnapshot: {
+                let snapshot = makeRenderSnapshot()
+                return snapshot.fitsBitmapBudget() ? snapshot : nil
+            },
             render: { snapshot in Self.renderOutputImage(from: snapshot) },
             output: screenshotOutput,
             date: captureDate,
@@ -1268,7 +1305,24 @@ struct AnnotationEditorView: View {
                 return { currentExportEditRevision() == snapshotRevision }
             },
             render: { snapshot in Self.renderOutputImage(from: snapshot) },
-            onRendered: completion
+            completion: { image in
+                guard let image else {
+                    showRenderFailure()
+                    return
+                }
+                completion(image)
+            }
+        )
+    }
+
+    private func showRenderFailure() {
+        let annotationSize = exportRect(for: canvasRect).size
+        let tooLarge = !BeautifyRenderPlan.fitsBitmapBudget(outputSize ?? previewContentSize)
+            || !BeautifyRenderPlan.fitsBitmapBudget(annotationSize)
+        let message = tooLarge ? BeautifyRenderPlan.sizeError : String(localized: "Could not encode the screenshot.")
+        ToastPresenter.shared.show(
+            message: message, icon: "exclamationmark.triangle.fill", iconColor: .recoveryWarning,
+            screen: exportController.hostWindow?.screen, autoDismissAfter: 4
         )
     }
 
@@ -1655,53 +1709,66 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
 @MainActor
 @Observable
 final class AnnotationDragController {
-    struct PreparedDrag: Equatable {
+    enum PreparationFailure {
+        case tooLarge
+        case temporary
+    }
+
+    struct PreparedDrag {
         let revision: Int
         let fileID: UUID
         let fileURL: URL
+        let output: ScreenshotOutputOptions
         let thumbnail: NSImage
-
-        static func == (lhs: PreparedDrag, rhs: PreparedDrag) -> Bool {
-            lhs.revision == rhs.revision
-                && lhs.fileID == rhs.fileID
-                && lhs.fileURL == rhs.fileURL
-        }
     }
 
     nonisolated static let maxThumbnailPixelDimension: CGFloat = 480
 
     @ObservationIgnored private let dragFileStore: QuickAccessDragFileStore
-    private(set) var revision: Int = 0
+    @ObservationIgnored private let editRevision: () -> Int
+    @ObservationIgnored private var synchronizedEditRevision: Int
+    @ObservationIgnored let canDrag: () -> Bool
+    private var invalidations = 0
+    // AppKit can ask for a file before SwiftUI delivers onChange. The press,
+    // cached payload and pending render must all see the live document version.
+    var revision: Int { editRevision() + invalidations }
     private(set) var preparedDrag: PreparedDrag?
-    @ObservationIgnored private var preparedOutput: ScreenshotOutputOptions?
-
-    @ObservationIgnored private var preparationTask: Task<Void, Never>?
-    @ObservationIgnored private var preparingRevision: Int?
-    @ObservationIgnored private var preparingFileID: UUID?
+    @ObservationIgnored private var preparation: (revision: Int, fileID: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private(set) var preparationFailure: PreparationFailure?
+    @ObservationIgnored var onPreparationFailed: ((PreparationFailure) -> Void)?
+    var isPreparing: Bool { preparation?.revision == revision }
     @ObservationIgnored private var activeDragFileID: UUID?
-    @ObservationIgnored private var deliveredFileIDs: Set<UUID> = []
     @ObservationIgnored private var isClosed = false
     /// Invoked directly on `@MainActor` when preparation finishes for the current
     /// revision so an in-progress mouse drag can start immediately without waiting
     /// for a SwiftUI layout pass.
     @ObservationIgnored var onPreparedReady: ((PreparedDrag) -> Void)?
 
-    init(dragFileStore: QuickAccessDragFileStore = .shared) {
+    init(
+        dragFileStore: QuickAccessDragFileStore = .shared,
+        editRevision: @escaping () -> Int = { 0 },
+        canDrag: @escaping () -> Bool = { true }
+    ) {
         self.dragFileStore = dragFileStore
+        self.editRevision = editRevision
+        synchronizedEditRevision = editRevision()
+        self.canDrag = canDrag
     }
 
     func markActive() {
         isClosed = false
     }
 
+    func canDeliver(revision expected: Int) -> Bool {
+        !isClosed && canDrag() && expected == revision
+    }
+
     /// Returns the cached drag payload only when it matches the current revision
     /// and still refers to the file produced for that revision.
     func readyDragForCurrentRevision() -> PreparedDrag? {
-        guard !isClosed,
-              let preparedDrag,
-              preparedDrag.revision == revision,
-              let preparedOutput,
-              dragFileStore.cachedFileURL(for: preparedDrag.fileID, output: preparedOutput) == preparedDrag.fileURL else {
+        guard let preparedDrag,
+              canDeliver(revision: preparedDrag.revision),
+              dragFileStore.cachedFileURL(for: preparedDrag.fileID, output: preparedDrag.output) == preparedDrag.fileURL else {
             return nil
         }
         return preparedDrag
@@ -1710,7 +1777,8 @@ final class AnnotationDragController {
     /// Starts (or reuses) a cancellable background preparation for the current
     /// revision. The full-resolution rendered `CGImage` is released immediately
     /// after encoding and thumbnail generation; only `revision + URL + thumbnail`
-    /// are retained in memory.
+    /// are retained in memory. A nil snapshot means the size preflight
+    /// rejected this revision. Only an edit can change that decision.
     func prepareIfNeeded<Snapshot: Sendable>(
         makeSnapshot: () -> Snapshot?,
         render: @escaping @Sendable (Snapshot) -> CGImage?,
@@ -1721,25 +1789,28 @@ final class AnnotationDragController {
         template: String?,
         pixelScale: CGFloat = 1
     ) {
-        guard !isClosed else { return }
+        guard !isClosed, canDrag() else { return }
+        synchronizeEdits()
+        guard preparationFailure != .tooLarge else { return }
         if let existing = readyDragForCurrentRevision() {
             onPreparedReady?(existing)
             return
         }
-        if preparingRevision == revision, preparationTask != nil {
+        guard !isPreparing else { return }
+        guard let snapshot = makeSnapshot() else {
+            preparationFailure = .tooLarge
+            onPreparationFailed?(.tooLarge)
             return
         }
-        guard let snapshot = makeSnapshot() else { return }
+        preparationFailure = nil
 
         let targetRevision = revision
         let fileID = UUID()
         let store = dragFileStore
 
-        preparationTask?.cancel()
-        preparingRevision = targetRevision
-        preparingFileID = fileID
-
-        preparationTask = Task { @MainActor [weak self] in
+        cancelPreparation()
+        let task = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
             let work = Task.detached(priority: .userInitiated) { () -> (URL, CGImage)? in
                 guard !Task.isCancelled else { return nil }
                 guard let rendered = render(snapshot) else { return nil }
@@ -1768,32 +1839,22 @@ final class AnnotationDragController {
                 await work.value
             } onCancel: {
                 work.cancel()
+                // Each preparation owns a fresh ID until handoff. Cancelling the
+                // waiter alone leaves the store's independent encoder running.
+                store.markInFlightOperationsRemoved(for: fileID)
             }
 
-            guard let self else {
-                Task.detached(priority: .utility) {
-                    try? await store.removeFileAsync(for: fileID)
-                }
-                return
-            }
-
-            if self.preparingFileID == fileID {
-                self.preparingRevision = nil
-                self.preparingFileID = nil
-                self.preparationTask = nil
-            }
-
-            guard !Task.isCancelled,
-                  !self.isClosed,
-                  self.revision == targetRevision,
-                  let (fileURL, thumbnailCG) = result,
+            // This file is private until onPreparedReady hands it to the drag source.
+            let isCurrent = !Task.isCancelled && self?.preparation?.fileID == fileID
+                && self?.canDeliver(revision: targetRevision) == true
+            if self?.preparation?.fileID == fileID { self?.preparation = nil }
+            guard let self, isCurrent, let (fileURL, thumbnailCG) = result,
                   store.cachedFileURL(for: fileID, output: output) == fileURL else {
-                if self.activeDragFileID != fileID,
-                   !self.deliveredFileIDs.contains(fileID) {
-                    Task.detached(priority: .utility) {
-                        try? await store.removeFileAsync(for: fileID)
-                    }
+                if isCurrent {
+                    self?.preparationFailure = .temporary
+                    self?.onPreparationFailed?(.temporary)
                 }
+                try? await store.removeFileAsync(for: fileID)
                 return
             }
 
@@ -1802,33 +1863,43 @@ final class AnnotationDragController {
                 size: NSSize(width: thumbnailCG.width, height: thumbnailCG.height)
             )
             let prepared = PreparedDrag(
-                revision: targetRevision,
-                fileID: fileID,
-                fileURL: fileURL,
-                thumbnail: thumbnail
+                revision: targetRevision, fileID: fileID, fileURL: fileURL, output: output, thumbnail: thumbnail
             )
-            self.preparedOutput = output
             self.preparedDrag = prepared
             self.onPreparedReady?(prepared)
         }
+        preparation = (targetRevision, fileID, task)
+    }
+
+    func cancelPreparation() {
+        preparation?.task.cancel()
+        preparation = nil
+    }
+
+    func synchronizeEdits() {
+        // A press can already have prepared the new edit before onChange runs.
+        guard synchronizedEditRevision != editRevision() else { return }
+        discardPreparation()
     }
 
     func invalidate() {
-        revision += 1
-        preparationTask?.cancel()
-        preparationTask = nil
-        preparingRevision = nil
-        preparingFileID = nil
+        invalidations += 1
+        discardPreparation()
+    }
 
+    private func discardPreparation() {
+        synchronizedEditRevision = editRevision()
+        preparationFailure = nil
+        cancelPreparation()
         if let existing = preparedDrag {
             preparedDrag = nil
-            if existing.fileID != activeDragFileID, !deliveredFileIDs.contains(existing.fileID) {
-                let store = dragFileStore
-                let fileID = existing.fileID
-                Task.detached(priority: .utility) {
-                    try? await store.removeFileAsync(for: fileID)
-                }
-            }
+            if existing.fileID != activeDragFileID { removeFile(existing.fileID) }
+        }
+    }
+
+    private func removeFile(_ fileID: UUID) {
+        Task.detached(priority: .utility) { [dragFileStore] in
+            try? await dragFileStore.removeFileAsync(for: fileID)
         }
     }
 
@@ -1837,29 +1908,15 @@ final class AnnotationDragController {
     }
 
     func handleDragEnded(didDrop: Bool, fileID: UUID) {
-        if activeDragFileID == fileID {
-            activeDragFileID = nil
-        }
-
+        // Consume each session once. No history of completed drags is needed.
+        guard activeDragFileID == fileID else { return }
+        activeDragFileID = nil
+        if preparedDrag?.fileID == fileID { preparedDrag = nil }
         if didDrop {
-            // Drop succeeded: keep the file on disk for the receiver app and
-            // relinquish only our in-memory cache pin.
-            deliveredFileIDs.insert(fileID)
+            // Keep the file on disk for the receiving app.
             dragFileStore.releaseCacheEntry(for: fileID)
-            if preparedDrag?.fileID == fileID {
-                preparedDrag = nil
-            }
         } else {
-            // Drag cancelled: remove the temporary file and clear the entry.
-            if preparedDrag?.fileID == fileID {
-                preparedDrag = nil
-            }
-            if !deliveredFileIDs.contains(fileID) {
-                let store = dragFileStore
-                Task.detached(priority: .utility) {
-                    try? await store.removeFileAsync(for: fileID)
-                }
-            }
+            removeFile(fileID)
         }
     }
 

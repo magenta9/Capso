@@ -442,7 +442,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
         }
         recording.copyRecordingFile = { _ in XCTFail("Restart must not copy the take"); return false }
         recording.preflightLowDiskConfirmationForTesting = { true }
-        recording.startRecorderForTesting = { [weak recording] _, _ in recording?.recorder.state = .recording }
+        recording.stubRecorderStart { [weak recording] _, _, _ in recording?.recorder.state = .recording }
         recording.stopRecorderForTesting = { [weak recording] in
             recording?.recorder.state = .idle
             return RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
@@ -467,7 +467,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
             restarting.fulfill()
             return true
         }
-        recording.startRecorderForTesting = { _, _ in
+        recording.stubRecorderStart { _, _, _ in
             XCTFail("Escape should cancel the restart")
             throw CancellationError()
         }
@@ -526,7 +526,7 @@ final class ScreenshotHistoryIntegrationTests: XCTestCase {
             XCTFail("A refused restart must stop before preflight")
             return false
         }
-        recording.startRecorderForTesting = { _, _ in throw CancellationError() }
+        recording.stubRecorderStart { _, _, _ in throw CancellationError() }
         recording.toggleTeleprompter()
         XCTAssertNotNil(recording.teleprompterWindowForTesting)
         recording.requestCameraAccessAndStartForTesting = {}

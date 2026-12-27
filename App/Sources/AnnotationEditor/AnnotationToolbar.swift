@@ -636,6 +636,9 @@ struct AnnotationDragSourceView: NSViewRepresentable {
         dragController?.onPreparedReady = { [weak view] payload in
             view?.tryCompletePendingDrag(with: payload)
         }
+        dragController?.onPreparationFailed = { [weak view] failure in
+            view?.failPendingDrag(failure)
+        }
     }
 }
 
@@ -677,6 +680,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     private var mouseDownEvent: NSEvent?
     private var mouseDownRevision: Int?
     private var pendingDragStart = false
+    private var startedPreparationOnPress = false
     private var isDragging = false
     private var activeDragFileID: UUID?
     private var dragPreviewCache = DragPreviewCache()
@@ -753,6 +757,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         mouseDownEvent = event
         mouseDownRevision = dragController?.revision ?? 0
         pendingDragStart = false
+        startedPreparationOnPress = dragController?.isPreparing != true
         onPrepareDrag()
     }
 
@@ -800,12 +805,29 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         // File is still rendering/encoding off the main thread. Remember drag
         // intent without blocking the UI thread; `tryCompletePendingDrag` will
         // launch the drag session once ready if the press and revision still match.
+        guard !pendingDragStart else { return }
         pendingDragStart = true
+        if let failure = dragController?.preparationFailure {
+            failPendingDrag(failure)
+            return
+        }
         onPrepareDrag()
     }
 
     override func mouseUp(with event: NSEvent) {
         clearPressState()
+    }
+
+    func failPendingDrag(_ failure: AnnotationDragController.PreparationFailure) {
+        guard pendingDragStart, mouseDownRevision == dragController?.revision else { return }
+        clearPressState()
+        let message = failure == .tooLarge
+            ? BeautifyRenderPlan.sizeError
+            : String(localized: "Drag unavailable because the temporary screenshot file could not be created")
+        ToastPresenter.shared.show(
+            message: message, icon: "exclamationmark.triangle.fill", iconColor: .recoveryWarning,
+            screen: window?.screen, autoDismissAfter: 4
+        )
     }
 
     func tryCompletePendingDrag(with payload: AnnotationDragController.PreparedDrag) {
@@ -828,9 +850,16 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     }
 
     private func clearPressState() {
+        // A click can overlap hover preheating. Only abandon the current press's
+        // work, including a preheated job adopted by an actual drag.
+        if startedPreparationOnPress || pendingDragStart,
+           mouseDownRevision == dragController?.revision {
+            dragController?.cancelPreparation()
+        }
         mouseDownEvent = nil
         mouseDownRevision = nil
         pendingDragStart = false
+        startedPreparationOnPress = false
     }
 
     func draggingSession(
@@ -860,6 +889,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     private func beginDrag(for payload: AnnotationDragController.PreparedDrag, from event: NSEvent) {
         guard !isDragging,
               !isDragDisabled,
+              dragController?.canDeliver(revision: payload.revision) == true,
               let window,
               window.isVisible else {
             return
@@ -883,6 +913,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         guard isDragging,
               activeDragFileID == payload.fileID,
               !isDragDisabled,
+              dragController?.canDeliver(revision: payload.revision) == true,
               self.window === window,
               window.isVisible else {
             rollbackDragSessionIfStillActive(fileID: payload.fileID)

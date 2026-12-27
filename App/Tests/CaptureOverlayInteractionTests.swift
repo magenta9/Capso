@@ -1447,10 +1447,80 @@ final class CaptureOverlayInteractionTests: XCTestCase {
             "Overlapping multi-selected windows must stay punched out"
         )
         XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 10, y: 10)))
-        XCTAssertNotNil(
-            view.multiWindowMaskLayerForTesting.contents,
-            "Multi-window alpha mask must produce a valid CGImage using a supported Quartz pixel format"
+        let layers = try XCTUnwrap(view.backdropLayer.sublayers)
+        XCTAssertTrue(layers.allSatisfy { $0.mask?.contents == nil }, "Multi-window selection must avoid a union-sized bitmap")
+        let fill = try XCTUnwrap(layers.compactMap { $0 as? CAShapeLayer }.first { !$0.isHidden })
+        let path = try XCTUnwrap(fill.path)
+        XCTAssertFalse(path.contains(fill.convert(overlapPoint, from: view.backdropLayer)))
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: secondOnlyPoint))
+        XCTAssertTrue(fill.path === path, "Switching between selected windows must reuse unchanged geometry")
+    }
+
+    func testMultiWindowHoverRendersOnlyTheExteriorAtBothScales() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let view = CaptureOverlayView(
+            frame: CGRect(x: 0, y: 0, width: 320, height: 180), settings: settings, safeAreaTopInset: 0
         )
+        let selected = WindowInfo(
+            id: 1, title: "A", appName: "Test", frame: CGRect(x: -60, y: 20, width: 180, height: 90)
+        )
+        let overlap = WindowInfo(
+            id: 2, title: "B", appName: "Test", frame: CGRect(x: 85, y: 70, width: 120, height: 90)
+        )
+        let distant = WindowInfo(
+            id: 3, title: "C", appName: "Test", frame: CGRect(x: 210, y: 130, width: 160, height: 100)
+        )
+        view.setMode(.windowSelection([selected, overlap, distant]))
+        view.handleWindowClick(selected.id, modifierFlags: .shift)
+
+        func checkBackdrop(clear: [CGPoint], dimmed: [CGPoint]) throws {
+            for scale in [1, 2] {
+                let context = try XCTUnwrap(CGContext(
+                    data: nil, width: 320 * scale, height: 180 * scale, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                context.clear(view.bounds)
+                view.backdropLayer.render(in: context)
+                let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+                for point in clear + dimmed {
+                    let row = context.height - 1 - Int(point.y) * scale
+                    let pixel = try XCTUnwrap(bitmap.colorAt(x: Int(point.x) * scale, y: row))
+                    XCTAssertEqual(
+                        pixel.alphaComponent, clear.contains(point) ? 0 : 0.30, accuracy: 0.01, "\(point) at \(scale)×"
+                    )
+                }
+            }
+        }
+
+        let clippedEdge = CGPoint(x: 1, y: 21)
+        let intersection = CGPoint(x: 100, y: 90)
+        let secondOnly = CGPoint(x: 155, y: 120)
+        let thirdOnly = CGPoint(x: 280, y: 155)
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: secondOnly))
+        try checkBackdrop(
+            clear: [clippedEdge, intersection, secondOnly],
+            dimmed: [thirdOnly, CGPoint(x: 204, y: 159), CGPoint(x: 130, y: 40)]
+        )
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: thirdOnly))
+        try checkBackdrop(clear: [clippedEdge, intersection, thirdOnly], dimmed: [secondOnly])
+        XCTAssertTrue(view.handleEscapeKey())
+        try checkBackdrop(clear: [thirdOnly], dimmed: [clippedEdge, intersection, secondOnly])
+
+        // Coincident and nested windows must produce the same holes as their outermost frames.
+        let stack = (0..<24).map { index in
+            let frame = index.isMultiple(of: 2) ? selected.frame : overlap.frame
+            let inset = CGFloat(index % 3)
+            return WindowInfo(
+                id: CGWindowID(index + 10), title: "Stack", appName: "Test",
+                frame: frame.insetBy(dx: inset, dy: inset)
+            )
+        }
+        view.resetSelection()
+        view.setMode(.windowSelection(stack))
+        for window in stack { view.handleWindowClick(window.id, modifierFlags: .shift) }
+        try checkBackdrop(clear: [clippedEdge, intersection, secondOnly], dimmed: [thirdOnly, CGPoint(x: 204, y: 159)])
     }
 
     func testBackingScaleSyncsContentsScaleAcrossLayerTree() throws {

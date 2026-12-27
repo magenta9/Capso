@@ -1,6 +1,7 @@
 // Packages/SharedKit/Tests/SharedKitTests/QuickAccessDragFileStoreTests.swift
 import CapsoTestSupport
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import os
@@ -82,6 +83,180 @@ struct QuickAccessDragFileStoreTests {
 
             #expect(firstURL == secondURL)
             #expect(FileManager.default.isReadableFile(atPath: secondURL.path))
+        }
+    }
+
+    @Test("a reusable file must match both the source pixels and the capture scale")
+    func reuseRequiresMatchingImageAndScale() async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let id = UUID()
+            let image = try makeSampleImage()
+            let other = try makeSolidImage(width: 2, height: 2, red: 1, green: 0, blue: 0)
+            let standard = try store.fileURL(for: image, id: id, pixelScale: 1)
+            let retina = try await store.prepareFileURL(for: image, id: id, pixelScale: 2)
+            #expect(retina != standard)
+            #expect(ImagePixelScale.ofImageFile(at: retina) == 2)
+            #expect(try store.fileURL(for: image, id: id, pixelScale: 2.0001) == retina)
+            let changed = try store.fileURL(for: other, id: id, pixelScale: 2)
+            #expect(changed != retina)
+            #expect(try Data(contentsOf: changed) == ImageUtilities.pngData(from: other, pixelScale: 2))
+            #expect(try Data(contentsOf: standard) == ImageUtilities.pngData(from: image))
+            #expect(try Data(contentsOf: retina) == ImageUtilities.pngData(from: image, pixelScale: 2))
+        }
+    }
+
+    @Test("An unusable scale does not prevent a repeat lookup", arguments: [CGFloat(0.001), .greatestFiniteMagnitude])
+    func repeatLookupWithUnusableScale(_ scale: CGFloat) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let image = try makeSampleImage()
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let id = UUID()
+            try #require(ImagePixelScale.normalized(scale) == 1)
+            let url = try store.fileURL(for: image, id: id, pixelScale: scale)
+            #expect(try store.fileURL(for: image, id: id, pixelScale: scale) == url)
+            #expect(try await store.prepareFileURL(for: image, id: id, pixelScale: scale) == url)
+        }
+    }
+
+    @Test("concurrent requests for different pixels or DPI never join an earlier encode", arguments: [false, true])
+    func independentEncodesForDifferentPixelsOrScale(changeScale: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let gate = EncodeGate()
+            let store = QuickAccessDragFileStore(directory: dir.url, encoder: { gate.encode($0) })
+            let image = try makeSampleImage()
+            let other = try changeScale ? image : makeSolidImage(width: 2, height: 2, red: 1, green: 0, blue: 0)
+            let id = UUID()
+            let first = Task { try await store.prepareFileURL(for: image, id: id) }
+            defer { gate.releaseFirst() }
+            try #require(try await gate.waitForFirstStart())
+            let second = Task {
+                try await store.prepareFileURL(for: other, id: id, pixelScale: changeScale ? 2 : 1)
+            }
+            try #require(try await waitUntil(timeout: .seconds(3)) { gate.callCount == 2 })
+            gate.releaseFirst()
+            let firstURL = try await first.value
+            let secondURL = try await second.value
+            #expect(firstURL != secondURL)
+        }
+    }
+
+    @Test("saved PNG reuse checks the actual encoded type, dimensions and DPI")
+    func checksSavedPNGProperties() throws {
+        try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let large = try makeSolidImage(width: 4, height: 4, red: 1, green: 0, blue: 0)
+            let id = UUID()
+            let valid = try #require(ImageUtilities.pngData(from: image, pixelScale: 2))
+            let invalid = [
+                try #require(ImageEncoders.default.encode(image, format: .jpeg, quality: 0.8, pixelScale: 2)),
+                try #require(ImageUtilities.pngData(from: large, pixelScale: 2)),
+                try #require(ImageUtilities.pngData(from: image)),
+            ]
+            for data in invalid + [valid] {
+                let file = try ScreenshotFileDestination(suggested: dir.url.appendingPathComponent("Saved.png")).write(data)
+                store.recordSavedPNG(file, data: data, for: image, id: id, pixelScale: 2)
+                let reused = store.savedPNGData(file, for: image, id: id, pixelScale: 2)
+                #expect(reused == (data == valid ? valid : nil))
+            }
+        }
+    }
+
+    @Test("managed PNG reads require the same export, pixels and DPI and stay off the main thread")
+    func managedPNGRequiresMatchingExport() async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let other = try makeSampleImage()
+            let id = UUID()
+            let url = try await store.prepareFileURL(for: image, id: id, pixelScale: 2)
+            let file = try #require(SavedScreenshotFile(url))
+            let data = try #require(ImageUtilities.pngData(from: image, pixelScale: 2))
+            #expect(store.savedPNGData(file, for: image, id: id, pixelScale: 2) == data)
+            #expect(store.savedPNGData(file, for: other, id: id, pixelScale: 2) == nil)
+            #expect(store.savedPNGData(file, for: image, id: UUID(), pixelScale: 2) == nil)
+            #expect(store.savedPNGData(file, for: image, id: id, pixelScale: 1) == nil)
+            await MainActor.run {
+                #expect(store.savedPNGData(file, for: image, id: id, pixelScale: 2) == nil)
+            }
+        }
+    }
+
+    @Test("file metadata is bounded and does not extend the lifetime of a capture")
+    func savedPNGMetadataIsBoundedAndDoesNotRetainPixels() throws {
+        try withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            weak var source: CGImage?
+            try autoreleasepool {
+                let image = try makeSampleImage()
+                source = image
+                let first = UUID()
+                let data = try #require(ImageUtilities.pngData(from: image))
+                let file = try ScreenshotFileDestination(suggested: dir.url.appendingPathComponent("Saved.png")).write(data)
+                _ = try store.fileURL(for: image, id: first)
+                store.recordSavedPNG(file, data: data, for: image, id: first, pixelScale: 1)
+                #expect(store.savedPNGData(file, for: image, id: first, pixelScale: 1) == data)
+                for _ in 0..<20 {
+                    store.recordSavedPNG(file, data: data, for: image, id: UUID(), pixelScale: 1)
+                }
+                #expect(store.savedPNGData(file, for: image, id: first, pixelScale: 1) == nil)
+                #expect(file.currentURL != nil)
+            }
+            #expect(source == nil)
+        }
+    }
+
+    @Test("released or cancelled drag files cannot evict a saved PNG's provenance")
+    func releasedDragsDoNotDisplaceSavedPNG() async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url)
+            let image = try makeSampleImage()
+            let id = UUID()
+            let data = try #require(ImageUtilities.pngData(from: image))
+            let saved = try ScreenshotFileDestination(suggested: dir.url(named: "Saved.png")).write(data)
+            store.recordSavedPNG(saved, data: data, for: image, id: id, pixelScale: 1)
+            for index in 0..<24 {
+                let dragID = index == 0 ? id : UUID()
+                let url = try await store.prepareFileURL(for: image, id: dragID)
+                if index.isMultiple(of: 2) {
+                    store.releaseCacheEntry(for: dragID)
+                    #expect(FileManager.default.isReadableFile(atPath: url.path))
+                } else {
+                    try await store.removeFileAsync(for: dragID)
+                    #expect(!FileManager.default.fileExists(atPath: url.path))
+                }
+            }
+            #expect(store.savedPNGData(saved, for: image, id: id, pixelScale: 1) == data)
+        }
+    }
+
+    @Test("managed paths with a changed ctime are neither reused nor deleted", arguments: [false, true], [false, true])
+    func preservesEditedFileWithRestoredModificationTime(lookupFirst: Bool, metadataOnly: Bool) async throws {
+        try await withTemporaryDirectory(prefix: "QuickAccessDragFileStoreTests") { dir in
+            let store = QuickAccessDragFileStore(directory: dir.url, staleFileAge: 60)
+            let image = try makeSampleImage()
+            let id = UUID()
+            let url = try await store.prepareFileURL(for: image, id: id)
+            let written = try #require(SavedScreenshotFile(url))
+            let original = try Data(contentsOf: url)
+            let replacement = metadataOnly ? original : Data(repeating: 0xA5, count: original.count)
+            var info = stat()
+            try #require(lstat(url.path, &info) == 0)
+            if metadataOnly {
+                try #require(chmod(url.path, info.st_mode ^ S_IXUSR) == 0)
+            } else {
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.write(contentsOf: replacement)
+                try #require(futimens(handle.fileDescriptor, [info.st_atimespec, info.st_mtimespec]) == 0)
+                try handle.close()
+            }
+            try #require(DeliveryFileIdentity.of(url) == written.identity)
+            #expect(written.currentURL == nil)
+            if lookupFirst { #expect(store.cachedFileURL(for: id) == nil) }
+            try await store.removeFileAsync(for: id)
+            #expect(try store.pruneStaleFiles(referenceDate: Date().addingTimeInterval(120)).isEmpty)
+            #expect(try Data(contentsOf: url) == replacement)
         }
     }
 

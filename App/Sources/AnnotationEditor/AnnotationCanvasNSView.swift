@@ -354,9 +354,11 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
     var currentTool: AnnotationTool = .select {
+        willSet {
+            if currentTool != newValue { resetModifierGestures(keepingConsumedKey: true) }
+        }
         didSet {
             guard oldValue != currentTool else { return }
-            resetModifierGestures(keepingConsumedKey: true)
             sourceImageLayer.magnificationFilter = currentTool == .ruler ? .nearest : .linear
             cancelStudioRulerEdit()
         }
@@ -537,7 +539,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     func resetModifierGestures(keepingConsumedKey: Bool = false) {
-        endCopyDrag()
+        finishInterruptedDrag()
         let wasHeld = centerLock.gesture.isHeld
         if keepingConsumedKey {
             centerLock.gesture.reset()
@@ -2294,8 +2296,8 @@ final class AnnotationCanvasNSView: NSView {
 
     func handleEscapeDuringDrag() -> Bool {
         guard !isEffectivelyInteractionDisabled else { return false }
-        // Copies are already in the document. Let Escape continue to deselect them.
-        endCopyDrag()
+        // The drag is already reflected in the document. Escape can still deselect it.
+        finishInterruptedDrag()
         guard rulerEdit != nil else { return false }
         if let rulerSession {
             rulerSession.cancelGesture()
@@ -2322,7 +2324,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        endCopyDrag()
+        finishInterruptedDrag()
         guard acceptsPointerInput else { return }
         let wantsCopy = canCopyDrag(with: event.modifierFlags)
         if isDeferringZoomRasterization {
@@ -2570,6 +2572,54 @@ final class AnnotationCanvasNSView: NSView {
         invalidateDynamicImageMutation(previous: oldSelection, current: interactiveBounds(for: copy, isSelected: true))
     }
 
+    private func finishInterruptedDrag() {
+        if endCopyDrag() { return }
+        if let target = dragObjectRef {
+            // Seal any movement and invalidate prepared exports even if a sheet swallows mouseUp.
+            finishObjectDrag(target)
+        } else if currentTool == .loupe, let preview = lastPreviewDirtyImageRect {
+            // Creation has no document edit until release. Discard the draft and any late release.
+            clearDragTracking()
+            invalidateDynamicImageMutation(previous: preview, current: nil)
+        } else {
+            return
+        }
+        applyCursorIfNeeded(.arrow)
+    }
+
+    private func clearDragTracking() {
+        isDragging = false
+        dragStart = nil
+        dragCurrent = nil
+        dragObjectID = nil
+        dragObjectRef = nil
+        lastPreviewDirtyImageRect = nil
+    }
+
+    private func finishObjectDrag(_ target: any AnnotationObject) {
+        let wasResizing = activeResizeHandle != nil
+        if hasBegunObjectDrag { document?.endDrag() }
+        hasBegunObjectDrag = false
+        clearDragTracking()
+        activeResizeHandle = nil
+        resizeOriginalBounds = nil
+        resizeOriginalTextFontSize = nil
+        resizeOriginalFreehandPoints = nil
+        resizeOriginalEndpoints = nil
+        resizeOriginalLineControlPoint = nil
+
+        if wasResizing {
+            invalidateStaticImageMutation(previous: nil, current: renderBounds(for: target))
+        } else {
+            redrawSettledObject(target)
+        }
+        invalidateDynamicImageMutation(
+            previous: interactiveBounds(for: target, isSelected: true),
+            current: document?.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+        )
+        onDocumentChanged?()
+    }
+
     private func redrawSettledObject(_ object: (any AnnotationObject)?) {
         // Only these objects trade rendering quality for speed during a drag.
         guard let object, object is PixelateObject || object is LoupeObject else { return }
@@ -2582,11 +2632,7 @@ final class AnnotationCanvasNSView: NSView {
         guard copyDrag != nil else { return false }
         let target = dragObjectRef
         copyDrag = nil
-        dragObjectID = nil
-        dragObjectRef = nil
-        dragStart = nil
-        dragCurrent = nil
-        isDragging = false
+        clearDragTracking()
         redrawSettledObject(target)
         if let target, target !== document?.selectedObject {
             invalidateDynamicImageMutation(
@@ -2605,7 +2651,7 @@ final class AnnotationCanvasNSView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard !isEffectivelyInteractionDisabled else {
-            endCopyDrag()
+            finishInterruptedDrag()
             return
         }
         if rulerSession?.isPanning == true {
@@ -2864,6 +2910,7 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
         guard !isEffectivelyInteractionDisabled else {
+            finishInterruptedDrag()
             isDragging = false
             return
         }
@@ -2894,6 +2941,10 @@ final class AnnotationCanvasNSView: NSView {
         guard let doc = document, let origin = dragStart else {
             isDragging = false; return
         }
+        if let target = dragObjectRef {
+            finishObjectDrag(target)
+            return
+        }
         let previousPreviewRect = lastPreviewDirtyImageRect
         lastPreviewDirtyImageRect = nil
         let previousSelectedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
@@ -2906,45 +2957,12 @@ final class AnnotationCanvasNSView: NSView {
         let start = drag.start
         let end = drag.end
 
-        if activeResizeHandle != nil {
-            doc.endDrag()
-            let resizedObject = doc.selectedObject
-            let resizedStaticRect = resizedObject.map { renderBounds(for: $0) }
-            let resizedRect = resizedObject.map { interactiveBounds(for: $0, isSelected: true) }
-            dragObjectID = nil
-            dragObjectRef = nil
-            activeResizeHandle = nil
-            resizeOriginalBounds = nil
-            resizeOriginalTextFontSize = nil
-            resizeOriginalFreehandPoints = nil
-            resizeOriginalEndpoints = nil
-            resizeOriginalLineControlPoint = nil
-            isDragging = false
-            dragStart = nil
-            dragCurrent = nil
-            invalidateStaticImageMutation(previous: resizedStaticRect, current: resizedStaticRect)
-            invalidateDynamicImageMutation(previous: previousSelectedRect, current: resizedRect)
-            onDocumentChanged?()
-            return
-        }
-
         let scale = effectiveZoomScale
         let objectCountBefore = doc.objects.count
         let hadSpotlightBefore = doc.hasSpotlights
         let finishedFreehandRect = activeFreehand.map { renderBounds(for: $0) }
-        let draggedObject = dragObjectRef ?? dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
-        if currentTool == .select {
-            if hasBegunObjectDrag { doc.endDrag() }
-            dragObjectID = nil
-            dragObjectRef = nil
-            activeResizeHandle = nil
-            resizeOriginalBounds = nil
-            resizeOriginalTextFontSize = nil
-            resizeOriginalFreehandPoints = nil
-            resizeOriginalEndpoints = nil
-            resizeOriginalLineControlPoint = nil
-        } else {
+        if currentTool != .select {
             switch currentTool {
             case .arrow:
                 if hypot(end.x - start.x, end.y - start.y) > 5 / scale {
@@ -3022,9 +3040,7 @@ final class AnnotationCanvasNSView: NSView {
             }
         }
 
-        isDragging = false
-        dragStart = nil
-        dragCurrent = nil
+        clearDragTracking()
         let newSelectedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
         var combinedPrevDynamic = CGRect.null
         if let prevPreview = previousPreviewRect, !prevPreview.isNull {
@@ -3044,8 +3060,6 @@ final class AnnotationCanvasNSView: NSView {
                 current: renderBounds(for: added),
                 requiresFullCanvas: needsFullStatic
             )
-        } else if currentTool == .select {
-            redrawSettledObject(draggedObject)
         }
         invalidateDynamicImageMutation(
             previous: combinedPrevDynamic.isNull ? nil : combinedPrevDynamic,
@@ -3332,7 +3346,7 @@ final class AnnotationCanvasNSView: NSView {
 
         let finalText = editor.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let origin = editor.imageOrigin
-        let boxSize = editor.boxSize
+        let boxSize = editor.boxSizeForCommit(text: finalText)
         let editorFillColor = editor.fillColor.map(AnnotationColor.init(nsColor:))
         let editorOutlineColor = editor.boxOutlineColor.map(AnnotationColor.init(nsColor:))
         let editorGlyphStrokeColor = editor.glyphStrokeColor.map(AnnotationColor.init(nsColor:))

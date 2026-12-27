@@ -5,13 +5,32 @@ import Testing
 
 @Suite("Loupe object")
 struct LoupeObjectTests {
+    private final class SampleProbe: AnnotationObject, @unchecked Sendable {
+        let id = ObjectID()
+        var style = StrokeStyle()
+        var bounds: CGRect
+        var canvases: [CGSize] = []
+
+        init(bounds: CGRect) { self.bounds = bounds }
+
+        func render(in context: CGContext) {
+            canvases.append(CGSize(width: context.width, height: context.height))
+        }
+
+        func hitTest(point: CGPoint, threshold: CGFloat) -> Bool { false }
+        func move(by delta: CGSize) { bounds = bounds.offsetBy(dx: delta.width, dy: delta.height) }
+        func copy() -> any AnnotationObject { SampleProbe(bounds: bounds) }
+    }
+
     private let white = TestRGBA.white.cgColor
     private let red = TestRGBA.red.cgColor
     private let green = TestRGBA.green.cgColor
 
     /// An image with filled rects given in top-left coordinates.
-    private func image(_ width: Int, _ height: Int, _ rects: [(CGRect, CGColor)]) throws -> CGImage {
-        let ctx = try makeBitmapContext(width: width, height: height)
+    private func image(
+        _ width: Int, _ height: Int, _ rects: [(CGRect, CGColor)], colorSpace: CGColorSpace? = nil
+    ) throws -> CGImage {
+        let ctx = try makeBitmapContext(width: width, height: height, colorSpace: colorSpace)
         ctx.setFillColor(white)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         for (rect, color) in rects {
@@ -154,7 +173,102 @@ struct LoupeObjectTests {
         #expect(rows[150][60] == .white)
     }
 
+    @Test("Large settled loupes respect both bitmap budgets, including oversized single sprites")
+    func spriteByteBudgets() throws {
+        let ctx = try makeBitmapContext(width: 128, height: 128)
+        ctx.scaleBy(x: 2, y: 2)
+        for radius: CGFloat in [350, 352, 354, 356] {
+            loupe(32, radius, radius: radius).render(in: ctx)
+        }
+        let resized = LoupeObject.cachedSpriteBytes
+        #expect(resized.glass > 0 && resized.ring > 0)
+        #expect(resized.glass <= 16 * 1024 * 1024)
+        #expect(resized.ring <= 16 * 1024 * 1024)
+
+        ctx.scaleBy(x: 1.5, y: 1.5)
+        loupe(20, 360, radius: 360).render(in: ctx)
+        let oversized = LoupeObject.cachedSpriteBytes
+        #expect(oversized.glass <= 16 * 1024 * 1024)
+        #expect(oversized.ring <= 16 * 1024 * 1024)
+    }
+
+    @Test("A large live loupe keeps the ring and redactions, then restores the soft shadow", arguments: [2, 4])
+    func largePreviewAndSettledRendering(scale: Int) throws {
+        let secret = CGRect(x: 170, y: 170, width: 20, height: 20)
+        let source = try image(360, 360, [(secret, red)])
+        let mask = PixelateObject(rect: secret, mode: .solid)
+        mask.style = StrokeStyle(color: .black)
+        let object = loupe(180, 180, radius: 160)
+        func draw(_ objects: [any AnnotationObject], interactive: Bool, image: CGImage? = nil) throws -> CGImage {
+            let ctx = try makeBitmapContext(width: 360 * scale, height: 360 * scale)
+            ctx.translateBy(x: 0, y: CGFloat(360 * scale))
+            ctx.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            let index = try #require(objects.firstIndex { $0 === object })
+            AnnotationRenderer.drawLoupe(
+                object, at: index, in: objects, sourceImage: image ?? source, in: ctx, isInteractive: interactive
+            )
+            return try #require(ctx.makeImage())
+        }
+        func pixel(_ image: CGImage, at x: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            samplePixel(image, x: x * scale, y: 180 * scale)
+        }
+        let clear = try draw([object], interactive: true)
+        #expect(pixel(clear, at: 165).r > 240)
+        let outside = try draw([object], interactive: true, image: image(16, 16, []))
+        let glass = pixel(outside, at: 180)
+        #expect(glass.a == 255 && glass.r < 60 && glass.g < 60 && glass.b < 60)
+        #expect(pixel(outside, at: 343).a == 0)
+        for objects: [any AnnotationObject] in [[mask, object], [object, mask]] {
+            let preview = try draw(objects, interactive: true)
+            #expect(pixel(preview, at: 165).r < 10)
+            #expect(pixel(preview, at: 340).b > 200)
+            #expect(pixel(preview, at: 343).a == 0)
+            let settled = try draw(objects, interactive: false)
+            #expect(pixel(settled, at: 165).r < 10)
+            #expect(pixel(settled, at: 343).a > 0)
+        }
+    }
+
     // MARK: - Privacy
+
+    @Test("An ordinary cropped loupe keeps its original sampling geometry")
+    func ordinaryCroppedLoupe() {
+        let lens = loupe(156.8, 238, radius: 143.1, magnification: 1.5)
+        let crop = CGRect(x: 24, y: 125, width: 203, height: 53)
+        #expect(lens.sampleRect(visibleIn: crop) == lens.sampleRect)
+    }
+
+    @Test("A cropped loupe composites only the visible sample and still masks secrets", arguments: [false, true])
+    func croppedLoupeSample(redactedFirst: Bool) throws {
+        let crop = CGRect(x: 100, y: 2155, width: 150, height: 95)
+        let secret = CGRect(x: 170, y: 2190, width: 20, height: 20)
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        let source = try image(360, 4400, [
+            (secret, red),
+            (CGRect(x: 205, y: 2185, width: 10, height: 10), green),
+            (CGRect(x: 140, y: 2225, width: 80, height: 1), TestRGBA.black.cgColor),
+        ], colorSpace: p3)
+        let probe = SampleProbe(bounds: secret)
+        let lens = loupe(secret.midX, secret.midY, radius: 2100)
+        let mask = PixelateObject(rect: secret, mode: .solid)
+        mask.style.color = .black
+        let objects: [any AnnotationObject] = redactedFirst ? [probe, mask, lens] : [probe, lens, mask]
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: objects, cropRect: crop))
+        let rows = try pixels(output)
+
+        // The sample includes interpolation and color-conversion margins.
+        #expect(probe.canvases == [crop.size, CGSize(width: 79, height: 84)])
+        #expect(rows[45][65] == .black) // Inside the enlargement but outside the original mask.
+        #expect(rows[25][140].g > 245 && rows[25][140].r < 10)
+        #expect(!rows.joined().contains(where: isReddish))
+
+        // Both circles fill the crop. The smaller one uses the uncut sample.
+        lens.radius = 240
+        let reference = try #require(AnnotationRenderer.render(sourceImage: source, objects: objects, cropRect: crop))
+        let expected = try pixels(reference)
+        let differences = zip(rows.joined(), expected.joined()).count { $0 != $1 }
+        #expect(differences == 0)
+    }
 
     /// Compares with a loupe over an image that never contained the secret in the first place.
     @Test("Redacted content never shows up in a loupe, whatever the order", arguments: RedactionMode.allCases, [false, true])

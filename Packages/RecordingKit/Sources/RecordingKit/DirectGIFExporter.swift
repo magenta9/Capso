@@ -8,7 +8,7 @@ import SharedKit
 /// Immutable, single-source-of-truth plan for direct animated GIF export.
 ///
 /// Guarantees:
-/// - Actual submitted frames never exceed `maxFrameCount`.
+/// - Accepted samples and output images each stay within `maxFrameCount`, including split delays.
 /// - Dimensions, per-frame pixel count, and total estimated uncompressed RGBA8 bytes stay within
 ///   budget using overflow-safe arithmetic.
 /// - Long clips (> 600s) smoothly drop below 1 fps with a single rational `CMTime` `frameDuration`.
@@ -50,13 +50,13 @@ public struct DirectGIFExportPlan: Sendable, Equatable {
     /// Computes the next minimum PTS (in seconds) to accept after capturing a frame at `pts`.
     /// Aligns to the next rational grid step past `pts` so VFR static gaps cannot cause
     /// subsequent high-frame-rate bursts to exhaust `maxFrameCount` and truncate the tail.
-    func nextSampleTime(after pts: Double, emittedCount: Int) -> Double {
+    func nextSampleTime(after pts: Double, sampleCount: Int) -> Double {
         let step = frameDuration.seconds
         guard step.isFinite, step > 0 else {
-            return sampleTime(at: emittedCount + 1)
+            return sampleTime(at: sampleCount)
         }
         let clampedPTS = max(0, pts)
-        let nextGridIndex = max(emittedCount + 1, Int(floor((clampedPTS + 1e-6) / step)) + 1)
+        let nextGridIndex = max(sampleCount, Int(floor((clampedPTS + 1e-6) / step)) + 1)
         let gridTime = sampleTime(at: nextGridIndex)
         let minDelayStep = min(step, 0.02)
         return max(gridTime, clampedPTS + minDelayStep) - 1e-6
@@ -353,7 +353,8 @@ enum DirectGIFExporter {
                 let gifWriter = try StreamingGIFWriter(
                     url: stagingURL,
                     plan: plan,
-                    totalSeconds: totalSeconds
+                    totalSeconds: totalSeconds,
+                    cancellationFlag: flag
                 )
                 defer { gifWriter.discard() }
 
@@ -383,7 +384,7 @@ enum DirectGIFExporter {
                         if !accepted {
                             return false
                         }
-                        nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
+                        nextSampleTime = plan.nextSampleTime(after: pts, sampleCount: gifWriter.sampleCount)
 
                         tracker.reportPTS(
                             pts,
@@ -407,7 +408,7 @@ enum DirectGIFExporter {
                     reader.cancelReading()
                 }
 
-                try gifWriter.finalize(cancellationFlag: flag) {
+                try gifWriter.finalize {
                     tracker.report(fraction: 0.98)
                 }
             }

@@ -10,7 +10,6 @@ public enum ClipboardPinContentResult: Sendable {
 
 @MainActor
 public enum ClipboardPinContentReader {
-    private static let padding = NSEdgeInsets(top: 24, left: 26, bottom: 24, right: 26)
     private static let maxTextLength = 100_000
     private static let maxRichDataSize = 4 * 1_024 * 1_024
     nonisolated private static let maxEncodedImageSize = 128 * 1_024 * 1_024
@@ -466,6 +465,7 @@ public enum ClipboardPinContentReader {
             return .tooLarge
         }
 
+        let card = ClipboardPinTextCard(visibleFrame: visibleFrame)
         let urls = fileURLs(from: pasteboard)
         if urls.count == 1, ImageFileReader.isSupported(urls[0]) {
             switch readImage(at: urls[0]) {
@@ -476,7 +476,7 @@ public enum ClipboardPinContentReader {
         }
         if !urls.isEmpty,
            let text = fileListText(for: urls),
-           let image = renderCard(plainAttributedString(text), visibleFrame: visibleFrame) {
+           let image = card.render(text) {
             return .image(image)
         }
 
@@ -484,7 +484,7 @@ public enum ClipboardPinContentReader {
             let content = attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
             if !content.isEmpty {
                 guard attributed.length <= maxTextLength else { return .tooLarge }
-                if let image = renderCard(attributed, visibleFrame: visibleFrame) {
+                if let image = card.render(attributed) {
                     return .image(image)
                 }
             }
@@ -499,7 +499,7 @@ public enum ClipboardPinContentReader {
         if let html = htmlData.flatMap({ String(data: $0, encoding: .utf8) }) ?? pasteboard.string(forType: .html),
            let text = htmlText(fromHTML: html) {
             guard text.utf16.count <= maxTextLength else { return .tooLarge }
-            if let image = renderCard(plainAttributedString(text), visibleFrame: visibleFrame) {
+            if let image = card.render(text) {
                 return .image(image)
             }
         }
@@ -509,8 +509,7 @@ public enum ClipboardPinContentReader {
             return .unsupported
         }
 
-        let pathURL = URL(fileURLWithPath: text)
-        if text.hasPrefix("/"), ImageFileReader.isSupported(pathURL) {
+        if let pathURL = imageFileURL(from: text) {
             switch readImage(at: pathURL) {
             case let .image(image): return .image(image)
             case .tooLarge: return .tooLarge
@@ -523,7 +522,7 @@ public enum ClipboardPinContentReader {
             return .image(image)
         }
 
-        guard let image = renderCard(plainAttributedString(text), visibleFrame: visibleFrame) else {
+        guard let image = card.render(text) else {
             return .unsupported
         }
         return .image(image)
@@ -531,8 +530,8 @@ public enum ClipboardPinContentReader {
 
     /// Asynchronous variant of `render(from:visibleFrame:)` that freezes
     /// immutable pasteboard payloads and `changeCount` on `@MainActor` before
-    /// crossing any `await`, then performs ImageIO decoding and file inspection
-    /// off the main thread without re-reading changed pasteboard contents.
+    /// crossing any `await`, then performs ImageIO decoding, file inspection and
+    /// plain text rendering off the main thread without re-reading changed contents.
     public static func renderAsync(
         from pasteboard: NSPasteboard = .general,
         visibleFrame: CGRect? = nil,
@@ -554,7 +553,7 @@ public enum ClipboardPinContentReader {
         readFileOverride: (@Sendable (URL) async -> CGImage?)?,
         decodeDataOverride: (@Sendable (Data) async -> CGImage?)?
     ) async -> ClipboardPinContentResult {
-        let resolvedVisibleFrame = visibleFrame ?? NSScreen.main?.visibleFrame
+        let card = ClipboardPinTextCard(visibleFrame: visibleFrame)
         let initialChangeCount = pasteboard.changeCount
         let rtfdData = pasteboard.data(forType: .rtfd)
         let rtfData = pasteboard.data(forType: .rtf)
@@ -596,17 +595,16 @@ public enum ClipboardPinContentReader {
             case .unsupported: break
             }
         }
-        if !urls.isEmpty,
-           let text = fileListText(for: urls),
-           let image = renderCard(plainAttributedString(text), visibleFrame: resolvedVisibleFrame) {
-            return .image(image)
+        if !urls.isEmpty, let text = fileListText(for: urls) {
+            if let image = await card.renderAsync(text) { return .image(image) }
+            guard !Task.isCancelled else { return .unsupported }
         }
 
         if let attributed = attributedText(rtfdData: rtfdData, rtfData: rtfData) {
             let content = attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
             if !content.isEmpty {
                 guard attributed.length <= maxTextLength else { return .tooLarge }
-                if let image = renderCard(attributed, visibleFrame: resolvedVisibleFrame) {
+                if let image = card.render(attributed) {
                     return .image(image)
                 }
             }
@@ -664,9 +662,8 @@ public enum ClipboardPinContentReader {
         if let html = htmlString,
            let text = htmlText(fromHTML: html) {
             guard text.utf16.count <= maxTextLength else { return .tooLarge }
-            if let image = renderCard(plainAttributedString(text), visibleFrame: resolvedVisibleFrame) {
-                return .image(image)
-            }
+            if let image = await card.renderAsync(text) { return .image(image) }
+            guard !Task.isCancelled else { return .unsupported }
         }
 
         guard let text = plainString?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -674,8 +671,7 @@ public enum ClipboardPinContentReader {
             return .unsupported
         }
 
-        let pathURL = URL(fileURLWithPath: text)
-        if text.hasPrefix("/"), ImageFileReader.isSupported(pathURL) {
+        if let pathURL = imageFileURL(from: text) {
             let imageResult: ImageReadResult
             if let readFileOverride {
                 if let image = await readFileOverride(pathURL) {
@@ -700,7 +696,7 @@ public enum ClipboardPinContentReader {
             return .image(image)
         }
 
-        guard let image = renderCard(plainAttributedString(text), visibleFrame: resolvedVisibleFrame) else {
+        guard let image = await card.renderAsync(text) else {
             return .unsupported
         }
         return .image(image)
@@ -812,69 +808,10 @@ public enum ClipboardPinContentReader {
         return .image(image)
     }
 
-    private static func plainAttributedString(_ text: String) -> NSAttributedString {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byWordWrapping
-        return NSAttributedString(
-            string: text,
-            attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 18, weight: .regular),
-                .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: paragraph,
-            ]
-        )
-    }
-
-    private static func renderCard(
-        _ attributed: NSAttributedString,
-        visibleFrame: CGRect?
-    ) -> CGImage? {
-        let screenFrame = visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let maxContentWidth = max(320, min(760, screenFrame.width * 0.72))
-        let measured = attributed.boundingRect(
-            with: NSSize(width: maxContentWidth, height: .greatestFiniteMagnitude),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        let maxWidth = ceil(maxContentWidth + padding.left + padding.right)
-        let width = min(maxWidth, max(320, ceil(measured.width + padding.left + padding.right)))
-        let height = min(8_000, max(120, ceil(measured.height + padding.top + padding.bottom)))
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                data: nil,
-                width: Int(width),
-                height: Int(height),
-                bitsPerComponent: 8,
-                bytesPerRow: Int(width) * 4,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else {
-            return nil
-        }
-
-        context.translateBy(x: 0, y: height)
-        context.scaleBy(x: 1, y: -1)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-        defer { NSGraphicsContext.restoreGraphicsState() }
-
-        NSColor.textBackgroundColor.usingColorSpace(.sRGB)?.setFill()
-        NSBezierPath(
-            roundedRect: NSRect(x: 0, y: 0, width: width, height: height),
-            xRadius: 14,
-            yRadius: 14
-        ).fill()
-        attributed.draw(
-            with: NSRect(
-                x: padding.left,
-                y: padding.top,
-                width: width - padding.left - padding.right,
-                height: height - padding.top - padding.bottom
-            ),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
-        )
-        return context.makeImage()
+    private static func imageFileURL(from text: String) -> URL? {
+        guard text.hasPrefix("/") else { return nil }
+        let url = URL(fileURLWithPath: text)
+        return ImageFileReader.isSupported(url) ? url : nil
     }
 
     private static func clipboardColor(from text: String) -> NSColor? {
@@ -882,6 +819,7 @@ public enum ClipboardPinContentReader {
             return hexadecimal
         }
 
+        guard text.utf8.contains(UInt8(ascii: ",")) else { return nil }
         let lowercased = text.lowercased()
         let components: Substring
         if lowercased.hasPrefix("rgb("), lowercased.hasSuffix(")") {

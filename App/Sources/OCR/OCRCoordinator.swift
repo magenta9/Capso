@@ -235,9 +235,10 @@ final class OCRCoordinator {
             guard !Task.isCancelled else { return }
             do {
                 let regions = try await recognize(image, options.detectLinks)
+                let links = options.detectLinks ? await OCRContent.links(in: regions) : []
                 guard let self, generation == request, !Task.isCancelled else { return }
                 task = nil
-                window?.session.display(regions, separator: options.separator, detectLinks: options.detectLinks)
+                window?.session.display(regions, separator: options.separator, links: links)
             } catch {
                 guard let self, generation == request, !Task.isCancelled else { return }
                 task = nil

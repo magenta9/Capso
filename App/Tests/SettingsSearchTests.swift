@@ -91,6 +91,36 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(entries.contains { $0.id == .item(.selectionSnapping) })
     }
 
+    func testRepeatedQueryTracksLanguagePresetContentAndConditionalRows() throws {
+        let vm = try model()
+        let cache = SettingsSearch.MatchCache()
+        func results(_ query: String, locale: String = "en") -> [SettingsSearch.Target] {
+            SettingsSearch.matches(query, viewModel: vm, updateManager: nil, cache: cache,
+                                   locale: Locale(identifier: locale)) { key in
+                key == "Launch at Login" && locale == "zh-Hans" ? "登录时启动" : key
+            }.map(\.id)
+        }
+        XCTAssertTrue(results("登录时启动").isEmpty)
+        XCTAssertEqual(results("登录时启动", locale: "zh-Hans"), [.item(.launchAtLogin)])
+        XCTAssertTrue(results("登录时启动").isEmpty)
+
+        let preset = CapturePreset.fixedSize(width: 800, height: 600, name: "Demo 100%")
+        vm.capturePresetsEnabled = true
+        vm.customCapturePresets = [preset]
+        XCTAssertEqual(results("Demo 100%"), [.customPreset(0, preset)])
+        vm.customCapturePresets = [.fixedSize(width: 800, height: 600, name: "Renamed")]
+        XCTAssertTrue(results("Demo 100%").isEmpty)
+        vm.customCapturePresets.append(preset)
+        XCTAssertEqual(results("Demo 100%"), [.customPreset(1, preset)])
+        vm.capturePresetsEnabled = false
+        XCTAssertTrue(results("Demo 100%").isEmpty)
+
+        for enabled in [false, true, false] {
+            vm.screenshotTimestampEnabled = enabled
+            XCTAssertEqual(results("Timestamp Position").contains(.item(.screenshotTimestampPosition)), enabled)
+        }
+    }
+
     func testConditionalRowsFollowTheActualSettingsState() throws {
         let vm = try model()
         func has(_ item: SettingsItem) -> Bool {

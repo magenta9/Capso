@@ -1,6 +1,9 @@
 // Packages/SharedKit/Sources/SharedKit/Utilities/QuickAccessDragFileStore.swift
 import CoreGraphics
+import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum QuickAccessDragFileStoreError: Error, Equatable {
     case encodingFailed
@@ -21,19 +24,39 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     public let staleFileAge: TimeInterval
 
     private static let autoPruneInterval: TimeInterval = 300
+    private static let savedPNGMetadataLimit = 20
 
     private struct CacheKey: Hashable {
         let id: UUID
+        let source: ObjectIdentifier
         let format: ScreenshotOutputFormat
         let quality: Double
+        let pixelScale: CGFloat
+
+        init(id: UUID, image: CGImage, output: ScreenshotOutputOptions, pixelScale: CGFloat) {
+            self.id = id
+            self.source = ObjectIdentifier(image)
+            self.format = output.format
+            self.quality = output.quality
+            self.pixelScale = ImagePixelScale.normalized(pixelScale)
+        }
     }
 
     private struct CachedEntry {
         let file: SavedScreenshotFile
         let canonicalPath: String
-        let format: ScreenshotOutputFormat
-        let quality: Double
+        let key: CacheKey
+        // Do not retain full-resolution pixels or trust a recycled address.
+        weak var image: CGImage?
         var lastAccessedAt: Date
+    }
+
+    private struct SavedPNG {
+        let id: UUID
+        weak var image: CGImage?
+        let pixelScale: CGFloat
+        let file: SavedScreenshotFile
+        let digest: SHA256.Digest
     }
 
     private final class InFlightOperation: @unchecked Sendable {
@@ -131,8 +154,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         case produce(InFlightOperation, shouldAutoPrune: Bool)
     }
 
-    /// Protects only in-memory metadata (`cachedEntries`, `inFlightOperations`,
-    /// `issuedFiles`, `lastAutoPruneDate`). Never held across disk I/O, symlink
+    /// Protects in-memory metadata only. Never held across disk I/O, symlink
     /// resolution, or encoding.
     private let lock = NSLock()
     /// Dedicated serial queue for urgent drag-file writes and explicit removals.
@@ -150,10 +172,13 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     private let encoder: Encoder?
     private let onPruneDirectoryScan: (@Sendable () -> Void)?
     private var cachedEntries: [UUID: CachedEntry] = [:]
+    // Only provenance, never pixels. User files stay outside the managed
+    // file table so drag cleanup and pruning cannot acquire ownership.
+    private var savedPNGs: [SavedPNG] = []
     private var inFlightOperations: [CacheKey: InFlightOperation] = [:]
     // A released drag file can outlive its cache pin. Keep its writer's
     // identity until pruning so a replacement never inherits its expiry.
-    private var issuedFiles: [String: DeliveryFileIdentity] = [:]
+    private var issuedFiles: [String: SavedScreenshotFile.Version] = [:]
     private var lastAutoPruneDate: Date?
 
     public init(
@@ -212,18 +237,25 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     /// an encode or blocking on in-flight work.
     public func cachedFileURL(
         for id: UUID,
-        output: ScreenshotOutputOptions = ScreenshotOutputOptions(format: .png, quality: 0.85)
+        output: ScreenshotOutputOptions = ScreenshotOutputOptions(format: .png, quality: 0.85),
+        matching image: CGImage? = nil,
+        pixelScale: CGFloat? = nil
     ) -> URL? {
-        cachedFile(for: id, output: output)?.url
+        cachedFile(for: id, output: output, matching: image, pixelScale: pixelScale)?.url
     }
 
-    public func cachedFile(for id: UUID, output: ScreenshotOutputOptions) -> SavedScreenshotFile? {
+    public func cachedFile(
+        for id: UUID, output: ScreenshotOutputOptions,
+        matching image: CGImage? = nil, pixelScale: CGFloat? = nil
+    ) -> SavedScreenshotFile? {
         let candidate: CachedEntry? = lock.withLock {
             guard var cached = cachedEntries[id],
-                  cached.format == output.format,
-                  cached.quality == output.quality else {
+                  cached.key.format == output.format,
+                  cached.key.quality == output.quality else {
                 return nil
             }
+            if let image, cached.image !== image { return nil }
+            if let pixelScale, cached.key.pixelScale != ImagePixelScale.normalized(pixelScale) { return nil }
             cached.lastAccessedAt = Date()
             cachedEntries[id] = cached
             return cached
@@ -232,7 +264,44 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         if candidate.file.currentURL != nil { return candidate.file }
         lock.withLock {
             if cachedEntries[id]?.file == candidate.file {
-                cachedEntries.removeValue(forKey: id)
+                removeCacheEntryLocked(for: id)
+            }
+        }
+        return nil
+    }
+
+    /// Fingerprint the writer's bytes before discarding them. A file can be edited in
+    /// place while retaining its inode, size, modification time and image metadata.
+    public func recordSavedPNG(
+        _ file: SavedScreenshotFile, data: Data, for image: CGImage, id: UUID, pixelScale: CGFloat
+    ) {
+        guard !Thread.isMainThread else { return }
+        let entry = SavedPNG(
+            id: id, image: image, pixelScale: ImagePixelScale.normalized(pixelScale),
+            file: file, digest: SHA256.hash(data: data)
+        )
+        lock.withLock {
+            savedPNGs.removeAll { $0.image == nil || ($0.id == id && $0.file == file) }
+            if savedPNGs.count >= Self.savedPNGMetadataLimit { savedPNGs.removeFirst() }
+            savedPNGs.append(entry)
+        }
+    }
+
+    /// Synchronous file read. Call on the same background worker as fallback encoding.
+    public func savedPNGData(
+        _ file: SavedScreenshotFile?, for image: CGImage, id: UUID, pixelScale: CGFloat
+    ) -> Data? {
+        guard !Thread.isMainThread else { return nil }
+        let scale = ImagePixelScale.normalized(pixelScale)
+        let candidates = lock.withLock {
+            let managed = cachedEntries[id]?.file
+            return savedPNGs.reversed().filter {
+                $0.id == id && $0.image === image && $0.pixelScale == scale && ($0.file == file || $0.file == managed)
+            }
+        }
+        for candidate in candidates {
+            if let data = candidate.file.currentPNGData(matching: image, pixelScale: scale, digest: candidate.digest) {
+                return data
             }
         }
         return nil
@@ -257,8 +326,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             return preferredFileURL
         }
 
-        let key = CacheKey(id: id, format: output.format, quality: output.quality)
-        switch lookupOrStartOperation(for: id, key: key, output: output) {
+        let key = CacheKey(id: id, image: image, output: output, pixelScale: pixelScale)
+        switch lookupOrStartOperation(key: key, image: image, output: output) {
         case .cached(let cachedURL):
             return cachedURL
         case .join(let operation):
@@ -269,14 +338,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                     operation: operation,
                     key: key,
                     image: image,
-                    id: id,
                     output: output,
                     date: date,
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
                     template: template,
                     preEncodedData: preEncodedData,
-                    pixelScale: pixelScale,
                     shouldAutoPrune: shouldAutoPrune
                 )
             }
@@ -301,8 +368,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             return preferredFileURL
         }
 
-        let key = CacheKey(id: id, format: output.format, quality: output.quality)
-        switch lookupOrStartOperation(for: id, key: key, output: output) {
+        let key = CacheKey(id: id, image: image, output: output, pixelScale: pixelScale)
+        switch lookupOrStartOperation(key: key, image: image, output: output) {
         case .cached(let cachedURL):
             return cachedURL
         case .join(let operation):
@@ -312,14 +379,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 operation: operation,
                 key: key,
                 image: image,
-                id: id,
                 output: output,
                 date: date,
                 sourceAppName: sourceAppName,
                 sourceWindowTitle: sourceWindowTitle,
                 template: template,
                 preEncodedData: preEncodedData,
-                pixelScale: pixelScale,
                 shouldAutoPrune: shouldAutoPrune
             ).dragURL()
         }
@@ -334,7 +399,9 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
     }
 
-    private func markInFlightOperationsRemoved(for id: UUID) {
+    /// Synchronously stops pending work at its next cancellation check without doing file I/O.
+    /// Use only when abandoning every request for this ID. Remove cached files separately.
+    public func markInFlightOperationsRemoved(for id: UUID) {
         let matching: [InFlightOperation] = lock.withLock {
             inFlightOperations.compactMap { key, operation in
                 key.id == id ? operation : nil
@@ -354,9 +421,17 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         return matching.reduce(0) { $0 + $1.waiterCount }
     }
 
+    @discardableResult
+    private func removeCacheEntryLocked(for id: UUID) -> CachedEntry? {
+        guard let entry = cachedEntries.removeValue(forKey: id) else { return nil }
+        // A saved export may share the same ID as a temporary clipboard file.
+        savedPNGs.removeAll { $0.id == id && $0.file == entry.file }
+        return entry
+    }
+
     private func removeCachedFileOnIOQueue(for id: UUID) throws {
-        let removed = lock.withLock { cachedEntries.removeValue(forKey: id) }
-        guard let removed, try removed.file.identity.removeIfCurrent(at: removed.file.url) else { return }
+        let removed = lock.withLock { removeCacheEntryLocked(for: id) }
+        guard let removed, try removed.file.removeIfCurrent() else { return }
         lock.withLock { issuedFiles[removed.canonicalPath] = nil }
     }
 
@@ -364,9 +439,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     /// on disk so receiving apps or the clipboard can continue reading it until
     /// normal `staleFileAge` pruning removes it.
     public func releaseCacheEntry(for id: UUID) {
-        lock.withLock {
-            _ = cachedEntries.removeValue(forKey: id)
-        }
+        lock.withLock { _ = removeCacheEntryLocked(for: id) }
     }
 
     @discardableResult
@@ -381,19 +454,17 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     ).union(["jpg"])
 
     private func lookupOrStartOperation(
-        for id: UUID,
         key: CacheKey,
+        image: CGImage,
         output: ScreenshotOutputOptions
     ) -> LookupOutcome {
         while true {
-            if let cachedURL = cachedFileURL(for: id, output: output) {
+            if let cachedURL = cachedFileURL(for: key.id, output: output, matching: image, pixelScale: key.pixelScale) {
                 return .cached(cachedURL)
             }
 
             let decision: LookupOutcome? = lock.withLock {
-                if let cached = cachedEntries[id],
-                   cached.format == output.format,
-                   cached.quality == output.quality {
+                if let cached = cachedEntries[key.id], cached.key == key, cached.image === image {
                     return nil // Recheck the new entry's identity and readability outside the lock.
                 }
                 if let existing = inFlightOperations[key] {
@@ -420,14 +491,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         operation: InFlightOperation,
         key: CacheKey,
         image: CGImage,
-        id: UUID,
         output: ScreenshotOutputOptions,
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
         template: String?,
         preEncodedData: Data?,
-        pixelScale: CGFloat,
         shouldAutoPrune: Bool
     ) async {
         var producedResult: Result<SavedScreenshotFile, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
@@ -450,7 +519,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 return
             }
 
-            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: pixelScale) else {
+            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: key.pixelScale) else {
                 producedResult = .failure(.encodingFailed)
                 return
             }
@@ -473,7 +542,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             let writtenFile = try await runOnFileIOQueue {
                 try self.writeFileOnIOQueue(
                     data: data,
-                    id: id,
+                    key: key,
+                    image: image,
                     output: output,
                     preferredURL: preferredURL,
                     operation: operation
@@ -494,14 +564,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         operation: InFlightOperation,
         key: CacheKey,
         image: CGImage,
-        id: UUID,
         output: ScreenshotOutputOptions,
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
         template: String?,
         preEncodedData: Data?,
-        pixelScale: CGFloat,
         shouldAutoPrune: Bool
     ) throws -> SavedScreenshotFile {
         var producedResult: Result<SavedScreenshotFile, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
@@ -524,7 +592,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 throw QuickAccessDragFileStoreError.storageUnavailable
             }
 
-            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: pixelScale) else {
+            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: key.pixelScale) else {
                 producedResult = .failure(.encodingFailed)
                 throw QuickAccessDragFileStoreError.encodingFailed
             }
@@ -547,7 +615,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             let writtenFile = try fileIOQueue.sync {
                 try writeFileOnIOQueue(
                     data: data,
-                    id: id,
+                    key: key,
+                    image: image,
                     output: output,
                     preferredURL: preferredURL,
                     operation: operation
@@ -606,7 +675,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     private func writeFileOnIOQueue(
         data: Data,
-        id: UUID,
+        key: CacheKey,
+        image: CGImage,
         output: ScreenshotOutputOptions,
         preferredURL: URL,
         operation: InFlightOperation
@@ -615,17 +685,21 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             throw QuickAccessDragFileStoreError.storageUnavailable
         }
 
-        if let existing = cachedFile(for: id, output: output) {
+        if let existing = cachedFile(for: key.id, output: output, matching: image, pixelScale: key.pixelScale) {
             return existing
         }
 
         let file = try ScreenshotFileDestination(suggested: preferredURL).write(data)
+        if key.format == .png {
+            recordSavedPNG(file, data: data, for: image, id: key.id, pixelScale: key.pixelScale)
+        }
         let canonicalPath = Self.canonicalFilePath(for: file.url)
         lock.withLock {
-            issuedFiles[canonicalPath] = file.identity
-            cachedEntries[id] = CachedEntry(
-                file: file, canonicalPath: canonicalPath,
-                format: output.format, quality: output.quality, lastAccessedAt: Date()
+            removeCacheEntryLocked(for: key.id)
+            issuedFiles[canonicalPath] = file.version
+            cachedEntries[key.id] = CachedEntry(
+                file: file, canonicalPath: canonicalPath, key: key,
+                image: image, lastAccessedAt: Date()
             )
         }
         return file
@@ -648,8 +722,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         // Expire stale in-memory entries under the lock without performing disk I/O inside it.
         let activeCandidates: [(UUID, SavedScreenshotFile)] = lock.withLock {
             let activeInFlightIDs = Set(inFlightOperations.keys.map(\.id))
-            cachedEntries = cachedEntries.filter { id, entry in
-                activeInFlightIDs.contains(id) || entry.lastAccessedAt >= cutoff
+            for (id, entry) in cachedEntries where !activeInFlightIDs.contains(id) && entry.lastAccessedAt < cutoff {
+                removeCacheEntryLocked(for: id)
             }
             return cachedEntries.map { ($0.key, $0.value.file) }
         }
@@ -659,7 +733,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         if !missingEntries.isEmpty {
             lock.withLock {
                 for (id, file) in missingEntries where cachedEntries[id]?.file == file {
-                    cachedEntries.removeValue(forKey: id)
+                    removeCacheEntryLocked(for: id)
                 }
             }
         }
@@ -677,15 +751,15 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         )
         onPruneDirectoryScan?()
 
-        var staleCandidates: [(url: URL, canonicalPath: String, identity: DeliveryFileIdentity)] = []
+        var staleCandidates: [(file: SavedScreenshotFile, canonicalPath: String)] = []
         var missing = Set(issued.keys)
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
             let canonicalPath = "\(resolvedDirPath)/\(fileURL.lastPathComponent)"
             missing.remove(canonicalPath)
             guard !initialPreservedPaths.contains(canonicalPath),
-                  let identity = DeliveryFileIdentity.of(fileURL),
-                  identity.modificationDate < cutoff else { continue }
-            staleCandidates.append((fileURL, canonicalPath, identity))
+                  let file = SavedScreenshotFile(fileURL),
+                  file.identity.modificationDate < cutoff else { continue }
+            staleCandidates.append((file, canonicalPath))
         }
         lock.withLock {
             for path in missing where issuedFiles[path] == issued[path] {
@@ -704,11 +778,11 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             for candidate in staleCandidates {
                 // Legacy files can predate this store. For a known path, only
                 // the exact file we published is eligible for reclamation.
-                if let writer = currentIssued[candidate.canonicalPath], writer != candidate.identity { continue }
+                if let writer = currentIssued[candidate.canonicalPath], writer != candidate.file.version { continue }
                 guard !currentPreserved.contains(candidate.canonicalPath),
-                      try candidate.identity.removeIfCurrent(at: candidate.url) else { continue }
+                      try candidate.file.removeIfCurrent() else { continue }
                 lock.withLock { issuedFiles[candidate.canonicalPath] = nil }
-                removed.append(candidate.url)
+                removed.append(candidate.file.url)
             }
             return removed
         }
@@ -716,6 +790,32 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 }
 
 private extension SavedScreenshotFile {
+    /// Read only the PNG published for this export. Never transcode a file
+    /// that changed on disk or reinterpret its pixels at another scale.
+    func currentPNGData(matching image: CGImage, pixelScale: CGFloat, digest: SHA256.Digest) -> Data? {
+        guard let url = currentURL, url.pathExtension.lowercased() == "png",
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard DeliveryFileIdentity.of(fileDescriptor: handle.fileDescriptor) == identity,
+              let data = try? handle.read(upToCount: Int(identity.fileSize)), data.count == identity.fileSize,
+              DeliveryFileIdentity.of(fileDescriptor: handle.fileDescriptor) == identity,
+              SHA256.hash(data: data) == digest,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceGetCount(source) == 1,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              properties[kCGImagePropertyPixelWidth] as? Int == image.width,
+              properties[kCGImagePropertyPixelHeight] as? Int == image.height,
+              (properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1 else { return nil }
+        let scale = ImagePixelScale.normalized(pixelScale)
+        for key in [kCGImagePropertyDPIWidth, kCGImagePropertyDPIHeight] {
+            let dpi = (properties[key] as? NSNumber)?.doubleValue ?? ImagePixelScale.standardDPI
+            guard ImagePixelScale.normalized(dpi / ImagePixelScale.standardDPI) == scale else { return nil }
+        }
+        return currentURL == url ? data : nil
+    }
+
     func dragURL() throws -> URL {
         guard let currentURL else { throw QuickAccessDragFileStoreError.storageUnavailable }
         return currentURL
