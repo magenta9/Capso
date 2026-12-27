@@ -370,11 +370,11 @@ final class TranslationResultWindow: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        handleEscapeEvent(event) || super.performKeyEquivalent(with: event)
+        handleShortcut(event) || super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if !handleEscapeEvent(event) {
+        if !handleShortcut(event) {
             super.sendEvent(event)
         }
     }
@@ -402,9 +402,14 @@ final class TranslationResultWindow: NSPanel {
         )
     }
 
-    private func handleEscapeEvent(_ event: NSEvent) -> Bool {
+    private func handleShortcut(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // SwiftUI can match the shifted button shortcut for plain ⌘C, which belongs to the selection.
+        if modifiers == [.command, .shift], event.characters?.lowercased() == "c" {
+            guard !event.isARepeat else { return panelState.canCopyTranslation }
+            return panelState.copyTranslation()
+        }
         guard modifiers.isEmpty && event.keyCode == EscapeKeyPressFilter.escapeKeyCode else {
             return false
         }
@@ -415,7 +420,7 @@ final class TranslationResultWindow: NSPanel {
         )
     }
 
-    /// Single-owner Escape dispatcher shared by `handleEscapeEvent`, `keyDown`, and `cancelOperation`.
+    /// Single-owner Escape dispatcher shared by `handleShortcut`, `keyDown`, and `cancelOperation`.
     /// Checks active IME composition first, then open language picker popover, then pinned in-flight
     /// cancellation (cancelling without closing), and finally panel dismissal.
     @discardableResult

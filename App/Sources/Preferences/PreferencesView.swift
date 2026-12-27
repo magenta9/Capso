@@ -76,6 +76,8 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
 }
 
 struct PreferencesView: View {
+    @Environment(\.locale) private var locale
+    private let searchCache = SettingsSearch.MatchCache()
     let navigation: PreferencesNavigation
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
@@ -178,7 +180,8 @@ struct PreferencesView: View {
     }
 
     private func searchResults() -> [SettingsSearch.Entry] {
-        SettingsSearch.matches(navigation.query, viewModel: viewModel, updateManager: updateManager)
+        SettingsSearch.matches(navigation.query, viewModel: viewModel, updateManager: updateManager,
+                               cache: searchCache, locale: locale)
     }
 
     @ViewBuilder

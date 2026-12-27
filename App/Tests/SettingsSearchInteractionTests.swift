@@ -8,6 +8,71 @@ import XCTest
 
 @MainActor
 final class SettingsSearchInteractionTests: XCTestCase {
+    func testUnrelatedDefaultsChangesDoNotReadShortcuts() throws {
+        let suite = "SettingsSearchInteractionTests.defaults.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        for systemEnabled in [true, false] {
+            var reads = 0
+            var model: PreferencesViewModel? = PreferencesViewModel(
+                settings: settings, permissionManager: PermissionManager(client: permissionClient()),
+                shortcutDefaults: defaults,
+                readShortcuts: {
+                    ShortcutAvailability(systemShortcutsOn: systemEnabled, get: { _ in reads += 1; return nil })
+                }
+            )
+            XCTAssertGreaterThan(reads, 0)
+            reads = 0
+            for i in 0..<100 { settings.teleprompterOpacity = 0.4 + Double(i) / 200 }
+            defaults.set("unrelated", forKey: "KeyboardShortcuts_otherAppAction")
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
+            XCTAssertEqual(reads, 0)
+            defaults.set(false, forKey: "KeyboardShortcuts_appendSubtitle")
+            XCTAssertGreaterThan(reads, 0)
+            let weakModel = { [weak model] in model }
+            XCTAssertNotNil(weakModel())
+            model = nil
+            XCTAssertNil(weakModel())
+            reads = 0
+            defaults.removeObject(forKey: "KeyboardShortcuts_appendSubtitle")
+            XCTAssertEqual(reads, 0)
+        }
+    }
+
+    func testMovingSelectionAndOpeningReuseTheDisplayedMatches() throws {
+        let suite = "SettingsSearchInteractionTests.reuse.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = PreferencesViewModel(
+            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(client: permissionClient())
+        )
+        let navigation = PreferencesNavigation(initialTab: .general)
+        navigation.search("capture")
+        var lookups = 0
+        let cache = SettingsSearch.MatchCache()
+        let field = SettingsSearchField(navigation: navigation) {
+            SettingsSearch.matches(navigation.query, viewModel: model, updateManager: nil, cache: cache) { key in
+                lookups += 1
+                return key
+            }
+        }
+        let displayed = field.results()
+        XCTAssertGreaterThan(lookups, 0)
+        guard displayed.count > 1 else { return XCTFail("Expected at least two capture results") }
+        lookups = 0
+        let coordinator = field.makeCoordinator()
+        let control = NSSearchField()
+        let editor = NSTextView()
+        for (command, index) in [(#selector(NSResponder.moveDown(_:)), 1), (#selector(NSResponder.moveUp(_:)), 0)] {
+            XCTAssertTrue(coordinator.control(control, textView: editor, doCommandBy: command))
+            XCTAssertEqual(navigation.selection, displayed[index].id)
+        }
+        XCTAssertTrue(coordinator.control(control, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertEqual(navigation.destination?.target, displayed[0].id)
+        XCTAssertEqual(lookups, 0)
+    }
+
     func testRepeatedRevealDoesNotAddHistoryOrClearANewerHighlight() {
         let navigation = PreferencesNavigation(initialTab: .general)
         let entry = SettingsSearch.Entry(.shortcut("captureScrolling"), .shortcuts, "Advanced Shortcuts", "Scrolling Capture")
@@ -231,15 +296,28 @@ final class SettingsSearchInteractionTests: XCTestCase {
     func testSystemShortcutBannerAndSearchFollowDeletionResetAndReassignment() async throws {
         let suite = "SettingsSearchInteractionTests.shortcuts.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let external = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [
-            .captureArea: .init(.four, modifiers: [.command, .shift]),
-        ]
+        func assign(_ shortcut: KeyboardShortcuts.Shortcut?, to name: KeyboardShortcuts.Name) throws {
+            let key = "KeyboardShortcuts_" + name.rawValue
+            if let shortcut {
+                external.set(String(decoding: try JSONEncoder().encode(shortcut), as: UTF8.self), forKey: key)
+            } else {
+                external.removeObject(forKey: key)
+            }
+        }
+        try assign(.init(.four, modifiers: [.command, .shift]), to: .captureArea)
         var systemEnabled = false
         let vm = PreferencesViewModel(
             settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(client: permissionClient()),
             networkPolicy: NetworkPolicy(isOffline: true),
-            readShortcuts: { ShortcutAvailability(systemShortcutsOn: systemEnabled, get: { bindings[$0] }) }
+            shortcutDefaults: defaults,
+            readShortcuts: {
+                ShortcutAvailability(systemShortcutsOn: systemEnabled) { name in
+                    guard let raw = defaults.string(forKey: "KeyboardShortcuts_" + name.rawValue) else { return nil }
+                    return try? JSONDecoder().decode(KeyboardShortcuts.Shortcut.self, from: Data(raw.utf8))
+                }
+            }
         )
         let host = NSHostingView(rootView: SystemScreenshotShortcutsCard(viewModel: vm)
             .frame(width: 436).fixedSize(horizontal: false, vertical: true))
@@ -251,25 +329,33 @@ final class SettingsSearchInteractionTests: XCTestCase {
         window.contentView = host
         window.orderBack(nil)
 
+        let cache = SettingsSearch.MatchCache()
         func verify(_ title: String?, canSwap: Bool, line: UInt = #line) async {
-            NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: defaults)
             await layout(window) { (host.fittingSize.height > 0) == (title != nil) }
-            let entries = SettingsSearch.matches("⇧⌘3", viewModel: vm, updateManager: nil)
+            let entries = SettingsSearch.matches("⇧⌘3", viewModel: vm, updateManager: nil, cache: cache)
             XCTAssertEqual(entries.first { $0.id == .systemShortcuts }?.label, title, line: line)
             XCTAssertEqual(host.fittingSize.height > 0, title != nil, line: line)
             let swap = SettingsSearch.matches("Swap Smart Screenshot", viewModel: vm, updateManager: nil)
             XCTAssertEqual(swap.contains { $0.id == .shortcut("captureAllInOne") }, canSwap, line: line)
         }
         await verify(nil, canSwap: true)
-        bindings.removeValue(forKey: .captureArea)
+        try assign(nil, to: .captureArea)
         await verify("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5", canSwap: false)
-        bindings[.captureScrolling] = .init(.five, modifiers: [.command, .shift])
+        try assign(.init(.five, modifiers: [.command, .shift]), to: .captureScrolling)
         await verify(nil, canSwap: false)
-        bindings = CaptureShortcuts.primary
+        try assign(nil, to: .captureScrolling)
+        for (name, shortcut) in CaptureShortcuts.primary { try assign(shortcut, to: name) }
         await verify("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5", canSwap: false)
-        bindings[.captureArea] = .init(.three, modifiers: [.command, .shift])
+        try assign(.init(.three, modifiers: [.command, .shift]), to: .captureArea)
         await verify(nil, canSwap: true)
+        let root = PreferencesView(viewModel: vm, updateManager: nil, initialTab: .recording)
+        let settings = PreferencesWindow.makeWindow(content: root)
+        defer { settings.close() }
+        settings.alphaValue = 0
+        settings.orderBack(nil)
+        _ = try await searchField(in: settings)
         systemEnabled = true
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
         await verify("Open Keyboard Settings", canSwap: true)
     }
 
