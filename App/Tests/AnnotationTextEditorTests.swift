@@ -367,6 +367,36 @@ final class AnnotationTextEditorTests: XCTestCase {
         }
     }
 
+    func testWrappedHeightMatchesDrawingAcrossLongDocumentBoundaryAndOnReopen() throws {
+        let host = NSView(frame: CGRect(x: 0, y: 0, width: 530, height: 500))
+        func open(_ text: String) -> AnnotationTextEditor {
+            let editor = AnnotationTextEditor(frame: .zero)
+            host.addSubview(editor)
+            editor.fontSize = 22
+            editor.beginEditing(initialText: text)
+            return editor
+        }
+        let paragraph = "这里是示例文本，调整字号 Text in a label 123456789."
+        let editor = open(Array(repeating: paragraph, count: 256).joined(separator: "\n"))
+        let view = try XCTUnwrap(editor.documentView as? NSTextView)
+        let storage = try XCTUnwrap(view.textStorage)
+        func check(_ box: CGSize, line: UInt = #line) {
+            let drawn = storage.boundingRect(
+                with: CGSize(width: box.width - 8, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]
+            )
+            XCTAssertEqual(box.height, ceil(drawn.height) + 8, line: line)
+        }
+        for _ in 0..<2 {
+            view.insertText("A", replacementRange: NSRange(location: storage.length, length: 0))
+            check(editor.boxSize)
+        }
+        XCTAssertEqual(storage.length, 10_241)
+        check(open(editor.text).boxSize)
+        view.insertText("", replacementRange: NSRange(location: storage.length - 1, length: 1))
+        check(editor.boxSize)
+    }
+
     func testNaturalWidthShrinksWhenEditingTheWidestParagraphAfterATrailingSpace() throws {
         let editor = AnnotationTextEditor(frame: .zero)
         editor.fontSize = 22

@@ -318,7 +318,8 @@ final class AnnotationTextEditor: NSScrollView {
         }
 
         // TextKit may break ligatures in narrow columns or choose a different empty-line font.
-        guard width >= 2 * max(1, fontSize * zoomScale), !needsEmptyLineMeasurement(storage) else {
+        guard storage.length <= AnnotationTextLayoutCache.maximumLocalLength,
+              width >= 2 * max(1, fontSize * zoomScale), !needsEmptyLineMeasurement(storage) else {
             return draw(storage)
         }
         let caret = min(NSMaxRange(textView.selectedRange()), storage.length)
@@ -417,6 +418,10 @@ final class AnnotationTextEditor: NSScrollView {
 
 /// Reuse drawing metrics while the attributed paragraphs around the edit stay unchanged.
 struct AnnotationTextLayoutCache {
+    // Beyond this UTF-16 length AppKit's full drawing can differ from both a
+    // paragraph slice and an isolated TextKit layout, even on the first edit.
+    static let maximumLocalLength = 10_240
+
     private struct NaturalReference {
         let surroundingHeight: CGFloat
         var otherWidthBound: CGFloat
@@ -482,9 +487,7 @@ struct AnnotationTextLayoutCache {
         _ text: NSAttributedString, caret: Int, widthLimit: CGFloat = .greatestFiniteMagnitude,
         draw: (NSAttributedString) -> CGSize
     ) -> CGSize? {
-        // Beyond 10,240 UTF-16 units AppKit can measure the same line wider or
-        // narrower in the full document than in a short slice.
-        guard text.length <= 10_240, let part = context(text, caret: caret) else { return draw(text) }
+        guard text.length <= Self.maximumLocalLength, let part = context(text, caret: caret) else { return draw(text) }
         let local = draw(part.slice)
         // A complete line already exceeds the available width. Only the wrapped layout will be used.
         guard local.width <= widthLimit else { return nil }
