@@ -33,6 +33,15 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSubtitleCaptureAndAppendAliases() {
+        for query in ["字幕长截图", "影片字幕", "zimu", "video subtitles", "subtitle capture"] {
+            XCTAssertEqual(labels(query).first, "Subtitle Capture", query)
+        }
+        for query in ["追加字幕", "加入字幕", "append subtitle"] {
+            XCTAssertEqual(labels(query).first, "Append Subtitle", query)
+        }
+    }
+
     func testTermsCanSpanFieldsAndIgnoreDiacritics() {
         XCTAssertEqual(labels("  sCrÓll\nCUSTOMIZABLE "), ["Scrolling Capture"])
         XCTAssertEqual(labels("startup general log in"), ["Launch at Login"])
@@ -195,7 +204,10 @@ final class SettingsSearchTests: XCTestCase {
     func testUniqueDestinations() {
         let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
         XCTAssertEqual(keys.count, Set(keys).count)
-        XCTAssertEqual(SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count, 21)
+        XCTAssertEqual(
+            SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count,
+            KeyboardShortcuts.Name.allCapso.count
+        )
     }
 
     func testLocalizedDestinationsAreUnique() throws {

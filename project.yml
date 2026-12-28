@@ -27,6 +27,8 @@ packages:
     path: Packages/SharedKit
   CaptureKit:
     path: Packages/CaptureKit
+  SubtitleKit:
+    path: Packages/SubtitleKit
   RecordingKit:
     path: Packages/RecordingKit
   CameraKit:
@@ -84,6 +86,7 @@ targets:
     dependencies:
       - package: SharedKit
       - package: CaptureKit
+      - package: SubtitleKit
       - package: RecordingKit
       - package: CameraKit
       - package: AnnotationKit
@@ -128,6 +131,7 @@ targets:
       - path: App/Tests
         excludes: [CompositionProbe]
       - path: Packages/ExportKit/Tests/ExportKitTests/DualAudioFixture.swift
+      - path: Packages/SubtitleKit/Tests/SubtitleKitTests/SubtitleVideoFixture.swift
     dependencies:
       - target: Capso
       - target: CompositionProbe
@@ -137,6 +141,8 @@ targets:
       - package: OCRKit
       - package: SharedKit
       - package: AnnotationKit
+      - package: CaptureKit
+      - package: SubtitleKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso.tests

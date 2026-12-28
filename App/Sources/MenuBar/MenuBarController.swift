@@ -233,6 +233,14 @@ final class MenuBarController: NSObject {
         captureCoordinator.captureScrolling()
     }
 
+    @objc private func captureSubtitles() {
+        captureCoordinator.captureSubtitles()
+    }
+
+    @objc private func openSubtitleVideo() {
+        captureCoordinator.openSubtitleVideo()
+    }
+
     @objc private func captureSelfTimer() {
         captureCoordinator.captureAreaWithSelfTimer()
     }
@@ -384,6 +392,10 @@ extension MenuBarController: NSMenuDelegate {
                 return item(#selector(MenuBarController.translateTypedText), shortcut: .translateTypedText)
             case .scrollingCapture:
                 return item(#selector(MenuBarController.captureScrolling), shortcut: .captureScrolling)
+            case .captureSubtitles:
+                return item(#selector(MenuBarController.captureSubtitles), shortcut: .captureSubtitles)
+            case .stitchVideoSubtitles:
+                return item(#selector(MenuBarController.openSubtitleVideo))
             case .selfTimer:
                 let timer = item(#selector(MenuBarController.captureSelfTimer), shortcut: .selfTimerCapture)
                 timer.attributedTitle = selfTimerTitle(command.localizedTitle)

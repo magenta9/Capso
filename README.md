@@ -86,6 +86,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Area capture** — drag to select with live dimensions, pixel magnifier, and aspect-ratio / fixed-size presets (`R` to cycle)
 - **Fullscreen & window capture** — one-click full screen or window capture with smart snapping
 - **Scrolling capture** — stitch long webpages, chat threads, and documents into one seamless image
+- **Subtitle Capture** — select the video in your player, adjust the subtitle strip, then press **⌥⇧↩** for each new line or use Auto. The image keeps the full first frame and the original pixels of each strip. For a local movie, choose **Stitch Video Subtitles…** in the menu bar.
 - **Quick Access** — floating preview with copy, save, annotate, OCR, translate, cloud share, pin, and a drag handle for dropping directly into other apps
 
 ### Annotation Editor & Auto-Redact

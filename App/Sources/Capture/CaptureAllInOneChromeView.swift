@@ -6,7 +6,7 @@ import SharedKit
 import SwiftUI
 
 enum CaptureAllInOneAction {
-    case area, fullscreen, window, scrolling, timer, recording
+    case area, fullscreen, window, scrolling, subtitles, timer, recording
     case ocr, pin, upload, save, copy, cancel
 }
 
@@ -16,6 +16,7 @@ final class CaptureAllInOneChromeState {
     let presets: [CapturePreset]
     var activePreset: CapturePreset
     var optionsRowAboveMainBar = false
+    var subtitleCaptureAvailable = false
     let visibleToolCount: Int
 
     init(presets: [CapturePreset], activePreset: CapturePreset, visibleToolCount: Int) {
@@ -106,7 +107,10 @@ private struct AllInOneAnnotationChrome: View {
 
     private var mainBar: some View {
         HStack(spacing: 6) {
-            AllInOneCaptureMenu(state: state, onAction: onAction, onPresetSelected: onPresetSelected)
+            AllInOneCaptureMenu(
+                state: state, onAction: onAction, onPresetSelected: onPresetSelected,
+                canCaptureSubtitles: session.document.objects.isEmpty && !session.isEditingText
+            )
             AllInOneActionButton(
                 action: .scrolling,
                 onAction: onAction,
@@ -350,7 +354,7 @@ private struct AllInOneActionButton: View {
             button("doc.on.doc", help: "Copy selected area (\("⌘C · ⏎ · ⌘⇧C"))", isPrimary: true)
         case .cancel:
             button("xmark", help: "Cancel (\("Esc"))")
-        case .area, .fullscreen, .window, .timer, .recording:
+        case .area, .fullscreen, .window, .subtitles, .timer, .recording:
             EmptyView()
         }
     }
@@ -377,6 +381,7 @@ private struct AllInOneCaptureMenu: View {
     let state: CaptureAllInOneChromeState
     let onAction: (CaptureAllInOneAction) -> Void
     let onPresetSelected: (CapturePreset) -> Void
+    var canCaptureSubtitles = true
 
     var body: some View {
         Menu {
@@ -384,6 +389,8 @@ private struct AllInOneCaptureMenu: View {
             modeButton("Fullscreen", icon: "display", action: .fullscreen)
             modeButton("Window", icon: "macwindow", action: .window)
             modeButton("Scrolling", icon: "rectangle.expand.vertical", action: .scrolling)
+            modeButton("Subtitle Capture", icon: "captions.bubble", action: .subtitles)
+                .disabled(!state.subtitleCaptureAvailable || !canCaptureSubtitles)
             modeButton("Timer", icon: "timer", action: .timer)
             modeButton("Recording", icon: "video", action: .recording)
 

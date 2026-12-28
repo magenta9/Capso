@@ -8,7 +8,7 @@ enum MenuBarItem: String {
     case saveAllQuickAccess, closeAllQuickAccess, reopenQuickAccess
     case editClipboardImage, openImageFile, openProject
     case captureText, captureAndTranslate, translateSelectedText, translateTypedText
-    case scrollingCapture, selfTimer
+    case scrollingCapture, captureSubtitles, stitchVideoSubtitles, selfTimer
     case recordArea, recordFullscreen, cameraPiP
     case screenshotHistory, hideDesktopIcons
 
@@ -31,6 +31,8 @@ enum MenuBarItem: String {
         case .translateSelectedText: String(localized: "Translate Selected Text")
         case .translateTypedText: String(localized: "Translate Typed Text")
         case .scrollingCapture: String(localized: "Scrolling Capture")
+        case .captureSubtitles: String(localized: "Subtitle Capture")
+        case .stitchVideoSubtitles: String(localized: "Stitch Video Subtitles…")
         case .selfTimer: String(localized: "Self-Timer")
         case .recordArea: String(localized: "Record Area")
         case .recordFullscreen: String(localized: "Record Full Screen")
@@ -55,9 +57,10 @@ enum MenuBarGroup: String, CaseIterable {
         let items: [MenuBarItem] = switch self {
         case .allInOne: [.allInOne]
         case .screenshots: [
-            .captureArea, .captureFullscreen, .captureWindow, .scrollingCapture, .pinFromClipboard, .togglePins,
+            .captureArea, .captureFullscreen, .captureWindow, .scrollingCapture, .captureSubtitles,
+            .pinFromClipboard, .togglePins,
             .saveAllQuickAccess, .closeAllQuickAccess, .reopenQuickAccess,
-            .editClipboardImage, .openImageFile, .openProject,
+            .editClipboardImage, .openImageFile, .stitchVideoSubtitles, .openProject,
         ]
         case .tools: [
             .captureText, .captureAndTranslate, .translateSelectedText, .translateTypedText,

@@ -198,6 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .recordFullscreen) { [weak self] in
             self?.recordingCoordinator?.startFullScreenRecordingFlow()
         }
+        KeyboardShortcuts.onKeyDown(for: .captureSubtitles) { [weak self] in
+            self?.captureCoordinator?.captureSubtitles()
+        }
         KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
             self?.captureCoordinator?.captureScrolling()
         }

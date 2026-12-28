@@ -40,9 +40,10 @@ final class MenuBarItemsTests: XCTestCase {
         content.canReopen = true
         XCTAssertEqual(rows, [
             "captureAllInOne", "|",
-            "captureArea", "captureFullscreen", "captureWindow", "captureScrolling", "pinFromClipboard", "togglePins",
+            "captureArea", "captureFullscreen", "captureWindow", "captureScrolling", "captureSubtitles",
+            "pinFromClipboard", "togglePins",
             "saveAllQuickAccess", "closeAllQuickAccess", "reopenQuickAccess",
-            "editClipboardImage", "openImageFile", "openProject", "|",
+            "editClipboardImage", "openImageFile", "openSubtitleVideo", "openProject", "|",
             "captureText", "captureAndTranslate", "translateSelectedText", "translateTypedText",
             "captureSelfTimer", "|",
             "recordArea", "recordFullscreen", "cameraPiP", "|",

@@ -89,6 +89,7 @@ final class CaptureAllInOneToolbarWindow {
     var onFullscreen: (() -> Void)?
     var onWindow: (() -> Void)?
     var onScrolling: ((CGRect) -> Void)?
+    var onSubtitles: ((CGRect) -> Void)?
     var onTimer: ((CGRect) -> Void)?
     var onOCR: ((CGRect) -> Void)?
     var onRecording: ((CGRect) -> Void)?
@@ -134,11 +135,13 @@ final class CaptureAllInOneToolbarWindow {
         )
         showSelectionOverlay()
         showAnnotationOverlayIfPossible()
+        chromeState.subtitleCaptureAvailable = onSubtitles != nil
         showToolbar()
         installKeyboardMonitor()
     }
 
     func close() {
+        onSubtitles = nil
         removeKeyboardMonitor()
         dismissColorPanel()
         annotationOverlay?.close()
@@ -270,12 +273,15 @@ final class CaptureAllInOneToolbarWindow {
         )
     }
 
-    private func perform(_ action: CaptureAllInOneAction) {
+    func perform(_ action: CaptureAllInOneAction) {
         switch action {
         case .area: onArea?(screenLocalSelectionRect)
         case .fullscreen: onFullscreen?()
         case .window: onWindow?()
         case .scrolling: onScrolling?(screenLocalSelectionRect)
+        case .subtitles:
+            if let session = annotationOverlay?.session, !session.document.objects.isEmpty || session.isEditingText { return }
+            onSubtitles?(screenLocalSelectionRect)
         case .timer: onTimer?(screenLocalSelectionRect)
         case .recording: onRecording?(screenLocalSelectionRect)
         case .ocr: performOutput(.ocr)

@@ -42,12 +42,13 @@ final class CaptureCoordinator {
     private var quickAccessPreviewWindow: QuickAccessPreviewWindow?
     private(set) var annotationWindow: AnnotationEditorWindow?
     private var inlineAnnotationWindow: InlineAnnotationEditorWindow?
-    private var allInOneToolbarWindow: CaptureAllInOneToolbarWindow?
+    private(set) var allInOneToolbarWindow: CaptureAllInOneToolbarWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
     /// Opaque freeze-screen windows (one per display) that replace the live desktop
     private var freezeWindows: [NSWindow] = []
     private var scrollCaptureController: ScrollCaptureController?
     private var scrollCaptureOverlay: ScrollCaptureOverlay?
+    @ObservationIgnored lazy var subtitleCapture = SubtitleCaptureCoordinator(owner: self, settings: settings)
     private var selfTimerHUD: SelfTimerHUD?
     private var toastWindow: ToastWindow?
 
@@ -56,6 +57,7 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+            || subtitleCapture.isCapturingScreen
     }
 
     var blocksAgentCapture: Bool {
@@ -553,6 +555,32 @@ final class CaptureCoordinator {
         }
     }
 
+    func openSubtitleVideo() {
+        guard !isCaptureSelectionActive, scrollCaptureOverlay == nil else { return }
+        subtitleCapture.chooseMovie(using: openPanelURLsProvider)
+    }
+
+    func captureSubtitles() {
+        guard !isCaptureSelectionActive, scrollCaptureOverlay == nil, subtitleCapture.canBegin() else { return }
+        isSelectionFlowStarting = true
+        pendingAction = .default
+        rememberSourceApplication()
+        scheduleSelectionStart { [weak self] in
+            self?.showFrozenOverlay { [weak self] rect, screen, frozen in
+                self?.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozen)
+            }
+        }
+    }
+
+    private func startSubtitleCapture(rect: CGRect, screen: NSScreen, frozenImage: CGImage?) {
+        let app = pendingSourceApplication
+        pendingSourceApplication = nil
+        subtitleCapture.openScreen(
+            rect: rect, screen: screen, frozenImage: frozenImage,
+            appName: app?.name, appBundleIdentifier: app?.bundleIdentifier
+        )
+    }
+
     func captureScrolling() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
@@ -561,7 +589,7 @@ final class CaptureCoordinator {
         // frozen backdrop. After selection, dismiss the freeze layer and run
         // the live scrolling capture on the real desktop.
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenOverlay { rect, screen in
+            self?.showFrozenOverlay { rect, screen, _ in
                 self?.startScrollingCapture(rect: rect, screen: screen)
             }
         }
@@ -579,7 +607,7 @@ final class CaptureCoordinator {
         // frozen backdrop. After selection, dismiss the freeze layer and run
         // the self-timer countdown + live capture.
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenOverlay { rect, screen in
+            self?.showFrozenOverlay { rect, screen, _ in
                 self?.runSelfTimerThenCapture(rect: rect, screen: screen, seconds: seconds)
             }
         }
@@ -661,7 +689,7 @@ final class CaptureCoordinator {
         isScrollingCapture: Bool = false,
         selfTimerSeconds: Int? = nil,
         isAllInOne: Bool = false,
-        areaSelected: ((CGRect, NSScreen) -> Void)? = nil
+        areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
         dismissOverlay()
         dismissAllInOneToolbar()
@@ -676,7 +704,7 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 if let areaSelected {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                    areaSelected(rect, screen)
+                    areaSelected(rect, screen, nil)
                 } else if isAllInOne {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                     self?.showAllInOneToolbar(selectionRect: rect, screen: screen)
@@ -822,6 +850,15 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.captureWindow()
+        }
+        if !subtitleCapture.isActive, scrollCaptureOverlay == nil {
+            toolbar.onSubtitles = { [weak self, weak toolbar] rect in
+                guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+                self.dismissAllInOneToolbar()
+                self.dismissFreezeWindows()
+                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                self.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozenImage)
+            }
         }
         toolbar.onScrolling = { [weak self] rect in
             guard let self else { return }
@@ -1044,10 +1081,10 @@ final class CaptureCoordinator {
     ///
     /// `areaSelected` is invoked when the user confirms an area selection for
     /// flows that should use the live desktop after selection, such as
-    /// scrolling capture or the self-timer.
+    /// scrolling capture, subtitle capture or the self-timer.
     private func showFrozenOverlay(
         mode: CaptureOverlayMode = .area,
-        areaSelected: ((CGRect, NSScreen) -> Void)? = nil
+        areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
         // Starting a replacement overlay is not the end of capture. In
         // particular, posting `capsoCaptureDidEnd` here would briefly resume a
@@ -1080,7 +1117,7 @@ final class CaptureCoordinator {
                 self.dismissOverlay()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                 if let areaSelected {
-                    areaSelected(rect, screen)
+                    areaSelected(rect, screen, frozenImage)
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
                     self.handleCaptureResult(result)
                 }
@@ -1909,7 +1946,7 @@ final class CaptureCoordinator {
         }
     }
 
-    private static func playShutterSound() {
+    static func playShutterSound() {
         shutterSound?.stop()
         shutterSound?.play()
     }
@@ -2276,7 +2313,7 @@ final class CaptureCoordinator {
         }
     }
 
-    private func openAnnotationEditor(
+    func openAnnotationEditor(
         _ result: CaptureResult,
         anchorScreen: NSScreen? = nil,
         openedFileURL: URL? = nil, isCapture: Bool = true, entryID: UUID? = nil
@@ -2756,7 +2793,7 @@ final class CaptureCoordinator {
         )
     }
 
-    private func showToast(
+    func showToast(
         _ message: String,
         icon: String = "checkmark.circle.fill",
         iconColor: NSColor = .systemGreen,
