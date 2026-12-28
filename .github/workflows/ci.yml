@@ -65,6 +65,10 @@ jobs:
         timeout-minutes: 10
         run: swift test --package-path Packages/CaptureKit
 
+      - name: Test SubtitleKit
+        timeout-minutes: 10
+        run: swift test --package-path Packages/SubtitleKit
+
       - name: Test RecordingKit
         timeout-minutes: 10
         run: swift test --package-path Packages/RecordingKit
