@@ -38,19 +38,17 @@ final class CaptureCoordinator {
     private var pendingWindowToggle: Task<Void, Never>?
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
-    /// Stack of active preview windows:
-    /// - `[0]` is the OLDEST preview, anchored at the bottom-left primary slot
-    /// - `[N]` is the NEWEST preview, sitting at the top of the visual stack
-    /// - New captures append to the end, growing the stack upward
-    /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
-    ///   the left and the rest shift down one slot
+    /// Oldest to newest, including hidden pages on each display.
     private var quickAccessWindows: [QuickAccessWindow] = []
+    private var quickAccessPages: [CGDirectDisplayID: Int] = [:]
+    private var previewHideDepth = 0
+    private var hiddenAuxiliaryPreviews: [NSWindow] = []
     /// The cards were swiped down out of the way.
     private var isQuickAccessCollapsed = false
     @ObservationIgnored private var quickAccessDisplayTimer: Timer?
     @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
     private var lastClosedCard: (id: UUID, revision: Int, restore: () -> Void)?
-    /// Maximum previews kept on-screen. Oldest is evicted when exceeded.
+    /// Bound the number of idle full-resolution screenshots retained per display.
     private let maxQuickAccessStackSize = 5
     private var quickAccessPreview: (id: UUID, window: QuickAccessPreviewWindow)?
     private(set) var annotationWindow: AnnotationEditorWindow?
@@ -1250,41 +1248,50 @@ final class CaptureCoordinator {
         }
     }
 
-    private var previewWindows: [NSWindow] {
+    var resultCardWindows: [NSWindow] {
         var windows: [NSWindow] = quickAccessWindows
         if let preview = quickAccessPreview?.window { windows.append(preview) }
-        windows += historyCoordinator?.captureExclusions ?? []
         return windows
     }
 
-    private func restorePreviews(_ hidden: [NSWindow]) {
+    private var previewWindows: [NSWindow] {
+        resultCardWindows + (historyCoordinator?.captureExclusions ?? [])
+    }
+
+    private func hidePreviews() -> Bool {
+        previewHideDepth += 1
+        let hidden = previewWindows.filter { $0.isVisible && !($0 is QuickAccessWindow) }
+        // Dismissal removes a card from the stack before its animation ends.
+        // Hide these windows too, without adding them to the restoration list.
+        let closing = NSApp.windows.filter { ($0 as? QuickAccessWindow)?.isClosing == true && $0.isVisible }
+        let hadCards = quickAccessWindows.contains { $0.isVisible || $0.hasEntranceTransition }
+        quickAccessWindows.forEach { $0.setHiddenForCapture(true) }
+        hiddenAuxiliaryPreviews += hidden
+        hidePreviewsImmediately(hidden + closing)
+        guard hadCards || !hidden.isEmpty || !closing.isEmpty else { return false }
+        CATransaction.flush()
+        return true
+    }
+
+    private func restorePreviews() {
+        previewHideDepth -= 1
+        guard previewHideDepth == 0 else { return }
         let current = previewWindows
-        for window in hidden where current.contains(window) { window.orderFrontRegardless() }
+        for window in hiddenAuxiliaryPreviews where current.contains(window) { window.orderFrontRegardless() }
+        hiddenAuxiliaryPreviews.removeAll()
+        quickAccessWindows.forEach { $0.setHiddenForCapture(false) }
     }
 
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
-        let visibleWindows = previewWindows.filter(\.isVisible)
-        guard !visibleWindows.isEmpty else {
-            return try operation()
-        }
-        hidePreviewsImmediately(visibleWindows)
-        CATransaction.flush()
-        // The synchronous display API can otherwise return a stale compositor
-        // frame from before orderOut reached WindowServer.
-        Thread.sleep(forTimeInterval: 1.0 / 60.0)
-        defer { restorePreviews(visibleWindows) }
+        // Wait for WindowServer to composite the frame with the panels removed.
+        if hidePreviews() { Thread.sleep(forTimeInterval: 1.0 / 60.0) }
+        defer { restorePreviews() }
         return try operation()
     }
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
-        let visibleWindows = previewWindows.filter(\.isVisible)
-        guard !visibleWindows.isEmpty else {
-            return try await operation()
-        }
-        hidePreviewsImmediately(visibleWindows)
-        CATransaction.flush()
-        try? await Task.sleep(for: .milliseconds(20))
-        defer { restorePreviews(visibleWindows) }
+        if hidePreviews() { try? await Task.sleep(for: .milliseconds(20)) }
+        defer { restorePreviews() }
         return try await operation()
     }
 
@@ -1296,9 +1303,6 @@ final class CaptureCoordinator {
         }
     }
 
-    /// `QuickAccessWindow` normally uses the utility-window transition. That
-    /// leaves its fade-out pixels on screen long enough to leak into a capture,
-    /// so suppress the animation only while ordering it out for sampling.
     private func hidePreviewsImmediately(_ windows: [NSWindow]) {
         windows.forEach { window in
             let animationBehavior = window.animationBehavior
@@ -2051,48 +2055,22 @@ final class CaptureCoordinator {
         if let existing = quickAccessWindows.first(where: { $0.entryID == entryID }) {
             if existing.historyRevision >= revision {
                 if historyRevision != nil { existing.reopenedFromHistory = true }
-                setQuickAccessCollapsed(false)
+                isQuickAccessCollapsed = false
+                let id = existing.targetScreen.displayID
+                let newer = quickAccessWindows.reversed().prefix(while: { $0 !== existing })
+                    .filter { $0.targetScreen.displayID == id }.count
+                quickAccessPages[id] = newer / pageCapacity(for: existing)
+                restackQuickAccessWindows()
                 existing.resumeAutoDismiss()
-                existing.makeKeyAndOrderFront(nil)
+                if previewHideDepth == 0 { existing.makeKeyAndOrderFront(nil) }
                 return existing
             }
             dismissQuickAccessWindow(existing)
         }
 
-        // If the stack is full, evict the oldest (the one anchored at the
-        // bottom slot) with a slide-off-left animation. The remaining
-        // previews will slide down one slot as part of the restack below.
-        while quickAccessWindows.count >= maxQuickAccessStackSize {
-            let oldest = quickAccessWindows.removeFirst()
-            oldest.onDismissedUnused?()
-            oldest.slideOffLeftAndClose()
-        }
-
-        let screens = NSScreen.screens
-        let pointerDisplayID = settings.quickAccessFollowsPointer
-            ? QuickAccessStackGeometry.destinationDisplayID(
-                for: pointerLocation(),
-                displays: screens.map { ($0.displayID, $0.frame) },
-                currentDisplayIDs: [result.displayID]
-            )
-            : nil
-        let previewDisplayID = pointerDisplayID ?? result.displayID
-        let previewScreen = screens.first { $0.displayID == previewDisplayID }
-        let showHistory: ((QuickAccessWindow) -> Void)?
-        if let historyCoordinator, settings.historyEnabled || historyCoordinator.entry(id: entryID) != nil {
-            showHistory = { [weak historyCoordinator] card in
-                guard let historyCoordinator else { return }
-                let screen = card.targetScreen
-                historyCoordinator.showWindow(focusing: entryID, on: screen) { [weak card] in
-                    card?.resumeAutoDismiss()
-                }
-                card.suspendAutoDismiss()
-            }
-        } else {
-            showHistory = nil
-        }
+        let (previewScreen, followsPointer) = quickAccessScreen(for: result.displayID)
         let window = QuickAccessWindow(
-            result: result,
+            media: .screenshot(result),
             settings: settings,
             stackCardSize: quickAccessWindows.first?.cardSize,
             screen: previewScreen,
@@ -2100,7 +2078,7 @@ final class CaptureCoordinator {
             entryID: entryID,
             historyRevision: revision,
             reopenedFromHistory: historyRevision != nil,
-            onHistory: showHistory,
+            onHistory: quickAccessHistory(for: entryID),
             autoUpload: historyRevision == nil && autoUpload,
             uploadHandle: historyCoordinator?.uploadHandle(for: entryID, revision: revision) ?? .init(),
             onUploadSucceeded: { [weak historyCoordinator] link in
@@ -2111,32 +2089,30 @@ final class CaptureCoordinator {
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, window.delivery.begin(.copy) else { return }
             guard self.copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 preferredFileURL: preferredFileURL,
                 pasteboard: pasteboard
             ) else {
-                window.suspendAutoDismiss()
-                self.showToast(String(localized: "Could not copy the screenshot. Try Copy again or use Save As."),
-                               icon: "exclamationmark.triangle.fill", iconColor: .systemOrange, screen: window.targetScreen)
+                window.delivery.fail(String(localized: "Could not copy the screenshot. Try Copy again or use Save As.")) {
+                    [weak window] in window?.onCopy?()
+                }
                 return
             }
-            self.dismissQuickAccessWindow(window)
+            self.finishDelivery(of: window, message: String(localized: "Copied"))
         }
         window.onSave = { [weak self, weak window] in
-            guard let self, let window else { return }
-            guard let savedFileURL = self.saveImageToFile(result) else {
-                window.suspendAutoDismiss()
-                self.showToast(
-                    String(localized: "Could not save the screenshot. Use Save As to choose another folder."),
-                    icon: "exclamationmark.triangle.fill",
-                    iconColor: .systemOrange,
-                    screen: window.targetScreen
-                )
-                return
+            guard let self, let window, window.delivery.begin(.save) else { return }
+            let url = ScreenshotExport.save(
+                result.image, using: self.settings,
+                sourceAppName: result.appName, sourceWindowTitle: result.windowName,
+                date: result.timestamp, pixelScale: result.pixelScale
+            ) { error in
+                window.delivery.fail(error.localizedDescription) { [weak window] in window?.onSave?() }
             }
+            guard let savedFileURL = url else { return }
             if self.settings.screenshotAutoCopy,
                self.settings.screenshotClipboardContent == .filePath {
                 self.copyScreenshotToClipboard(
@@ -2146,10 +2122,11 @@ final class CaptureCoordinator {
                     pasteboard: pasteboard
                 )
             }
-            self.dismissQuickAccessWindow(window)
+            self.finishDelivery(of: window, message: String(localized: "Saved"))
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !SavePanelPresentation.isPresenting,
+                  window.delivery.begin(.saveAs) else { return }
             // The card's auto-dismiss timer does not fire during the modal
             // session, then becomes overdue and closes the card the moment
             // the panel returns. Hold it across Save As so Cancel leaves the
@@ -2162,10 +2139,14 @@ final class CaptureCoordinator {
                 date: result.timestamp,
                 sourceAppName: result.appName,
                 sourceWindowTitle: result.windowName,
-                template: self.settings.screenshotFilenameTemplate
+                template: self.settings.screenshotFilenameTemplate,
+                onFailure: { [weak window] error in
+                    window?.delivery.fail(error.localizedDescription) { [weak window] in window?.onSaveAs?() }
+                }
             ) { [weak self, weak window] savedFileURL in
                 guard let self, let window else { return }
                 guard let savedFileURL else {
+                    window.delivery.cancelSaveAs()
                     window.resumeAutoDismiss()
                     return
                 }
@@ -2178,7 +2159,7 @@ final class CaptureCoordinator {
                         pasteboard: pasteboard
                     )
                 }
-                self.dismissQuickAccessWindow(window)
+                self.finishDelivery(of: window, message: String(localized: "Saved"))
             }
         }
         window.onAnnotate = { [weak self, weak window] in
@@ -2239,8 +2220,93 @@ final class CaptureCoordinator {
                                       preferredFileURL: preferredFileURL, pasteboard: pasteboard, historyRevision: storedRevision)
             })
         }
-        window.onClose = { [weak self, weak window] in
+        presentQuickAccess(window, animationSourceFrame: followsPointer ? nil : animationSourceFrame)
+        return window
+    }
+
+    @discardableResult
+    func showRecordingQuickAccess(_ recording: RecordingCard, entryID: UUID, screen: NSScreen?,
+                                  onEdit: @escaping (NSScreen) -> Void) -> QuickAccessWindow {
+        let (target, _) = quickAccessScreen(for: screen?.displayID ?? CGMainDisplayID())
+        let window = QuickAccessWindow(
+            media: .recording(recording),
+            settings: settings,
+            stackCardSize: quickAccessWindows.first?.cardSize,
+            screen: target,
+            sharing: { [weak self] in self?.shareCoordinator },
+            entryID: entryID,
+            onHistory: quickAccessHistory(for: entryID),
+            autoUpload: settings.cloudShareAutoUploadEnabled,
+            uploadHandle: historyCoordinator?.recordingUploadHandle(for: entryID, version: "raw") ?? .init(),
+            onUploadSucceeded: { [weak historyCoordinator] link in
+                historyCoordinator?.setCloudURL(id: entryID, url: link, version: "raw")
+            }
+        )
+        window.onPreview = { [weak self, weak window] in
             guard let self, let window else { return }
+            let preview = QuickAccessPreviewWindow(recording: recording, anchorScreen: window.targetScreen)
+            self.presentQuickAccessPreview(preview, entryID: entryID)
+        }
+        window.onAnnotate = { [weak self, weak window] in
+            guard let self, let window, !window.delivery.busy else { return }
+            onEdit(window.targetScreen)
+            self.dismissQuickAccessWindow(window)
+        }
+        presentQuickAccess(window)
+        return window
+    }
+
+    func finishDelivery(of window: QuickAccessWindow, message: String) {
+        guard quickAccessWindows.contains(window) else { return }
+        window.delivery.clear()
+        showToast(message, screen: window.targetScreen)
+        dismissQuickAccessWindow(window)
+    }
+
+    private func quickAccessScreen(for displayID: CGDirectDisplayID) -> (NSScreen?, Bool) {
+        let screens = NSScreen.screens
+        let pointerDisplayID = settings.quickAccessFollowsPointer
+            ? QuickAccessStackGeometry.destinationDisplayID(
+                for: pointerLocation(),
+                displays: screens.map { ($0.displayID, $0.frame) },
+                currentDisplayIDs: [displayID]
+            )
+            : nil
+        let previewDisplayID = pointerDisplayID ?? displayID
+        let previewScreen = screens.first { $0.displayID == previewDisplayID }
+        return (previewScreen, pointerDisplayID != nil)
+    }
+
+    private func quickAccessHistory(for entryID: UUID) -> ((QuickAccessWindow) -> Void)? {
+        let showHistory: ((QuickAccessWindow) -> Void)?
+        if let historyCoordinator, settings.historyEnabled || historyCoordinator.entry(id: entryID) != nil {
+            showHistory = { [weak historyCoordinator] card in
+                guard let historyCoordinator else { return }
+                let screen = card.targetScreen
+                historyCoordinator.showWindow(focusing: entryID, on: screen) { [weak card] in
+                    card?.resumeAutoDismiss()
+                }
+                card.suspendAutoDismiss()
+            }
+        } else {
+            showHistory = nil
+        }
+        return showHistory
+    }
+
+    private func presentQuickAccess(_ window: QuickAccessWindow, animationSourceFrame: NSRect? = nil) {
+        // Bound full-resolution screenshot memory without evicting a video,
+        // pending transfer, open save panel, or recoverable failure.
+        let candidates = quickAccessWindows.filter {
+            $0.targetScreen.displayID == window.targetScreen.displayID && !$0.isProtected
+        }
+        if window.recording == nil, candidates.count >= maxQuickAccessStackSize, let oldest = candidates.first {
+            quickAccessWindows.removeAll { $0 === oldest }
+            oldest.onDismissedUnused?()
+            oldest.slideOffLeftAndClose()
+        }
+        window.onClose = { [weak self, weak window] in
+            guard let self, let window, !window.delivery.busy else { return }
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
@@ -2250,15 +2316,16 @@ final class CaptureCoordinator {
         }
 
         isQuickAccessCollapsed = false
+        quickAccessPages[window.targetScreen.displayID] = 0
+        if previewHideDepth > 0 { window.setHiddenForCapture(true) }
         quickAccessWindows.append(window)
         restackQuickAccessWindows(excluding: window)
         // A card on another display should animate in place.
-        window.show(from: pointerDisplayID == nil ? animationSourceFrame : nil)
+        window.show(from: animationSourceFrame)
         if quickAccessDisplayChanges == nil {
             observeQuickAccessDisplayChanges()
         }
         refreshQuickAccessDisplayTracking()
-        return window
     }
 
     var hasQuickAccess: Bool { !quickAccessWindows.isEmpty }
@@ -2272,10 +2339,11 @@ final class CaptureCoordinator {
     }
 
     func closeAllQuickAccess() {
-        let windows = quickAccessWindows
-        quickAccessWindows = []
-        stopTrackingQuickAccessDisplay()
+        let windows = quickAccessWindows.filter { !$0.delivery.busy }
+        quickAccessWindows.removeAll { !$0.delivery.busy }
+        if quickAccessWindows.isEmpty { stopTrackingQuickAccessDisplay() }
         windows.forEach { $0.close() }
+        restackQuickAccessWindows()
     }
 
     private func setQuickAccessCollapsed(_ collapsed: Bool) {
@@ -2299,8 +2367,11 @@ final class CaptureCoordinator {
     }
 
     private func openQuickAccessPreview(_ result: CaptureResult, entryID: UUID, anchorScreen: NSScreen?) {
+        presentQuickAccessPreview(QuickAccessPreviewWindow(image: result.image, anchorScreen: anchorScreen), entryID: entryID)
+    }
+
+    private func presentQuickAccessPreview(_ previewWindow: QuickAccessPreviewWindow, entryID: UUID) {
         quickAccessPreview?.window.close()
-        let previewWindow = QuickAccessPreviewWindow(image: result.image, anchorScreen: anchorScreen)
         previewWindow.onClose = { [weak self, weak previewWindow] in
             guard let self, self.quickAccessPreview?.window === previewWindow else { return }
             self.quickAccessPreview = nil
@@ -2330,6 +2401,7 @@ final class CaptureCoordinator {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 MainActor.assumeIsolated {
+                    self?.reanchorQuickAccess()
                     self?.refreshQuickAccessDisplayTracking()
                 }
             }
@@ -2363,7 +2435,18 @@ final class CaptureCoordinator {
         quickAccessDisplayTimer = timer
     }
 
+    private func reanchorQuickAccess() {
+        let screens = NSScreen.screens
+        guard let fallback = NSScreen.main ?? screens.first else { return }
+        for card in quickAccessWindows {
+            let screen = screens.first { $0.displayID == card.targetScreen.displayID } ?? fallback
+            card.retarget(screen)
+        }
+        restackQuickAccessWindows(animated: false)
+    }
+
     private func stopTrackingQuickAccessDisplay() {
+        quickAccessPages.removeAll()
         quickAccessDisplayChanges = nil
         quickAccessDisplayTimer?.invalidate()
         quickAccessDisplayTimer = nil
@@ -2381,46 +2464,54 @@ final class CaptureCoordinator {
             displays: screens.map { ($0.displayID, $0.frame) },
             currentDisplayIDs: quickAccessWindows.map { $0.targetScreen.displayID }
         ), let destination = screens.first(where: { $0.displayID == destinationID }) else { return }
-        for (index, window) in quickAccessWindows.enumerated() {
-            window.moveToDisplay(destination, index: index, count: quickAccessWindows.count)
-        }
+        quickAccessWindows.forEach { $0.retarget(destination) }
+        quickAccessPages[destinationID] = 0
+        restackQuickAccessWindows(animated: false)
         if screens.count == 1 {
             refreshQuickAccessDisplayTracking()
         }
     }
 
-    /// Reposition all preview windows using per-screen stacking: windows on
-    /// the same screen share a stack (index 0 at the bottom, 1 above it, …),
-    /// independent of windows on other screens.
-    ///
-    /// - Parameter skipAnimation: A window to position without animation
-    ///   (used for the newly-created preview so it appears at the correct
-    ///   slot immediately before its show() fade-in).
-    private func restackQuickAccessWindows(excluding skipAnimation: QuickAccessWindow? = nil) {
-        // Group windows by their target screen's displayID, preserving order
-        // (oldest → newest within each group) so the oldest sits at index 0.
-        var perScreen: [CGDirectDisplayID: [QuickAccessWindow]] = [:]
-        for win in quickAccessWindows {
-            let id = win.targetScreen.displayID
-            perScreen[id, default: []].append(win)
-        }
-        for (_, windows) in perScreen {
-            if isQuickAccessCollapsed {
-                // One strip per screen; the newest card ends up in front.
-                for win in windows {
-                    win.collapse(to: QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.collapsedFrame(
+    private func pageCapacity(for card: QuickAccessWindow) -> Int {
+        QuickAccessStackGeometry.pageCapacity(
+            visibleHeight: card.targetScreen.visibleFrame.height, cardHeight: card.cardSize.panelSize.height
+        )
+    }
+
+    private func restackQuickAccessWindows(excluding newCard: QuickAccessWindow? = nil, animated: Bool = true) {
+        let groups = Dictionary(grouping: quickAccessWindows) { $0.targetScreen.displayID }
+        quickAccessPages = quickAccessPages.filter { groups[$0.key] != nil }
+        for (id, windows) in groups {
+            guard let first = windows.first else { continue }
+            let page = QuickAccessStackGeometry.page(
+                count: windows.count, capacity: pageCapacity(for: first), requested: quickAccessPages[id] ?? 0
+            )
+            quickAccessPages[id] = page.index
+            for (i, card) in windows.enumerated() {
+                card.page.index = page.index
+                card.page.count = i == page.range.last ? page.total : 1
+                card.page.navigate = { [weak self] index in
+                    self?.quickAccessPages[id] = index
+                    self?.restackQuickAccessWindows(animated: false)
+                }
+                guard page.range.contains(i) else {
+                    card.setOffPage(true)
+                    continue
+                }
+                if isQuickAccessCollapsed {
+                    card.collapse(to: QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.collapsedFrame(
                         position: settings.quickAccessPosition,
-                        screenFrame: win.targetScreen.frame,
-                        visibleFrame: win.targetScreen.visibleFrame,
-                        windowSize: win.cardSize.panelSize,
+                        screenFrame: card.targetScreen.frame,
+                        visibleFrame: card.targetScreen.visibleFrame,
+                        windowSize: card.cardSize.panelSize,
                         peekHeight: QuickAccessWindow.collapsedPeekHeight
                     )))
+                } else if animated && !card.isOffPage {
+                    card.repositionForStack(index: i - page.range.lowerBound, count: page.range.count, animated: card !== newCard)
+                } else {
+                    card.moveToDisplay(card.targetScreen, index: i - page.range.lowerBound, count: page.range.count)
                 }
-                continue
-            }
-            for (i, win) in windows.enumerated() {
-                let animated = (win !== skipAnimation)
-                win.repositionForStack(index: i, count: windows.count, animated: animated)
+                card.setOffPage(false)
             }
         }
     }

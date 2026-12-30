@@ -17,6 +17,7 @@ enum ScreenshotSavePanel {
         sourceWindowTitle: String?,
         template: String,
         presentation: SavePanelPresentation = .live,
+        onFailure: ((Error) -> Void)? = nil,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
         let fileFormat = output.format.fileFormat
@@ -45,7 +46,7 @@ enum ScreenshotSavePanel {
                 ?? formats.first { $0.fileFormat.contentType == panel.currentContentType }
                 ?? output.format
             let options = ScreenshotOutputOptions(format: format, quality: output.quality)
-            completion(write(image, output: options, pixelScale: pixelScale, to: url))
+            completion(write(image, output: options, pixelScale: pixelScale, to: url, onFailure: onFailure))
         }
     }
 
@@ -53,7 +54,7 @@ enum ScreenshotSavePanel {
         _ image: CGImage,
         output: ScreenshotOutputOptions,
         pixelScale: CGFloat,
-        to url: URL
+        to url: URL, onFailure: ((Error) -> Void)?
     ) -> URL? {
         do {
             guard let data = ImageEncoders.default.encode(
@@ -61,10 +62,11 @@ enum ScreenshotSavePanel {
             ) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            try data.write(to: url)
+            try data.write(to: url, options: .atomic)
             return url
         } catch {
-            NSAlert(error: error).runModal()
+            if let onFailure { onFailure(error) }
+            else { NSAlert(error: error).runModal() }
             return nil
         }
     }

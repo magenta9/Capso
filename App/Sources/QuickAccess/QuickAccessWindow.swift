@@ -15,6 +15,24 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     override var canBecomeKey: Bool { !isCollapsed }
 
+    enum Media {
+        case screenshot(CaptureResult)
+        case recording(RecordingCard)
+    }
+
+    let delivery = QuickAccessDelivery()
+    let page = QuickAccessPage()
+    private(set) var isOffPage = false
+    private var isHiddenForCapture = false
+    var hasEntranceTransition: Bool { transitionWindow != nil }
+    let recording: RecordingCard?
+    let uploadHandle: UploadRegistry.Handle
+    private var needsAttention: Bool {
+        delivery.holdsCard || delivery.hasUploadFailure || uploadHandle.activity != nil || recording?.progress != nil
+    }
+    var isProtected: Bool {
+        needsAttention || recording != nil || isHiddenForDrag || isAutoDismissSuspended || isContextMenuOpen
+    }
     let entryID: UUID
     let historyRevision: Int
     var reopenedFromHistory: Bool
@@ -41,7 +59,8 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var isAutoDismissSuspended = false
     private var isContextMenuOpen = false
     private var isAutoDismissHeld: Bool {
-        isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed
+        isAutoDismissSuspended || isContextMenuOpen || swipeTracker != nil || isCollapsed || isOffPage || isHiddenForCapture
+            || needsAttention
     }
     private var isPointerInside = false
     /// Screen location after a menu or save panel releases the pointer.
@@ -54,7 +73,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var isAnimatingEntrance = false
     private var entranceAnimationID = UUID()
     private var closeAnimationID = UUID()
-    private var isClosing = false
+    private(set) var isClosing = false
     private(set) var isCollapsed = false {
         didSet {
             (contentView as? NSHostingView<QuickAccessView>)?.rootView.isCollapsed = isCollapsed
@@ -76,12 +95,13 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private(set) var targetScreen: NSScreen
 
     var canFollowPointer: Bool {
-        isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
+        if isOffPage { return !isClosing && !isHiddenForCapture && !isCollapsed }
+        return isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
             && !isHiddenForDrag && !isAutoDismissHeld
     }
 
     init(
-        result: CaptureResult,
+        media: Media,
         settings: AppSettings,
         stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
@@ -94,6 +114,16 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         uploadHandle: UploadRegistry.Handle = .init(),
         onUploadSucceeded: ((String) -> Void)? = nil
     ) {
+        let result: CaptureResult?
+        switch media {
+        case .screenshot(let capture):
+            result = capture
+            recording = nil
+        case .recording(let card):
+            result = nil
+            recording = card
+        }
+        self.uploadHandle = uploadHandle
         self.entryID = entryID
         self.historyRevision = historyRevision
         self.reopenedFromHistory = reopenedFromHistory
@@ -104,29 +134,8 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         let thumbnailSize = cardSize.thumbnailSize
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
-        // Keep a Retina-sized display texture; actions still receive the original capture.
-        let displayScale = max(2, targetScreen.backingScaleFactor)
-        // Match the view's centered aspect-fill crop before downsampling, so
-        // panoramic and portrait captures do not get enlarged from a thin strip.
-        let imageWidth = CGFloat(result.image.width)
-        let imageHeight = CGFloat(result.image.height)
-        let cropWidth = min(imageWidth, imageHeight * thumbnailSize.width / thumbnailSize.height)
-        let cropHeight = min(imageHeight, imageWidth * thumbnailSize.height / thumbnailSize.width)
-        let cropped = result.image.cropping(to: CGRect(
-            x: (imageWidth - cropWidth) / 2,
-            y: (imageHeight - cropHeight) / 2,
-            width: cropWidth,
-            height: cropHeight
-        )) ?? result.image
-        let thumbnail = ImageUtilities.scaled(
-            cropped,
-            maxWidth: Int(thumbnailSize.width * displayScale),
-            maxHeight: Int(thumbnailSize.height * displayScale)
-        ) ?? result.image
-        self.transitionImage = NSImage(cgImage: thumbnail, size: NSSize(
-            width: thumbnail.width,
-            height: thumbnail.height
-        ))
+        self.transitionImage = Self.thumbnail(for: result?.image ?? recording?.thumbnail,
+                                              size: thumbnailSize, scale: targetScreen.backingScaleFactor)
 
         let contentRect = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
@@ -155,18 +164,22 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
         let nsImage = transitionImage
 
-        let dimensions = "\(result.image.width)×\(result.image.height)"
+        let dimensions = result.map { "\($0.image.width)×\($0.image.height)" }
+            ?? recording.map { "\(Int($0.size.width))×\(Int($0.size.height))" } ?? ""
         let targetDisplay = Self.targetLanguageDisplay(settings: settings)
 
         let view = QuickAccessView(
             cardSize: cardSize,
             thumbnail: nsImage,
-            captureImage: result.image,
-            pixelScale: result.pixelScale,
+            captureImage: result?.image,
+            recording: recording,
+            delivery: delivery,
+            page: page,
+            pixelScale: result?.pixelScale ?? 1,
             dimensions: dimensions,
-            capturedAt: result.timestamp,
-            sourceAppName: result.appName,
-            sourceWindowTitle: result.windowName,
+            capturedAt: result?.timestamp ?? recording?.capturedAt ?? Date(),
+            sourceAppName: result?.appName,
+            sourceWindowTitle: result?.windowName,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             targetLanguageDisplay: targetDisplay,
@@ -189,6 +202,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
+            onActivityEnded: { [weak self] in self?.refreshAutoDismissAfterInteraction() },
             onClose:     { [weak self] in self?.onClose?() },
             onExpand:    { [weak self] in self?.onCollapseRequested?(false) }
         )
@@ -209,6 +223,33 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         rebuildContextMenu()
         self.contentView?.wantsLayer = true
         self.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    private static func thumbnail(for image: CGImage?, size thumbnailSize: NSSize, scale: CGFloat) -> NSImage {
+        guard let image else { return NSImage(size: thumbnailSize) }
+        // Keep a Retina-sized display texture; actions still receive the original capture.
+        let displayScale = max(2, scale)
+        // Match the view's centered aspect-fill crop before downsampling, so
+        // panoramic and portrait captures do not get enlarged from a thin strip.
+        let imageWidth = CGFloat(image.width)
+        let imageHeight = CGFloat(image.height)
+        let cropWidth = min(imageWidth, imageHeight * thumbnailSize.width / thumbnailSize.height)
+        let cropHeight = min(imageHeight, imageWidth * thumbnailSize.height / thumbnailSize.width)
+        let cropped = image.cropping(to: CGRect(
+            x: (imageWidth - cropWidth) / 2,
+            y: (imageHeight - cropHeight) / 2,
+            width: cropWidth,
+            height: cropHeight
+        )) ?? image
+        let thumbnail = ImageUtilities.scaled(
+            cropped,
+            maxWidth: Int(thumbnailSize.width * displayScale),
+            maxHeight: Int(thumbnailSize.height * displayScale)
+        ) ?? image
+        return NSImage(cgImage: thumbnail, size: NSSize(
+            width: thumbnail.width,
+            height: thumbnail.height
+        ))
     }
 
     override func sendEvent(_ event: NSEvent) {
@@ -246,10 +287,15 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         add(String(localized: "Save"), #selector(menuSave))
         add(String(localized: "Save As…"), #selector(menuSaveAs))
         menu.addItem(.separator())
-        add(String(localized: "Annotate"), #selector(menuAnnotate))
-        add(String(localized: "Extract Text"), #selector(menuOCR))
-        add(String(localized: "Translate"), #selector(menuTranslate))
-        add(String(localized: "Pin to Screen"), #selector(menuPin))
+        if recording != nil {
+            add(String(localized: "Play"), #selector(menuPreview))
+            add(String(localized: "Open in Editor"), #selector(menuAnnotate))
+        } else {
+            add(String(localized: "Annotate"), #selector(menuAnnotate))
+            add(String(localized: "Extract Text"), #selector(menuOCR))
+            add(String(localized: "Translate"), #selector(menuTranslate))
+            add(String(localized: "Pin to Screen"), #selector(menuPin))
+        }
         menu.addItem(.separator())
         if onHistory != nil {
             add(String(localized: "Recent Screenshots"), #selector(menuHistory))
@@ -261,6 +307,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         add(String(localized: "Close"), #selector(menuClose))
     }
 
+    @objc private func menuPreview() { onPreview?() }
     @objc private func menuHistory() { onHistory?(self) }
     @objc private func menuCopy() { onCopy?() }
     @objc private func menuSave() { onSave?() }
@@ -290,7 +337,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     /// Returns `false` for mouse-wheel scrolling, which has no gesture phases.
     private func handleSwipe(_ event: NSEvent) -> Bool {
-        guard settings.quickAccessSwipeGestures || swipeTracker != nil else { return false }
+        guard !delivery.busy, settings.quickAccessSwipeGestures || swipeTracker != nil else { return false }
         guard !event.phase.isEmpty || !event.momentumPhase.isEmpty else { return false }
 
         if event.phase.contains(.began) {
@@ -507,7 +554,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         refreshAutoDismissAfterInteraction()
     }
 
-    private func refreshAutoDismissAfterInteraction() {
+    func refreshAutoDismissAfterInteraction() {
         guard !isAutoDismissHeld else { return }
         // A menu or save panel can consume the hover exit event.
         hoverChanged(frame.contains(pointerLocation()))
@@ -515,13 +562,41 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     private func showAfterExternalDrag() {
         guard !isClosing else { return }
-        alphaValue = 1
         isHiddenForDrag = false
         ignoresMouseEvents = false
-        scheduleAutoDismissTimerIfNeeded()
+        updateVisibility()
+    }
+
+    func setOffPage(_ hidden: Bool) {
+        guard isOffPage != hidden else { return }
+        isOffPage = hidden
+        updateVisibility()
+    }
+
+    func setHiddenForCapture(_ hidden: Bool) {
+        guard isHiddenForCapture != hidden else { return }
+        isHiddenForCapture = hidden
+        updateVisibility()
+    }
+
+    private func updateVisibility() {
+        guard !isClosing else { return }
+        if isOffPage || isHiddenForCapture {
+            stopAutoDismissTimer()
+            cancelEntranceTransition()
+            let behavior = animationBehavior
+            animationBehavior = .none
+            order(.out, relativeTo: 0)
+            animationBehavior = behavior
+        } else if !isHiddenForDrag {
+            alphaValue = 1
+            orderFrontRegardless()
+            refreshAutoDismissAfterInteraction()
+        }
     }
 
     func show(from sourceFrame: NSRect? = nil) {
+        guard !isHiddenForCapture, !isOffPage else { return }
         resetDismissalContentTransform()
         let finalFrame = frame
         isClosing = false
@@ -666,8 +741,10 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             self.animator().setFrame(endFrame, display: false)
             self.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, self.closeAnimationID == animationID else { return }
-            self.finishCloseAnimation()
+            MainActor.assumeIsolated {
+                guard let self, self.closeAnimationID == animationID else { return }
+                self.finishCloseAnimation()
+            }
         })
     }
 
@@ -744,9 +821,15 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             self.animator().setFrame(target, display: true)
             self.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, self.closeAnimationID == animationID else { return }
-            self.orderOut(nil)
+            MainActor.assumeIsolated {
+                guard let self, self.closeAnimationID == animationID else { return }
+                self.orderOut(nil)
+            }
         })
+    }
+
+    func retarget(_ screen: NSScreen) {
+        targetScreen = screen
     }
 
     func moveToDisplay(_ screen: NSScreen, index: Int, count: Int) {
@@ -832,7 +915,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     private func scheduleAutoDismissTimerIfNeeded() {
         stopAutoDismissTimer()
-        guard !isAutoDismissHeld, !isClosing, !isHiddenForDrag,
+        guard !isAutoDismissHeld, !isPointerInside, !isClosing, !isHiddenForDrag,
               settings.quickAccessAutoClose else { return }
 
         autoDismissTimer = Timer.scheduledTimer(
@@ -843,7 +926,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
                 // The timer can fire on the same turn as Save As; a close queued
                 // before suspendAutoDismiss() must not take the card away.
                 guard let self, !self.isClosing, !self.isAutoDismissHeld,
-                      !self.isHiddenForDrag else { return }
+                      !self.isHiddenForDrag, !self.isPointerInside else { return }
                 self.onClose?()
             }
         }
@@ -891,11 +974,13 @@ private final class QuickAccessTransitionWindow: NSPanel {
         orderFrontRegardless()
     }
 
-    func animate(to targetFrame: NSRect, completion: @escaping () -> Void) {
+    func animate(to targetFrame: NSRect, completion: @escaping @MainActor @Sendable () -> Void) {
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.48
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.2, 1)
             animator().setFrame(targetFrame, display: true)
-        }, completionHandler: completion)
+        }, completionHandler: {
+            MainActor.assumeIsolated { completion() }
+        })
     }
 }

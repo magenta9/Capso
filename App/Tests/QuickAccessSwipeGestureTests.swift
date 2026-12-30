@@ -295,11 +295,11 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         settings.quickAccessPosition = position
         settings.quickAccessSwipeGestures = swipeGestures
         let window = QuickAccessWindow(
-            result: CaptureResult(
+            media: .screenshot(CaptureResult(
                 image: try makeImage(),
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
-            ),
+            )),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
             sharing: { nil },

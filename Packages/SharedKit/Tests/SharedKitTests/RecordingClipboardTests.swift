@@ -55,6 +55,15 @@ struct RecordingClipboardTests {
         #expect(!FileManager.default.fileExists(atPath: staleURL.path))
     }
 
+    @Test("a failed copy leaves a shared drag or save file intact")
+    func preservesBorrowedRecordingOnWriteFailure() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).gif")
+        try Data([1, 2, 3]).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(!RecordingClipboard.copy(fileURL: file, pasteboard: makePasteboard(), write: { _, _ in false }))
+        #expect(try Data(contentsOf: file) == Data([1, 2, 3]))
+    }
+
     @Test("does not leave a completed export after a failed pasteboard write")
     func removesCompletedExportWhenPasteboardWriteFails() throws {
         let directory = FileManager.default.temporaryDirectory

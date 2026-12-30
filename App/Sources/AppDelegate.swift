@@ -54,7 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        Task.detached(priority: .utility) { UploadStaging.removeAbandoned() }
+        Task.detached(priority: .utility) {
+            UploadStaging.removeAbandoned()
+            RecordingCard.pruneOldExports()
+        }
         Self.shared = self
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleReopen(_:withReplyEvent:)),

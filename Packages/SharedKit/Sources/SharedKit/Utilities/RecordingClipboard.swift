@@ -24,7 +24,11 @@ public enum RecordingClipboard {
             wrote = pasteboard.writeObjects([fileURL as NSURL])
         }
         guard wrote else {
-            try? fileManager.removeItem(at: fileURL)
+            // Only a managed clipboard directory transfers ownership. A result
+            // card can still be saving, dragging or sharing the same export.
+            if let directory, fileURL.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path {
+                try? fileManager.removeItem(at: fileURL)
+            }
             return false
         }
 

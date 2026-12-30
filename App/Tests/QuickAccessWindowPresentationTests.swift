@@ -18,8 +18,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 268, height: 142))
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
-        XCTAssertEqual(view.captureImage.width, 4096)
-        XCTAssertEqual(view.captureImage.height, 2048)
+        XCTAssertEqual(view.captureImage?.width, 4096)
+        XCTAssertEqual(view.captureImage?.height, 2048)
     }
 
     func testSmallStackKeepsItsSizeUntilEmptyAtEveryPosition() throws {
@@ -68,7 +68,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             let scale = max(2, screen.backingScaleFactor)
             XCTAssertEqual(view.thumbnail.size.width, 160 * scale, accuracy: 1)
             XCTAssertEqual(view.thumbnail.size.height, 85 * scale, accuracy: 1)
-            XCTAssertEqual(view.captureImage.width, result.image.width)
+            XCTAssertEqual(view.captureImage?.width, result.image.width)
 
             coordinator.closeAllQuickAccess()
             let fresh = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
@@ -189,8 +189,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             // The display texture must match the card, rather than stretching
             // a downsampled panorama's few remaining rows to fill its height.
             XCTAssertEqual(view.thumbnail.size.width / view.thumbnail.size.height, 268.0 / 142.0, accuracy: 0.04)
-            XCTAssertEqual(view.captureImage.width, width)
-            XCTAssertEqual(view.captureImage.height, height)
+            XCTAssertEqual(view.captureImage?.width, width)
+            XCTAssertEqual(view.captureImage?.height, height)
         }
     }
 
@@ -630,7 +630,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
     }
 
-    func testRapidCapturesKeepOnlyFiveVisibleAndDismissiblePreviews() throws {
+    func testRapidCapturesKeepFivePreviewsAndPageWithoutOverlapping() throws {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
@@ -658,7 +658,21 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.8)
 
         XCTAssertFalse(windows[0].isVisible)
-        XCTAssertEqual(windows.filter(\.isVisible).count, 5)
+        let newest = try XCTUnwrap(windows.last)
+        let capacity = QuickAccessStackGeometry.pageCapacity(
+            visibleHeight: newest.targetScreen.visibleFrame.height, cardHeight: newest.cardSize.panelSize.height
+        )
+        let visible = windows.filter(\.isVisible)
+        XCTAssertEqual(visible.count, min(capacity, 5))
+        for (previous, next) in zip(visible, visible.dropFirst()) {
+            XCTAssertFalse(previous.frame.intersects(next.frame))
+        }
+        if capacity < 5 {
+            newest.page.navigate?(1)
+            XCTAssertFalse(newest.isVisible)
+            XCTAssertTrue(windows[5 - capacity].isVisible)
+            XCTAssertFalse(windows[0].isVisible)
+        }
 
         windows.forEach { $0.onClose?() }
         settleRunLoop(for: 0.8)
@@ -718,6 +732,30 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         XCTAssertTrue(coordinator.hasQuickAccess)
         XCTAssertFalse(window.isVisible, "The cancelled entrance must not restore the old card")
+    }
+
+    func testCancelDragAcrossCaptureAndPageChangesRestoresOnlyTheVisiblePage() throws {
+        let (window, suiteName) = try makeWindow(autoClose: false, interval: 1)
+        defer {
+            window.close()
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+        window.show()
+        settleRunLoop(for: 0.5)
+        let root = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
+        root.onDragStarted()
+        window.setHiddenForCapture(true)
+        window.setHiddenForCapture(false)
+        XCTAssertFalse(window.isVisible)
+        root.onDragEnded(false)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.ignoresMouseEvents)
+        root.onDragStarted()
+        window.setOffPage(true)
+        root.onDragEnded(false)
+        XCTAssertFalse(window.isVisible)
+        window.setOffPage(false)
+        XCTAssertTrue(window.isVisible)
     }
 
     func testDragEndingAfterCloseDoesNotRestorePanelOrRestartAutoDismiss() throws {
@@ -873,6 +911,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         XCTAssertFalse(wasVisibleDuringCapture)
         XCTAssertTrue(preview.isVisible, "The preview should return after capture sampling")
+        preview.onClose?()
+        coordinator.withQuickAccessHidden {
+            XCTAssertFalse(preview.isVisible, "A card animating out must not be in the next screenshot")
+        }
+        XCTAssertFalse(preview.isVisible)
     }
 
     func testAsyncCaptureDoesNotRestoreQuickAccessCardClosedDuringCapture() async throws {
@@ -898,7 +941,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.5)
         XCTAssertTrue(preview.isVisible)
 
-        try await coordinator.withQuickAccessHidden {
+        await coordinator.withQuickAccessHidden {
             await Task.yield()
             preview.onClose?()
         }
@@ -924,11 +967,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settings.quickAccessCardSize = cardSize
 
         return (QuickAccessWindow(
-            result: CaptureResult(
+            media: .screenshot(CaptureResult(
                 image: try image ?? makeImage(),
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
-            ),
+            )),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
             sharing: { nil },

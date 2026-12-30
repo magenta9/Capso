@@ -429,7 +429,7 @@ final class HistoryBrowserTests: XCTestCase {
         XCTAssertEqual(freshView.pixelScale, 2, accuracy: 0.01)
         XCTAssertEqual(freshView.capturedAt, row.createdAt)
         XCTAssertEqual(freshView.sourceAppName, row.sourceAppName)
-        XCTAssertEqual(freshView.captureImage.width, result.image.width)
+        XCTAssertEqual(freshView.captureImage?.width, result.image.width)
         XCTAssertEqual(try f.store.fetchAll(), before)
         XCTAssertEqual(board.changeCount, boardChange)
         XCTAssertTrue(destination.keys.isEmpty)
@@ -463,7 +463,7 @@ final class HistoryBrowserTests: XCTestCase {
             .first { $0.entryID == row.id && $0.historyRevision == h.imageRevision(for: row.id) })
         capture.reopenQuickAccess()
         XCTAssertTrue(card.isVisible)
-        XCTAssertEqual((card.contentView as? NSHostingView<QuickAccessView>)?.rootView.captureImage.width, 14)
+        XCTAssertEqual((card.contentView as? NSHostingView<QuickAccessView>)?.rootView.captureImage?.width, 14)
         let editedAgain = await h.replaceImage(for: row, with: cropped, pixelScale: 1).value
         XCTAssertTrue(editedAgain)
         XCTAssertFalse(capture.hasQuickAccess)

@@ -70,8 +70,9 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.ignoresMouseEvents)
 
+        XCTAssertNotNil(window.delivery.failure)
         settings.setExportLocation(exportRoot)
-        window.onSave?()
+        window.delivery.retry()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         XCTAssertFalse(window.isVisible)
         let files = try FileManager.default.contentsOfDirectory(at: exportRoot, includingPropertiesForKeys: nil)

@@ -22,7 +22,10 @@ extension QuickAccessCardSize {
 struct QuickAccessView: View {
     let cardSize: QuickAccessCardSize
     let thumbnail: NSImage
-    let captureImage: CGImage           // used for cloud upload (temp-file write)
+    let captureImage: CGImage?
+    let recording: RecordingCard?
+    let delivery: QuickAccessDelivery
+    let page: QuickAccessPage
     let pixelScale: CGFloat             // pixels per point, written to files as DPI
     let dimensions: String           // e.g. "1920×1080"
     let capturedAt: Date
@@ -52,6 +55,7 @@ struct QuickAccessView: View {
     let onDragStarted: () -> Void
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
+    let onActivityEnded: () -> Void
     let onClose: () -> Void
     let onExpand: () -> Void
     /// The window only shows the top of the card.
@@ -78,10 +82,14 @@ struct QuickAccessView: View {
     }
 
     private enum HoverAction: Hashable {
-        case copy, save, drag, annotate, ocr, translate, pin, upload, linkCopied, overflow
+        case copy, save, drag, play, edit, annotate, ocr, translate, pin, upload, linkCopied, overflow
     }
 
     private var isRevealed: Bool { (isHovering || isFocused) && !isCollapsed }
+    private var uploadFailure: ShareError? {
+        guard case .failed(let error) = visualState, uploadHandle.activity == nil, shareCoordinator != nil else { return nil }
+        return error
+    }
     private static let panelCornerRadius: CGFloat = 14
 
     private var reduceMotion: Bool {
@@ -95,7 +103,7 @@ struct QuickAccessView: View {
             if cardSize == .default {
                 ZStack {
                     captionRow.opacity(isRevealed ? 0 : 1)
-                    toolbar.opacity(isRevealed ? 1 : 0)
+                    toolbar.opacity(isRevealed ? 1 : 0).disabled(delivery.busy)
                 }
                 .frame(height: 34)
             }
@@ -113,6 +121,11 @@ struct QuickAccessView: View {
             RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
                 .stroke(panelStroke, lineWidth: 0.5)
         )
+        .overlay(alignment: cardSize == .small && delivery.failure == nil ? .bottomTrailing : .topLeading) {
+            if page.count > 1 && !isCollapsed {
+                pageControls.padding(cardSize == .small && delivery.failure == nil ? 5 : 13)
+            }
+        }
         .overlay(alignment: .top) {
             if isCollapsed {
                 collapsedGrabber
@@ -131,11 +144,18 @@ struct QuickAccessView: View {
             startAutoUploadIfNeeded()
         }
         .onDisappear { cleanupPreparedDragFile() }
+        .onChange(of: uploadHandle.activity != nil) { _, active in
+            if !active { onActivityEnded() }
+        }
+        .onChange(of: uploadFailure != nil) { _, failed in
+            delivery.hasUploadFailure = failed
+            if !failed { onActivityEnded() }
+        }
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
         .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState, uploadHandle.activity == nil, shareCoordinator != nil {
+            if let err = uploadFailure, !delivery.holdsCard {
                 FailureToast(error: err, compact: cardSize == .small) {
                     startUpload()  // retry
                 } onDismiss: {
@@ -145,6 +165,28 @@ struct QuickAccessView: View {
             }
         }
         .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var pageControls: some View {
+        HStack(spacing: 2) {
+            Button { page.navigate?(page.index - 1) } label: {
+                Image(systemName: "chevron.left").frame(width: 20, height: 19)
+            }
+            .disabled(page.index == 0)
+            .accessibilityLabel(Text("Previous page"))
+            .help("Previous page")
+            Text(verbatim: "\(page.index + 1)/\(page.count)").monospacedDigit()
+            Button { page.navigate?(page.index + 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 20, height: 19)
+            }
+            .disabled(page.index + 1 == page.count)
+            .accessibilityLabel(Text("Next page"))
+            .help("Next page")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .semibold))
+        .padding(.horizontal, 3)
+        .background(.regularMaterial, in: Capsule())
     }
 
     private var collapsedGrabber: some View {
@@ -191,13 +233,28 @@ struct QuickAccessView: View {
                     ? "Drag into another app, or double-click to preview"
                     : "Double-click to preview"))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Screenshot preview"))
+                .accessibilityLabel(recording == nil ? Text("Screenshot preview") : Text("Recording preview"))
                 .accessibilityHint(Text(dragError == nil
                     ? "Double-click to enlarge preview, or drag it into another app"
                     : "Double-click to enlarge preview"))
                 .accessibilityAction(named: Text("Preview"), onPreview)
 
-            if cardSize == .small {
+            if let recording, !isRevealed, recording.progress == nil, !delivery.holdsCard {
+                HStack(spacing: 5) {
+                    Image(systemName: "play.fill").font(.system(size: 9))
+                    Text(recording.duration).monospacedDigit()
+                    if cardSize == .small { Text(recording.label) }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.black.opacity(0.62), in: Capsule())
+                .padding(6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .allowsHitTesting(false)
+            }
+
+            if cardSize == .small && !delivery.holdsCard {
                 compactToolbar
                     .opacity(isRevealed ? 1 : 0)
                     .allowsHitTesting(isRevealed)
@@ -208,7 +265,11 @@ struct QuickAccessView: View {
                     )
             }
 
-            if isRevealed {
+            if delivery.holdsCard || recording?.progress != nil {
+                deliveryOverlay
+            }
+
+            if isRevealed && !delivery.busy {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
@@ -223,6 +284,60 @@ struct QuickAccessView: View {
                 .help("Close")
             }
         }
+        .frame(width: cardSize.thumbnailSize.width, height: cardSize.thumbnailSize.height)
+    }
+
+    @ViewBuilder
+    private var deliveryOverlay: some View {
+        if let message = delivery.failure {
+            VStack(spacing: 4) {
+                Text(verbatim: message)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(cardSize == .small ? 2 : 4)
+                    .multilineTextAlignment(.center)
+                    .help(message)
+                ViewThatFits(in: .horizontal) {
+                    recoveryActions.labelStyle(.titleOnly)
+                    recoveryActions.labelStyle(.iconOnly)
+                }
+                .controlSize(.small)
+            }
+            .padding(.top, cardSize == .small ? 27 : 0)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        } else {
+            let compact = cardSize == .small
+            HStack(spacing: compact ? 3 : 6) {
+                if let progress = recording?.progress {
+                    ProgressView(value: progress).progressViewStyle(.linear)
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+                if !compact || recording?.progress == nil {
+                    Text(delivery.action?.title ?? QuickAccessDelivery.Action.export.title)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .padding(.vertical, compact ? 3 : 7)
+            .padding(.horizontal, compact ? 4 : 7)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.trailing, compact && page.count > 1 ? 74 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var recoveryActions: some View {
+        HStack(spacing: 6) {
+            Button("Retry", systemImage: "arrow.clockwise", action: delivery.retry)
+                .help("Retry")
+            Button("Save As…", systemImage: "square.and.arrow.down", action: onSaveAs)
+                .help("Save As…")
+        }
+        .fixedSize()
     }
 
     // MARK: - Caption (at rest)
@@ -230,7 +345,7 @@ struct QuickAccessView: View {
     private var captionRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Label {
-                Text("Captured")
+                Text(recording?.label ?? String(localized: "Captured"))
                     .font(.system(size: 13, weight: .semibold))
             } icon: {
                 Image(systemName: "checkmark.circle.fill")
@@ -247,7 +362,10 @@ struct QuickAccessView: View {
     }
 
     private var metaLine: String {
-        "\(dimensions) · \(relativeTime)"
+        if let recording {
+            return [dimensions, recording.fileSize].compactMap { $0 }.joined(separator: " · ")
+        }
+        return "\(dimensions) · \(relativeTime)"
     }
 
     private var relativeTime: String {
@@ -268,7 +386,8 @@ struct QuickAccessView: View {
             }
         }
         .padding(3)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.96),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
     }
@@ -292,14 +411,14 @@ struct QuickAccessView: View {
     }
 
     private var visibleActions: [QuickAccessActionKind] {
-        QuickAccessActionLayout.visibleActions(sharingAvailable: showsUpload)
+        QuickAccessActionLayout.visibleActions(sharingAvailable: showsUpload, recording: recording != nil)
     }
 
     private func startsNewGroup(_ action: QuickAccessActionKind) -> Bool {
         switch action {
-        case .upload, .annotate, .pin:
+        case .upload, .annotate, .pin, .play:
             return true
-        case .drag, .copy, .save, .ocr, .translate:
+        case .drag, .copy, .save, .ocr, .translate, .edit:
             return false
         }
     }
@@ -319,6 +438,10 @@ struct QuickAccessView: View {
             if showsUpload {
                 uploadButton
             }
+        case .play:
+            toolButton(.play, icon: "play.fill", action: onPreview)
+        case .edit:
+            toolButton(.edit, icon: "slider.horizontal.3", action: onAnnotate)
         case .annotate:
             toolButton(.annotate, icon: "pencil.tip.crop.circle", action: onAnnotate)
         case .pin:
@@ -334,7 +457,7 @@ struct QuickAccessView: View {
                 Label("Save As…", systemImage: "square.and.arrow.down.on.square")
             }
             .keyboardShortcut("s", modifiers: [.command, .shift])
-            ForEach(QuickAccessActionLayout.overflowActions, id: \.rawValue) { action in
+            ForEach(recording == nil ? QuickAccessActionLayout.overflowActions : [], id: \.rawValue) { action in
                 overflowTool(action)
             }
             if let onHistory {
@@ -369,7 +492,7 @@ struct QuickAccessView: View {
                 }
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])
-        case .drag, .copy, .save, .upload, .annotate, .pin:
+        case .drag, .copy, .save, .upload, .annotate, .pin, .play, .edit:
             EmptyView()
         }
     }
@@ -395,11 +518,14 @@ struct QuickAccessView: View {
             thumbnail: thumbnail,
             dragImageSize: cardSize.thumbnailSize,
             fileURLProvider: dragFileURL,
-            dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
+            dragImageProvider: { captureImage.map { ImageUtilities.nsImage(from: $0) } },
             onDoubleClick: onDoubleClick,
             onDragStarted: onDragStarted,
             onDragEnded: { dropped in
-                if dropped { didDropDragFile = true }
+                if dropped {
+                    didDropDragFile = true
+                    recording?.didDropFile()
+                }
                 onDragEnded(dropped)
             }
         )
@@ -426,7 +552,7 @@ struct QuickAccessView: View {
     }
 
     private var dragToolFace: some View {
-        let unavailable = dragError != nil
+        let unavailable = dragError != nil || (recording != nil && recording?.renderedURL == nil)
         return toolFace(
             .drag,
             icon: "hand.draw",
@@ -440,6 +566,9 @@ struct QuickAccessView: View {
     }
 
     private func dragFileURL() -> URL? {
+        guard !delivery.busy else { return nil }
+        if let recording { return recording.renderedURL }
+        guard let captureImage else { return nil }
         if let preparedDragFileURL,
            FileManager.default.isReadableFile(atPath: preparedDragFileURL.path) {
             return preparedDragFileURL
@@ -471,7 +600,7 @@ struct QuickAccessView: View {
     }
 
     private func prepareDragFileIfNeeded() {
-        guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
+        guard let captureImage, preparedDragFileURL == nil, dragPreparationTask == nil else { return }
 
         let image = captureImage
         let pixelScale = pixelScale
@@ -527,6 +656,7 @@ struct QuickAccessView: View {
     }
 
     private func cleanupPreparedDragFile() {
+        guard captureImage != nil else { return }
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 
@@ -545,7 +675,17 @@ struct QuickAccessView: View {
         guard let coord = shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
         visualState = .idle
         let activity = uploadHandle.start { activity in
-            try await EditedImageUpload.upload(
+            if let recording {
+                let file = try await recording.file()
+                _ = await recording.automaticCopy?.value
+                try Task.checkCancellation()
+                return try await coord.upload(
+                    file: file, contentType: recording.format == .gif ? "image/gif" : "video/mp4",
+                    progress: activity.report
+                ) { url in onUploadSucceeded?(url.absoluteString) }
+            }
+            guard let captureImage else { throw ShareError.unknown(String(localized: "Screenshot unavailable")) }
+            return try await EditedImageUpload.upload(
                 captureImage, pixelScale: pixelScale, output: screenshotOutput,
                 using: coord, progress: activity.report
             ) { url in
@@ -629,7 +769,8 @@ struct QuickAccessView: View {
         case .copy:      return ("c", [.command])
         case .save:      return ("s", [.command])
         case .drag:      return nil
-        case .annotate:  return ("e", [.command])
+        case .play: return (.space, [])
+        case .annotate, .edit: return ("e", [.command])
         case .ocr:       return ("o", [.command, .shift])
         case .translate: return ("t", [.command, .shift])
         case .pin:       return ("p", [.command])
@@ -659,7 +800,9 @@ struct QuickAccessView: View {
         switch kind {
         case .copy: return String(localized: "Copy")
         case .save: return String(localized: "Save")
-        case .drag: return String(localized: "Drag Screenshot")
+        case .play: return String(localized: "Play")
+        case .edit: return String(localized: "Open in Editor")
+        case .drag: return recording == nil ? String(localized: "Drag Screenshot") : String(localized: "Drag Recording")
         case .annotate: return String(localized: "Annotate")
         case .ocr: return String(localized: "Extract Text")
         case .translate: return String(localized: "Translate")
@@ -671,7 +814,9 @@ struct QuickAccessView: View {
     }
 
     private func hintForAccessibility(_ kind: HoverAction) -> String {
+        if recording != nil { return label(kind) }
         switch kind {
+        case .play, .edit: return label(kind)
         case .copy: return String(localized: "Copy to clipboard")
         case .save: return String(localized: "Save screenshot")
         case .drag: return String(localized: "Drag this screenshot into another app using your screenshot export settings")

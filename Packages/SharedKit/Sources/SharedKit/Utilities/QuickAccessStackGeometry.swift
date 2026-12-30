@@ -14,6 +14,20 @@ public enum QuickAccessStackGeometry {
         return display.id
     }
 
+    public static func pageCapacity(visibleHeight: CGFloat, cardHeight: CGFloat) -> Int {
+        let usableHeight = max(0, visibleHeight - 2 * edgeInset)
+        return max(1, Int((usableHeight + stackSpacing) / (cardHeight + stackSpacing)))
+    }
+
+    /// Page zero holds the newest results. Preserve bottom-to-top order within each page.
+    public static func page(count: Int, capacity: Int, requested: Int) -> (index: Int, total: Int, range: Range<Int>) {
+        let step = max(1, capacity)
+        let total = max(1, (count + step - 1) / step)
+        let index = min(max(requested, 0), total - 1)
+        let end = count - index * step
+        return (index, total, max(0, end - step)..<end)
+    }
+
     public static func frame(
         position: QuickAccessPosition,
         screenFrame: CGRect,

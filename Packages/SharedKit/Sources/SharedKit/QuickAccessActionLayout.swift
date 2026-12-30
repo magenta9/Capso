@@ -7,15 +7,16 @@ public enum QuickAccessActionKind: String, CaseIterable, Sendable {
     case ocr
     case translate
     case pin
+    case play, edit
 }
 
 public enum QuickAccessActionLayout {
-    public static func visibleActions(sharingAvailable: Bool) -> [QuickAccessActionKind] {
+    public static func visibleActions(sharingAvailable: Bool, recording: Bool = false) -> [QuickAccessActionKind] {
         var actions: [QuickAccessActionKind] = [.drag, .copy, .save]
         if sharingAvailable {
             actions.append(.upload)
         }
-        actions.append(contentsOf: [.annotate, .pin])
+        actions.append(contentsOf: recording ? [.play, .edit] : [.annotate, .pin])
         return actions
     }
 
