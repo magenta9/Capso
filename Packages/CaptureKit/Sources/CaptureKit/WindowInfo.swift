@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import CoreGraphics
 @preconcurrency import ScreenCaptureKit
 
@@ -12,17 +12,30 @@ public struct WindowInfo: Identifiable, Sendable {
     public let isOnScreen: Bool
     public let windowLayer: Int
 
+    public init(
+        id: CGWindowID, title: String, appName: String, appBundleIdentifier: String? = nil,
+        ownerPID: pid_t? = nil, frame: CGRect, isOnScreen: Bool = true, windowLayer: Int = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.appName = appName
+        self.appBundleIdentifier = appBundleIdentifier
+        self.ownerPID = ownerPID
+        self.frame = frame
+        self.isOnScreen = isOnScreen
+        self.windowLayer = windowLayer
+    }
+
     public init(from scWindow: SCWindow) {
         let trimmedTitle = scWindow.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let fallbackTitle = scWindow.owningApplication?.applicationName ?? "Untitled Window"
-        self.id = scWindow.windowID
-        self.title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-        self.appName = scWindow.owningApplication?.applicationName ?? ""
-        self.appBundleIdentifier = scWindow.owningApplication?.bundleIdentifier
-        self.ownerPID = scWindow.owningApplication?.processID
-        self.frame = scWindow.frame
-        self.isOnScreen = scWindow.isOnScreen
-        self.windowLayer = scWindow.windowLayer
+        self.init(
+            id: scWindow.windowID, title: trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle,
+            appName: scWindow.owningApplication?.applicationName ?? "",
+            appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
+            ownerPID: scWindow.owningApplication?.processID, frame: scWindow.frame,
+            isOnScreen: scWindow.isOnScreen, windowLayer: scWindow.windowLayer
+        )
     }
 }
 
@@ -71,13 +84,45 @@ public enum ContentEnumerator {
     /// one. `CGWindowListCopyWindowInfo` returns on-screen windows
     /// front-to-back; use it as the authoritative stacking order.
     private static func currentZOrder() -> [CGWindowID] {
-        guard let list = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else {
-            return []
+        onScreenWindows().compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+    }
+
+    private static func onScreenWindows() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID
+        ) as? [[String: Any]] ?? []
+    }
+
+    /// Resolve the first click against the same desktop the user sees, before presenting any overlays.
+    @MainActor
+    public static func windowsSnapshot() -> [WindowInfo] {
+        let rows = onScreenWindows()
+        let apps = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
+                              uniquingKeysWith: { first, _ in first })
+        return rows.compactMap { row in
+            guard let id = row[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  (row[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0,
+                  row[kCGWindowSharingState as String] as? UInt32 != CGWindowSharingType.none.rawValue else {
+                return nil
+            }
+            let pid = row[kCGWindowOwnerPID as String] as? pid_t
+            let app = pid.flatMap { apps[$0] }
+            let owner = row[kCGWindowOwnerName as String] as? String
+            let name = app?.localizedName ?? owner ?? ""
+            let title = (row[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let layer = row[kCGWindowLayer as String] as? Int ?? 0
+            guard isCaptureCandidate(
+                frame: frame, isOnScreen: true, title: title, appName: app == nil ? "" : name,
+                appBundleIdentifier: app?.bundleIdentifier, hasOwningApplication: app != nil,
+                windowLayer: layer, isOwnAppWindow: pid == ProcessInfo.processInfo.processIdentifier
+            ) else { return nil }
+            return WindowInfo(
+                id: id, title: title.isEmpty ? name : title, appName: name,
+                appBundleIdentifier: app?.bundleIdentifier, ownerPID: pid, frame: frame, windowLayer: layer
+            )
         }
-        return list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
     }
 
     /// Sorts windows to match `zOrder` (front-to-back). Windows missing from

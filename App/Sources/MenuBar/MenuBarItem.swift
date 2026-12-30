@@ -26,7 +26,7 @@ enum MenuBarItem: String {
 
     var localizedTitle: String {
         switch self {
-        case .allInOne: String(localized: "All-in-One")
+        case .allInOne: String(localized: "Smart Screenshot")
         case .captureArea: String(localized: "Capture Area")
         case .captureFullscreen: String(localized: "Capture Fullscreen")
         case .captureWindow: String(localized: "Capture Window")
@@ -46,7 +46,7 @@ enum MenuBarItem: String {
         case .captureSubtitles: String(localized: "Subtitle Capture")
         case .stitchVideoSubtitles: String(localized: "Stitch Video Subtitles…")
         case .selfTimer: String(localized: "Self-Timer")
-        case .recordArea: String(localized: "Record Area")
+        case .recordArea: String(localized: "Smart Recording")
         case .recordFullscreen: String(localized: "Record Full Screen")
         case .cameraPiP: String(localized: "Camera PiP")
         case .screenshotHistory: String(localized: "Screenshot History...")

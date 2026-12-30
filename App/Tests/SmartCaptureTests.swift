@@ -1,0 +1,403 @@
+import AppKit
+import CaptureKit
+import KeyboardShortcuts
+import RecordingKit
+import SharedKit
+import SwiftUI
+import XCTest
+@testable import Capso
+
+@MainActor
+final class SmartCaptureTests: XCTestCase {
+    func testFreshInstallBindsOnlyScreenshotAndRecording() throws {
+        let defaults = try makeDefaults()
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, [
+            .captureAllInOne: .init(.one, modifiers: [.option, .shift]),
+            .recordScreen: .init(.two, modifiers: [.option, .shift]),
+        ])
+    }
+
+    func testUpgradeAndRelaunchNeverOverwriteCustomOrDisabledShortcuts() throws {
+        let defaults = try makeDefaults()
+        let custom = KeyboardShortcuts.Shortcut(.k, modifiers: [.option, .command])
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [.captureArea: custom]
+
+        // The library includes explicitly disabled keys in storedNames.
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.captureArea, .recordScreen]) {
+            bindings[$0] = $1
+        }
+        XCTAssertEqual(bindings, [.captureArea: custom])
+
+        // The user removed every binding, including both new defaults.
+        bindings.removeAll()
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { bindings[$0] = $1 }
+        XCTAssertTrue(bindings.isEmpty)
+
+        let legacy = try makeDefaults()
+        legacy.set(true, forKey: "shortcutsMigratedToOptionShift")
+        CaptureShortcuts.installIfNeeded(defaults: legacy, storedNames: []) { bindings[$0] = $1 }
+        XCTAssertTrue(bindings.isEmpty)
+    }
+
+    func testFreshInstallIgnoresAppendSubtitleAndResetPreservesIt() throws {
+        let defaults = try makeDefaults()
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.appendSubtitle]) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, CaptureShortcuts.primary)
+
+        let subtitleShortcut = KeyboardShortcuts.Shortcut(.return, modifiers: [.option, .shift])
+        bindings[.appendSubtitle] = subtitleShortcut
+        bindings[.captureArea] = .init(.k, modifiers: [.option, .command])
+        bindings[.screenshotHistory] = .init(.nine, modifiers: [.option, .shift])
+        bindings[.captureAreaAndShare] = .init(.zero, modifiers: [.option, .shift])
+        CaptureShortcuts.applyTwoShortcuts { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings[.appendSubtitle], subtitleShortcut)
+        XCTAssertNil(bindings[.captureArea])
+        XCTAssertNil(bindings[.captureAreaAndShare])
+        XCTAssertNil(bindings[.screenshotHistory])
+        XCTAssertEqual(bindings.count, 3)
+        XCTAssertEqual(bindings[.captureAllInOne], CaptureShortcuts.primary[.captureAllInOne])
+        XCTAssertEqual(bindings[.recordScreen], CaptureShortcuts.primary[.recordScreen])
+    }
+
+    func testShortcutSettingsShowTwoPrimaryRecordersAndRevealAdvancedSearchResults() throws {
+        let model = PreferencesViewModel(settings: try makeSettings(), permissionManager: PermissionManager())
+        func root(target: SettingsSearch.Entry?) -> some View {
+            ShortcutSettingsView(viewModel: model)
+                .environment(\.settingsSearchTarget, target)
+                .frame(width: 443)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        let host = NSHostingView(rootView: root(target: nil))
+        func recorders(in view: NSView) -> [KeyboardShortcuts.RecorderCocoa] {
+            if view.isHidden { return [] }
+            if let recorder = view as? KeyboardShortcuts.RecorderCocoa { return [recorder] }
+            return view.subviews.flatMap { recorders(in: $0) }
+        }
+        func layout() {
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+        }
+        layout()
+        XCTAssertEqual(Set(recorders(in: host).map(\.shortcutName)), [.captureAllInOne, .recordScreen])
+        let collapsedHeight = host.bounds.height
+        host.rootView = root(target: try XCTUnwrap(SettingsSearch.index.first { $0.label == "Append Subtitle" }))
+        layout()
+        let advanced = recorders(in: host)
+        XCTAssertGreaterThan(host.bounds.height, collapsedHeight)
+        XCTAssertTrue(advanced.contains { $0.shortcutName == .appendSubtitle })
+        XCTAssertEqual(advanced.contains { $0.shortcutName == .captureAreaAndShare }, CloudShareAvailability.shared.isAvailable)
+        for recorder in advanced {
+            let bounds = host.convert(recorder.bounds, from: recorder)
+            XCTAssertGreaterThanOrEqual(bounds.minX, 0)
+            XCTAssertLessThanOrEqual(bounds.maxX, host.bounds.width)
+        }
+    }
+
+    func testSmartClickSnapsScreenshotButTracksWindowForRecordingAndDragAlwaysSelectsArea() throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let candidate = WindowInfo(
+            id: 88, title: "Window", appName: "Example",
+            frame: CGRect(x: bounds.minX - 60, y: bounds.maxY - 310, width: 360, height: 240)
+        )
+        for kind in [SmartSelection.screenshot, .recording] {
+            let window = CaptureOverlayWindow(
+                screen: screen, settings: settings, handlesGlobalKeyEvents: true, smartSelection: kind
+            )
+            defer { window.deactivate() }
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            window.setWindowSnapCandidates([candidate])
+            var areas: [CGRect] = []
+            var windows: [CGWindowID] = []
+            window.onAreaSelected = { rect, _ in areas.append(rect) }
+            window.onWindowSelected = { selected in
+                windows.append(selected.id)
+                XCTAssertEqual(selected.frame, candidate.frame)
+            }
+            let start = CGPoint(x: 80, y: 90)
+            let end = CGPoint(x: 280, y: 190)
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            view.mouseUp(with: try mouse(.leftMouseUp, at: start, in: window))
+            XCTAssertEqual(windows, kind == .recording ? [88] : [])
+            XCTAssertEqual(areas, kind == .screenshot ? [CGRect(x: 0, y: 70, width: 300, height: 240)] : [])
+            areas.removeAll()
+            windows.removeAll()
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: window))
+            view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: window))
+            XCTAssertEqual(areas, [CGRect(x: 80, y: 90, width: 200, height: 100)])
+            XCTAssertTrue(windows.isEmpty)
+        }
+    }
+
+    func testFSelectsTheDisplayUnderThePointerWithoutTakingOverPresetKeys() throws {
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let settings = try makeSettings()
+        settings.squareCenterLockShortcut = SquareCenterLockShortcut(keyCode: 3, displayCharacter: "F")
+        let window = CaptureOverlayWindow(
+            screen: NSScreen.screens.last ?? screen,
+            settings: settings,
+            handlesGlobalKeyEvents: true, smartSelection: .screenshot
+        )
+        defer { window.deactivate() }
+        var selections: [CGRect] = []
+        window.onAreaSelected = { rect, target in
+            XCTAssertEqual(target.displayID, screen.displayID)
+            selections.append(rect)
+        }
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(15, in: window)))
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(3, in: window, flags: .command)))
+        XCTAssertNil(window.handleLocalKeyEvent(try key(3, in: window)))
+        XCTAssertEqual(selections, [CGRect(origin: .zero, size: screen.frame.size)])
+    }
+
+    func testBothLongCapturesReuseCurrentSelectionIncludingFullScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let original = CGRect(x: 40, y: 50, width: 360, height: 210)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: original, screen: screen, presets: [.freeform], activePreset: .freeform
+        )
+        defer { toolbar.close() }
+        var scroll: [CGRect] = []
+        var subtitles: [CGRect] = []
+        toolbar.onScrolling = { scroll.append($0) }
+        toolbar.onSubtitles = { subtitles.append($0) }
+        toolbar.perform(.scrolling)
+        toolbar.perform(.subtitles)
+        toolbar.perform(.fullscreen)
+        toolbar.perform(.scrolling)
+        toolbar.perform(.subtitles)
+        let expected = [original, CGRect(origin: .zero, size: screen.frame.size)]
+        XCTAssertEqual(scroll, expected)
+        XCTAssertEqual(subtitles, expected)
+    }
+
+    func testLaunchingShiftIsIgnoredUntilReleasedThenCanLockADrag() {
+        let launch = SelectionDragModifiers(launchedWith: [.option, .shift])
+        XCTAssertFalse(launch.squareLock(for: [.option, .shift]))
+        XCTAssertFalse(launch.squareLock(for: .shift))
+        XCTAssertFalse(launch.squareLock(for: []))
+        XCTAssertTrue(launch.squareLock(for: .shift))
+        XCTAssertTrue(SelectionDragModifiers(launchedWith: []).squareLock(for: .shift))
+    }
+
+    func testSmartScreenshotFullScreenKeepsFrozenFrameAndBlocksRecordingUntilCancelled() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        let image = try XCTUnwrap(CGContext(
+            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        capture.captureDisplay = { _ in image }
+        capture.captureAllInOne()
+        recording.startRecordingFlow()
+        XCTAssertFalse(recording.isPreparingRecording)
+        let window = try await overlay(for: .screenshot, screen: screen)
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+        capture.captureDisplay = { _ in XCTFail("Selecting a display or reselecting should keep the frozen frame"); return nil }
+        XCTAssertNil(window.handleLocalKeyEvent(try key(3, in: window)))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let source = try XCTUnwrap(toolbar.annotationOverlay?.session?.sourceImage)
+        XCTAssertEqual(source.width, image.width)
+        XCTAssertEqual(source.height, image.height)
+        XCTAssertEqual(toolbar.screen.displayID, screen.displayID)
+        XCTAssertTrue(capture.overlayWindows.isEmpty)
+        XCTAssertTrue(capture.isCaptureSelectionActive)
+        XCTAssertNotNil(toolbar.onSubtitles)
+        XCTAssertNotNil(toolbar.onScrolling)
+        toolbar.perform(.area)
+        XCTAssertNil(capture.allInOneToolbarWindow)
+        let reselected = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(reselected.contentView as? CaptureOverlayView)
+        XCTAssertTrue(view.frozenBackground === image)
+        XCTAssertNil(reselected.handleLocalKeyEvent(try key(3, in: reselected)))
+        let second = try XCTUnwrap(capture.allInOneToolbarWindow)
+        XCTAssertFalse(second === toolbar)
+        XCTAssertNotNil(second.annotationOverlay?.session)
+        toolbar.perform(.cancel)
+        XCTAssertTrue(capture.allInOneToolbarWindow === second)
+        second.perform(.cancel)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+    }
+
+    func testSmartRecordingTracksClickedWindowAndDragUsesDisplayCoordinates() async throws {
+        let settings = try makeSettings()
+        settings.recordingSelectsWindow = true
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let candidate = WindowInfo(
+            id: 88, title: "Example", appName: "App",
+            frame: CGRect(x: bounds.minX + 20, y: bounds.maxY - 360, width: 450, height: 300)
+        )
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        for drag in [false, true] {
+            recording.startRecordingFlow()
+            recording.startRecordingFlow()
+            capture.captureAllInOne()
+            XCTAssertTrue(recording.blocksAgentCapture)
+            XCTAssertFalse(capture.isCaptureSelectionActive)
+            let window = try await overlay(for: .recording, screen: screen)
+            defer { if window.isVisible { window.onCancelled?() } }
+            guard case .area = window.selectionMode else { return XCTFail("Smart selection must allow click and drag") }
+            window.setWindowSnapCandidates([candidate])
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            let start = CGPoint(x: 80, y: 90)
+            let end = drag ? CGPoint(x: 300, y: 210) : start
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            if drag { view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: window)) }
+            view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: window))
+            if drag {
+                let rect = CGRect(x: 80, y: screen.frame.height - 210, width: 220, height: 120)
+                XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: rect))
+            } else {
+                XCTAssertEqual(recording.selectedTarget, .window(windowID: candidate.id))
+                XCTAssertNil(settings.lastRecordingArea)
+            }
+            XCTAssertTrue(recording.isPreparingRecording)
+            XCTAssertFalse(recording.canAcceptCaptureSelection)
+            XCTAssertFalse(recording.isRecording)
+            try cancelRecordingSetup()
+            XCTAssertNil(recording.selectedTarget)
+            XCTAssertFalse(recording.blocksAgentCapture)
+            XCTAssertTrue(recording.canAcceptCaptureSelection)
+        }
+    }
+
+    func testLiveFallbackCanHandOffCurrentSelectionToRecordingAndIgnoresStaleEvents() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        capture.captureDisplay = { _ in nil }
+        capture.captureAllInOne()
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+        let old = try await overlay(for: .screenshot, screen: screen)
+        old.onCancelled?()
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        capture.captureAllInOne()
+        let current = try await overlay(for: .screenshot, screen: screen)
+        old.onCancelled?()
+        old.onAreaSelected?(screen.frame, screen)
+        XCTAssertTrue(current.isVisible)
+        XCTAssertNil(capture.allInOneToolbarWindow)
+        let rect = CGRect(x: 50, y: 100, width: 320, height: 180)
+        current.onAreaSelected?(rect, screen)
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        toolbar.perform(.recording)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let expected = CGRect(x: 50, y: screen.frame.height - 280, width: 320, height: 180)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: expected))
+        try cancelRecordingSetup()
+        XCTAssertFalse(recording.isPreparingRecording)
+    }
+
+    func testRecordingFullScreenPreservesLastAreaAndIgnoresPreviousOverlay() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let rect = CGRect(x: 55, y: 110, width: 320, height: 175)
+        settings.lastRecordingArea = .area(rect: rect, screenID: screen.displayID)
+        let recording = RecordingCoordinator(settings: settings)
+        recording.startRecordingFlow()
+        let old = try await overlay(for: .recording, screen: screen)
+        old.onCancelled?()
+        recording.startRecordingFlow()
+        let current = try await overlay(for: .recording, screen: screen)
+        defer { current.onCancelled?() }
+        old.onShortcutAction?(.reuseLastArea)
+        old.onCancelled?()
+        XCTAssertTrue(current.isVisible)
+        XCTAssertNil(recording.selectedTarget)
+        XCTAssertNil(current.handleLocalKeyEvent(try key(3, in: current)))
+        let full = CGRect(origin: .zero, size: screen.frame.size)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: full))
+        try cancelRecordingSetup()
+        settings.rememberLastRecordingArea = true
+        recording.startRecordingFlow()
+        for _ in 0..<100 {
+            if recording.selectedTarget != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let expected = CGRect(x: 55, y: screen.frame.height - 285, width: 320, height: 175)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: expected))
+        try cancelRecordingSetup()
+        XCTAssertFalse(recording.isPreparingRecording)
+    }
+
+    private func cancelRecordingSetup() throws {
+        let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+        toolbar.keyDown(with: try key(53, in: toolbar))
+    }
+
+    private func makeDefaults() throws -> UserDefaults {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
+    }
+
+    private func makeSettings() throws -> AppSettings {
+        let settings = AppSettings(defaults: try makeDefaults())
+        settings.rememberLastRecordingArea = false
+        settings.capturePresetsEnabled = false
+        return settings
+    }
+
+    private func overlay(for kind: SmartSelection, screen: NSScreen) async throws -> CaptureOverlayWindow {
+        func current() -> CaptureOverlayWindow? {
+            NSApp.windows.compactMap { $0 as? CaptureOverlayWindow }.first {
+                $0.isVisible && $0.screen?.displayID == screen.displayID
+                    && ($0.contentView as? CaptureOverlayView)?.smartSelection == kind
+            }
+        }
+        for _ in 0..<100 {
+            if let overlay = current() { return overlay }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try XCTUnwrap(current(), "Expected the smart selection overlay")
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [], timestamp: 1,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+    }
+
+    private func key(_ code: UInt16, in window: NSWindow, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: code
+        ))
+    }
+}

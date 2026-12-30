@@ -208,11 +208,19 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(configured.contains { $0.tab == .shortcuts && $0.label == "Capture and Share to Cloud" })
     }
 
+    func testSmartAndAdvancedShortcutDestinations() {
+        XCTAssertEqual(labels("All-in-One").first, "Smart Screenshot")
+        XCTAssertEqual(labels("Record Area").first, "Smart Recording")
+        XCTAssertEqual(labels("Use Two Shortcuts"), ["Smart Screenshot", "Smart Recording"])
+        XCTAssertTrue(labels("advanced subtitle").contains("Append Subtitle"))
+        XCTAssertEqual(SettingsSearch.matches("capture area", includeUpdates: true).first?.group, "Advanced Shortcuts")
+    }
+
     func testUniqueDestinations() {
         let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
         XCTAssertEqual(keys.count, Set(keys).count)
         XCTAssertEqual(
-            SettingsSearch.index.filter { $0.group == "Customizable Shortcuts" }.count,
+            SettingsSearch.index.filter { $0.group == "Capture Shortcuts" || $0.group == "Advanced Shortcuts" }.count,
             KeyboardShortcuts.Name.allCapso.count
         )
     }

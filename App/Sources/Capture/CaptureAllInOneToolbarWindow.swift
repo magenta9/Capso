@@ -86,7 +86,6 @@ final class CaptureAllInOneToolbarWindow {
 
     var onPresetChanged: ((CapturePreset) -> Void)?
     var onArea: ((CGRect) -> Void)?
-    var onFullscreen: (() -> Void)?
     var onWindow: (() -> Void)?
     var onScrolling: ((CGRect) -> Void)? {
         didSet { chromeState.scrollingCaptureAvailable = onScrolling != nil }
@@ -96,7 +95,9 @@ final class CaptureAllInOneToolbarWindow {
     }
     var onTimer: ((CGRect) -> Void)?
     var onOCR: ((CGRect) -> Void)?
-    var onRecording: ((CGRect) -> Void)?
+    var onRecording: ((CGRect) -> Void)? {
+        didSet { chromeState.recordingAvailable = onRecording != nil }
+    }
     var onCopy: ((CGRect) -> Void)?
     var includeAnnotations = false
     var onCopyRendered: ((AnnotationExport, CGRect) -> Void)?
@@ -145,6 +146,8 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     func close() {
+        onArea = nil
+        onRecording = nil
         onScrolling = nil
         onSubtitles = nil
         removeKeyboardMonitor()
@@ -290,7 +293,7 @@ final class CaptureAllInOneToolbarWindow {
     func perform(_ action: CaptureAllInOneAction) {
         switch action {
         case .area: onArea?(screenLocalSelectionRect)
-        case .fullscreen: onFullscreen?()
+        case .fullscreen: selectFullScreen()
         case .window: onWindow?()
         case .scrolling, .subtitles:
             guard annotationOverlay?.session?.longCaptureDisabledReason == nil else { return }
@@ -333,6 +336,14 @@ final class CaptureAllInOneToolbarWindow {
         // No mouse-up follows to catch up a throttled canvas, so refresh it every time.
         lastLiveAnnotationUpdateTime = 0
         updateSelection(nudged, phase: .live)
+    }
+
+    private func selectFullScreen() {
+        activePreset = .freeform
+        chromeState.activePreset = .freeform
+        selectionOverlayView?.setActivePreset(.freeform)
+        selectionOverlayView?.setSelectionRect(screenLocalBounds)
+        updateSelection(screenLocalBounds)
     }
 
     private func applyPreset(_ preset: CapturePreset) {

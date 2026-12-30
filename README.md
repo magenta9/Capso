@@ -76,7 +76,12 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ## Features
 
-### All-in-One Capture
+### Smart Screenshot and Smart Recording
+
+New installations enable two global shortcuts. **⌥⇧1** opens Smart Screenshot and **⌥⇧2** opens Smart Recording. In either mode, click a window, drag to select an area, or press **F** for the display under the pointer.
+
+Upgrades preserve existing shortcuts, including custom and disabled bindings. To adopt the new defaults, confirm **Settings → Shortcuts → Use Two Shortcuts…**. This replaces your global bindings and keeps the manual subtitle shortcut. You can assign individual actions under **Advanced Shortcuts**.
+
 - **Unified single-panel capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one screen-width-anchored floating toolbar (12 tools + contextual options row)
 - **13×13 Pixel Magnifier & live color picker** — nearest-neighbor zoom loupe during selection with real-time sRGB HEX / RGB readout (`Tab` to toggle format, `⌘C` to copy)
 - **Pixel-precise selection** — drag to resize or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom), and toggle per-session Beautify
@@ -126,7 +131,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ### Cloud Sharing (Optional)
 - **Bring-your-own storage** — point Capso at your own Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket; we never run a hosted service
-- **One-click upload** — click the cloud icon in Quick Access, press **⌘U** in the annotation editor or All-in-One to share the marked-up image, or use the **⌥⇧0** shortcut to capture-and-share in one step
+- **One-click upload** — After setup, use the cloud button in Quick Access or **⌘U** in the annotation editor or Smart Screenshot. Assign a capture-and-share shortcut under **Advanced Shortcuts**.
 - **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
 - **Setup wizard** in Preferences → Cloud Share — 5-minute guided configuration, with Test Connection and Reset
 - **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)

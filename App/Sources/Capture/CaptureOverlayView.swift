@@ -36,6 +36,8 @@ final class CaptureOverlayView: NSView {
     var onColorPicked: ((String, NSColor) -> Void)?
     var pasteboard: NSPasteboard = .general
 
+    let smartSelection: SmartSelection?
+    private let launchModifiers: SelectionDragModifiers?
     private let settings: AppSettings
     private let safeAreaTopInset: CGFloat
     /// When true, preset features (badge, R-key, right-click menu, ratio lock) are disabled.
@@ -73,10 +75,7 @@ final class CaptureOverlayView: NSView {
     private var selectedWindowIDs: [CGWindowID] = []
     private var isShiftHeld = false
 
-    // Window snapping for the All-in-One overlay: hovering a window highlights
-    // it and a plain click snaps the selection to its frame. Only an area
-    // overlay that explicitly receives candidates uses this; every other area
-    // capture gets an empty list and behaves exactly as before.
+    // Smart selection highlights the frontmost window. Regular area capture has no candidates.
     private var windowSnapCandidates: [WindowInfo] = []
     private var snapPressWindow: WindowInfo?
     private var snapPressPoint: NSPoint = .zero
@@ -117,8 +116,12 @@ final class CaptureOverlayView: NSView {
         settings: AppSettings,
         safeAreaTopInset: CGFloat,
         presetsDisabled: Bool = false,
-        allowsMultiWindowSelection: Bool = true
+        allowsMultiWindowSelection: Bool = true,
+        smartSelection: SmartSelection? = nil,
+        launchModifiers: SelectionDragModifiers? = nil
     ) {
+        self.smartSelection = smartSelection
+        self.launchModifiers = launchModifiers
         self.settings = settings
         self.safeAreaTopInset = safeAreaTopInset
         // Presets are disabled when explicitly requested (OCR/Recording) or when
@@ -203,14 +206,9 @@ final class CaptureOverlayView: NSView {
         needsDisplay = true
     }
 
-    /// Windows the area overlay can snap to. All-in-One calls this so a window
-    /// can be picked without leaving the first overlay for a separate Window
-    /// mode pass.
+    /// Share one front-to-back window list across the smart selection overlays.
     func setWindowSnapCandidates(_ windows: [WindowInfo]) {
         windowSnapCandidates = windows
-        // The list arrives asynchronously, often with the pointer already
-        // resting somewhere: resolve the hover immediately so the highlight
-        // shows up without requiring a mouse move.
         refreshWindowSnapHover()
         needsDisplay = true
     }
@@ -220,6 +218,7 @@ final class CaptureOverlayView: NSView {
     /// of waiting for the first mouse-moved event.
     func prepareForPresentation() {
         syncCurrentMouseLocation()
+        refreshWindowSnapHover()
 
         // Only hide cursor in area mode — we draw our own crosshair reticle.
         // In window selection mode, keep the normal cursor visible so
@@ -258,11 +257,15 @@ final class CaptureOverlayView: NSView {
         if isOver {
             restoreCursorIfNeeded()
             currentMouseLocation = nil
-            needsDisplay = true
-        } else if !activePreset.isFixedSize, !cursorHidden {
-            NSCursor.hide()
-            cursorHidden = true
+        } else {
+            syncCurrentMouseLocation()
+            if !activePreset.isFixedSize, !cursorHidden {
+                NSCursor.hide()
+                cursorHidden = true
+            }
         }
+        refreshWindowSnapHover()
+        needsDisplay = true
     }
 
     private func restoreCursor() {
@@ -432,6 +435,12 @@ final class CaptureOverlayView: NSView {
                     )
                     context.restoreGState()
                 }
+                if smartSelection != nil {
+                    drawBottomHintBadge(
+                        text: String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel"),
+                        in: context
+                    )
+                }
                 // Freeform or aspect-ratio mode: standard crosshair
                 if let currentMouseLocation {
                     drawReticle(at: currentMouseLocation, in: context)
@@ -468,8 +477,7 @@ final class CaptureOverlayView: NSView {
         guard !presetsDisabled else { return }
 
         let presetName = activePreset.displayName
-        let hintText = "   R to change"
-        let fullText = "\(presetName)\(hintText)"
+        let hintText = "   " + String(localized: "R to change")
 
         let presetFont = NSFont.safeSystemFont(ofSize: 12, weight: .semibold)
         let hintFont = NSFont.safeSystemFont(ofSize: 12, weight: .regular)
@@ -1107,6 +1115,10 @@ final class CaptureOverlayView: NSView {
         return windowSnapCandidates
     }
 
+    func windowInfo(for id: CGWindowID) -> WindowInfo? {
+        hitTestWindows.first { $0.id == id }
+    }
+
     private func windowAtViewPoint(_ point: NSPoint) -> WindowInfo? {
         guard !windowSnapCandidates.isEmpty else { return nil }
         return windowUnderCursor(at: viewPointToScreenPoint(point))
@@ -1158,7 +1170,7 @@ final class CaptureOverlayView: NSView {
             // from this press point instead of `.zero` or the previous drag's
             // endpoint.
             lastRawEnd = loc
-            squareLock = event.modifierFlags.contains(.shift)
+            squareLock = squareLockRequested(by: event)
             centerLockKeyHeld = isCenterLockKeyPressed(alongside: event)
 
             // Remember what the press landed on. A drag past the threshold
@@ -1267,7 +1279,7 @@ final class CaptureOverlayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard case .area = mode else { return }
+        guard case .area = mode, isDragging else { return }
         let rawEnd = convert(event.locationInWindow, from: nil)
         if !snapDragExceeded,
            hypot(rawEnd.x - snapPressPoint.x, rawEnd.y - snapPressPoint.y) > Self.snapDragThreshold {
@@ -1275,7 +1287,7 @@ final class CaptureOverlayView: NSView {
             snapPressWindow = nil
         }
         lastRawEnd = rawEnd
-        squareLock = event.modifierFlags.contains(.shift)
+        squareLock = squareLockRequested(by: event)
         dragEnd = constrainedDragEnd(rawEnd: rawEnd)
         // Reticle tracks the constrained corner so it stays on the selection edge
         currentMouseLocation = reticlePoint
@@ -1292,21 +1304,27 @@ final class CaptureOverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard case .area = mode else { return }
         // Fixed-size mode already captured in mouseDown — skip mouseUp
-        guard !activePreset.isFixedSize else { return }
+        guard !activePreset.isFixedSize, isDragging else { return }
         let rawEnd = convert(event.locationInWindow, from: nil)
-        squareLock = event.modifierFlags.contains(.shift)
+        squareLock = squareLockRequested(by: event)
         dragEnd = constrainedDragEnd(rawEnd: rawEnd)
         isDragging = false
 
         let rect = selectionRect
+        let pendingWindow = snapPressWindow
+        snapPressWindow = nil
         // A click (no meaningful drag) on a window snaps the selection to that
         // window instead of starting a zero-size area capture.
         if rect.width <= 5 || rect.height <= 5 {
             if !snapDragExceeded,
-               let window = snapPressWindow,
-               let snapped = snappedSelectionRect(for: window) {
+               hypot(rawEnd.x - snapPressPoint.x, rawEnd.y - snapPressPoint.y) <= Self.snapDragThreshold,
+               let window = pendingWindow, let snapped = snappedSelectionRect(for: window) {
                 restoreCursorIfNeeded()
-                onSelectionComplete?(snapped)
+                if smartSelection == .recording {
+                    onWindowSelected?(window.id)
+                } else {
+                    onSelectionComplete?(snapped)
+                }
                 needsDisplay = true
                 return
             }
@@ -1337,7 +1355,7 @@ final class CaptureOverlayView: NSView {
     override func mouseExited(with event: NSEvent) {
         // Without this the magnifier would stay behind when the pointer moves
         // to another display, and both overlays would claim Tab and ⌘C.
-        guard isMagnifierEnabled, !isDragging else { return }
+        guard (smartSelection != nil || isMagnifierEnabled), !isDragging else { return }
         if let screen = window?.screen, NSMouseInRect(NSEvent.mouseLocation, screen.frame, false) { return }
         currentMouseLocation = nil
         refreshWindowSnapHover()
@@ -1406,11 +1424,15 @@ final class CaptureOverlayView: NSView {
         super.flagsChanged(with: event)
     }
 
+    private func squareLockRequested(by event: NSEvent) -> Bool {
+        launchModifiers?.squareLock(for: event.modifierFlags) ?? event.modifierFlags.contains(.shift)
+    }
+
     /// Toggling Shift mid-drag re-runs the constraint against the last pointer
     /// location so the 1:1 square lock engages/releases live.
     private func updateSquareLockDuringDrag(with event: NSEvent) {
+        let shiftNow = squareLockRequested(by: event)
         guard case .area = mode, isDragging else { return }
-        let shiftNow = event.modifierFlags.contains(.shift)
         guard shiftNow != squareLock else { return }
         squareLock = shiftNow
         recomputeConstrainedSelection()

@@ -24,7 +24,7 @@ struct AutomationURLsSheetView: View {
             id: "screenshots",
             title: "Screenshots",
             items: [
-                AutomationCommandItem(id: "all-in-one", name: "All-in-One", urlString: "capso://grab/all-in-one"),
+                AutomationCommandItem(id: "all-in-one", name: "Smart Screenshot", urlString: "capso://grab/all-in-one"),
                 AutomationCommandItem(id: "area", name: "Capture Area", urlString: "capso://grab/area"),
                 AutomationCommandItem(id: "fullscreen", name: "Capture Fullscreen", urlString: "capso://grab/fullscreen"),
                 AutomationCommandItem(id: "window", name: "Capture Window", urlString: "capso://grab/window"),
@@ -60,7 +60,7 @@ struct AutomationURLsSheetView: View {
             id: "recording",
             title: "Recording",
             items: [
-                AutomationCommandItem(id: "record", name: "Record Area", urlString: "capso://grab/record"),
+                AutomationCommandItem(id: "record", name: "Smart Recording", urlString: "capso://grab/record"),
                 AutomationCommandItem(id: "record-fullscreen", name: "Record Full Screen", urlString: "capso://grab/record-fullscreen")
             ]
         ),

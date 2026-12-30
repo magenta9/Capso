@@ -47,7 +47,7 @@ private struct MenuBarGroupList: View {
 
     private var title: LocalizedStringKey {
         switch group {
-        case .allInOne: "All-in-One"
+        case .allInOne: "Smart Screenshot"
         case .screenshots: "Screenshots"
         case .tools: "Text & Translation"
         case .recording: "Recording"

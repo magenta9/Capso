@@ -35,6 +35,7 @@ final class CaptureAllInOneChromeState {
     var optionsRowAboveMainBar = false
     var scrollingCaptureAvailable = false
     var subtitleCaptureAvailable = false
+    var recordingAvailable = false
     var visibleToolCount: Int
     @ObservationIgnored var onUploadVisibilityChanged: ((Bool) -> Void)?
 
@@ -423,7 +424,9 @@ private struct AllInOneCaptureMenu: View {
             modeButton("Fullscreen", icon: "display", action: .fullscreen)
             modeButton("Window", icon: "macwindow", action: .window)
             modeButton("Timer", icon: "timer", action: .timer)
-            modeButton("Recording", icon: "video", action: .recording)
+            if state.recordingAvailable {
+                modeButton("Recording", icon: "video", action: .recording)
+            }
 
             Divider()
 

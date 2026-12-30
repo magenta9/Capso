@@ -5446,6 +5446,76 @@
         }
       }
     },
+    "R to change" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R zum Ändern"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R para cambiar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R pour modifier"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R per cambiare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R で変更"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R로 변경"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R para alterar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R для смены"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "R ile değiştir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按 R 切换"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按 R 切換"
+          }
+        }
+      }
+    },
     "Recording saved" : {
       "localizations" : {
         "en" : {
@@ -18342,83 +18412,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上傳後，Capso 會使用此 HTTPS 前綴產生分享連結。請使用儲存貯體的公開 URL、自訂網域或 CDN URL。"
-          }
-        }
-      }
-    },
-    "Capso will keep running, and your global shortcuts still work:\n\n• Capture Area: %@\n• Record Screen: %@\n• Screenshot History: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running." : {
-      "comment" : "Body text of the confirmation dialog when the user is about to hide the menu bar icon. Lists the three most useful global shortcuts (Capture Area, Record Screen, Screenshot History) and tells the user how to reopen Preferences afterwards.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso läuft weiter und deine globalen Kurzbefehle funktionieren weiterhin:\n\n• Bereich aufnehmen: %1$@\n• Bildschirm aufzeichnen: %2$@\n• Bildschirmfotoverlauf: %3$@\n\nUm die Einstellungen wieder zu öffnen, starte Capso über Spotlight, Launchpad oder den Finder – auch wenn es bereits läuft."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso will keep running, and your global shortcuts still work:\n\n• Capture Area: %1$@\n• Record Screen: %2$@\n• Screenshot History: %3$@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso seguirá ejecutándose y tus atajos globales seguirán funcionando:\n\n• Capturar área: %1$@\n• Grabar pantalla: %2$@\n• Historial de capturas: %3$@\n\nPara volver a abrir las preferencias, abre Capso desde Spotlight, Launchpad o el Finder, aunque ya se esté ejecutando."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso continuera de fonctionner et vos raccourcis globaux resteront actifs :\n\n• Capturer une zone : %1$@\n• Enregistrer l'écran : %2$@\n• Historique des captures d'écran : %3$@\n\nPour rouvrir les Préférences, lancez Capso depuis Spotlight, le Launchpad ou le Finder — même s'il est déjà en cours d'exécution."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso continuerà a funzionare e le scorciatoie globali resteranno attive:\n\n• Cattura area: %1$@\n• Registra schermo: %2$@\n• Cronologia istantanee: %3$@\n\nPer aprire di nuovo le Preferenze, avvia Capso da Spotlight, Launchpad o Finder, anche se è già in esecuzione."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capsoは動作し続け、グローバルショートカットも引き続き使えます:\n\n• エリアをキャプチャ: %1$@\n• 画面を録画: %2$@\n• スクリーンショット履歴: %3$@\n\n設定を再び開くには、Spotlight、Launchpad、Finder から Capso を起動してください — 起動中でも開きます。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso는 계속 실행되며, 전역 단축키도 정상적으로 작동합니다:\n\n• 영역 캡처: %1$@\n• 화면 녹화: %2$@\n• 스크린샷 기록: %3$@\n\n환경설정을 다시 열려면 Spotlight, Launchpad 또는 Finder에서 Capso를 실행하세요 — 실행 중이어도 열립니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "O Capso continuará em execução e seus atalhos globais continuarão funcionando:\n\n• Capturar Área: %1$@\n• Gravar Tela: %2$@\n• Histórico de Capturas de Tela: %3$@\n\nPara abrir as Preferências novamente, abra o Capso pelo Spotlight, Launchpad ou Finder — mesmo que ele já esteja em execução."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso продолжит работать, и глобальные сочетания клавиш останутся доступны:\n\n• Снять область: %1$@\n• Записать экран: %2$@\n• История снимков экрана: %3$@\n\nЧтобы снова открыть настройки, запустите Capso из Spotlight, Launchpad или Finder — даже если приложение уже работает."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso çalışmaya devam edecek ve genel kısayollarınız çalışmayı sürdürecek:\n\n• Alanı Yakala: %@\n• Ekranı Kaydet: %@\n• Ekran Görüntüsü Geçmişi: %@\n\nTercihleri yeniden açmak için Capso'yu Spotlight, Launchpad veya Finder'dan başlatın; bu, hâlâ çalışıyor olsa bile geçerlidir."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso 会继续运行,全局快捷键仍可正常使用:\n\n• 截取区域: %1$@\n• 录制屏幕: %2$@\n• 截图历史: %3$@\n\n要再次打开偏好设置,从 Spotlight、Launchpad 或 Finder 启动 Capso 即可——即使它正在运行也可以。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Capso 會繼續執行，全域快速鍵仍可使用：\n\n• 擷取區域：%1$@\n• 錄製螢幕：%2$@\n• 截圖歷史記錄：%3$@\n\n若要再次打開偏好設定，請從 Spotlight、啟動台或 Finder 啟動 Capso — 即使它仍在執行中也可以。"
           }
         }
       }
@@ -49793,76 +49786,6 @@
         }
       }
     },
-    "Press ⌥⇧T, drag to select text" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌥⇧T drücken und Text durch Ziehen auswählen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pulsa ⌥⇧T y arrastra para seleccionar texto"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Appuyez sur ⌥⇧T, puis faites glisser pour sélectionner du texte"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Premi ⌥⇧T, trascina per selezionare il testo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌥⇧T を押し、ドラッグしてテキストを選択"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌥⇧T를 누르고 드래그하여 텍스트 선택"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pressione ⌥⇧T e arraste para selecionar o texto"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нажмите ⌥⇧T и выделите текст рамкой"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "⌥⇧T tuşlarına basın, metni seçmek için sürükleyin"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按下 ⌥⇧T，拖动以选择文字"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "按下 ⌥⇧T，拖移以選取文字"
-          }
-        }
-      }
-    },
     "Preview" : {
       "localizations" : {
         "de" : {
@@ -65119,76 +65042,6 @@
         }
       }
     },
-    "Swap All-in-One and Capture Area shortcuts" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kurzbefehle für All-in-One und Bereichsaufnahme tauschen"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Intercambiar los atajos de Todo en uno y Capturar área"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Permuter les raccourcis de Tout-en-un et Capturer une zone"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scambia le scorciatoie per Tutto in uno e Acquisisci area"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "オールインワンと範囲撮影のショートカットを入れ替える"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "올인원과 영역 캡처 단축키 맞바꾸기"
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trocar os atalhos de Tudo em um e Capturar área"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Поменять местами сочетания клавиш для режимов «Всё в одном» и «Снимок области»"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hepsi Bir Arada ve Alan Yakala kısayollarını değiştir"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "交换多合一与区域截图的快捷键"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "交換多合一與區域截圖的快速鍵"
-          }
-        }
-      }
-    },
     "System Audio" : {
       "localizations" : {
         "de" : {
@@ -66925,76 +66778,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "檔案已損毀或不是 Capso 專案。"
-          }
-        }
-      }
-    },
-    "The macOS screenshot shortcuts are off. Capso can take them over: ⇧⌘3 Capture Fullscreen, ⇧⌘4 Capture Area, ⇧⌘5 All-in-One." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Bildschirmfoto-Kurzbefehle von macOS sind deaktiviert. Capso kann sie übernehmen: ⇧⌘3 Vollbild aufnehmen, ⇧⌘4 Bereich aufnehmen, ⇧⌘5 Alles in einem."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los atajos de captura de macOS están desactivados. Capso puede usarlos: ⇧⌘3 Capturar pantalla completa, ⇧⌘4 Capturar área, ⇧⌘5 Todo en uno."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les raccourcis de capture d'écran de macOS sont désactivés. Capso peut les reprendre : ⇧⌘3 Capturer l'écran entier, ⇧⌘4 Capturer une zone, ⇧⌘5 Tout-en-un."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le abbreviazioni per le istantanee di macOS sono disattivate. Capso può usarle: ⇧⌘3 Cattura schermo intero, ⇧⌘4 Cattura area, ⇧⌘5 Tutto in uno."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS のスクリーンショットショートカットはオフです。Capso で引き継げます: ⇧⌘3 フルスクリーンをキャプチャ、⇧⌘4 エリアをキャプチャ、⇧⌘5 オールインワン。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 스크린샷 단축키가 꺼져 있습니다. Capso가 대신 사용할 수 있습니다: ⇧⌘3 전체 화면 캡처, ⇧⌘4 영역 캡처, ⇧⌘5 올인원."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Os atalhos de captura de tela do macOS estão desativados. O Capso pode assumi-los: ⇧⌘3 Capturar Tela Inteira, ⇧⌘4 Capturar Área, ⇧⌘5 Tudo em Um."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сочетания клавиш macOS для снимков экрана отключены. Capso может взять их на себя: ⇧⌘3 — Снять весь экран, ⇧⌘4 — Снять область, ⇧⌘5 — Все в одном."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS ekran görüntüsü kısayolları kapalı. Capso bunları devralabilir: ⇧⌘3 Tam Ekranı Yakala, ⇧⌘4 Alanı Yakala, ⇧⌘5 Hepsi Bir Arada."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 截屏快捷键已关闭。Capso 可以接管它们：⇧⌘3 截取全屏、⇧⌘4 截取区域、⇧⌘5 全能截图。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "macOS 截圖快速鍵已關閉。Capso 可以接管它們：⇧⌘3 擷取全螢幕、⇧⌘4 擷取區域、⇧⌘5 全能擷取。"
           }
         }
       }
@@ -89177,6 +88960,1062 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Görüntü değiştirildi veya silindi. Düzenlemeleri korumak için Farklı Kaydet’i kullanın."
+          }
+        }
+      }
+    },
+    "Advanced Shortcuts" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erweiterte Kurzbefehle"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atajos avanzados"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raccourcis avancés"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scorciatoie avanzate"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "詳細なショートカット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "고급 단축키"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atalhos avançados"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Дополнительные сочетания клавиш"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gelişmiş Kestirmeler"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "高级快捷键"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "進階快速鍵"
+          }
+        }
+      }
+    },
+    "Assign a Capture Area shortcut under Advanced Shortcuts before swapping" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weise unter Erweiterte Kurzbefehle zuerst einen Kurzbefehl für Bereichsaufnahme zu"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Asigna primero un atajo a Capturar área en Atajos avanzados antes de intercambiar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Attribuez d'abord un raccourci à Capturer une zone dans Raccourcis avancés avant d'échanger"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Assegna prima una scorciatoia ad Acquisisci area in Scorciatoie avanzate prima di scambiare"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入れ替える前に、詳細ショートカットで範囲キャプチャのショートカットを設定してください"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "바꾸기 전에 고급 단축키에서 영역 캡처 단축키를 먼저 지정하세요"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atribua um atalho para Capturar área em Atalhos avançados antes de trocar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сначала назначьте сочетание для «Захват области» в разделе расширенных сочетаний"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Değiştirmeden önce Gelişmiş Kısayollar altından Alan Yakalama kısayolu atayın"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先在“高级快捷键”中为区域截图设置快捷键后再互换"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請先在「進階快捷鍵」中為區域截圖設定快捷鍵後再互換"
+          }
+        }
+      }
+    },
+    "Capture Shortcuts" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahmekurzbefehle"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atajos de captura"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raccourcis de capture"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scorciatoie di cattura"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャプチャのショートカット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "캡처 단축키"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Atalhos de captura"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Клавиши захвата"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yakalama Kestirmeleri"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截图与录屏快捷键"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "截圖與錄影快速鍵"
+          }
+        }
+      }
+    },
+    "Click a window · Drag for an area · F for full screen · Esc to cancel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fenster anklicken · Bereich ziehen · F Vollbild · Esc Abbrechen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clic en ventana · Arrastra para seleccionar · F pantalla completa · Esc cancelar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clic pour la fenêtre · Glisser pour une zone · F plein écran · Échap annuler"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clic sulla finestra · Trascina per un’area · F schermo intero · Esc annulla"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クリックでウインドウ · ドラッグで範囲指定 · F で画面全体 · Esc でキャンセル"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "클릭으로 창 선택 · 드래그로 영역 선택 · F 전체 화면 · Esc 취소"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clique na janela · Arraste para selecionar · F tela inteira · Esc cancelar"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щелчок по окну · Выделите область мышью · F весь экран · Esc отмена"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pencereye tıkla · Alan için sürükle · F tam ekran · Esc iptal"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单击选窗口 · 拖动选区域 · F 全屏 · Esc 取消"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按一下選取視窗 · 拖曳選取區域 · F 全螢幕 · Esc 取消"
+          }
+        }
+      }
+    },
+    "Replace Shortcuts" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kurzbefehle ersetzen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reemplazar atajos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remplacer les raccourcis"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sostituisci scorciatoie"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ショートカットを置き換える"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "단축키 교체"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Substituir atalhos"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Заменить сочетания"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kestirmeleri Değiştir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "替换快捷键"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取代快速鍵"
+          }
+        }
+      }
+    },
+    "Select Full Screen" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ganzen Bildschirm auswählen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seleccionar pantalla completa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sélectionner tout l’écran"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seleziona lo schermo intero"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画面全体を選択"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "전체 화면 선택"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selecionar tela inteira"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбрать весь экран"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tüm Ekranı Seç"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选中全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選取全螢幕"
+          }
+        }
+      }
+    },
+    "Smart Recording" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intelligente Bildschirmaufnahme"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grabación inteligente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enregistrement intelligent"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Registrazione intelligente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スマート画面収録"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스마트 화면 녹화"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gravação inteligente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Умная запись экрана"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Akıllı Ekran Kaydı"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能录屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智慧錄影"
+          }
+        }
+      }
+    },
+    "Smart Screenshot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intelligenter Screenshot"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura inteligente"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture intelligente"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Istantanea intelligente"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スマートスクリーンショット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스마트 스크린샷"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura inteligente"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Умный снимок экрана"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Akıllı Ekran Görüntüsü"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能截图"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智慧截圖"
+          }
+        }
+      }
+    },
+    "Swap Smart Screenshot and Capture Area shortcuts" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kurzbefehle für Smart Screenshot und Bereichsaufnahme tauschen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intercambiar los atajos de Smart Screenshot y Capturar área"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échanger les raccourcis Smart Screenshot et Capturer une zone"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scambia le scorciatoie di Smart Screenshot e Acquisisci area"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot と範囲キャプチャのショートカットを入れ替える"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot과 영역 캡처 단축키 바꾸기"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trocar os atalhos de Smart Screenshot e Capturar área"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поменять местами сочетания клавиш Smart Screenshot и захвата области"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot ve Alan Yakalama kısayollarını değiştir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "互换智能截图与区域截图快捷键"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "互換智慧截圖與區域截圖快捷鍵"
+          }
+        }
+      }
+    },
+    "Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot mit Bereichsaufnahme (unter Erweiterte Kurzbefehle) tauschen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Intercambiar Smart Screenshot con Capturar área (en Atajos avanzados)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Échanger Smart Screenshot avec Capturer une zone (dans Raccourcis avancés)"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scambia Smart Screenshot con Acquisisci area (in Scorciatoie avanzate)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot と範囲キャプチャ（詳細ショートカット内）を入れ替える"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot과 영역 캡처(고급 단축키 항목) 단축키를 맞바꿉니다"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trocar Smart Screenshot com Capturar área (em Atalhos avançados)"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Поменять местами Smart Screenshot и «Захват области» (в разделе расширенных сочетаний)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Smart Screenshot ile Alan Yakalama (Gelişmiş Kısayollar altında) kısayollarını değiştir"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将智能截图与“高级快捷键”中的区域截图快捷键互换"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將智慧截圖與「進階快捷鍵」中的區域截圖快捷鍵互換"
+          }
+        }
+      }
+    },
+    "Use Two Shortcuts?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwei Kurzbefehle verwenden?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Usar dos atajos?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser deux raccourcis ?"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usare due scorciatoie?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ショートカットを2つにまとめますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "단축키 두 개를 사용할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar dois atalhos?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать две комбинации?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İki kestirme kullanılsın mı?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换为双快捷键？"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要改用兩組快速鍵嗎？"
+          }
+        }
+      }
+    },
+    "Use Two Shortcuts…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zwei Kurzbefehle verwenden …"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar dos atajos…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser deux raccourcis…"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa due scorciatoie…"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ショートカットを2つにまとめる…"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "단축키 두 개 사용…"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar dois atalhos…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать две комбинации…"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İki Kestirme Kullan…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换为双快捷键…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "改用兩組快速鍵⋯"
+          }
+        }
+      }
+    },
+    "Capso will keep running, and your global shortcuts still work:\n\n• Smart Screenshot: %@\n• Smart Recording: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso läuft weiter und deine globalen Kurzbefehle funktionieren weiterhin:\n\n• Intelligenter Screenshot: %1$@\n• Intelligente Bildschirmaufnahme: %2$@\n\nUm die Einstellungen wieder zu öffnen, starte Capso über Spotlight, Launchpad oder den Finder – auch wenn es bereits läuft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso will keep running, and your global shortcuts still work:\n\n• Smart Screenshot: %1$@\n• Smart Recording: %2$@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso seguirá ejecutándose y tus atajos globales seguirán funcionando:\n\n• Captura inteligente: %1$@\n• Grabación inteligente: %2$@\n\nPara volver a abrir las preferencias, abre Capso desde Spotlight, Launchpad o el Finder, aunque ya se esté ejecutando."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso continuera de fonctionner et vos raccourcis globaux resteront actifs :\n\n• Capture intelligente : %1$@\n• Enregistrement intelligent : %2$@\n\nPour rouvrir les Préférences, lancez Capso depuis Spotlight, le Launchpad ou le Finder — même s'il est déjà en cours d'exécution."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso continuerà a funzionare e le scorciatoie globali resteranno attive:\n\n• Istantanea intelligente: %1$@\n• Registrazione intelligente: %2$@\n\nPer aprire di nuovo le Preferenze, avvia Capso da Spotlight, Launchpad o Finder, anche se è già in esecuzione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capsoは動作し続け、グローバルショートカットも引き続き使えます:\n\n• スマートスクリーンショット: %1$@\n• スマート画面収録: %2$@\n\n設定を再び開くには、Spotlight、Launchpad、Finder から Capso を起動してください — 起動中でも開きます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso는 계속 실행되며, 전역 단축키도 정상적으로 작동합니다:\n\n• 스마트 스크린샷: %1$@\n• 스마트 화면 녹화: %2$@\n\n환경설정을 다시 열려면 Spotlight, Launchpad 또는 Finder에서 Capso를 실행하세요 — 실행 중이어도 열립니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso continuará em execução e seus atalhos globais continuarão funcionando:\n\n• Captura inteligente: %1$@\n• Gravação inteligente: %2$@\n\nPara abrir as Preferências novamente, abra o Capso pelo Spotlight, Launchpad ou Finder — mesmo que ele já esteja em execução."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso продолжит работать, и глобальные сочетания клавиш останутся доступны:\n\n• Умный снимок экрана: %1$@\n• Умная запись экрана: %2$@\n\nЧтобы снова открыть настройки, запустите Capso из Spotlight, Launchpad или Finder — даже если приложение уже работает."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso çalışmaya devam edecek ve genel kısayollarınız çalışmayı sürdürecek:\n\n• Akıllı Ekran Görüntüsü: %1$@\n• Akıllı Ekran Kaydı: %2$@\n\nTercihleri yeniden açmak için Capso'yu Spotlight, Launchpad veya Finder'dan başlatın; bu, hâlâ çalışıyor olsa bile geçerlidir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 会继续运行，全局快捷键仍可正常使用：\n\n• 智能截图：%1$@\n• 智能录屏：%2$@\n\n要再次打开偏好设置，从 Spotlight、Launchpad 或 Finder 启动 Capso 即可——即使它正在运行也可以。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 會繼續執行，全域快速鍵仍可使用：\n\n• 智慧截圖：%1$@\n• 智慧錄影：%2$@\n\n若要再次打開偏好設定，請從 Spotlight、啟動台或 Finder 啟動 Capso — 即使它仍在執行中也可以。"
+          }
+        }
+      }
+    },
+    "Replace global shortcuts with ⌥⇧1 for screenshots and ⌥⇧2 for recording. This clears other custom global shortcuts. The manual subtitle shortcut is kept." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌥⇧1 erstellt Screenshots, ⌥⇧2 startet die Bildschirmaufnahme. Andere eigene globale Kurzbefehle werden entfernt. Der Kurzbefehl für manuelle Untertitel bleibt erhalten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa ⌥⇧1 para capturas y ⌥⇧2 para grabar. Se borrarán los demás atajos globales personalizados. Se conservará el atajo para añadir subtítulos manualmente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser ⌥⇧1 pour les captures et ⌥⇧2 pour les enregistrements. Les autres raccourcis globaux personnalisés seront effacés. Le raccourci d’ajout manuel de sous-titres sera conservé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usa ⌥⇧1 per le istantanee e ⌥⇧2 per le registrazioni. Le altre scorciatoie globali personalizzate verranno rimosse. La scorciatoia per aggiungere manualmente i sottotitoli sarà mantenuta."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌥⇧1 でスクリーンショット、⌥⇧2 で画面収録を開始します。ほかのカスタムグローバルショートカットは消去されます。字幕を手動で追加するショートカットは残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스크린샷은 ⌥⇧1, 화면 녹화는 ⌥⇧2로 설정합니다. 다른 사용자 지정 전역 단축키는 지워지며, 수동 자막 추가 단축키는 유지됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use ⌥⇧1 para capturas e ⌥⇧2 para gravar. Os outros atalhos globais personalizados serão apagados. O atalho para adicionar legendas manualmente será mantido."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "⌥⇧1 для снимков, ⌥⇧2 для записи. Остальные пользовательские глобальные сочетания будут удалены. Сочетание для добавления субтитров вручную сохранится."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ekran görüntüsü için ⌥⇧1, kayıt için ⌥⇧2 kullanılır. Diğer özel genel kestirmeler silinir. Elle altyazı ekleme kestirmesi korunur."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将全局快捷键改为 ⌥⇧1 截图、⌥⇧2 录屏。其他自定义全局快捷键会被清除，手动追加字幕的快捷键会保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將全域快速鍵改為 ⌥⇧1 截圖、⌥⇧2 錄影。會清除其他自訂全域快速鍵，並保留手動加入字幕的快速鍵。"
+          }
+        }
+      }
+    },
+    "The macOS screenshot shortcuts are off. Capso can take them over: ⇧⌘3 Capture Fullscreen, ⇧⌘4 Capture Area, ⇧⌘5 Smart Screenshot." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Bildschirmfoto-Kurzbefehle von macOS sind deaktiviert. Capso kann sie übernehmen: ⇧⌘3 Vollbild aufnehmen, ⇧⌘4 Bereich aufnehmen, ⇧⌘5 Intelligenter Screenshot."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los atajos de captura de macOS están desactivados. Capso puede usarlos: ⇧⌘3 Capturar pantalla completa, ⇧⌘4 Capturar área, ⇧⌘5 Captura inteligente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les raccourcis de capture d'écran de macOS sont désactivés. Capso peut les reprendre : ⇧⌘3 Capturer l'écran entier, ⇧⌘4 Capturer une zone, ⇧⌘5 Capture intelligente."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le abbreviazioni per le istantanee di macOS sono disattivate. Capso può usarle: ⇧⌘3 Cattura schermo intero, ⇧⌘4 Cattura area, ⇧⌘5 Istantanea intelligente."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS のスクリーンショットショートカットはオフです。Capso で引き継げます: ⇧⌘3 フルスクリーンをキャプチャ、⇧⌘4 エリアをキャプチャ、⇧⌘5 スマートスクリーンショット。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 스크린샷 단축키가 꺼져 있습니다. Capso가 대신 사용할 수 있습니다: ⇧⌘3 전체 화면 캡처, ⇧⌘4 영역 캡처, ⇧⌘5 스마트 스크린샷."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Os atalhos de captura de tela do macOS estão desativados. O Capso pode assumi-los: ⇧⌘3 Capturar Tela Inteira, ⇧⌘4 Capturar Área, ⇧⌘5 Captura inteligente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сочетания клавиш macOS для снимков экрана отключены. Capso может взять их на себя: ⇧⌘3 — Снять весь экран, ⇧⌘4 — Снять область, ⇧⌘5 — Умный снимок экрана."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS ekran görüntüsü kısayolları kapalı. Capso bunları devralabilir: ⇧⌘3 Tam Ekranı Yakala, ⇧⌘4 Alanı Yakala, ⇧⌘5 Akıllı Ekran Görüntüsü."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 截屏快捷键已关闭。Capso 可以接管它们：⇧⌘3 截取全屏、⇧⌘4 截取区域、⇧⌘5 智能截图。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 截圖快速鍵已關閉。Capso 可以接管它們：⇧⌘3 擷取全螢幕、⇧⌘4 擷取區域、⇧⌘5 智慧截圖。"
           }
         }
       }

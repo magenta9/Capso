@@ -30,7 +30,7 @@ enum KeyPressOverlayPermissionDecision: Equatable {
 }
 
 /// Orchestrates recording flow:
-/// 1. Show overlay for area selection (drag, or Space to switch to window selection)
+/// 1. Click a window, drag an area, or press F for the display under the pointer
 /// 2. Show recording toolbar (format, camera, mic, audio)
 /// 3. User clicks Record → start recording with selected area
 /// 4. Show controls (pause/stop/timer) + red border
@@ -42,6 +42,7 @@ final class RecordingCoordinator {
     let recorder = ScreenRecorder()
     let cameraManager = CameraManager()
     var historyCoordinator: HistoryCoordinator?
+    weak var captureCoordinator: CaptureCoordinator?
     var desktopIconsCover: DesktopIconsCover?
 
     private var agentRecording: AgentWindowRecording?
@@ -82,9 +83,19 @@ final class RecordingCoordinator {
         agentRecording != nil || recorder.state != .idle
     }
 
+    private var selectionScheduled = false
+
+    var isPreparingRecording: Bool {
+        selectionScheduled || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil
+            || !overlayWindows.isEmpty || toolbarWindow != nil || countdownWindow != nil
+    }
+
+    var canAcceptCaptureSelection: Bool {
+        !isPreparingRecording && recorder.state == .idle
+    }
+
     var blocksAgentCapture: Bool {
-        isRecording || waitingForAgent || activeSelectionMode != nil || windowSelectionTask != nil || !overlayWindows.isEmpty
-            || toolbarWindow != nil || countdownWindow != nil || borderWindow != nil
+        isRecording || isPreparingRecording || borderWindow != nil
     }
 
     private var overlayWindows: [CaptureOverlayWindow] = []
@@ -124,7 +135,7 @@ final class RecordingCoordinator {
     private var selectedRect: CGRect = .zero
     private var selectedScreen: NSScreen?
     private var selectedDisplayID: CGDirectDisplayID = CGMainDisplayID()
-    private var selectedTarget: RecordingTarget?
+    private(set) var selectedTarget: RecordingTarget?
     private var activeSelectionMode: RecordingSelectionMode?
 
     // Current recording inputs (used by restart)
@@ -191,34 +202,33 @@ final class RecordingCoordinator {
         return true
     }
 
-    /// Start the recording flow: show overlay for area selection.
-    func startRecordingFlow() {
-        if yieldToUser({ [weak self] in self?.startRecordingFlow() }) { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.canStartNewRecording else { return }
-            if self.showRememberedRecordingArea() {
-                return
-            }
-            if self.settings.recordingSelectsWindow {
-                self.requestWindowSelectionOverlay()
-            } else {
-                self.showAreaSelectionOverlay()
-            }
-        }
+    func startRecordingFlow(launchedWith modifiers: NSEvent.ModifierFlags = []) {
+        scheduleSelection(fullScreen: false, launch: SelectionDragModifiers(launchedWith: modifiers))
     }
 
-    /// Start a full-screen recording flow for the display under the pointer.
-    /// The recording toolbar still appears before capture begins so the user
-    /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
-        if yieldToUser({ [weak self] in self?.startFullScreenRecordingFlow() }) { return }
+        scheduleSelection(fullScreen: true)
+    }
+
+    private func scheduleSelection(fullScreen: Bool, launch: SelectionDragModifiers? = nil) {
+        guard !isPreparingRecording, captureCoordinator?.isCaptureSelectionActive != true else { return }
+        if yieldToUser({ [weak self] in self?.scheduleSelection(fullScreen: fullScreen, launch: launch) }) { return }
+        selectionScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self, self.canStartNewRecording else { return }
-            self.selectFullScreenForRecording()
+            guard let self else { return }
+            defer { launch?.finishLaunch() }
+            self.selectionScheduled = false
+            guard self.canStartNewRecording, self.captureCoordinator?.isCaptureSelectionActive != true else { return }
+            if fullScreen {
+                self.selectFullScreenForRecording()
+            } else if !self.showRememberedRecordingArea() {
+                self.showAreaSelectionOverlay(launch: launch)
+            }
         }
     }
 
     func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
+        guard !isPreparingRecording else { return }
         if yieldToUser({ [weak self] in self?.startRecordingFlow(withSelectedArea: rect, screen: screen) }) { return }
         guard canStartNewRecording else { return }
         dismissOverlay()
@@ -228,11 +238,8 @@ final class RecordingCoordinator {
 
     // MARK: - Step 1: Area Selection
 
-    private func showAreaSelectionOverlay() {
-        windowSelectionTask?.cancel()
-        presentSelectionOverlay(mode: .area, selectedMode: .area) { [weak self] in
-            self?.requestWindowSelectionOverlay()
-        }
+    private func showAreaSelectionOverlay(launch: SelectionDragModifiers? = nil) {
+        presentSelectionOverlay(mode: .area, selectedMode: .area, launch: launch)
     }
 
     private func requestWindowSelectionOverlay() {
@@ -240,18 +247,21 @@ final class RecordingCoordinator {
         let fallbackMode = Self.windowEnumerationFallbackMode(activeMode: activeSelectionMode)
         windowSelectionTask = Task { [weak self] in
             guard let self else { return }
-            let overlayIDs = Set(overlayWindows.map { CGWindowID($0.windowNumber) })
+            let panels: [NSWindow] = overlayWindows + [selectionModeWindow].compactMap { $0 }
+            let overlayIDs = Set(panels.map { CGWindowID($0.windowNumber) })
             do {
                 let windows = try await ContentEnumerator.windows()
                     .filter { !overlayIDs.contains($0.id) }
                 guard !Task.isCancelled else { return }
-                guard !windows.isEmpty else {
+                windowSelectionTask = nil
+                guard !windows.isEmpty, !overlayWindows.contains(where: \.isDraggingSelection) else {
                     fallBackFromWindowSelection(to: fallbackMode)
                     return
                 }
                 showWindowSelectionOverlay(windows: windows)
             } catch {
                 guard !Task.isCancelled else { return }
+                windowSelectionTask = nil
                 fallBackFromWindowSelection(to: fallbackMode)
                 print("Window enumeration failed: \(error)")
             }
@@ -267,19 +277,17 @@ final class RecordingCoordinator {
     }
 
     private func showWindowSelectionOverlay(windows: [WindowInfo]) {
-        presentSelectionOverlay(mode: .windowSelection(windows), selectedMode: .window) { [weak self] in
-            self?.showAreaSelectionOverlay()
-        }
+        presentSelectionOverlay(mode: .windowSelection(windows), selectedMode: .window)
     }
 
     private func presentSelectionOverlay(
         mode: CaptureOverlayMode,
         selectedMode: RecordingSelectionMode,
-        onSpaceToggle: @escaping () -> Void
+        launch: SelectionDragModifiers? = nil
     ) {
         dismissOverlay()
         activeSelectionMode = selectedMode
-        settings.recordingSelectsWindow = selectedMode == .window
+        let candidates = selectedMode == .area ? ContentEnumerator.windowsSnapshot() : []
 
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
@@ -287,28 +295,42 @@ final class RecordingCoordinator {
                 settings: settings,
                 handlesGlobalKeyEvents: overlayWindows.isEmpty,
                 presetsDisabled: true,
-                allowsMultiWindowSelection: false
+                allowsMultiWindowSelection: false,
+                smartSelection: .recording,
+                launchModifiers: launch
             )
-            overlay.onAreaSelected = { [weak self] rect, screen in
-                self?.dismissOverlay()
-                self?.handleAreaSelected(rect: rect, screen: screen)
+            if case .area = mode { overlay.setWindowSnapCandidates(candidates) }
+            // A mode switch can retire an overlay while a key or click is still in flight.
+            let activeCoordinator = { [weak self, weak overlay] () -> RecordingCoordinator? in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }) else { return nil }
+                return self
             }
-            overlay.onWindowSelected = { [weak self] windowID in
-                self?.dismissOverlay()
-                self?.handleWindowSelected(windowID: windowID)
+            overlay.onAreaSelected = { rect, screen in
+                guard let coordinator = activeCoordinator() else { return }
+                coordinator.dismissOverlay()
+                coordinator.handleAreaSelected(rect: rect, screen: screen)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.dismissOverlay()
-                self?.selectedTarget = nil
+            overlay.onWindowSelected = { window in
+                guard let coordinator = activeCoordinator() else { return }
+                coordinator.dismissOverlay()
+                coordinator.handleWindowSelected(window)
             }
-            overlay.onSpaceToggle = onSpaceToggle
-            overlay.onShortcutAction = { [weak self] action in
-                self?.handleRecordingModeRequest(RecordingSelectionMode(action: action))
+            overlay.onCancelled = {
+                guard let coordinator = activeCoordinator() else { return }
+                coordinator.dismissOverlay()
+                coordinator.selectedTarget = nil
             }
-            overlay.activate(mode: mode)
+            overlay.onSpaceToggle = {
+                activeCoordinator()?.handleRecordingModeRequest(selectedMode == .window ? .area : .window)
+            }
+            overlay.onShortcutAction = { action in
+                activeCoordinator()?.handleRecordingModeRequest(RecordingSelectionMode(action: action))
+            }
             overlayWindows.append(overlay)
+            overlay.activate(mode: mode)
         }
 
+        guard !overlayWindows.isEmpty else { dismissOverlay(); return }
         showSelectionModeWindow(selectedMode: selectedMode)
     }
 
@@ -351,6 +373,10 @@ final class RecordingCoordinator {
     }
 
     private func handleRecordingModeRequest(_ mode: RecordingSelectionMode) {
+        guard !overlayWindows.contains(where: \.isDraggingSelection) else {
+            if let activeSelectionMode { selectionModeWindow?.setSelectedMode(activeSelectionMode) }
+            return
+        }
         switch mode {
         case .area:
             showAreaSelectionOverlay()
@@ -404,10 +430,7 @@ final class RecordingCoordinator {
     }
 
     private var screenUnderPointer: NSScreen? {
-        let location = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { $0.frame.contains(location) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
+        CaptureOverlayWindow.screenUnderPointer
     }
 
     static func windowEnumerationFallbackMode(
@@ -454,39 +477,35 @@ final class RecordingCoordinator {
         showToolbar(selectionViewRect: rect, screen: screen)
     }
 
-    private func handleWindowSelected(windowID: CGWindowID) {
-        Task {
-            let windows = try? await ContentEnumerator.windows()
-            guard let window = windows?.first(where: { $0.id == windowID }) else { return }
-            guard canStartNewRecording else { return }
+    private func handleWindowSelected(_ window: WindowInfo) {
+        guard canStartNewRecording else { return }
 
-            guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame)
-                    ?? NSScreen.main ?? NSScreen.screens.first else {
-                return
-            }
-            let pickedDisplayID = screen.displayID
-            selectedScreen = screen
-            selectedDisplayID = pickedDisplayID
-
-            let displayBounds = CGDisplayBounds(pickedDisplayID)
-            let displayLocalRect = CaptureDisplayGeometry.displayLocalRect(
-                fromGlobalTopLeftRect: window.frame,
-                displayBounds: displayBounds
-            )
-            guard !displayLocalRect.isNull, !displayLocalRect.isEmpty else { return }
-            selectedRect = displayLocalRect
-            selectedTarget = .window(windowID: windowID)
-
-            let screenFrame = screen.frame
-            let viewY = screenFrame.height - selectedRect.origin.y - selectedRect.height
-            let viewRect = CGRect(
-                x: selectedRect.origin.x,
-                y: viewY,
-                width: selectedRect.width,
-                height: selectedRect.height
-            )
-            showToolbar(selectionViewRect: viewRect, screen: screen)
+        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame)
+                ?? NSScreen.main ?? NSScreen.screens.first else {
+            return
         }
+        let pickedDisplayID = screen.displayID
+        selectedScreen = screen
+        selectedDisplayID = pickedDisplayID
+
+        let displayBounds = CGDisplayBounds(pickedDisplayID)
+        let displayLocalRect = CaptureDisplayGeometry.displayLocalRect(
+            fromGlobalTopLeftRect: window.frame,
+            displayBounds: displayBounds
+        )
+        guard !displayLocalRect.isNull, !displayLocalRect.isEmpty else { return }
+        selectedRect = displayLocalRect
+        selectedTarget = .window(windowID: window.id)
+
+        let screenFrame = screen.frame
+        let viewY = screenFrame.height - selectedRect.origin.y - selectedRect.height
+        let viewRect = CGRect(
+            x: selectedRect.origin.x,
+            y: viewY,
+            width: selectedRect.width,
+            height: selectedRect.height
+        )
+        showToolbar(selectionViewRect: viewRect, screen: screen)
     }
 
     func screenWithLargestIntersection(forGlobalTopLeftRect rect: CGRect) -> NSScreen? {

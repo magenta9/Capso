@@ -3,6 +3,11 @@ import AppKit
 import CaptureKit
 import SharedKit
 
+enum SmartSelection {
+    case screenshot
+    case recording
+}
+
 enum CaptureOverlayShortcutAction: Equatable {
     case selectArea
     case selectWindow
@@ -32,7 +37,7 @@ enum CaptureOverlayShortcutAction: Equatable {
 @MainActor
 final class CaptureOverlayWindow: NSPanel {
     var onAreaSelected: ((CGRect, NSScreen) -> Void)?
-    var onWindowSelected: ((CGWindowID) -> Void)?
+    var onWindowSelected: ((WindowInfo) -> Void)?
     var onWindowsSelected: (([CGWindowID]) -> Void)?
     var onCancelled: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
@@ -54,7 +59,9 @@ final class CaptureOverlayWindow: NSPanel {
         handlesGlobalKeyEvents: Bool,
         dimAreaSelection: Bool = true,
         presetsDisabled: Bool = false,
-        allowsMultiWindowSelection: Bool = true
+        allowsMultiWindowSelection: Bool = true,
+        smartSelection: SmartSelection? = nil,
+        launchModifiers: SelectionDragModifiers? = nil
     ) {
         self.settings = settings
         self.handlesGlobalKeyEvents = handlesGlobalKeyEvents
@@ -87,7 +94,9 @@ final class CaptureOverlayWindow: NSPanel {
             settings: settings,
             safeAreaTopInset: screen.safeAreaInsets.top,
             presetsDisabled: presetsDisabled,
-            allowsMultiWindowSelection: allowsMultiWindowSelection
+            allowsMultiWindowSelection: allowsMultiWindowSelection,
+            smartSelection: smartSelection,
+            launchModifiers: launchModifiers
         )
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
@@ -95,7 +104,8 @@ final class CaptureOverlayWindow: NSPanel {
             self.onAreaSelected?(rect, screen)
         }
         overlayView.onWindowSelected = { [weak self] windowID in
-            self?.onWindowSelected?(windowID)
+            guard let self, let window = self.overlayView.windowInfo(for: windowID) else { return }
+            self.onWindowSelected?(window)
         }
         overlayView.onWindowsSelected = { [weak self] windowIDs in
             self?.onWindowsSelected?(windowIDs)
@@ -126,10 +136,10 @@ final class CaptureOverlayWindow: NSPanel {
         // Show the window. Non-activating panel won't activate our app.
         orderFrontRegardless()
 
-        // Make this window key so it receives keyboard events (ESC).
-        // On a .nonactivatingPanel, makeKey() does NOT activate the app.
-        makeKey()
-        makeFirstResponder(overlayView)
+        if overlayView.smartSelection == nil || screen == Self.screenUnderPointer {
+            makeKey()
+            makeFirstResponder(overlayView)
+        }
 
         // Prime the reticle/cursor only after the window is visible and key.
         // Doing this earlier can leave the first frame using a stale or zero
@@ -155,8 +165,6 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.needsDisplay = true
     }
 
-    /// Feed the area overlay the windows it can hover and click to snap to.
-    /// Populated asynchronously after the overlay is on screen.
     func setWindowSnapCandidates(_ windows: [WindowInfo]) {
         overlayView.setWindowSnapCandidates(windows)
     }
@@ -180,13 +188,15 @@ final class CaptureOverlayWindow: NSPanel {
         if handlesGlobalKeyEvents {
             globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 DispatchQueue.main.async {
-                    self?.handleGlobalKeyEvent(event)
+                    guard let self, self.isVisible else { return }
+                    self.handleGlobalKeyEvent(event)
                 }
             }
             if allowsMultiWindowSelection {
                 globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                     DispatchQueue.main.async {
-                        self?.handleGlobalFlagsChanged(event)
+                        guard let self, self.isVisible else { return }
+                        self.handleGlobalFlagsChanged(event)
                     }
                 }
             }
@@ -216,6 +226,23 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.handleFlagsChanged(event, allowsNonKeyConfirmation: true)
     }
 
+    static var screenUnderPointer: NSScreen? {
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(location) } ?? NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func handleSelectionShortcut(_ event: NSEvent) -> Bool {
+        guard !overlayView.isDragging, let action = CaptureOverlayShortcutAction(event: event) else { return false }
+        if overlayView.smartSelection == .screenshot, action == .selectFullScreen,
+           let target = Self.screenUnderPointer {
+            onAreaSelected?(CGRect(origin: .zero, size: target.frame.size), target)
+            return true
+        }
+        guard let onShortcutAction else { return false }
+        onShortcutAction(action)
+        return true
+    }
+
     func handleGlobalKeyEvent(_ event: NSEvent) {
         guard handlesGlobalKeyEvents else { return }
         switch event.keyCode {
@@ -225,9 +252,7 @@ final class CaptureOverlayWindow: NSPanel {
         case 49:
             if !event.isARepeat { overlayView.requestSpaceToggle() }
         default:
-            if let action = CaptureOverlayShortcutAction(event: event) {
-                onShortcutAction?(action)
-            }
+            _ = handleSelectionShortcut(event)
         }
     }
 
@@ -253,6 +278,8 @@ final class CaptureOverlayWindow: NSPanel {
             return nil
         }
         guard event.windowNumber == windowNumber else { return event }
+        // A custom center-lock key (for example F) only wins over a mode switch during a drag.
+        if event.type == .keyDown, handleSelectionShortcut(event) { return nil }
         if overlayView.handleCenterLockKeyEvent(event) {
             return nil
         }
@@ -269,12 +296,7 @@ final class CaptureOverlayWindow: NSPanel {
             if !event.isARepeat { overlayView.requestSpaceToggle() }
             return nil
         default:
-            guard let action = CaptureOverlayShortcutAction(event: event),
-                  onShortcutAction != nil else {
-                return event
-            }
-            onShortcutAction?(action)
-            return nil
+            return event
         }
     }
 

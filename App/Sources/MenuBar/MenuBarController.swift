@@ -484,7 +484,7 @@ extension MenuBarClickAction {
     var localizedTitle: String {
         switch self {
         case .showMenu: return String(localized: "Show Menu")
-        case .allInOne: return String(localized: "All-in-One")
+        case .allInOne: return String(localized: "Smart Screenshot")
         case .captureArea: return String(localized: "Capture Area")
         case .captureFullscreen: return String(localized: "Capture Fullscreen")
         case .captureWindow: return String(localized: "Capture Window")

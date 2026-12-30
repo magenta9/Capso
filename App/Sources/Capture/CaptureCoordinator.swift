@@ -489,12 +489,13 @@ final class CaptureCoordinator {
         startAreaCapture(action: .share)
     }
 
-    func captureAllInOne() {
-        guard !isCaptureSelectionActive else { return }
+    func captureAllInOne(launchedWith modifiers: NSEvent.ModifierFlags = []) {
+        guard !isCaptureSelectionActive, recordingCoordinator?.isPreparingRecording != true else { return }
         isSelectionFlowStarting = true
         selectionRequest = CaptureRequest(source: currentSourceApplication())
+        let launch = SelectionDragModifiers(launchedWith: modifiers)
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenAllInOneOverlay()
+            self?.showFrozenAllInOneOverlay(launch: launch)
         }
     }
 
@@ -691,7 +692,6 @@ final class CaptureCoordinator {
         mode: CaptureOverlayMode = .area,
         isScrollingCapture: Bool = false,
         selfTimerSeconds: Int? = nil,
-        isAllInOne: Bool = false,
         areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
         dismissOverlay()
@@ -708,9 +708,6 @@ final class CaptureCoordinator {
                 if let areaSelected {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                     areaSelected(rect, screen, nil)
-                } else if isAllInOne {
-                    self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                    self?.showAllInOneToolbar(selectionRect: rect, screen: screen)
                 } else if isScrollingCapture {
                     self?.startScrollingCapture(rect: rect, screen: screen)
                 } else if let seconds = selfTimerSeconds {
@@ -720,11 +717,11 @@ final class CaptureCoordinator {
                     self?.performAreaCapture(rect: rect, screen: screen)
                 }
             }
-            overlay.onWindowSelected = { [weak self] windowID in
+            overlay.onWindowSelected = { [weak self] window in
                 self?.dismissOverlay()
                 // Window captures are intentionally not persisted for replay;
                 // see `StoredCaptureSelection` docs for the rationale.
-                self?.performWindowCapture(windowID: windowID)
+                self?.performWindowCapture(windowID: window.id)
             }
             overlay.onWindowsSelected = { [weak self] windowIDs in
                 self?.dismissOverlay()
@@ -736,86 +733,64 @@ final class CaptureCoordinator {
         }
 
         guard !overlayWindows.isEmpty else { cancelSelection(); return }
-        if isAllInOne {
-            attachWindowSnapCandidates(to: overlayWindows)
-        } else if areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
+        if areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
             enableSpaceToggle()
         }
     }
 
-    private func showFrozenAllInOneOverlay() {
-        dismissOverlay()
-
-        let frozenScreens = captureFrozenScreens()
-        guard !frozenScreens.isEmpty else {
-            showOverlay(mode: .area, isAllInOne: true)
-            return
-        }
-
-        showFreezeWindows(frozenScreens)
-        let frozenImagesByDisplayID = Dictionary(
-            uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) }
-        )
-
-        for (screen, frozenImage) in frozenScreens {
-            let overlay = CaptureOverlayWindow(
-                screen: screen,
-                settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty,
-                dimAreaSelection: settings.dimScreenWhileSelecting
-            )
-            overlay.onAreaSelected = { [weak self] rect, screen in
-                guard let self else { return }
-                self.dismissSelectionOverlays()
-                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                self.showAllInOneToolbar(
-                    selectionRect: rect,
-                    screen: screen,
-                    frozenImage: frozenImagesByDisplayID[screen.displayID]
-                )
-            }
-            overlay.onWindowSelected = { [weak self] windowID in
-                self?.dismissOverlay()
-                self?.performWindowCapture(windowID: windowID)
-            }
-            overlay.onWindowsSelected = { [weak self] windowIDs in
-                self?.dismissOverlay()
-                self?.performMultiWindowCapture(windowIDs: windowIDs)
-            }
-            overlay.onCancelled = { [weak self] in self?.cancelSelection() }
-            enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
-            overlay.activate(mode: .area)
-            overlayWindows.append(overlay)
-        }
-
-        attachWindowSnapCandidates(to: overlayWindows)
+    private struct SmartCaptureDesktop {
+        let images: [CGDirectDisplayID: CGImage]
+        let windows: [WindowInfo]
     }
 
-    /// Give the All-in-One overlay a window list so hovering highlights a window
-    /// and a click snaps the selection to it — no detour through Window mode.
-    ///
-    /// Enumeration starts only after the overlays are on screen: the freeze and
-    /// the first frame stay instant, because `SCShareableContent` is a
-    /// cross-process call that can take a few hundred milliseconds cold.
-    private func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow]) {
-        guard !overlays.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            guard let candidates = try? await selectableWindows() else { return }
-            guard !candidates.isEmpty else { return }
-            for overlay in overlays {
-                overlay.setWindowSnapCandidates(candidates)
+    private func showFrozenAllInOneOverlay(launch: SelectionDragModifiers) {
+        defer { launch.finishLaunch() }
+        dismissOverlay(notifyingCaptureEnd: false)
+        let excluded = Set(previewWindows.map { CGWindowID($0.windowNumber) })
+        let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
+        let frozenScreens = captureFrozenScreens()
+        NotificationCenter.default.post(name: .capsoCaptureDidFreezeDesktop, object: nil)
+        showFreezeWindows(frozenScreens)
+        let images = Dictionary(uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) })
+        presentSmartSelection(SmartCaptureDesktop(images: images, windows: candidates), launch: launch)
+    }
+
+    private func presentSmartSelection(_ desktop: SmartCaptureDesktop, launch: SelectionDragModifiers? = nil) {
+        // A display that couldn't be frozen still gets the live selection tools.
+        for screen in NSScreen.screens {
+            let overlay = CaptureOverlayWindow(
+                screen: screen, settings: settings, handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                dimAreaSelection: settings.dimScreenWhileSelecting, smartSelection: .screenshot,
+                launchModifiers: launch
+            )
+            overlay.onAreaSelected = { [weak self, weak overlay] rect, target in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }),
+                      !self.overlayWindows.contains(where: \.isDraggingSelection) else { return }
+                self.dismissSelectionOverlays()
+                self.settings.lastCaptureSelection = .area(rect: rect, screenID: target.displayID)
+                self.showAllInOneToolbar(selectionRect: rect, screen: target, desktop: desktop)
             }
+            overlay.onCancelled = { [weak self, weak overlay] in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }) else { return }
+                self.cancelSelection()
+            }
+            if let image = desktop.images[screen.displayID] {
+                enableMagnifier(on: overlay, screen: screen, frozenImage: image)
+            }
+            overlay.setWindowSnapCandidates(desktop.windows)
+            overlayWindows.append(overlay)
+            overlay.activate()
         }
+        if overlayWindows.isEmpty { cancelSelection() }
     }
 
     private func showAllInOneToolbar(
         selectionRect: CGRect,
         screen: NSScreen,
-        frozenImage: CGImage? = nil
+        desktop: SmartCaptureDesktop
     ) {
         dismissAllInOneToolbar()
-
+        let frozenImage = desktop.images[screen.displayID]
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresets : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
@@ -831,17 +806,17 @@ final class CaptureCoordinator {
             guard let self, self.settings.capturePresetsEnabled else { return }
             self.settings.capturePreset = preset
         }
-        toolbar.onArea = { [weak self] _ in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.captureAllInOne()
-        }
-        toolbar.onFullscreen = { [weak self] in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.captureFullscreen()
+        toolbar.onArea = { [weak self, weak toolbar] _ in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+            // Re-select against the original frame, including any menus that have since closed.
+            if frozenImage != nil {
+                self.dismissAllInOneToolbar(notifyingCaptureEnd: false)
+                self.presentSmartSelection(desktop)
+            } else {
+                self.dismissAllInOneToolbar()
+                self.dismissFreezeWindows()
+                self.captureAllInOne()
+            }
         }
         toolbar.onWindow = { [weak self] in
             guard let self else { return }
@@ -899,13 +874,16 @@ final class CaptureCoordinator {
             self.selectionRequest = CaptureRequest()
             self.ocrCoordinator?.startVisualOCR(image: export.renderedImage, anchorScreen: screen)
         }
-        toolbar.onRecording = { [weak self] rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.selectionRequest = CaptureRequest()
-            self.recordingCoordinator?.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        if let recording = recordingCoordinator, recording.canAcceptCaptureSelection {
+            toolbar.onRecording = { [weak self, weak toolbar, weak recording] rect in
+                guard let self, let toolbar, self.allInOneToolbarWindow === toolbar,
+                      let recording, recording.canAcceptCaptureSelection else { return }
+                self.dismissAllInOneToolbar()
+                self.dismissFreezeWindows()
+                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                self.selectionRequest = CaptureRequest()
+                recording.startRecordingFlow(withSelectedArea: rect, screen: screen)
+            }
         }
         toolbar.onCopy = { [weak self] rect in
             guard let self else { return }
@@ -1012,10 +990,11 @@ final class CaptureCoordinator {
                 handle: toolbar?.annotationOverlay?.session?.uploadHandle ?? .init()
             )
         }
-        let dismiss = { [weak self] in
-            self?.selectionRequest = CaptureRequest()
-            self?.dismissAllInOneToolbar()
-            self?.dismissFreezeWindows()
+        let dismiss = { [weak self, weak toolbar] in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+            self.selectionRequest = CaptureRequest()
+            self.dismissAllInOneToolbar()
+            self.dismissFreezeWindows()
         }
         toolbar.onUploadFinished = dismiss
         toolbar.onCancel = dismiss
@@ -1030,7 +1009,8 @@ final class CaptureCoordinator {
         screen: NSScreen,
         frozenImage: CGImage?
     ) {
-        showAllInOneToolbar(selectionRect: selectionRect, screen: screen, frozenImage: frozenImage)
+        let desktop = SmartCaptureDesktop(images: frozenImage.map { [screen.displayID: $0] } ?? [:], windows: [])
+        showAllInOneToolbar(selectionRect: selectionRect, screen: screen, desktop: desktop)
     }
 
     func dismissAllInOneForTesting() {
@@ -1121,11 +1101,10 @@ final class CaptureCoordinator {
                     self.selectionRequest = CaptureRequest()
                 }
             }
-            overlay.onWindowSelected = { [weak self, weak overlay] windowID in
-                guard let self, case let .windowSelection(windows) = overlay?.selectionMode else { return }
+            overlay.onWindowSelected = { [weak self] window in
+                guard let self else { return }
                 self.dismissOverlay()
-                if let window = windows.first(where: { $0.id == windowID }),
-                   Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
+                if Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
                    let result = self.frozenWindowResult(
                        window: window,
                        screen: screen,
@@ -1133,7 +1112,7 @@ final class CaptureCoordinator {
                    ) {
                     self.handleCaptureResult(result, request: self.takeSelectionRequest())
                 } else {
-                    self.performWindowCapture(windowID: windowID)
+                    self.performWindowCapture(windowID: window.id)
                 }
             }
             overlay.onWindowsSelected = { [weak self] windowIDs in
@@ -1515,9 +1494,13 @@ final class CaptureCoordinator {
         freezeWindows.removeAll()
     }
 
-    private func dismissAllInOneToolbar() {
-        allInOneToolbarWindow?.close()
+    private func dismissAllInOneToolbar(notifyingCaptureEnd: Bool = true) {
+        guard let toolbar = allInOneToolbarWindow else { return }
         allInOneToolbarWindow = nil
+        toolbar.close()
+        if notifyingCaptureEnd {
+            NotificationCenter.default.post(name: .capsoCaptureDidEnd, object: nil)
+        }
     }
 
     // MARK: - Scrolling Capture

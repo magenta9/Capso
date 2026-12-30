@@ -15,7 +15,7 @@ enum SettingsSearch {
             self.group = group
             self.label = label
             self.sublabel = sublabel
-            self.keywords = keywords
+            self.keywords = group == "Advanced Shortcuts" ? keywords + ["Customizable Shortcuts"] : keywords
             self.targetsGroup = targetsGroup
         }
     }
@@ -36,6 +36,7 @@ enum SettingsSearch {
 
         var prefixes: [Entry] = []
         var contains: [Entry] = []
+        var aliases: [Entry] = []
         var others: [Entry] = []
         for entry in index {
             if !includeUpdates && entry.group == "Updates" { continue }
@@ -48,14 +49,16 @@ enum SettingsSearch {
                 prefixes.append(entry)
             } else if labels.contains(where: { $0.contains(phrase) }) {
                 contains.append(entry)
+            } else if fields.contains(phrase) {
+                aliases.append(entry)
             } else {
                 others.append(entry)
             }
         }
-        return prefixes + contains + others
+        return prefixes + contains + aliases + others
     }
 
-    private static let cloudShareShortcut = Entry(.shortcuts, "Customizable Shortcuts", "Capture and Share to Cloud")
+    private static let cloudShareShortcut = Entry(.shortcuts, "Advanced Shortcuts", "Capture and Share to Cloud")
 
     static let index: [Entry] = [
         .init(.general, "Language", "Interface Language", keywords: ["System Default", "语言", "語言"]),
@@ -190,35 +193,37 @@ enum SettingsSearch {
         .init(.ocr, "Translation", "Show Original Text", "Display source text alongside translation"),
         .init(.ocr, "Translation", "Auto-Dismiss", "When to close the translation panel"),
 
-        .init(.shortcuts, "Customizable Shortcuts", "All-in-One",
-              keywords: ["Swap All-in-One and Capture Area shortcuts", "Open Keyboard Settings", "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"]),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Area"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Fullscreen"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Window"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Text (OCR)"),
-        .init(.shortcuts, "Customizable Shortcuts", "Scrolling Capture",
+        .init(.shortcuts, "Capture Shortcuts", "Smart Screenshot",
+              keywords: ["All-in-One", "Use Two Shortcuts…", "Swap Smart Screenshot and Capture Area shortcuts", "⌥⇧1"]),
+        .init(.shortcuts, "Capture Shortcuts", "Smart Recording",
+              keywords: ["Record Area", "Record Screen", "Use Two Shortcuts…", "⌥⇧2"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Fullscreen",
+              keywords: ["Open Keyboard Settings", "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Window"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Text (OCR)"),
+        .init(.shortcuts, "Advanced Shortcuts", "Scrolling Capture",
               keywords: ["滚动", "滚动截图", "长截图", "长图", "長截圖", "長圖", "gundong", "long screenshot", "full page"]),
-        .init(.shortcuts, "Customizable Shortcuts", "Subtitle Capture",
+        .init(.shortcuts, "Advanced Shortcuts", "Subtitle Capture",
               keywords: ["字幕长截图", "字幕長截圖", "视频字幕", "影片字幕", "zimu", "stitch video subtitles"]),
-        .init(.shortcuts, "Customizable Shortcuts", "Append Subtitle", "Available during manual subtitle capture from the screen.",
+        .init(.shortcuts, "Advanced Shortcuts", "Append Subtitle", "Available during manual subtitle capture from the screen.",
               keywords: ["追加字幕", "加入字幕"]),
-        .init(.shortcuts, "Customizable Shortcuts", "Self-Timer"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Area to Clipboard"),
+        .init(.shortcuts, "Advanced Shortcuts", "Self-Timer"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area to Clipboard"),
         cloudShareShortcut,
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Area & Annotate"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Area & Pin"),
-        .init(.shortcuts, "Customizable Shortcuts", "Pin from Clipboard"),
-        .init(.shortcuts, "Customizable Shortcuts", "Edit Clipboard Image"),
-        .init(.shortcuts, "Customizable Shortcuts", "Hide / Show All Pins"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture & Translate"),
-        .init(.shortcuts, "Customizable Shortcuts", "Translate Selected Text"),
-        .init(.shortcuts, "Customizable Shortcuts", "Translate Typed Text"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture Previous Area"),
-        .init(.shortcuts, "Customizable Shortcuts", "Record Area"),
-        .init(.shortcuts, "Customizable Shortcuts", "Record Full Screen"),
-        .init(.shortcuts, "Customizable Shortcuts", "Screenshot History"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area & Annotate"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area & Pin"),
+        .init(.shortcuts, "Advanced Shortcuts", "Pin from Clipboard"),
+        .init(.shortcuts, "Advanced Shortcuts", "Edit Clipboard Image"),
+        .init(.shortcuts, "Advanced Shortcuts", "Hide / Show All Pins"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture & Translate"),
+        .init(.shortcuts, "Advanced Shortcuts", "Translate Selected Text"),
+        .init(.shortcuts, "Advanced Shortcuts", "Translate Typed Text"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Previous Area"),
+        .init(.shortcuts, "Advanced Shortcuts", "Record Full Screen"),
+        .init(.shortcuts, "Advanced Shortcuts", "Screenshot History"),
         .init(.shortcuts, "Contextual Shortcuts", "Contextual Shortcuts",
-              keywords: ["Center 1:1 from click", "Selection", "Quick Access", "Window Capture", "All-in-One"],
+              keywords: ["Center 1:1 from click", "Selection", "Quick Access", "Window Capture", "Smart Screenshot", "Select Full Screen"],
               targetsGroup: true),
     ]
 }
