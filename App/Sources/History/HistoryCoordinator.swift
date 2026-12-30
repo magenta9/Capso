@@ -972,13 +972,14 @@ final class HistoryCoordinator {
     /// history insert. The pending-entry bridge above persists the URL once the
     /// row exists, while history-disabled users still get the share link.
     func uploadRecording(url: URL, mode: HistoryCaptureMode, entryID: UUID,
+                         profile: RecordingProfile? = nil,
                          progress: @escaping @MainActor (UploadProgress) -> Void = { _ in },
                          waitForCopy: @MainActor () async -> Void = {}) async throws -> URL {
         guard let coord = shareCoordinator else {
             throw ShareError.notConfigured
         }
 
-        let prepared = try await prepareUpload(sourceURL: url, mode: mode)
+        let prepared = try await prepareUpload(sourceURL: url, mode: mode, profile: profile)
         defer { withExtendedLifetime(prepared) {} }
 
         // Prepare both files in parallel, but let the automatic file copy
@@ -1008,7 +1009,7 @@ final class HistoryCoordinator {
         let staging: UploadStaging
     }
 
-    private func prepareUpload(sourceURL: URL, mode: HistoryCaptureMode) async throws -> PreparedUpload {
+    private func prepareUpload(sourceURL: URL, mode: HistoryCaptureMode, profile: RecordingProfile? = nil) async throws -> PreparedUpload {
         let staging = try UploadStaging()
         let format: ExportFormat
         let fileExtension: String
@@ -1037,13 +1038,18 @@ final class HistoryCoordinator {
             )
         }
 
-        let quality = settings.exportQuality
+        let quality = profile?.exportQuality ?? settings.exportQuality
         let codec = settings.videoExportCodec
         let temporaryURL = staging.directory.appending(path: "export." + fileExtension)
         let export = Task.detached(priority: .userInitiated) {
-            try await Self.exportVideo(
-                from: sourceURL, to: temporaryURL, format: format, exportQuality: quality, codec: codec
-            )
+            if sourceURL.pathExtension.lowercased() == fileExtension {
+                try FileManager.default.copyItem(at: sourceURL, to: temporaryURL)
+            } else {
+                try await Self.exportVideo(
+                    from: sourceURL, to: temporaryURL, format: format, exportQuality: quality,
+                    codec: codec, gifFrameRate: profile?.gifFrameRate
+                )
+            }
         }
         try await withTaskCancellationHandler {
             try await export.value
@@ -1272,7 +1278,7 @@ final class HistoryCoordinator {
                                cameraVideoURL: nil, info: info, agentSource: source)?.value
     }
 
-    private func enqueueRecording(
+    func enqueueRecording(
         url: URL, mode: HistoryCaptureMode, entryID: UUID, cursorTelemetryURL: URL?, cameraVideoURL: URL?,
         info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?
     ) -> Task<URL?, Never>? {
@@ -2176,7 +2182,8 @@ final class HistoryCoordinator {
         to destinationURL: URL,
         format: ExportFormat,
         exportQuality: ExportQuality,
-        codec: VideoCodec
+        codec: VideoCodec,
+        gifFrameRate: Int?
     ) async throws {
         _ = try await VideoExporter.export(
             source: sourceURL,
@@ -2184,7 +2191,8 @@ final class HistoryCoordinator {
                 format: format,
                 quality: exportQuality,
                 codec: codec,
-                destination: destinationURL
+                destination: destinationURL,
+                gifFrameRate: gifFrameRate
             )
         )
     }
@@ -2237,6 +2245,7 @@ final class HistoryCoordinator {
 
 /// How a recording was made, kept next to it in history so it can be edited again later.
 struct HistoryRecordingInfo: Codable, Equatable {
+    var profile: RecordingProfile? = nil
     var showsCursor: Bool
     var recordingAreaWidth: Double
     var recordingAreaHeight: Double

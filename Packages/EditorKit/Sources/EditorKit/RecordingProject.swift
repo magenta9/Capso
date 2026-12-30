@@ -92,6 +92,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var cursorScale: Double = 1.0
     /// Total duration of the source video in seconds.
     public var videoDuration: TimeInterval
+    /// GIF recording rate, if the capture specified one independently of export quality.
+    public var gifFrameRate: Int?
     /// Pixel dimensions of the source video.
     public var videoSize: CGSize
     /// The recording area size in display points (may differ from videoSize on HiDPI).
@@ -227,6 +229,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
+        case gifFrameRate
         case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
@@ -242,6 +245,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         showsCursor = try c.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true
         cursorScale = try c.decodeIfPresent(Double.self, forKey: .cursorScale) ?? 1.0
         videoDuration = try c.decode(TimeInterval.self, forKey: .videoDuration)
+        gifFrameRate = try c.decodeIfPresent(Int.self, forKey: .gifFrameRate)
         let vsW = try c.decode(Double.self, forKey: .videoSizeWidth)
         let vsH = try c.decode(Double.self, forKey: .videoSizeHeight)
         videoSize = CGSize(width: vsW, height: vsH)
@@ -277,6 +281,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(showsCursor, forKey: .showsCursor)
         try c.encode(cursorScale, forKey: .cursorScale)
         try c.encode(videoDuration, forKey: .videoDuration)
+        try c.encodeIfPresent(gifFrameRate, forKey: .gifFrameRate)
         try c.encode(videoSize.width, forKey: .videoSizeWidth)
         try c.encode(videoSize.height, forKey: .videoSizeHeight)
         try c.encode(recordingAreaSize.width, forKey: .recordingAreaWidth)

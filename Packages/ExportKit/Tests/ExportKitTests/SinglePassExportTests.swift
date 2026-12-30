@@ -588,6 +588,24 @@ struct SinglePassExportTests {
         }
     }
 
+    @Test("GIF capture rate is independent of the size preset", arguments: [10, 15, 20, 25])
+    func gifCaptureRate(fps: Int) async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 2)
+        let dest = temporaryURL("gif")
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let options = ExportOptions(format: .gif, quality: .web, destination: dest, gifFrameRate: fps)
+        _ = try await VideoExporter.export(source: source, options: options)
+        let gif = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+        #expect(abs(CGImageSourceGetCount(gif) - 2 * fps) <= 1)
+        let duration = try totalDelay(of: gif)
+        #expect(abs(duration - 2) <= 0.021)
+        let estimated = ExportSizeEstimator.estimateBytes(
+            duration: 2, sourceSize: CGSize(width: 1440, height: 720), fps: 30, format: .gif,
+            quality: .web, codec: .h264, hasAudio: false, gifFrameRate: fps
+        )
+        #expect(estimated == Int64(Double(2 * fps * 720 * 360) * 0.18))
+    }
+
     @Test("GIF delay rounding doesn't add up over a longer recording", arguments: ExportQuality.allCases)
     func longGIFDuration(quality: ExportQuality) async throws {
         let source = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 6)

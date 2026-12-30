@@ -141,7 +141,7 @@ public enum QuickAccessPosition: String, CaseIterable, Sendable {
     case bottomRight
 }
 
-public enum RecordingFormat: String, CaseIterable, Sendable {
+public enum RecordingFormat: String, CaseIterable, Codable, Sendable {
     case mp4
     case gif
 }
@@ -623,12 +623,56 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Recording
-    public static let supportedRecordingFPS = [30, 60]
+    public static let supportedRecordingFPS = RecordingFormat.mp4.frameRates
+
+    public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
+        let fallback: (RecordingResolution, Int)
+        switch (format, exportQuality) {
+        case (.mp4, .maximum): fallback = (.original, recordingFPS)
+        case (.mp4, .social): fallback = (.hd1080, recordingFPS)
+        case (.mp4, .web): fallback = (.hd720, recordingFPS)
+        case (.gif, .maximum): fallback = (.gif1920, 25)
+        case (.gif, .social): fallback = (.gif1080, 20)
+        case (.gif, .web): fallback = (.gif720, 15)
+        }
+        let key = format.rawValue
+        let resolution = defaults.string(forKey: "recordingResolution." + key).flatMap(RecordingResolution.init(rawValue:))
+        let fps = format == .mp4 ? recordingFPS : defaults.integer(forKey: "recordingFPS." + key)
+        let completion = defaults.string(forKey: "recordingCompletion." + key).flatMap(RecordingCompletion.init(rawValue:))
+        let legacyAction = defaults.string(forKey: "recordingCompletion").flatMap(RecordingCompletion.init(rawValue:))
+        return RecordingProfile(
+            format: format, resolution: resolution.flatMap { format.resolutions.contains($0) ? $0 : nil } ?? fallback.0,
+            fps: format.frameRates.contains(fps) ? fps : fallback.1,
+            completion: completion ?? (defaults.bool(forKey: "openEditorAfterRecording") ? .editor : legacyAction ?? .preview)
+        )
+    }
+
+    public func setRecordingProfile(_ profile: RecordingProfile) {
+        let format = profile.format
+        let key = format.rawValue
+        recordingFormat = format
+        if format.resolutions.contains(profile.resolution) {
+            defaults.set(profile.resolution.rawValue, forKey: "recordingResolution." + key)
+        }
+        if format == .mp4 {
+            recordingFPS = profile.fps
+        } else if format.frameRates.contains(profile.fps) {
+            defaults.set(profile.fps, forKey: "recordingFPS." + key)
+        }
+        defaults.set(profile.completion.rawValue, forKey: "recordingCompletion." + key)
+    }
 
     /// Frames per second for video recordings. Default `30`.
     public var recordingFPS: Int {
-        get { Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS")) }
-        set { defaults.set(Self.validRecordingFPS(newValue), forKey: "recordingFPS") }
+        get {
+            let key = defaults.object(forKey: "recordingFPS.mp4") == nil ? "recordingFPS" : "recordingFPS.mp4"
+            return Self.validRecordingFPS(defaults.integer(forKey: key))
+        }
+        set {
+            let fps = Self.validRecordingFPS(newValue)
+            defaults.set(fps, forKey: "recordingFPS")
+            defaults.set(fps, forKey: "recordingFPS.mp4")
+        }
     }
 
     private static func validRecordingFPS(_ fps: Int) -> Int {
@@ -725,6 +769,11 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    public var recordingSystemAudioEnabled: Bool {
+        get { defaults.object(forKey: "recordingSystemAudioEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "recordingSystemAudioEnabled") }
+    }
+
     /// Whether the microphone was enabled in the recording toolbar the last
     /// time the user changed it. Restored the next time the toolbar opens so
     /// long recordings don't silently start without audio. Default `false`.
@@ -762,8 +811,12 @@ public final class AppSettings: @unchecked Sendable {
     /// When `false` (default), the quick-preview flow is used instead.
     /// Default is `false` to preserve existing behaviour for existing users.
     public var openEditorAfterRecording: Bool {
-        get { defaults.object(forKey: "openEditorAfterRecording") as? Bool ?? false }
-        set { defaults.set(newValue, forKey: "openEditorAfterRecording") }
+        get { recordingProfile(for: recordingFormat).completion == .editor }
+        set {
+            defaults.set(newValue, forKey: "openEditorAfterRecording")
+            let completion: RecordingCompletion = newValue ? .editor : .preview
+            defaults.set(completion.rawValue, forKey: "recordingCompletion." + recordingFormat.rawValue)
+        }
     }
 
     /// When `true`, the finished recording is exported to the selected MP4/GIF

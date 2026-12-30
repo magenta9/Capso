@@ -73,6 +73,7 @@ struct HistoryRecordingExport: Sendable {
     let source: URL
     let project: RecordingProject?
     let format: ExportFormat
+    let gifFrameRate: Int?
     let quality: ExportQuality
     let codec: VideoCodec
     let version: String
@@ -93,7 +94,8 @@ struct HistoryRecordingExport: Sendable {
         case .untouched:
             version = "raw"
             format = source.mode == .gif ? .gif : .mp4
-            quality = settings.exportQuality
+            quality = source.info?.profile?.exportQuality ?? settings.exportQuality
+            gifFrameRate = source.info?.profile?.gifFrameRate
             codec = settings.videoExportCodec
             project = nil
         case .edited:
@@ -105,6 +107,7 @@ struct HistoryRecordingExport: Sendable {
                 )
                 version = Self.digest(bytes)
                 project = manifest.project
+                gifFrameRate = manifest.project.gifFrameRate
                 format = manifest.outputFormat == "gif" ? .gif : .mp4
                 quality = manifest.exportQualityRawValue.flatMap(ExportQuality.init) ?? settings.exportQuality
                 codec = manifest.videoCodecRawValue.flatMap(VideoCodec.init) ?? settings.videoExportCodec
@@ -123,7 +126,7 @@ struct HistoryRecordingExport: Sendable {
         } else {
             _ = try await VideoExporter.export(
                 source: source,
-                options: ExportOptions(format: format, quality: quality, codec: codec, destination: destination),
+                options: ExportOptions(format: format, quality: quality, codec: codec, destination: destination, gifFrameRate: gifFrameRate),
                 progress: progress
             )
         }

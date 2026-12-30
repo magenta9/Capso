@@ -1262,7 +1262,8 @@ final class EditorCoordinator {
             format: outputFormat.exportFormat,
             quality: exportQuality,
             codec: videoCodec,
-            hasAudio: hasAudio && !project.isAllAudioMuted
+            hasAudio: hasAudio && !project.isAllAudioMuted,
+            gifFrameRate: project.gifFrameRate
         )
     }
 

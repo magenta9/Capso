@@ -31,6 +31,7 @@ public enum VideoExporter {
             return try await GIFExporter.export(
                 source: source,
                 quality: options.quality,
+                frameRate: options.gifFrameRate,
                 destination: options.destination,
                 progress: progress,
                 status: status

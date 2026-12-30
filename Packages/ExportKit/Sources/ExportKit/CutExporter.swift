@@ -35,6 +35,7 @@ public enum CutExporter {
         trimRegions: [TrimRegion],
         speedSegments: [RecordingEffectSegment] = [],
         quality: ExportQuality,
+        frameRate: Int? = nil,
         destination: URL,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
@@ -44,6 +45,7 @@ public enum CutExporter {
             trimRegions: trimRegions,
             speedSegments: speedSegments,
             quality: quality,
+            frameRate: frameRate,
             destination: destination,
             progress: progress,
             status: status

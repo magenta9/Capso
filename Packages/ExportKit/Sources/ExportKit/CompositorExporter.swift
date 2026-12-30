@@ -132,6 +132,7 @@ public enum CompositorExporter {
                 captionStyle: captionStyle
             ),
             quality: quality,
+            frameRate: project.gifFrameRate,
             destination: destination,
             progress: progress,
             status: status

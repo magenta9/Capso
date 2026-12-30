@@ -1,6 +1,7 @@
 // Packages/RecordingKit/Sources/RecordingKit/RecordingState.swift
 import Foundation
 import CoreGraphics
+import enum SharedKit.RecordingResolution
 
 public enum RecordingState: String, Sendable {
     case idle
@@ -44,6 +45,7 @@ public struct RecordingConfig: Sendable {
     public let target: RecordingTarget
     public var format: RecordingFormat
     public var fps: Int
+    public var resolution: RecordingResolution = .original
     public var captureSystemAudio: Bool
     public var captureMicrophone: Bool
     /// `AVCaptureDevice.uniqueID` to record from; `nil` uses the system default input.

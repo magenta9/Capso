@@ -295,7 +295,7 @@ public final class ScreenRecorder {
     private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
         let excludeSet = Set(excludeWindowIDs)
         let content = try await shareableContent(excludingWindowIDs: excludeSet)
-        let target = try makeStreamTarget(for: config.target, content: content, excludeSet: excludeSet)
+        let target = try makeStreamTarget(for: config.target, resolution: config.resolution, content: content, excludeSet: excludeSet)
         let sc = SCStreamConfiguration()
 
         sc.width = target.dimensions.w
@@ -366,6 +366,7 @@ public final class ScreenRecorder {
 
     private func makeStreamTarget(
         for target: RecordingTarget,
+        resolution: RecordingResolution,
         content: SCShareableContent,
         excludeSet: Set<CGWindowID>
     ) throws -> RecordingResolvedTarget {
@@ -389,7 +390,7 @@ public final class ScreenRecorder {
             let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: rect,
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale), resolution: resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -407,7 +408,7 @@ public final class ScreenRecorder {
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: CGRect(origin: .zero, size: sourceSize),
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale), resolution: resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -527,22 +528,16 @@ struct RecordingVideoDimensions: Sendable, Equatable {
 }
 
 enum RecordingVideoGeometry {
-    static func dimensions(for rect: CGRect, pointPixelScale: CGFloat) -> RecordingVideoDimensions {
-        let scale = max(pointPixelScale, 1)
-        return RecordingVideoDimensions(
-            w: ensureEven(max(1, Int(ceil(rect.width * scale)))),
-            h: ensureEven(max(1, Int(ceil(rect.height * scale))))
-        )
+    static func dimensions(for rect: CGRect, pointPixelScale: CGFloat,
+                           resolution: RecordingResolution = .original) -> RecordingVideoDimensions {
+        let pixels = resolution.pixelSize(for: rect.size, scale: pointPixelScale)
+        return RecordingVideoDimensions(w: Int(pixels.width), h: Int(pixels.height))
     }
 
     /// 10% under the frame duration: a frame that VSync jitter brings in slightly early
     /// would otherwise be dropped, costing a whole extra refresh.
     static func minimumFrameInterval(forFPS fps: Int) -> CMTime {
         CMTime(seconds: 0.9 / Double(max(1, fps)), preferredTimescale: 600)
-    }
-
-    private static func ensureEven(_ v: Int) -> Int {
-        v % 2 == 0 ? v : v + 1
     }
 }
 

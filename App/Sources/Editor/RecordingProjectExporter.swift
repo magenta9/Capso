@@ -156,6 +156,7 @@ struct RecordingProjectExporter: Sendable {
                     trimRegions: project.trimRegions,
                     speedSegments: project.effectSegments.speedSegments,
                     quality: quality,
+                    frameRate: project.gifFrameRate,
                     destination: destination,
                     progress: progress,
                     status: status
@@ -169,6 +170,7 @@ struct RecordingProjectExporter: Sendable {
                 quality: quality,
                 codec: codec,
                 destination: destination,
+                gifFrameRate: project.gifFrameRate,
                 audioMix: project.audioTracks,
                 normalizeAudio: project.normalizeAudio
             ),

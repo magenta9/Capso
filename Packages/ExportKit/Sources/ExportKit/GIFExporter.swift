@@ -34,6 +34,7 @@ enum GIFExporter {
         speedSegments: [RecordingEffectSegment] = [],
         effects: FrameEffects? = nil,
         quality: ExportQuality,
+        frameRate: Int? = nil,
         destination: URL,
         progress: (@Sendable (Double) -> Void)?,
         status: (@Sendable (ExportStatus) -> Void)?
@@ -45,6 +46,7 @@ enum GIFExporter {
                 speedSegments: speedSegments,
                 effects: effects,
                 quality: quality,
+                frameRate: frameRate,
                 destination: stagingURL,
                 progress: progress,
                 status: status
@@ -61,6 +63,7 @@ enum GIFExporter {
         speedSegments: [RecordingEffectSegment],
         effects: FrameEffects?,
         quality: ExportQuality,
+        frameRate: Int? = nil,
         destination: URL,
         progress: (@Sendable (Double) -> Void)?,
         status: (@Sendable (ExportStatus) -> Void)?
@@ -101,7 +104,7 @@ enum GIFExporter {
         // count bounded so the GIF encoder's colour-quantisation pass
         // (which scans every emitted frame at the end) doesn't blow up
         // on long high-resolution recordings.
-        let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality)
+        let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality, frameRate: frameRate)
 
         // Hard cap on total emitted frames. Beyond this, drop fps
         // proportionally so very long recordings still encode. The cap

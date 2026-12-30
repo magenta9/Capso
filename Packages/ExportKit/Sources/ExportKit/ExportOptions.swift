@@ -15,6 +15,8 @@ public struct ExportOptions: Sendable {
     /// Video codec for MP4 exports. Ignored for GIF.
     public let codec: VideoCodec
     public let destination: URL
+    /// Explicit recording rate. Legacy exports use their quality preset.
+    public let gifFrameRate: Int?
     /// Optional time range to export. When set, only this portion of the source is exported.
     public let timeRange: CMTimeRange?
     /// Per-track volume and mute for MP4 exports. Tracks without an entry play at full volume.
@@ -27,6 +29,7 @@ public struct ExportOptions: Sendable {
         quality: ExportQuality,
         codec: VideoCodec = .h264,
         destination: URL,
+        gifFrameRate: Int? = nil,
         timeRange: CMTimeRange? = nil,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false
@@ -35,6 +38,7 @@ public struct ExportOptions: Sendable {
         self.quality = quality
         self.codec = codec
         self.destination = destination
+        self.gifFrameRate = gifFrameRate
         self.timeRange = timeRange
         self.audioMix = audioMix
         self.normalizeAudio = normalizeAudio

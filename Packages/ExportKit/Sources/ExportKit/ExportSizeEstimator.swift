@@ -6,12 +6,14 @@ import SharedKit
 public enum ExportEncodingProfile: Sendable {
     static let maxGIFFrames = 600
 
-    static func gifLimits(quality: ExportQuality) -> (fps: Double, maxWidth: CGFloat) {
-        switch quality {
+    static func gifLimits(quality: ExportQuality, frameRate: Int? = nil) -> (fps: Double, maxWidth: CGFloat) {
+        let preset: (fps: Double, maxWidth: CGFloat) = switch quality {
         case .maximum: (25, 1920)
         case .social: (20, 1080)
         case .web: (15, 720)
         }
+        guard let frameRate, RecordingFormat.gif.frameRates.contains(frameRate) else { return preset }
+        return (Double(frameRate), preset.maxWidth)
     }
 
     /// GIF pixel size: fits the longest edge within `maxWidth`, never upscaled, always even.
@@ -91,7 +93,8 @@ public enum ExportSizeEstimator: Sendable {
         format: ExportFormat,
         quality: ExportQuality,
         codec: VideoCodec,
-        hasAudio: Bool
+        hasAudio: Bool,
+        gifFrameRate: Int? = nil
     ) -> Int64 {
         guard duration.isFinite, duration > 0, sourceSize.width > 0, sourceSize.height > 0 else { return 0 }
 
@@ -106,7 +109,7 @@ public enum ExportSizeEstimator: Sendable {
             let audio = hasAudio ? ExportEncodingProfile.audioBitrate(quality: quality) : 0
             return Int64(Double(video + audio) * duration / 8 * containerOverhead)
         case .gif:
-            let limits = ExportEncodingProfile.gifLimits(quality: quality)
+            let limits = ExportEncodingProfile.gifLimits(quality: quality, frameRate: gifFrameRate)
             let frameCount = min(
                 Double(ExportEncodingProfile.maxGIFFrames),
                 (duration * min(max(1, fps), limits.fps)).rounded(.up)
@@ -123,7 +126,8 @@ public enum ExportSizeEstimator: Sendable {
         format: ExportFormat,
         quality: ExportQuality,
         codec: VideoCodec,
-        hasAudio: Bool
+        hasAudio: Bool,
+        gifFrameRate: Int? = nil
     ) -> String {
         let bytes = estimateBytes(
             duration: duration,
@@ -132,7 +136,8 @@ public enum ExportSizeEstimator: Sendable {
             format: format,
             quality: quality,
             codec: codec,
-            hasAudio: hasAudio
+            hasAudio: hasAudio,
+            gifFrameRate: gifFrameRate
         )
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
