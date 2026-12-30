@@ -77,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings, ocrPrewarmer: ocrPrewarmer, networkPolicy: networkPolicy
         )
         historyCoordinator = HistoryCoordinator(settings: settings)
+        ocrCoordinator?.captureCoordinator = captureCoordinator
+        translationCoordinator?.captureCoordinator = captureCoordinator
+        ocrCoordinator?.onTranslateText = { [weak self] text, screen in
+            self?.translationCoordinator?.translate(text: text, anchorScreen: screen)
+        }
         captureCoordinator!.ocrCoordinator = ocrCoordinator
         captureCoordinator!.translationCoordinator = translationCoordinator
         captureCoordinator!.recordingCoordinator = recordingCoordinator
@@ -175,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureWindow()
         }
         KeyboardShortcuts.onKeyDown(for: .captureText) { [weak self] in
-            self?.ocrCoordinator?.startInstantOCR()
+            self?.ocrCoordinator?.startAreaOCR()
         }
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
             let flags = KeyboardShortcuts.getShortcut(for: .recordScreen)?.modifiers ?? []
@@ -357,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .openImageFile:
             captureCoordinator.openImageFilesWithPanel()
         case .captureOCR:
-            ocrCoordinator?.startInstantOCR()
+            ocrCoordinator?.startAreaOCR(mode: .copy)
         case .captureAndTranslate:
             translationCoordinator?.startCaptureAndTranslate()
         case .translateSelectedText:

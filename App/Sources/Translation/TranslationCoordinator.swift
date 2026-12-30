@@ -5,7 +5,6 @@ import Foundation
 import Observation
 import os.log
 import Translation
-import CaptureKit
 import OCRKit
 import SharedKit
 import TranslationKit
@@ -41,6 +40,7 @@ final class TranslationCoordinator {
     private var typedInputWindow: TypedTranslationInputWindow?
     private var resultWindow: TranslationResultWindow?
     private var toastWindow: ToastWindow?
+    @ObservationIgnored weak var captureCoordinator: CaptureCoordinator?
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
@@ -77,7 +77,7 @@ final class TranslationCoordinator {
         typedInputWindow?.close()
         let window = TypedTranslationInputWindow(
             onSubmit: { [weak self] text in
-                self?.submitTypedText(text)
+                self?.submitText(text, anchorScreen: NSScreen.main, closeInput: true)
             },
             onCancel: { [weak self] in
                 self?.typedInputWindow?.close()
@@ -140,10 +140,8 @@ final class TranslationCoordinator {
                     width: rect.width,
                     height: rect.height
                 )
-                let result = try await ScreenCaptureManager.captureArea(
-                    rect: screenRect,
-                    displayID: screen.displayID
-                )
+                guard let captureCoordinator else { return }
+                let image = try await captureCoordinator.captureTextArea(screenRect, displayID: screen.displayID)
                 // Convert the overlay-local rect to screen-absolute coordinates
                 // so the card can be positioned on the correct screen.
                 let screenAnchor = NSRect(
@@ -154,7 +152,7 @@ final class TranslationCoordinator {
                 )
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
                 performTranslation(
-                    image: result.image,
+                    image: image,
                     anchor: screenAnchor,
                     anchorScreen: screen,
                     requestID: requestID
@@ -353,17 +351,29 @@ final class TranslationCoordinator {
         }
     }
 
-    private func submitTypedText(_ text: String) {
+    func translate(text: String, anchorScreen: NSScreen?) {
+        if settings.translationOnboardingShown {
+            submitText(text, anchorScreen: anchorScreen)
+        } else {
+            showOnboarding { [weak self] in
+                self?.submitText(text, anchorScreen: anchorScreen)
+            }
+        }
+    }
+
+    private func submitText(_ text: String, anchorScreen: NSScreen?, closeInput: Bool = false) {
         do {
             let region = try TypedTranslationInput(rawText: text).makeTextRegion()
-            typedInputWindow?.close()
-            typedInputWindow = nil
+            if closeInput {
+                typedInputWindow?.close()
+                typedInputWindow = nil
+            }
             _ = beginTranslationRequest()
             showLoadingResult(
                 regions: [region],
                 target: settings.translationTargetLanguage,
                 anchor: nil,
-                anchorScreen: NSScreen.main
+                anchorScreen: anchorScreen
             )
         } catch {
             showToast(error.localizedDescription, icon: "text.cursor", iconColor: .systemYellow)

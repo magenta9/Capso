@@ -1,3 +1,4 @@
+import SharedKit
 // App/Sources/OCR/OCROnboardingWindow.swift
 import AppKit
 import SwiftUI
@@ -8,7 +9,7 @@ final class OCROnboardingWindow: NSPanel {
 
     var onClose: (() -> Void)?
 
-    init(onDismiss: @escaping () -> Void) {
+    init(mode: OCRResultMode, onDismiss: @escaping () -> Void) {
         self.onDismissAction = onDismiss
 
         super.init(
@@ -24,7 +25,7 @@ final class OCROnboardingWindow: NSPanel {
         self.isMovableByWindowBackground = true
         self.center()
 
-        let view = OCROnboardingView(onDismiss: { [weak self] in
+        let view = OCROnboardingView(mode: mode, onDismiss: { [weak self] in
             self?.onDismissAction?()
         })
         self.contentView = NSHostingView(rootView: view)

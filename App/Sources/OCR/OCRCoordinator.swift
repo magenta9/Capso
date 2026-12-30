@@ -1,12 +1,7 @@
-// App/Sources/OCR/OCRCoordinator.swift
 import AppKit
 import Observation
-import os.log
-import CaptureKit
 import OCRKit
 import SharedKit
-
-private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "OCR")
 
 @MainActor
 @Observable
@@ -15,38 +10,65 @@ final class OCRCoordinator {
     private let ocrPrewarmer: OCRPrewarmer
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var onboardingWindow: OCROnboardingWindow?
-    private var ocrOverlayWindow: OCROverlayWindow?
+    private(set) var ocrOverlayWindow: OCROverlayWindow?
+    private(set) var window: OCRWindow?
     private var toastWindow: ToastWindow?
+    @ObservationIgnored weak var captureCoordinator: CaptureCoordinator?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored var onTranslateText: ((String, NSScreen?) -> Void)?
+    @ObservationIgnored var recognize: @MainActor (CGImage, Bool) async throws -> [TextRegion] = OCRContent.recognize
+    @ObservationIgnored var writeClipboard: (String) -> Bool = { text in
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
 
     init(settings: AppSettings, ocrPrewarmer: OCRPrewarmer) {
         self.settings = settings
         self.ocrPrewarmer = ocrPrewarmer
     }
 
-    // MARK: - Instant OCR
-
-    func startInstantOCR() {
-        if !settings.ocrOnboardingShown {
-            showOnboarding { [weak self] in
-                self?.beginInstantOCRFlow()
+    func startAreaOCR(mode: OCRResultMode? = nil) {
+        let mode = mode ?? settings.ocrResultMode
+        start(mode: mode) { [weak self] in
+            // Let the originating menu or shortcut settle before taking focus.
+            self?.task = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                self?.showOverlayForOCR(mode: mode)
             }
-        } else {
-            beginInstantOCRFlow()
         }
     }
 
-    private func beginInstantOCRFlow() {
-        // Defer one run loop turn so the triggering event (menu click / global
-        // hotkey) fully settles before the overlay becomes key — without the
-        // previous fixed 150 ms wait on every invocation.
-        DispatchQueue.main.async { [weak self] in
-            self?.showOverlayForOCR()
+    func startOCR(image: CGImage, anchorScreen: NSScreen? = nil) {
+        let mode = settings.ocrResultMode
+        start(mode: mode) { [weak self] in
+            self?.present(image, mode: mode, screen: anchorScreen)
         }
     }
 
-    private func showOverlayForOCR() {
-        ocrPrewarmer.prewarmForInteraction()
+    private func start(mode: OCRResultMode, action: @escaping () -> Void) {
+        task?.cancel()
         dismissOverlay()
+        onboardingWindow?.close()
+        window?.close()
+        ocrOverlayWindow?.close()
+        guard !settings.ocrOnboardingShown else {
+            action()
+            return
+        }
+        ocrPrewarmer.prewarmForInteraction()
+        let panel = OCROnboardingWindow(mode: mode) { [weak self] in
+            self?.settings.ocrOnboardingShown = true
+            self?.onboardingWindow?.close()
+            action()
+        }
+        onboardingWindow = panel
+        panel.onClose = { [weak self] in self?.onboardingWindow = nil }
+        panel.show()
+    }
+
+    private func showOverlayForOCR(mode: OCRResultMode) {
+        ocrPrewarmer.prewarmForInteraction()
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
@@ -54,138 +76,118 @@ final class OCRCoordinator {
                 handlesGlobalKeyEvents: overlayWindows.isEmpty,
                 presetsDisabled: true
             )
-            overlay.onAreaSelected = { [weak self] rect, screen in
-                self?.dismissOverlay()
-                self?.performInstantOCR(rect: rect, screen: screen)
+            overlay.onAreaSelected = { [weak self, weak overlay] rect, screen in
+                guard let self, self.overlayWindows.contains(where: { $0 === overlay }) else { return }
+                self.dismissOverlay()
+                self.capture(rect, on: screen, mode: mode)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.dismissOverlay()
-            }
-            overlay.activate(mode: .area)
+            overlay.onCancelled = { [weak self] in self?.dismissOverlay() }
             overlayWindows.append(overlay)
+            overlay.activate(mode: .area)
         }
     }
-
-    private func performInstantOCR(rect: CGRect, screen: NSScreen) {
-        Task {
-            do {
-                let screenFrame = screen.frame
-                // rect is already in view-local coords (0..screenWidth, 0..screenHeight, bottom-left origin)
-                // Only flip Y for ScreenCaptureKit (top-left origin)
-                let screenRect = CGRect(
-                    x: rect.origin.x,
-                    y: screenFrame.height - rect.origin.y - rect.height,
-                    width: rect.width,
-                    height: rect.height
-                )
-                let displayID = screen.displayID
-
-                let result = try await ScreenCaptureManager.captureArea(
-                    rect: screenRect,
-                    displayID: displayID
-                )
-
-
-                let regions = try await OCRContent.recognize(image: result.image, detectURLs: false)
-                let separator = settings.ocrKeepLineBreaks ? "\n" : " "
-                let text = OCRContent.joinedText(regions, separator: separator)
-
-
-                if text.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
-                } else {
-                    let pasteboard = NSPasteboard.general
-                    pasteboard.clearContents()
-                    pasteboard.setString(text, forType: .string)
-                    let message = regions.allSatisfy(\.isQRCode)
-                        ? String(localized: "Copied QR code")
-                        : "Copied \(text.count) characters"
-                    showToast(message, screen: screen)
-                }
-            } catch {
-                logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
-            }
-        }
-    }
-
-    // MARK: - Visual OCR
-
-    /// - Parameter anchorScreen: The screen where the capture came from /
-    ///   where the user was focused. When nil, the overlay falls back to the
-    ///   primary display — use the nil form only when we genuinely don't know
-    ///   (e.g. menu-bar invocation with no prior anchor).
-    func startVisualOCR(image: CGImage, anchorScreen: NSScreen? = nil) {
-        if !settings.ocrOnboardingShown {
-            showOnboarding { [weak self] in
-                self?.beginVisualOCR(image: image, anchorScreen: anchorScreen)
-            }
-        } else {
-            beginVisualOCR(image: image, anchorScreen: anchorScreen)
-        }
-    }
-
-    private func beginVisualOCR(image: CGImage, anchorScreen: NSScreen?) {
-        Task {
-            do {
-                let regions = try await OCRContent.recognize(
-                    image: image,
-                    detectURLs: settings.ocrDetectLinks
-                )
-
-                if regions.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow)
-                    return
-                }
-
-                showOCROverlay(image: image, regions: regions, anchorScreen: anchorScreen)
-            } catch {
-                logger.error("Visual OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed)
-            }
-        }
-    }
-
-    private func showOCROverlay(image: CGImage, regions: [TextRegion], anchorScreen: NSScreen?) {
-        ocrOverlayWindow?.close()
-        ocrOverlayWindow = OCROverlayWindow(image: image, regions: regions, anchorScreen: anchorScreen)
-        ocrOverlayWindow?.onClose = { [weak self] in
-            self?.ocrOverlayWindow = nil
-        }
-        ocrOverlayWindow?.show()
-    }
-
-    // MARK: - Onboarding
-
-    private func showOnboarding(then action: @escaping () -> Void) {
-        ocrPrewarmer.prewarmForInteraction()
-        // Tear down any existing panel first (same pattern as showOCROverlay):
-        // re-triggering OCR while onboarding is still open would otherwise
-        // orphan the old panel with its repeatForever animations running.
-        onboardingWindow?.close()
-        onboardingWindow = OCROnboardingWindow(onDismiss: { [weak self] in
-            self?.settings.ocrOnboardingShown = true
-            self?.onboardingWindow?.close()
-            action()
-        })
-        onboardingWindow?.onClose = { [weak self] in
-            self?.onboardingWindow = nil
-        }
-        onboardingWindow?.show()
-    }
-
-    // MARK: - Helpers
 
     private func dismissOverlay() {
-        for window in overlayWindows {
-            window.deactivate()
-        }
+        overlayWindows.forEach { $0.deactivate() }
         overlayWindows.removeAll()
     }
 
-    private func showToast(_ message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil) {
+    private func capture(_ rect: CGRect, on screen: NSScreen, mode: OCRResultMode) {
+        let area = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
+        task = Task { [weak self] in
+            do {
+                guard let capture = self?.captureCoordinator else { return }
+                let image = try await capture.captureTextArea(area, displayID: screen.displayID)
+                guard !Task.isCancelled else { return }
+                self?.present(image, mode: mode, screen: screen)
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.showToast(error.localizedDescription, error: true, screen: screen)
+            }
+        }
+    }
+
+    private func present(_ image: CGImage, mode: OCRResultMode, screen: NSScreen?) {
+        let separator = settings.ocrKeepLineBreaks ? "\n" : " "
+        let detectLinks = settings.ocrDetectLinks && mode != .copy
+        if mode == .review {
+            let panel = OCRWindow(image: image, anchorScreen: screen)
+            window = panel
+            panel.session.onOpen = { [weak self, weak panel] url in
+                guard let panel, self?.window === panel else { return }
+                NSWorkspace.shared.open(url)
+            }
+            panel.session.onRetry = { [weak self, weak panel] in
+                guard let self, let panel, self.window === panel else { return }
+                self.read(image, mode: .review, screen: panel.screen, separator: separator, detectLinks: detectLinks)
+            }
+            panel.session.onCopy = { [weak self, weak panel] text in
+                guard let self, let panel, self.window === panel else { return }
+                self.copy(text, screen: panel.screen)
+            }
+            if let onTranslateText {
+                panel.session.onTranslate = { [weak self, weak panel] text in
+                    guard let panel, self?.window === panel else { return }
+                    onTranslateText(text, panel.screen)
+                }
+            }
+            panel.onClose = { [weak self] in
+                self?.task?.cancel()
+                self?.window = nil
+            }
+            panel.show()
+        }
+        read(image, mode: mode, screen: screen, separator: separator, detectLinks: detectLinks)
+    }
+
+    private func read(_ image: CGImage, mode: OCRResultMode, screen: NSScreen?, separator: String, detectLinks: Bool) {
+        task = Task { [weak self, recognize] in
+            do {
+                let regions = try await recognize(image, detectLinks)
+                let links = mode == .review && detectLinks ? await OCRContent.links(in: regions) : []
+                guard let self, !Task.isCancelled else { return }
+                if mode == .review {
+                    window?.session.display(regions, separator: separator, links: links)
+                } else if regions.isEmpty {
+                    showToast(String(localized: "No text detected"), error: true, screen: screen)
+                } else if mode == .visual {
+                    let panel = OCROverlayWindow(image: image, regions: regions, anchorScreen: screen)
+                    ocrOverlayWindow = panel
+                    panel.onClose = { [weak self] in self?.ocrOverlayWindow = nil }
+                    panel.show()
+                } else {
+                    copy(OCRContent.joinedText(regions, separator: separator), qrOnly: regions.allSatisfy(\.isQRCode),
+                         screen: screen)
+                }
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                if mode == .review {
+                    window?.session.state = .failed(error.localizedDescription)
+                } else {
+                    showToast(error.localizedDescription, error: true, screen: screen)
+                }
+            }
+        }
+    }
+
+    private func copy(_ text: String, qrOnly: Bool = false, screen: NSScreen?) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            showToast(String(localized: "No text detected"), error: true, screen: screen)
+            return
+        }
+        guard writeClipboard(text) else {
+            showToast(String(localized: "Copy failed"), error: true, screen: screen)
+            return
+        }
+        window?.close()
+        let message = qrOnly ? String(localized: "Copied QR code") : String(localized: "Copied \(text.count) characters")
+        showToast(message, screen: screen)
+    }
+
+    private func showToast(_ message: String, error: Bool = false, screen: NSScreen?) {
         toastWindow?.orderOut(nil)
-        toastWindow = ToastWindow(message: message, icon: icon, iconColor: iconColor, screen: screen)
+        toastWindow = ToastWindow(message: message, icon: error ? "exclamationmark.circle.fill" : "checkmark.circle.fill",
+                                  iconColor: error ? .systemOrange : .systemGreen, screen: screen)
         toastWindow?.show()
     }
 }

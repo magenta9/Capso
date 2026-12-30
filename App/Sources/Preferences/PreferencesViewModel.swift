@@ -800,6 +800,17 @@ final class PreferencesViewModel {
     }
 
     // MARK: OCR
+    var ocrResultMode: OCRResultMode {
+        get {
+            access(keyPath: \.ocrResultMode)
+            return settings.ocrResultMode
+        }
+        set {
+            withMutation(keyPath: \.ocrResultMode) {
+                settings.ocrResultMode = newValue
+            }
+        }
+    }
     var ocrKeepLineBreaks: Bool {
         get {
             access(keyPath: \.ocrKeepLineBreaks)

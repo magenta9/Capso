@@ -1,7 +1,9 @@
 // App/Sources/OCR/OCROnboardingView.swift
 import SwiftUI
+import SharedKit
 
 struct OCROnboardingView: View {
+    let mode: OCRResultMode
     let onDismiss: () -> Void
 
     var body: some View {
@@ -41,9 +43,10 @@ struct OCROnboardingView: View {
 
                 StepCard(
                     number: "03",
-                    title: "Auto-Copy",
-                    description: "Recognized text is instantly copied to your clipboard",
-                    animation: .toast
+                    title: mode == .review ? "Review Window" : (mode == .visual ? "Visual Selection" : "Auto-Copy"),
+                    description: mode == .review ? "Edit the text, then press ⌘↩ to copy and close" :
+                        (mode == .visual ? "Click a text region to copy it" : "Recognized text is instantly copied to your clipboard"),
+                    animation: .result(mode)
                 )
             }
 
@@ -63,7 +66,7 @@ struct OCROnboardingView: View {
 private enum StepAnimation {
     case selection
     case scanning
-    case toast
+    case result(OCRResultMode)
 }
 
 private struct StepCard: View {
@@ -83,8 +86,12 @@ private struct StepCard: View {
                     SelectionAnimation()
                 case .scanning:
                     ScanAnimation()
-                case .toast:
+                case .result(.copy):
                     ToastAnimation()
+                case .result(let mode):
+                    Image(systemName: mode == .review ? "rectangle.split.2x1" : "text.viewfinder")
+                        .font(.system(size: 42, weight: .light))
+                        .foregroundStyle(.blue)
                 }
             }
             .frame(height: 160)

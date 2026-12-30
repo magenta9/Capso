@@ -19,7 +19,17 @@ struct TextAndTranslationSettingsView: View {
 
             SettingGroup(title: "Text Recognition") {
                 SettingCard {
-                    SettingRow(label: "Keep Line Breaks", sublabel: "Preserve original line structure") {
+                    SettingRow(label: "OCR Result", sublabel: "Choose what happens after recognizing text") {
+                        Picker("OCR Result", selection: $viewModel.ocrResultMode) {
+                            Text("Copy Immediately").tag(OCRResultMode.copy)
+                            Text("Review Window").tag(OCRResultMode.review)
+                            Text("Visual Selection").tag(OCRResultMode.visual)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .fixedSize()
+                    }
+                    SettingRow(label: "Keep Line Breaks", sublabel: "Preserve original line structure", showDivider: true) {
                         Toggle("", isOn: $viewModel.ocrKeepLineBreaks)
                             .toggleStyle(.switch)
                             .controlSize(.small)

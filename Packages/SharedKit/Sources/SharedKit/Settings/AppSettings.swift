@@ -19,6 +19,10 @@ public enum ScreenshotClipboardContent: String, CaseIterable, Sendable {
     case filePath
 }
 
+public enum OCRResultMode: String, CaseIterable, Sendable {
+    case copy, review, visual
+}
+
 public enum SelectionSnappingMode: String, CaseIterable, Sendable {
     case off, windows, windowsAndContent
 }
@@ -1175,6 +1179,11 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: OCR
+    public var ocrResultMode: OCRResultMode {
+        get { defaults.string(forKey: "ocrResultMode").flatMap(OCRResultMode.init(rawValue:)) ?? .review }
+        set { defaults.set(newValue.rawValue, forKey: "ocrResultMode") }
+    }
+
     public var ocrKeepLineBreaks: Bool {
         get { defaults.object(forKey: "ocrKeepLineBreaks") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "ocrKeepLineBreaks") }

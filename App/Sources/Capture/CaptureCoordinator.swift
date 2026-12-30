@@ -918,7 +918,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.selectionRequest = CaptureRequest()
-            self.ocrCoordinator?.startVisualOCR(image: export.renderedImage, anchorScreen: screen)
+            self.ocrCoordinator?.startOCR(image: export.renderedImage, anchorScreen: screen)
         }
         if let recording = recordingCoordinator, recording.canAcceptCaptureSelection {
             toolbar.onRecording = { [weak self, weak toolbar, weak recording] rect in
@@ -1286,6 +1286,14 @@ final class CaptureCoordinator {
         try? await Task.sleep(for: .milliseconds(20))
         defer { restorePreviews(visibleWindows) }
         return try await operation()
+    }
+
+    /// OCR and translation select their own regions but share screenshot visibility rules.
+    func captureTextArea(_ rect: CGRect, displayID: CGDirectDisplayID) async throws -> CGImage {
+        try await withQuickAccessHidden {
+            try Task.checkCancellation()
+            return try await captureLiveArea(rect, displayID, false).image
+        }
     }
 
     /// `QuickAccessWindow` normally uses the utility-window transition. That
@@ -1941,7 +1949,7 @@ final class CaptureCoordinator {
         case .inlineAnnotate:
             openInlineAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
         case .ocr:
-            ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: screenFor(result: result))
+            ocrCoordinator?.startOCR(image: result.image, anchorScreen: screenFor(result: result))
         case .pin:
             pinToScreen(outputResult, anchor: anchorRect(for: result))
             if historyCoordinator?.recordsAnnotations == true {
@@ -2208,7 +2216,7 @@ final class CaptureCoordinator {
             guard let self, let window else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
-            self.ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: anchor)
+            self.ocrCoordinator?.startOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
             guard let self, let window else { return }
