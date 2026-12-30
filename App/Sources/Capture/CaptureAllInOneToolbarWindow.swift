@@ -78,6 +78,7 @@ final class CaptureAllInOneToolbarWindow {
     private let chromeState: CaptureAllInOneChromeState
     private var activePreset: CapturePreset
     private let frozenImage: CGImage?
+    private let snapSource: SelectionSnapSource?
     private var lastLiveAnnotationUpdateTime: TimeInterval = 0
     private var chromeEdge: ChromeEdge?
     private var chromeAnimationEndTime: TimeInterval = 0
@@ -116,11 +117,13 @@ final class CaptureAllInOneToolbarWindow {
         screen: NSScreen,
         presets: [CapturePreset],
         activePreset: CapturePreset,
-        frozenImage: CGImage? = nil
+        frozenImage: CGImage? = nil,
+        snapSource: SelectionSnapSource? = nil
     ) {
         self.screenLocalSelectionRect = selectionRect.standardized
         self.activePreset = activePreset
         self.frozenImage = frozenImage
+        self.snapSource = frozenImage == nil ? nil : snapSource
         self.chromeState = CaptureAllInOneChromeState(
             presets: presets.isEmpty ? [.freeform] : presets,
             activePreset: activePreset,
@@ -139,6 +142,10 @@ final class CaptureAllInOneToolbarWindow {
             by: .zero,
             in: screenLocalBounds
         )
+        if let snapSource {
+            snapSource.prepareForDrag()
+            screenLocalSelectionRect = snapSource.alignedForEditor(screenLocalSelectionRect)
+        }
         showSelectionOverlay()
         showAnnotationOverlayIfPossible()
         showToolbar()
@@ -157,13 +164,14 @@ final class CaptureAllInOneToolbarWindow {
         removeSelectionMouseMonitor()
         toolbarWindow?.close()
         toolbarWindow = nil
+        selectionOverlayView?.cancelSelectionDrag()
         selectionOverlayWindow?.close()
         selectionOverlayWindow = nil
         selectionOverlayView = nil
     }
 
     private var screenLocalBounds: CGRect {
-        CGRect(origin: .zero, size: screen.frame.size)
+        CGRect(origin: .zero, size: snapSource?.bounds.size ?? screen.frame.size)
     }
 
     private var globalSelectionRect: CGRect {
@@ -198,6 +206,7 @@ final class CaptureAllInOneToolbarWindow {
             minSelectionSize: Self.minimumSelectionSize,
             activePreset: activePreset
         )
+        overlayView.snapSource = snapSource
         overlayView.passesThroughSelectionBody = frozenImage != nil
         overlayView.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
         overlayView.onSelectionPreviewChanged = { [weak self] selectionRect in
@@ -351,7 +360,8 @@ final class CaptureAllInOneToolbarWindow {
         chromeState.activePreset = preset
         selectionOverlayView?.setActivePreset(preset)
 
-        let fittedRect = fittedSelectionRect(for: preset)
+        let fitted = fittedSelectionRect(for: preset)
+        let fittedRect = snapSource?.alignedForEditor(fitted) ?? fitted
         screenLocalSelectionRect = fittedRect
         selectionOverlayView?.setSelectionRect(fittedRect)
         layoutChrome(animated: true)
@@ -419,7 +429,7 @@ final class CaptureAllInOneToolbarWindow {
         guard let frozenImage else { return nil }
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: selectionRect,
-            screenSize: screen.frame.size,
+            screenSize: screenLocalBounds.size,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
         guard !cropRect.isEmpty, let image = frozenImage.cropping(to: cropRect) else { return nil }
@@ -452,6 +462,8 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func performOutput(_ purpose: AllInOneAnnotationSession.RenderPurpose) {
+        // Keyboard output can precede mouse-up. Flush the throttled canvas to the visible selection.
+        selectionOverlayView?.endSelectionDrag()
         let onLive: ((CGRect) -> Void)?
         let onRendered: ((AnnotationExport, CGRect) -> Void)?
         switch purpose {

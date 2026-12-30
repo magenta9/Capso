@@ -61,7 +61,8 @@ final class CaptureOverlayWindow: NSPanel {
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
         smartSelection: SmartSelection? = nil,
-        launchModifiers: SelectionDragModifiers? = nil
+        launchModifiers: SelectionDragModifiers? = nil,
+        snapSource: SelectionSnapSource? = nil
     ) {
         self.settings = settings
         self.handlesGlobalKeyEvents = handlesGlobalKeyEvents
@@ -98,9 +99,14 @@ final class CaptureOverlayWindow: NSPanel {
             smartSelection: smartSelection,
             launchModifiers: launchModifiers
         )
+        overlayView.snapSource = snapSource
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
+            guard self.overlayView.snapSource?.matches(screen) != false else {
+                self.onCancelled?()
+                return
+            }
             self.onAreaSelected?(rect, screen)
         }
         overlayView.onWindowSelected = { [weak self] windowID in
@@ -174,6 +180,7 @@ final class CaptureOverlayWindow: NSPanel {
     }
 
     func deactivate() {
+        if overlayView.isDragging { overlayView.resetSelection() }
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
         // The default fade-out would leave the overlay's edges in the capture that follows.

@@ -203,11 +203,7 @@ final class SmartCaptureTests: XCTestCase {
         let recording = RecordingCoordinator(settings: settings)
         capture.recordingCoordinator = recording
         recording.captureCoordinator = capture
-        let image = try XCTUnwrap(CGContext(
-            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
-            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )?.makeImage())
+        let image = try frozenFrame(for: screen)
         capture.captureDisplay = { _ in image }
         capture.captureAllInOne()
         recording.startRecordingFlow()
@@ -241,6 +237,88 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(capture.allInOneToolbarWindow === second)
         second.perform(.cancel)
         XCTAssertFalse(capture.isCaptureSelectionActive)
+    }
+
+    func testSnappingFollowsTheFrozenDesktopThroughEditingAndReselection() async throws {
+        let settings = try makeSettings()
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let image = try frozenFrame(for: screen)
+        let capture = CaptureCoordinator(settings: settings)
+        capture.captureDisplay = { _ in image }
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+
+        func selectEdge(in window: CaptureOverlayWindow) throws -> CaptureOverlayView {
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            view.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 320, y: 110), in: window))
+            // Approach the physical edge, then back off three points while still dragging.
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 410), in: window))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 3, y: 410), in: window))
+            return view
+        }
+
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let session = try XCTUnwrap(capture.activeSnapSession)
+        let initial = try selectEdge(in: window)
+        XCTAssertEqual(initial.selectionRect.minX, 0)
+        XCTAssertTrue(initial.snapGuides.sides.contains(.minXEdge))
+        initial.mouseUp(with: try mouse(.leftMouseUp, at: CGPoint(x: 3, y: 410), in: window))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let editor = try XCTUnwrap(toolbar.selectionOverlayView)
+        XCTAssertEqual(toolbar.annotationOverlay?.session?.sourceImage.width, 320)
+        XCTAssertNotNil(editor.snapSource?.field)
+        settings.selectionSnapping = .off
+        toolbar.perform(.area)
+        let next = try await overlay(for: .screenshot, screen: screen)
+        XCTAssertTrue(capture.activeSnapSession === session)
+        XCTAssertEqual(try selectEdge(in: next).selectionRect.minX, 0)
+
+        session.updateLayout(.init(bounds: [:], scales: [:]))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertTrue(capture.overlayWindows.isEmpty)
+        XCTAssertNil(capture.activeSnapSession)
+        capture.captureAllInOne()
+        let disabledWindow = try await overlay(for: .screenshot, screen: screen)
+        let disabled = try selectEdge(in: disabledWindow)
+        XCTAssertNil(disabled.snapSource?.field)
+        XCTAssertTrue(disabled.snapGuides.sides.isEmpty)
+        XCTAssertEqual(disabled.selectionRect.minX, 3)
+    }
+
+    func testLayoutChangeEndsAnEditorDragWithoutClosingTheDocument() async throws {
+        let settings = try makeSettings()
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let image = try frozenFrame(for: screen)
+        let capture = CaptureCoordinator(settings: settings)
+        capture.captureDisplay = { _ in image }
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let session = try XCTUnwrap(capture.activeSnapSession)
+        window.onAreaSelected?(CGRect(x: 100, y: 100, width: 300, height: 200), screen)
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let editor = try XCTUnwrap(toolbar.selectionOverlayView)
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        let panel = try XCTUnwrap(editor.window)
+        editor.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 100, y: 200), in: panel))
+        editor.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 200), in: panel))
+        XCTAssertTrue(editor.snapGuides.sides.contains(.minXEdge))
+        session.updateLayout(.init(bounds: [:], scales: [:]))
+        XCTAssertTrue(capture.allInOneToolbarWindow === toolbar)
+        XCTAssertTrue(toolbar.annotationOverlay?.annotationDocument === document)
+        XCTAssertEqual(toolbar.annotationOverlay?.session?.sourceImage.width, 400)
+        XCTAssertNil(editor.snapSource?.field)
+        XCTAssertTrue(editor.snapGuides.sides.isEmpty)
+        editor.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 15, y: 200), in: panel))
+        XCTAssertEqual(editor.selectionRect.minX, 0)
     }
 
     func testSmartRecordingTracksClickedWindowAndDragUsesDisplayCoordinates() async throws {
@@ -357,6 +435,14 @@ final class SmartCaptureTests: XCTestCase {
     private func cancelRecordingSetup() throws {
         let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
         toolbar.keyDown(with: try key(53, in: toolbar))
+    }
+
+    private func frozenFrame(for screen: NSScreen) throws -> CGImage {
+        try XCTUnwrap(CGContext(
+            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
     }
 
     private func makeDefaults() throws -> UserDefaults {

@@ -4,6 +4,20 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test func selectionSnappingDefaultsAndPersistence() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.selectionSnapping == .windowsAndContent)
+        defaults.set("unknown", forKey: "selectionSnapping")
+        #expect(settings.selectionSnapping == .windowsAndContent)
+        for mode in SelectionSnappingMode.allCases {
+            settings.selectionSnapping = mode
+            #expect(AppSettings(defaults: defaults).selectionSnapping == mode)
+        }
+    }
+
     @Test func agentVisibilityResetsOnReenable() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

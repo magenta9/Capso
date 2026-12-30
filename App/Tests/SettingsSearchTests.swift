@@ -33,6 +33,12 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testSelectionSnappingAliases() {
+        for query in ["选区吸附", "吸附", "對齊", "snap", "screen windows content"] {
+            XCTAssertEqual(labels(query).first, "Selection Snapping", query)
+        }
+    }
+
     func testSubtitleCaptureAndAppendAliases() {
         for query in ["字幕长截图", "影片字幕", "zimu", "video subtitles", "subtitle capture"] {
             XCTAssertEqual(labels(query).first, "Subtitle Capture", query)

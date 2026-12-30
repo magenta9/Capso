@@ -18,7 +18,13 @@ final class AllInOneSelectionOverlayView: NSView {
         case create(startPoint: CGPoint)
     }
 
-    private var selectionRect: CGRect {
+    var snapSource: SelectionSnapSource?
+    private(set) var snapGuides = SelectionSnapGuides()
+    private var snapDrag: SelectionSnapDrag?
+    private var optionHeld = false
+    private var hasDragMotion = false
+
+    private(set) var selectionRect: CGRect {
         didSet {
             needsDisplay = true
             window?.invalidateCursorRects(for: self)
@@ -93,6 +99,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     func setSelectionRect(_ selectionRect: CGRect) {
+        cancelSelectionDrag()
         self.selectionRect = selectionRect.standardized
     }
 
@@ -199,22 +206,36 @@ final class AllInOneSelectionOverlayView: NSView {
         // the fixed-size move path) so a Shift press that lands before the first
         // mouseDragged recomputes from this press point instead of `.zero` or the
         // previous drag's endpoint.
+        cancelSelectionDrag()
         lastDragPoint = point
-        squareLock = event.modifierFlags.contains(.shift)
-        centerLockKeyHeld = isCenterLockKeyPressed(alongside: event)
+        let flags = dragModifiers(event)
+        squareLock = flags.contains(.shift)
+        optionHeld = flags.contains(.option)
+        centerLockKeyHeld = flags.intersection([.command, .option, .control]).isEmpty
+            && squareCenterLockShortcut.isHardwareKeyPressed
+
+        func beginSnap(_ operation: SelectionSnapDrag.Operation) {
+            guard let field = snapSource?.field else { return }
+            snapDrag = SelectionSnapDrag(
+                field: field, operation: operation, start: point, timestamp: event.timestamp,
+                minimumSize: minSelectionSize.width, initialRect: selectionRect
+            )
+        }
 
         if let fixedSize = activePreset.fixedPixelSize {
             if hitTarget(at: point) != nil {
+                beginSnap(.move)
                 dragOperation = .move(startRect: selectionRect, startPoint: point)
                 NSCursor.closedHand.set()
                 return
             }
 
-            let fixedRect = CaptureSelectionGeometry.fixedSize(
+            let rawFixedRect = CaptureSelectionGeometry.fixedSize(
                 CGSize(width: fixedSize.width, height: fixedSize.height),
                 centeredAt: point,
                 in: bounds
             )
+            let fixedRect = snapSource?.alignedForEditor(rawFixedRect) ?? rawFixedRect
             selectionRect = fixedRect
             dragOperation = .move(startRect: fixedRect, startPoint: point)
             onSelectionPreviewChanged?(selectionRect)
@@ -224,22 +245,32 @@ final class AllInOneSelectionOverlayView: NSView {
 
         switch hitTarget(at: point) {
         case .resize(let handle):
+            beginSnap(.resize(handle))
             dragOperation = .resize(handle: handle, startRect: selectionRect)
             cursor(for: .resize(handle), at: point).set()
         case .move:
+            beginSnap(.move)
             dragOperation = .move(startRect: selectionRect, startPoint: point)
             NSCursor.closedHand.set()
         case nil:
+            beginSnap(.create)
             dragOperation = .create(startPoint: point)
             NSCursor.crosshair.set()
         }
     }
 
+    private func dragModifiers(_ event: NSEvent) -> NSEvent.ModifierFlags {
+        snapSource?.modifiers.effective(event.modifierFlags) ?? event.modifierFlags
+    }
+
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if point != lastDragPoint { hasDragMotion = true }
         lastDragPoint = point
-        squareLock = event.modifierFlags.contains(.shift)
-        updateSelectionForDrag(to: point)
+        let flags = dragModifiers(event)
+        squareLock = flags.contains(.shift)
+        optionHeld = flags.contains(.option)
+        updateSelectionForDrag(to: point, timestamp: event.timestamp)
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -252,11 +283,16 @@ final class AllInOneSelectionOverlayView: NSView {
     /// entry for the view's `flagsChanged` and the window's local flags monitor,
     /// so the toggle lands even when this view is not first responder.
     func handleFlagsChanged(_ event: NSEvent) {
-        let nextSquareLock = event.modifierFlags.contains(.shift)
-        guard nextSquareLock != squareLock else { return }
+        let flags = dragModifiers(event)
+        let nextSquareLock = flags.contains(.shift)
+        let option = flags.contains(.option)
+        let shouldRecompute = nextSquareLock != squareLock
+            || (snapDrag != nil && hasDragMotion && option != optionHeld)
         squareLock = nextSquareLock
-        if case .none = dragOperation { return }
-        updateSelectionForDrag(to: lastDragPoint)
+        optionHeld = option
+        if shouldRecompute {
+            updateSelectionForDrag(to: lastDragPoint, timestamp: event.timestamp)
+        }
     }
 
     /// Shared entry for key-down/up from the view and the window's local
@@ -268,24 +304,25 @@ final class AllInOneSelectionOverlayView: NSView {
             return false
         }
 
+        let flags = dragModifiers(event)
         if event.type == .keyUp {
             centerLockKeyHeld = false
             if case .create = dragOperation {
-                updateSelectionForDrag(to: lastDragPoint)
+                updateSelectionForDrag(to: lastDragPoint, timestamp: event.timestamp)
             }
-            return event.modifierFlags.contains(.shift) || isCreateDrag
+            return flags.contains(.shift) || isCreateDrag
         }
 
-        if !event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+        if !flags.intersection([.command, .option, .control]).isEmpty {
             return false
         }
 
-        let shouldConsume = event.modifierFlags.contains(.shift) || isCreateDrag
+        let shouldConsume = flags.contains(.shift) || isCreateDrag
         guard shouldConsume else { return false }
 
         centerLockKeyHeld = true
         if case .create = dragOperation {
-            updateSelectionForDrag(to: lastDragPoint)
+            updateSelectionForDrag(to: lastDragPoint, timestamp: event.timestamp)
         }
         return true
     }
@@ -295,35 +332,31 @@ final class AllInOneSelectionOverlayView: NSView {
         return false
     }
 
-    private func isCenterLockKeyPressed(alongside event: NSEvent) -> Bool {
-        event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && squareCenterLockShortcut.isHardwareKeyPressed
-    }
-
     private var isCenterLocked: Bool {
         squareLock && centerLockKeyHeld
     }
 
     /// Applies the active drag operation for a pointer location, honoring the
     /// resolved aspect ratio (Shift locks to 1:1, otherwise the preset ratio).
-    private func updateSelectionForDrag(to point: CGPoint) {
+    private func updateSelectionForDrag(to point: CGPoint, timestamp: TimeInterval) {
         let ratio = CaptureSelectionGeometry.selectionAspectRatio(
             presetRatio: activePreset.isFixedSize ? nil : activePreset.ratio,
             squareLock: squareLock
         )
 
+        let rawRect: CGRect
         switch dragOperation {
         case .none:
             return
         case let .move(startRect, startPoint):
-            selectionRect = CaptureSelectionGeometry.move(
+            rawRect = CaptureSelectionGeometry.move(
                 startRect,
                 by: CGVector(dx: point.x - startPoint.x, dy: point.y - startPoint.y),
                 in: bounds
             )
         case let .resize(handle, startRect):
             if let ratio {
-                selectionRect = CaptureSelectionGeometry.resize(
+                rawRect = CaptureSelectionGeometry.resize(
                     startRect,
                     handle: handle,
                     to: point,
@@ -332,7 +365,7 @@ final class AllInOneSelectionOverlayView: NSView {
                     aspectRatio: ratio
                 )
             } else {
-                selectionRect = CaptureSelectionGeometry.resize(
+                rawRect = CaptureSelectionGeometry.resize(
                     startRect,
                     handle: handle,
                     to: point,
@@ -342,7 +375,7 @@ final class AllInOneSelectionOverlayView: NSView {
             }
         case let .create(startPoint):
             if let ratio {
-                selectionRect = CaptureSelectionGeometry.rect(
+                rawRect = CaptureSelectionGeometry.rect(
                     from: startPoint,
                     to: point,
                     in: bounds,
@@ -351,7 +384,7 @@ final class AllInOneSelectionOverlayView: NSView {
                     centered: isCenterLocked
                 )
             } else {
-                selectionRect = CaptureSelectionGeometry.rect(
+                rawRect = CaptureSelectionGeometry.rect(
                     from: startPoint,
                     to: point,
                     in: bounds,
@@ -360,16 +393,45 @@ final class AllInOneSelectionOverlayView: NSView {
             }
         }
 
+        var preview = rawRect
+        if let snapSource, snapDrag != nil {
+            let moving = if case .move = dragOperation { true } else { false }
+            let result = snapDrag?.update(
+                rawRect: rawRect, pointer: point, timestamp: timestamp,
+                bypassed: optionHeld || (!moving && ratio != nil) || !snapSource.ownsDragPoint(point, in: bounds),
+                align: snapSource.alignedForEditor
+            )
+            preview = snapSource.alignedForEditor(result?.rect ?? rawRect)
+            let guides = result?.guides ?? []
+            if snapGuides.sides != guides {
+                snapGuides.sides = guides
+                needsDisplay = true
+            }
+            guard preview != selectionRect else { return }
+        }
+        selectionRect = preview
         onSelectionPreviewChanged?(selectionRect)
     }
 
-    override func mouseUp(with event: NSEvent) {
-        guard case .none = dragOperation else {
-            dragOperation = .none
-            onSelectionChanged?(selectionRect)
-            updateCursor(for: convert(event.locationInWindow, from: nil))
-            return
+    func cancelSelectionDrag() {
+        dragOperation = .none
+        hasDragMotion = false
+        snapDrag = nil
+        if !snapGuides.sides.isEmpty {
+            snapGuides.sides = []
+            needsDisplay = true
         }
+    }
+
+    func endSelectionDrag() {
+        if case .none = dragOperation { return }
+        cancelSelectionDrag()
+        onSelectionChanged?(selectionRect)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        endSelectionDrag()
+        updateCursor(for: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -406,6 +468,7 @@ final class AllInOneSelectionOverlayView: NSView {
         context.restoreGState()
 
         drawSelectionBorder(in: context, rect: rect)
+        snapGuides.draw(in: context, on: rect)
         drawDimensionHUD(in: context, selectionRect: rect)
         drawSelectionHandles(in: context, rect: rect)
     }

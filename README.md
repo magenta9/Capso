@@ -82,6 +82,7 @@ New installations enable two global shortcuts. **⌥⇧1** opens Smart Screensho
 
 Upgrades preserve existing shortcuts, including custom and disabled bindings. To adopt the new defaults, confirm **Settings → Shortcuts → Use Two Shortcuts…**. This replaces your global bindings and keeps the manual subtitle shortcut. You can assign individual actions under **Advanced Shortcuts**.
 
+- **Selection Snapping** — In Smart Screenshot, drag to select, move, or resize an area. Cyan lines show when an edge snaps to the screen, a window, or content in the frozen image. Moving keeps the size fixed. Hold **⌥** to pause snapping, or change it in **Settings → Screenshots**.
 - **Unified single-panel capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one screen-width-anchored floating toolbar (12 tools + contextual options row)
 - **13×13 Pixel Magnifier & live color picker** — nearest-neighbor zoom loupe during selection with real-time sRGB HEX / RGB readout (`Tab` to toggle format, `⌘C` to copy)
 - **Pixel-precise selection** — drag to resize or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom), and toggle per-session Beautify

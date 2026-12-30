@@ -38,6 +38,10 @@ final class CaptureOverlayView: NSView {
 
     let smartSelection: SmartSelection?
     private let launchModifiers: SelectionDragModifiers?
+    var snapSource: SelectionSnapSource?
+    private(set) var snapGuides = SelectionSnapGuides()
+    private var snapDrag: SelectionSnapDrag?
+    private var optionHeld = false
     private let settings: AppSettings
     private let safeAreaTopInset: CGFloat
     /// When true, preset features (badge, R-key, right-click menu, ratio lock) are disabled.
@@ -59,7 +63,7 @@ final class CaptureOverlayView: NSView {
     /// Last raw (unconstrained) pointer location during an area drag, so a live
     /// Shift toggle can recompute the constrained corner.
     private var lastRawEnd: NSPoint = .zero
-    private var currentMouseLocation: NSPoint?
+    private(set) var currentMouseLocation: NSPoint?
     private var isPointerOverPanel = false
 
     /// The currently active capture preset. Starts from settings and can be
@@ -192,7 +196,13 @@ final class CaptureOverlayView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private func finishSnapDrag() {
+        snapDrag = nil
+        snapGuides.sides = []
+    }
+
     func resetSelection() {
+        finishSnapDrag()
         isDragging = false
         dragStart = .zero
         dragEnd = .zero
@@ -218,6 +228,7 @@ final class CaptureOverlayView: NSView {
     /// of waiting for the first mouse-moved event.
     func prepareForPresentation() {
         syncCurrentMouseLocation()
+        if currentMouseLocation != nil { snapSource?.prepareForDrag() }
         refreshWindowSnapHover()
 
         // Only hide cursor in area mode — we draw our own crosshair reticle.
@@ -293,6 +304,7 @@ final class CaptureOverlayView: NSView {
     }
 
     func setMode(_ mode: CaptureOverlayMode) {
+        finishSnapDrag()
         self.mode = mode
         switch mode {
         case .windowSelection(let windows):
@@ -376,6 +388,7 @@ final class CaptureOverlayView: NSView {
             context.stroke(selectionRect)
             context.restoreGState()
 
+            snapGuides.draw(in: context, on: selectionRect)
             drawDimensionLabel(for: selectionRect, in: context)
             if let currentMouseLocation {
                 drawReticle(at: currentMouseLocation, in: context)
@@ -702,11 +715,15 @@ final class CaptureOverlayView: NSView {
         )
     }
 
+    private var selectionDisplayBounds: CGRect? {
+        if case .area = mode, let snapSource { return snapSource.bounds }
+        return window?.screen.map { CGDisplayBounds($0.displayID) }
+    }
+
     /// Convert ScreenCaptureKit global top-left coordinates to view-local
     /// bottom-left coordinates for the overlay's display.
     private func screenRectToViewRect(_ screenRect: CGRect) -> CGRect {
-        guard let screen = window?.screen else { return screenRect }
-        let displayBounds = CGDisplayBounds(screen.displayID)
+        guard let displayBounds = selectionDisplayBounds else { return screenRect }
         let localTopLeftY = screenRect.origin.y - displayBounds.origin.y
         let viewY = displayBounds.height - localTopLeftY - screenRect.height
         return CGRect(
@@ -1152,8 +1169,7 @@ final class CaptureOverlayView: NSView {
     /// Convert view-local bottom-left coordinates to ScreenCaptureKit global
     /// top-left coordinates.
     private func viewPointToScreenPoint(_ viewPoint: NSPoint) -> CGPoint {
-        guard let screen = window?.screen else { return viewPoint }
-        let displayBounds = CGDisplayBounds(screen.displayID)
+        guard let displayBounds = selectionDisplayBounds else { return viewPoint }
         let screenX = viewPoint.x + displayBounds.origin.x
         let screenY = displayBounds.origin.y + displayBounds.height - viewPoint.y
         return CGPoint(x: screenX, y: screenY)
@@ -1169,9 +1185,13 @@ final class CaptureOverlayView: NSView {
             // Shift press that lands before the first mouseDragged recomputes
             // from this press point instead of `.zero` or the previous drag's
             // endpoint.
+            finishSnapDrag()
             lastRawEnd = loc
-            squareLock = squareLockRequested(by: event)
-            centerLockKeyHeld = isCenterLockKeyPressed(alongside: event)
+            let flags = dragModifiers(event)
+            squareLock = flags.contains(.shift)
+            optionHeld = flags.contains(.option)
+            centerLockKeyHeld = flags.intersection([.command, .option, .control]).isEmpty
+                && settings.squareCenterLockShortcut.isHardwareKeyPressed
 
             // Remember what the press landed on. A drag past the threshold
             // cancels the snap so freeform selection still wins when the user
@@ -1196,6 +1216,12 @@ final class CaptureOverlayView: NSView {
             isDragging = true
             dragStart = loc
             dragEnd = dragStart
+            if smartSelection == .screenshot, let field = snapSource?.field {
+                snapDrag = SelectionSnapDrag(
+                    field: field, operation: .create, start: loc,
+                    timestamp: event.timestamp, minimumSize: CGFloat(5).nextUp
+                )
+            }
             needsDisplay = true
 
         case .windowSelection:
@@ -1224,7 +1250,11 @@ final class CaptureOverlayView: NSView {
             squareLock: squareLock
         )
         guard let ratio = resolvedRatio else {
-            return rawEnd
+            guard snapDrag != nil else { return rawEnd }
+            return CGPoint(
+                x: min(max(rawEnd.x, bounds.minX), bounds.maxX),
+                y: min(max(rawEnd.y, bounds.minY), bounds.maxY)
+            )
         }
 
         let dx = rawEnd.x - dragStart.x
@@ -1278,19 +1308,32 @@ final class CaptureOverlayView: NSView {
         return NSPoint(x: endX, y: endY)
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        guard case .area = mode, isDragging else { return }
+    private func dragModifiers(_ event: NSEvent) -> NSEvent.ModifierFlags {
+        (snapSource?.modifiers ?? launchModifiers)?.effective(event.modifierFlags) ?? event.modifierFlags
+    }
+
+    private func updateDrag(_ event: NSEvent) {
         let rawEnd = convert(event.locationInWindow, from: nil)
-        if !snapDragExceeded,
+        // Modifier changes already update the live preview. A stationary release commits it as shown.
+        if event.type == .leftMouseUp, snapDrag != nil, rawEnd == lastRawEnd { return }
+        let flags = dragModifiers(event)
+        if !snapDragExceeded, event.type == .leftMouseDragged || snapDrag != nil,
            hypot(rawEnd.x - snapPressPoint.x, rawEnd.y - snapPressPoint.y) > Self.snapDragThreshold {
             snapDragExceeded = true
             snapPressWindow = nil
         }
+        let shift = flags.contains(.shift)
+        let option = flags.contains(.option)
+        guard rawEnd != lastRawEnd || shift != squareLock || option != optionHeld else { return }
         lastRawEnd = rawEnd
-        squareLock = squareLockRequested(by: event)
-        dragEnd = constrainedDragEnd(rawEnd: rawEnd)
-        // Reticle tracks the constrained corner so it stays on the selection edge
-        currentMouseLocation = reticlePoint
+        squareLock = shift
+        optionHeld = option
+        recomputeConstrainedSelection(timestamp: event.timestamp, allowsAcquisition: event.type != .leftMouseUp)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard case .area = mode, isDragging else { return }
+        updateDrag(event)
 
         // Ensure cursor stays hidden during drag (it can reappear on screen edges)
         if !cursorHidden {
@@ -1305,10 +1348,11 @@ final class CaptureOverlayView: NSView {
         guard case .area = mode else { return }
         // Fixed-size mode already captured in mouseDown — skip mouseUp
         guard !activePreset.isFixedSize, isDragging else { return }
-        let rawEnd = convert(event.locationInWindow, from: nil)
-        squareLock = squareLockRequested(by: event)
-        dragEnd = constrainedDragEnd(rawEnd: rawEnd)
+        updateDrag(event)
+        let validRawSize = snapDrag == nil || squareLock || activePreset.ratio != nil
+            || (abs(lastRawEnd.x - dragStart.x) > 5 && abs(lastRawEnd.y - dragStart.y) > 5)
         isDragging = false
+        finishSnapDrag()
 
         let rect = selectionRect
         let pendingWindow = snapPressWindow
@@ -1317,7 +1361,7 @@ final class CaptureOverlayView: NSView {
         // window instead of starting a zero-size area capture.
         if rect.width <= 5 || rect.height <= 5 {
             if !snapDragExceeded,
-               hypot(rawEnd.x - snapPressPoint.x, rawEnd.y - snapPressPoint.y) <= Self.snapDragThreshold,
+               hypot(lastRawEnd.x - snapPressPoint.x, lastRawEnd.y - snapPressPoint.y) <= Self.snapDragThreshold,
                let window = pendingWindow, let snapped = snappedSelectionRect(for: window) {
                 restoreCursorIfNeeded()
                 if smartSelection == .recording {
@@ -1329,7 +1373,7 @@ final class CaptureOverlayView: NSView {
                 return
             }
         }
-        if rect.width > 5 && rect.height > 5 {
+        if validRawSize && rect.width > 5 && rect.height > 5 {
             restoreCursorIfNeeded()
             onSelectionComplete?(rect)
         }
@@ -1337,6 +1381,7 @@ final class CaptureOverlayView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if !isDragging, !isPointerOverPanel { snapSource?.prepareForDrag() }
         // The panel's transparent margin still passes moves through to us.
         currentMouseLocation = isPointerOverPanel ? nil : convert(event.locationInWindow, from: nil)
 
@@ -1424,20 +1469,6 @@ final class CaptureOverlayView: NSView {
         super.flagsChanged(with: event)
     }
 
-    private func squareLockRequested(by event: NSEvent) -> Bool {
-        launchModifiers?.squareLock(for: event.modifierFlags) ?? event.modifierFlags.contains(.shift)
-    }
-
-    /// Toggling Shift mid-drag re-runs the constraint against the last pointer
-    /// location so the 1:1 square lock engages/releases live.
-    private func updateSquareLockDuringDrag(with event: NSEvent) {
-        let shiftNow = squareLockRequested(by: event)
-        guard case .area = mode, isDragging else { return }
-        guard shiftNow != squareLock else { return }
-        squareLock = shiftNow
-        recomputeConstrainedSelection()
-    }
-
     /// Shared entry for key-down/up from the view and the window's local
     /// monitor so center lock toggles live even when this view is not first
     /// responder. Returns `true` when the extra key was handled and should
@@ -1449,32 +1480,45 @@ final class CaptureOverlayView: NSView {
 
         if event.type == .keyUp {
             centerLockKeyHeld = false
-        } else if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+        } else if dragModifiers(event).intersection([.command, .option, .control]).isEmpty {
             centerLockKeyHeld = true
         } else {
             return false
         }
 
-        recomputeConstrainedSelection()
+        recomputeConstrainedSelection(timestamp: event.timestamp)
         return true
     }
 
-    private func isCenterLockKeyPressed(alongside event: NSEvent) -> Bool {
-        event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && settings.squareCenterLockShortcut.isHardwareKeyPressed
-    }
-
-    private func recomputeConstrainedSelection() {
+    private func recomputeConstrainedSelection(timestamp: TimeInterval, allowsAcquisition: Bool = true) {
         guard case .area = mode, isDragging else { return }
         dragEnd = constrainedDragEnd(rawEnd: lastRawEnd)
-        currentMouseLocation = reticlePoint
+        let free = selectionRect
+        snapGuides.sides = []
+        if snapDrag != nil, let snapSource {
+            let raw = CGRect(
+                x: dragStart.x, y: dragStart.y,
+                width: lastRawEnd.x - dragStart.x, height: lastRawEnd.y - dragStart.y
+            ).standardized.intersection(bounds)
+            let constrained = squareLock || activePreset.ratio != nil
+            let bypass = constrained || optionHeld || !snapDragExceeded || raw.width <= 5 || raw.height <= 5
+                || !snapSource.ownsDragPoint(lastRawEnd, in: bounds)
+            let result = snapDrag?.update(
+                rawRect: raw.isNull ? .zero : raw, pointer: lastRawEnd, timestamp: timestamp,
+                bypassed: bypass, allowsAcquisition: allowsAcquisition,
+                initialPreview: free, align: snapSource.alignedForEditor
+            )
+            if !bypass, let result {
+                dragEnd = activeCorner(of: result.rect)
+                snapGuides.sides = result.guides
+            }
+        }
+        currentMouseLocation = isCenterLocked ? activeCorner(of: free) : dragEnd
         needsDisplay = true
     }
 
-    private var reticlePoint: NSPoint {
-        guard isCenterLocked else { return dragEnd }
-        let rect = selectionRect
-        return NSPoint(
+    private func activeCorner(of rect: CGRect) -> CGPoint {
+        CGPoint(
             x: lastRawEnd.x >= dragStart.x ? rect.maxX : rect.minX,
             y: lastRawEnd.y >= dragStart.y ? rect.maxY : rect.minY
         )
@@ -1484,7 +1528,14 @@ final class CaptureOverlayView: NSView {
     /// flags monitor so Shift-release confirmation and the live square lock stay
     /// reliable even when the dragging view is not first responder.
     func handleFlagsChanged(_ event: NSEvent, allowsNonKeyConfirmation: Bool = false) {
-        updateSquareLockDuringDrag(with: event)
+        let flags = dragModifiers(event)
+        let shift = flags.contains(.shift)
+        let option = flags.contains(.option)
+        if isDragging, shift != squareLock || (snapDrag != nil && option != optionHeld) {
+            squareLock = shift
+            optionHeld = option
+            recomputeConstrainedSelection(timestamp: event.timestamp)
+        }
         guard allowsMultiWindowSelection else { return }
         let shiftNow = event.modifierFlags.contains(.shift)
         if (isShiftHeld || allowsNonKeyConfirmation) && !shiftNow {
@@ -1570,6 +1621,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func cancelCurrentSelection() {
+        finishSnapDrag()
         isDragging = false
         let currentLocation = currentMouseLocation ?? .zero
         dragStart = currentLocation
@@ -1578,6 +1630,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private func cancelOverlay() {
+        finishSnapDrag()
         restoreCursorIfNeeded()
         onCancel?()
     }

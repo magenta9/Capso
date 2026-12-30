@@ -4,6 +4,18 @@ import CoreGraphics
 
 @Suite("CaptureDisplayGeometry")
 struct CaptureDisplayGeometryTests {
+    @Test("A Retina editor cannot retain the initial selection's half-point boundary")
+    func editingGridMatchesNativeWindowPlacements() {
+        let screen = CGSize(width: 400, height: 300)
+        let image = CGSize(width: 800, height: 600)
+        let raw = CGRect(x: 50.5, y: 30, width: 80, height: 90)
+        let shown = CaptureDisplayGeometry.editorAlignedRect(raw, screenSize: screen, imageSize: image)
+        #expect(shown == CGRect(x: 51, y: 30, width: 80, height: 90))
+        #expect(CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: shown, screenSize: screen, imageSize: image
+        ) == CGRect(x: 102, y: 360, width: 160, height: 180))
+    }
+
     @Test("Converts top-left capture rect to bottom-left screen-local rect")
     func screenLocalRectFromCaptureRect() {
         let captureRect = CGRect(x: 120, y: 80, width: 400, height: 240)
@@ -96,5 +108,33 @@ struct CaptureDisplayGeometryTests {
         )
 
         #expect(rect == CGRect(x: 0, y: 10, width: 80, height: 80))
+    }
+
+    @Test("Pixel-aligned screen rect yields exact native Retina 2x displayScale without integral expansion")
+    func pixelAlignedScreenLocalRectNativeRetinaScale() {
+        let screenSize = CGSize(width: 1440, height: 900)
+        let imageSize = CGSize(width: 2880, height: 1800)
+        let fractional = CGRect(x: 100.3, y: 200.7, width: 300.4, height: 180.6)
+
+        let aligned = CaptureDisplayGeometry.pixelAlignedScreenLocalRect(
+            fractional,
+            in: screenSize,
+            imageSize: imageSize
+        )
+        let crop = CaptureDisplayGeometry.frozenImageCropRect(
+            screenLocalRect: aligned,
+            screenSize: screenSize,
+            imageSize: imageSize
+        )
+        let scale = CaptureDisplayGeometry.displayScale(imageSize: crop.size, screenRect: aligned)
+
+        #expect(scale == 0.5)
+        // Idempotent round-trip
+        let reAligned = CaptureDisplayGeometry.pixelAlignedScreenLocalRect(
+            aligned,
+            in: screenSize,
+            imageSize: imageSize
+        )
+        #expect(reAligned == aligned)
     }
 }

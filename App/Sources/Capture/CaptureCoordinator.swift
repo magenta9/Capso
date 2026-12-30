@@ -57,6 +57,7 @@ final class CaptureCoordinator {
     private var pinnedControllers: [PinnedScreenshotController] = []
     /// Opaque freeze-screen windows (one per display) that replace the live desktop
     private var freezeWindows: [NSWindow] = []
+    @ObservationIgnored private(set) weak var activeSnapSession: SelectionSnapSession?
     @ObservationIgnored var makeScrollCapture: (ScrollCaptureConfig) -> any ScrollingCapture = ScrollCaptureController.init
     private var scrollCaptureController: (any ScrollingCapture)?
     private(set) var scrollCaptureOverlay: ScrollCaptureOverlay?
@@ -741,18 +742,45 @@ final class CaptureCoordinator {
     private struct SmartCaptureDesktop {
         let images: [CGDirectDisplayID: CGImage]
         let windows: [WindowInfo]
+        let snapping: SelectionSnapSession?
+
+        @MainActor func source(for screen: NSScreen) -> SelectionSnapSource? {
+            images[screen.displayID].flatMap { snapping?.source(for: screen, image: $0) }
+        }
     }
 
     private func showFrozenAllInOneOverlay(launch: SelectionDragModifiers) {
         defer { launch.finishLaunch() }
         dismissOverlay(notifyingCaptureEnd: false)
-        let excluded = Set(previewWindows.map { CGWindowID($0.windowNumber) })
-        let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
+        let layout = SelectionDisplayLayout.current
+        let captureUI = NSApp.windows.filter { $0.sharingType == .none }
+        let excluded = Set((previewWindows + captureUI).compactMap { CGWindowID(exactly: $0.windowNumber) })
+        let windows = ContentEnumerator.selectionWindowsSnapshot(excluding: excluded)
         let frozenScreens = captureFrozenScreens()
         NotificationCenter.default.post(name: .capsoCaptureDidFreezeDesktop, object: nil)
         showFreezeWindows(frozenScreens)
         let images = Dictionary(uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) })
-        presentSmartSelection(SmartCaptureDesktop(images: images, windows: candidates), launch: launch)
+        var displays: [CGDirectDisplayID: SelectionSnapSession.Display] = [:]
+        for (id, image) in images {
+            if let bounds = layout.bounds[id] { displays[id] = (bounds, image) }
+        }
+        let session = SelectionSnapSession(
+            mode: settings.selectionSnapping, displays: displays, windows: windows, modifiers: launch, layout: layout
+        )
+        activeSnapSession = session
+        session?.onInvalidation = { [weak self, weak session] in
+            guard let self, let session, self.activeSnapSession === session else { return }
+            if let toolbar = self.allInOneToolbarWindow {
+                // Keep the document on its original pixels when displays change mid-edit.
+                toolbar.selectionOverlayView?.endSelectionDrag()
+            } else {
+                self.cancelSelection()
+            }
+        }
+        session?.updateLayout(.current)
+        guard session?.isValid != false else { return }
+        let desktop = SmartCaptureDesktop(images: images, windows: windows.selectable, snapping: session)
+        presentSmartSelection(desktop, launch: launch)
     }
 
     private func presentSmartSelection(_ desktop: SmartCaptureDesktop, launch: SelectionDragModifiers? = nil) {
@@ -761,7 +789,8 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen, settings: settings, handlesGlobalKeyEvents: overlayWindows.isEmpty,
                 dimAreaSelection: settings.dimScreenWhileSelecting, smartSelection: .screenshot,
-                launchModifiers: launch
+                launchModifiers: launch ?? desktop.snapping?.modifiers,
+                snapSource: desktop.source(for: screen)
             )
             overlay.onAreaSelected = { [weak self, weak overlay] rect, target in
                 guard let self, self.overlayWindows.contains(where: { $0 === overlay }),
@@ -791,6 +820,7 @@ final class CaptureCoordinator {
     ) {
         dismissAllInOneToolbar()
         let frozenImage = desktop.images[screen.displayID]
+        let pixelScale = desktop.snapping?.frozenScale(on: screen.displayID) ?? ImagePixelScale.ofDisplay(screen.displayID)
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresets : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
@@ -798,7 +828,8 @@ final class CaptureCoordinator {
             screen: screen,
             presets: visiblePresets,
             activePreset: activePreset,
-            frozenImage: frozenImage
+            frozenImage: frozenImage,
+            snapSource: desktop.source(for: screen)
         )
         let captureDate = Date()
         toolbar.includeAnnotations = historyCoordinator?.recordsAnnotations == true
@@ -809,7 +840,8 @@ final class CaptureCoordinator {
         toolbar.onArea = { [weak self, weak toolbar] _ in
             guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
             // Re-select against the original frame, including any menus that have since closed.
-            if frozenImage != nil {
+            desktop.snapping?.updateLayout(.current)
+            if frozenImage != nil, desktop.snapping?.isValid != false {
                 self.dismissAllInOneToolbar(notifyingCaptureEnd: false)
                 self.presentSmartSelection(desktop)
             } else {
@@ -907,7 +939,7 @@ final class CaptureCoordinator {
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let sourceApp = self.takeSelectionRequest().source
-            self.copyRenderedImage(export.renderedImage, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
+            self.copyRenderedImage(export.renderedImage, pixelScale: pixelScale)
             self.saveRenderedAllInOneCaptureToHistory(
                 export: export, rect: rect, screen: screen, sourceApp: sourceApp, date: captureDate
             )
@@ -937,7 +969,7 @@ final class CaptureCoordinator {
             self.saveRenderedImage(
                 export.renderedImage,
                 sourceAppName: sourceApp?.name,
-                pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
+                pixelScale: pixelScale
             )
             self.saveRenderedAllInOneCaptureToHistory(
                 export: export, rect: rect, screen: screen, sourceApp: sourceApp, date: captureDate
@@ -967,7 +999,7 @@ final class CaptureCoordinator {
                 export.renderedImage,
                 anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
                 sourceAppName: self.selectionRequest.source?.name,
-                pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
+                pixelScale: pixelScale
             )
             if self.historyCoordinator?.recordsAnnotations == true {
                 self.saveRenderedAllInOneCaptureToHistory(
@@ -1009,7 +1041,9 @@ final class CaptureCoordinator {
         screen: NSScreen,
         frozenImage: CGImage?
     ) {
-        let desktop = SmartCaptureDesktop(images: frozenImage.map { [screen.displayID: $0] } ?? [:], windows: [])
+        let desktop = SmartCaptureDesktop(
+            images: frozenImage.map { [screen.displayID: $0] } ?? [:], windows: [], snapping: nil
+        )
         showAllInOneToolbar(selectionRect: selectionRect, screen: screen, desktop: desktop)
     }
 
@@ -1488,6 +1522,7 @@ final class CaptureCoordinator {
     }
 
     private func dismissFreezeWindows() {
+        activeSnapSession = nil
         // Fading a display-sized window blends through black instead of the
         // windows behind it; the frozen frame matches the live screen, so cut.
         freezeWindows.forEach { $0.orderOut(nil) }
@@ -1699,9 +1734,10 @@ final class CaptureCoordinator {
         screen: NSScreen,
         frozenImage: CGImage
     ) -> CaptureResult? {
+        let screenSize = activeSnapSession?.frozenSize(on: screen.displayID) ?? screen.frame.size
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: rect,
-            screenSize: screen.frame.size,
+            screenSize: screenSize,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
         guard !cropRect.isEmpty,
@@ -1711,7 +1747,7 @@ final class CaptureCoordinator {
 
         let captureRect = CGRect(
             x: rect.origin.x,
-            y: screen.frame.height - rect.origin.y - rect.height,
+            y: screenSize.height - rect.origin.y - rect.height,
             width: rect.width,
             height: rect.height
         )
@@ -1725,7 +1761,8 @@ final class CaptureCoordinator {
             image: image,
             mode: .area,
             captureRect: captureRect,
-            displayID: screen.displayID
+            displayID: screen.displayID,
+            pixelScale: activeSnapSession?.frozenScale(on: screen.displayID)
         )
     }
 

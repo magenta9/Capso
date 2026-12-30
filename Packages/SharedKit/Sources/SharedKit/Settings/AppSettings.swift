@@ -19,6 +19,10 @@ public enum ScreenshotClipboardContent: String, CaseIterable, Sendable {
     case filePath
 }
 
+public enum SelectionSnappingMode: String, CaseIterable, Sendable {
+    case off, windows, windowsAndContent
+}
+
 /// The still-image format screenshots are written in.
 public enum ScreenshotOutputFormat: String, CaseIterable, Sendable {
     case png
@@ -840,6 +844,11 @@ public final class AppSettings: @unchecked Sendable {
     public var dimScreenWhileSelecting: Bool {
         get { defaults.object(forKey: "dimScreenWhileSelecting") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "dimScreenWhileSelecting") }
+    }
+
+    public var selectionSnapping: SelectionSnappingMode {
+        get { defaults.string(forKey: "selectionSnapping").flatMap(SelectionSnappingMode.init(rawValue:)) ?? .windowsAndContent }
+        set { defaults.set(newValue.rawValue, forKey: "selectionSnapping") }
     }
 
     public var screenshotShowPreview: Bool {

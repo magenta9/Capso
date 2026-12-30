@@ -96,33 +96,69 @@ public enum ContentEnumerator {
     /// Resolve the first click against the same desktop the user sees, before presenting any overlays.
     @MainActor
     public static func windowsSnapshot() -> [WindowInfo] {
+        selectionWindowsSnapshot().selectable
+    }
+
+    /// Click targets and visible edges come from the same front-to-back window list.
+    @MainActor
+    public static func selectionWindowsSnapshot(excluding excluded: Set<CGWindowID> = []) -> SelectionSnapWindows {
         let rows = onScreenWindows()
         let apps = Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0) },
                               uniquingKeysWith: { first, _ in first })
-        return rows.compactMap { row in
-            guard let id = row[kCGWindowNumber as String] as? CGWindowID,
+        return selectionWindowsSnapshot(from: rows, excluding: excluded) { pid in
+            apps[pid].map { ($0.bundleIdentifier, $0.localizedName) }
+        }
+    }
+
+    static func selectionWindowsSnapshot(
+        from rows: [[String: Any]],
+        excluding excluded: Set<CGWindowID> = [],
+        lookup: (pid_t) -> (bundleIdentifier: String?, localizedName: String?)?
+    ) -> SelectionSnapWindows {
+        var surfaces: [SelectionSnapWindows.Surface] = []
+        var selectable: [WindowInfo] = []
+        for row in rows {
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value, !excluded.contains(id),
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds),
-                  (row[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0,
-                  row[kCGWindowSharingState as String] as? UInt32 != CGWindowSharingType.none.rawValue else {
-                return nil
-            }
-            let pid = row[kCGWindowOwnerPID as String] as? pid_t
-            let app = pid.flatMap { apps[$0] }
-            let owner = row[kCGWindowOwnerName as String] as? String
-            let name = app?.localizedName ?? owner ?? ""
-            let title = (row[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                  ((row[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1) > 0,
+                  row[kCGWindowIsOnscreen as String] as? Bool != false else { continue }
+
             let layer = row[kCGWindowLayer as String] as? Int ?? 0
+            let owner = (row[kCGWindowOwnerName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            func recordBlocker(_ bundleID: String? = nil) {
+                guard layer >= 0 else { return }
+                let system = isSystemOverlay(bundleIdentifier: bundleID, owner: owner)
+                surfaces.append(.init(id: id, frame: frame, role: system ? .systemOverlay : .blocker))
+            }
+
+            // Protected and small windows can still obscure edges. Keep only their geometry.
+            guard (row[kCGWindowSharingState as String] as? NSNumber)?.uint32Value != CGWindowSharingType.none.rawValue,
+                  frame.width > 100, frame.height >= 20,
+                  frame.height > 50 || layer == Int(CGWindowLevelForKey(.mainMenuWindow)) else {
+                recordBlocker()
+                continue
+            }
+            let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+            let app = pid.flatMap(lookup)
+            let name = app?.localizedName ?? owner
+            let title = (row[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard isCaptureCandidate(
                 frame: frame, isOnScreen: true, title: title, appName: app == nil ? "" : name,
                 appBundleIdentifier: app?.bundleIdentifier, hasOwningApplication: app != nil,
                 windowLayer: layer, isOwnAppWindow: pid == ProcessInfo.processInfo.processIdentifier
-            ) else { return nil }
-            return WindowInfo(
+            ) else {
+                recordBlocker(app?.bundleIdentifier)
+                continue
+            }
+            let window = WindowInfo(
                 id: id, title: title.isEmpty ? name : title, appName: name,
                 appBundleIdentifier: app?.bundleIdentifier, ownerPID: pid, frame: frame, windowLayer: layer
             )
+            selectable.append(window)
+            if let surface = selectionSurface(for: window) { surfaces.append(surface) }
         }
+        return SelectionSnapWindows(selectable: selectable, surfaces: surfaces)
     }
 
     /// Sorts windows to match `zOrder` (front-to-back). Windows missing from
@@ -151,6 +187,26 @@ public enum ContentEnumerator {
         "com.apple.WindowManager",
         "com.apple.wallpaper",
     ]
+
+    // Fall back to the WindowServer owner only when no bundle identifier is available.
+    private static let excludedSystemOverlayOwnerNames: Set<String> = [
+        "Dock", "NotificationCenter", "Notification Center", "WindowManager", "Window Manager", "Wallpaper",
+    ]
+
+    private static func isSystemOverlay(bundleIdentifier: String?, owner: String) -> Bool {
+        if let bundleIdentifier, !bundleIdentifier.isEmpty {
+            return excludedSystemOverlayBundleIDs.contains(bundleIdentifier)
+        }
+        return excludedSystemOverlayOwnerNames.contains(owner)
+    }
+
+    static func selectionSurface(for window: WindowInfo) -> SelectionSnapWindows.Surface? {
+        guard window.isOnScreen, window.windowLayer >= 0 else { return nil }
+        if isSystemOverlay(bundleIdentifier: window.appBundleIdentifier, owner: window.appName) {
+            return .init(id: window.id, frame: window.frame, role: .systemOverlay)
+        }
+        return .init(id: window.id, frame: window.frame, role: window.windowLayer == 0 ? .target : .blocker)
+    }
 
     static func isCaptureCandidate(
         frame: CGRect,

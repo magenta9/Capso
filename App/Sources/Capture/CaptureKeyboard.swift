@@ -10,23 +10,23 @@ enum CaptureKeyboard {
     }
 }
 
-/// The Shift that launched capture must be released before it can constrain a drag.
+/// Ignore each shortcut modifier until its first release, even if the release happens during freeze.
 @MainActor
 final class SelectionDragModifiers {
-    private var inheritedShift: Bool
+    private var held: NSEvent.ModifierFlags
     private var local: Any?
     private var global: Any?
 
     init(launchedWith modifiers: NSEvent.ModifierFlags) {
-        inheritedShift = modifiers.contains(.shift)
-        guard inheritedShift else { return }
+        held = modifiers.intersection([.shift, .option])
+        guard !held.isEmpty else { return }
         // Catch a release followed by a second press while waiting for the overlay.
         local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.observe(event.modifierFlags)
+            self?.held.formIntersection(event.modifierFlags)
             return event
         }
         global = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.observe(event.modifierFlags)
+            self?.held.formIntersection(event.modifierFlags)
         }
     }
 
@@ -39,17 +39,17 @@ final class SelectionDragModifiers {
         global = nil
     }
 
-    func finishLaunch() {
-        observe(NSEvent.modifierFlags)
+    func finishLaunch(with flags: NSEvent.ModifierFlags = NSEvent.modifierFlags) {
+        held.formIntersection(flags)
         stopObserving()
     }
 
-    private func observe(_ flags: NSEvent.ModifierFlags) {
-        if !flags.contains(.shift) { inheritedShift = false }
+    func effective(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
+        held.formIntersection(flags)
+        return flags.subtracting(held)
     }
 
     func squareLock(for flags: NSEvent.ModifierFlags) -> Bool {
-        observe(flags)
-        return !inheritedShift && flags.contains(.shift)
+        effective(flags).contains(.shift)
     }
 }

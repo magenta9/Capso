@@ -145,6 +145,18 @@ final class PreferencesViewModel {
         }
     }
 
+    var selectionSnapping: SelectionSnappingMode {
+        get {
+            access(keyPath: \.selectionSnapping)
+            return settings.selectionSnapping
+        }
+        set {
+            withMutation(keyPath: \.selectionSnapping) {
+                settings.selectionSnapping = newValue
+            }
+        }
+    }
+
     var screenshotShowPreview: Bool {
         get {
             access(keyPath: \.screenshotShowPreview)
