@@ -33,6 +33,14 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testQuickScreenshotAliasesOpenScreenshotSettings() {
+        for query in ["快速截图", "快速截圖", "quick screenshot", "quick capture"] {
+            let entry = SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).first
+            XCTAssertEqual(entry?.label, "Quick Screenshot", query)
+            XCTAssertEqual(entry?.tab, .screenshots, query)
+        }
+    }
+
     func testSelectionSnappingAliases() {
         for query in ["选区吸附", "吸附", "對齊", "snap", "screen windows content"] {
             XCTAssertEqual(labels(query).first, "Selection Snapping", query)

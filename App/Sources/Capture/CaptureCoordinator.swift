@@ -30,9 +30,11 @@ extension ScrollCaptureController: ScrollingCapture {}
 final class CaptureCoordinator {
     private let settings: AppSettings
     private let networkPolicy: NetworkPolicy
+    private let capturePasteboard: NSPasteboard
     private let pointerLocation: () -> NSPoint
     private(set) var overlayWindows: [CaptureOverlayWindow] = []
     @ObservationIgnored var captureDisplay = CaptureCoordinator.syncCaptureDisplay
+    @ObservationIgnored var captureLiveArea = ScreenCaptureManager.captureArea
     private var pendingWindowToggle: Task<Void, Never>?
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -165,10 +167,12 @@ final class CaptureCoordinator {
     init(
         settings: AppSettings,
         networkPolicy: NetworkPolicy = .process,
+        capturePasteboard: NSPasteboard = .general,
         pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
     ) {
         self.settings = settings
         self.networkPolicy = networkPolicy
+        self.capturePasteboard = capturePasteboard
         self.pointerLocation = pointerLocation
     }
 
@@ -793,8 +797,18 @@ final class CaptureCoordinator {
                 snapSource: desktop.source(for: screen)
             )
             overlay.onAreaSelected = { [weak self, weak overlay] rect, target in
-                guard let self, self.overlayWindows.contains(where: { $0 === overlay }),
+                guard let self, let overlay, self.overlayWindows.contains(where: { $0 === overlay }),
                       !self.overlayWindows.contains(where: \.isDraggingSelection) else { return }
+                if self.settings.quickScreenshot && !overlay.selectionModifiers.contains(.command) {
+                    // F can target another display, bypassing the mouse overlay's geometry check.
+                    let image = desktop.images[target.displayID]
+                    if let image, let snapping = desktop.snapping, snapping.source(for: target, image: image) == nil {
+                        self.cancelSelection()
+                        return
+                    }
+                    self.copySmartSelection(rect: rect, screen: target, frozenImage: image)
+                    return
+                }
                 self.dismissSelectionOverlays()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: target.displayID)
                 self.showAllInOneToolbar(selectionRect: rect, screen: target, desktop: desktop)
@@ -917,21 +931,9 @@ final class CaptureCoordinator {
                 recording.startRecordingFlow(withSelectedArea: rect, screen: screen)
             }
         }
-        toolbar.onCopy = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .clipboard
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.selectionRequest.action = .clipboard
-            self.performAreaCapture(rect: rect, screen: screen)
+        toolbar.onCopy = { [weak self, weak toolbar] rect in
+            guard let self, let toolbar, self.allInOneToolbarWindow === toolbar else { return }
+            self.copySmartSelection(rect: rect, screen: screen, frozenImage: frozenImage)
         }
         toolbar.onCopyRendered = { [weak self] export, rect in
             guard let self else { return }
@@ -1642,8 +1644,8 @@ final class CaptureCoordinator {
         scrollCaptureController = nil
     }
 
-    private func performAreaCapture(rect: CGRect, screen: NSScreen) {
-        let request = takeSelectionRequest()
+    private func performAreaCapture(rect: CGRect, screen: NSScreen, request: CaptureRequest? = nil) {
+        let request = request ?? takeSelectionRequest()
         Task {
             do {
                 let screenFrame = screen.frame
@@ -1657,11 +1659,7 @@ final class CaptureCoordinator {
                 )
                 let displayID = screen.displayID
                 let result = try await self.withQuickAccessHidden {
-                    try await ScreenCaptureManager.captureArea(
-                        rect: screenRect,
-                        displayID: displayID,
-                        showsCursor: self.settings.screenshotShowsCursor
-                    )
+                    try await self.captureLiveArea(screenRect, displayID, self.settings.screenshotShowsCursor)
                 }
                 handleCaptureResult(result, request: request)
             } catch {
@@ -1706,6 +1704,22 @@ final class CaptureCoordinator {
                 screenHeight: displayBounds.height
             )
             return globalRect(fromScreenLocalRect: localRect, screen: screen)
+        }
+    }
+
+    private func copySmartSelection(rect: CGRect, screen: NSScreen, frozenImage: CGImage?) {
+        // Crop before dismissing the overlays so the original display scale and geometry are still available.
+        let result = frozenImage.flatMap { frozenAreaResult(rect: rect, screen: screen, frozenImage: $0) }
+        var request = takeSelectionRequest()
+        request.action = .clipboard
+        settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+        dismissAllInOneToolbar(notifyingCaptureEnd: false)
+        dismissOverlay()
+        if let result {
+            handleCaptureResult(result, request: request)
+        } else {
+            CATransaction.flush()
+            performAreaCapture(rect: rect, screen: screen, request: request)
         }
     }
 
@@ -1920,7 +1934,7 @@ final class CaptureCoordinator {
 
         switch action {
         case .clipboard:
-            copyScreenshotToClipboard(outputResult, entryID: entryID)
+            copyScreenshotToClipboard(outputResult, entryID: entryID, pasteboard: capturePasteboard)
         case .annotate:
             // Open the editor on the same screen the capture came from.
             openAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))

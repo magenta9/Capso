@@ -841,6 +841,11 @@ public final class AppSettings: @unchecked Sendable {
     public static let annotationToolOrderKey = "annotationToolOrder"
 
     // MARK: Screenshots
+    public var quickScreenshot: Bool {
+        get { defaults.bool(forKey: "quickScreenshot") }
+        set { defaults.set(newValue, forKey: "quickScreenshot") }
+    }
+
     public var dimScreenWhileSelecting: Bool {
         get { defaults.object(forKey: "dimScreenWhileSelecting") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "dimScreenWhileSelecting") }

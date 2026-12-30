@@ -97,6 +97,9 @@ enum SettingsSearch {
         .init(.permissions, "Privacy & Security", "Camera", "Required for camera overlay"),
         .init(.permissions, "Privacy & Security", "Microphone", "Required for microphone recording"),
 
+        .init(.screenshots, "Smart Screenshot", "Quick Screenshot",
+              "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead.",
+              keywords: ["quick capture", "快速截图", "快速截圖"]),
         .init(.screenshots, "After Capture", "Show Preview", "Display thumbnail with quick actions"),
         .init(.screenshots, "After Capture", "Open Editor After Capture",
               "Copy or save from the editor instead of the preview"),

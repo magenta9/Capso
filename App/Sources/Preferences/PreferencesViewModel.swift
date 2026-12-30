@@ -133,6 +133,18 @@ final class PreferencesViewModel {
     }
 
     // MARK: Screenshots
+    var quickScreenshot: Bool {
+        get {
+            access(keyPath: \.quickScreenshot)
+            return settings.quickScreenshot
+        }
+        set {
+            withMutation(keyPath: \.quickScreenshot) {
+                settings.quickScreenshot = newValue
+            }
+        }
+    }
+
     var dimScreenWhileSelecting: Bool {
         get {
             access(keyPath: \.dimScreenWhileSelecting)

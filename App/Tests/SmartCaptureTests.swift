@@ -1,5 +1,6 @@
 import AppKit
 import CaptureKit
+import HistoryKit
 import KeyboardShortcuts
 import RecordingKit
 import SharedKit
@@ -196,6 +197,167 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(SelectionDragModifiers(launchedWith: []).squareLock(for: .shift))
     }
 
+    func testQuickScreenshotUsesReleaseModifiersAndCopiesTheReselectedFrozenAreaOnce() async throws {
+        let settings = try makeSettings()
+        let model = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+        XCTAssertFalse(model.quickScreenshot)
+        model.quickScreenshot = true
+        settings.playShutterSound = false
+        settings.screenshotAutoCopy = false
+        settings.openEditorAfterCapture = true
+        settings.historyEnabled = true
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        let board = NSPasteboard.withUniqueName()
+        let capture = CaptureCoordinator(settings: settings, capturePasteboard: board)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: directory))
+        capture.historyCoordinator = history
+        capture.captureDisplay = { _ in frame }
+        capture.captureAllInOne()
+        let first = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(first.contentView as? CaptureOverlayView)
+        capture.captureDisplay = { _ in XCTFail("Reselection must reuse the frozen image"); return nil }
+        let end = CGPoint(x: 320, y: 250)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 80, y: 70), in: first))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: first))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: first, flags: .command))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        XCTAssertNotNil(toolbar.onSubtitles)
+        XCTAssertNotNil(toolbar.onScrolling)
+        XCTAssertNil(capture.lastCaptureResult)
+        XCTAssertNil(board.data(forType: .png))
+        toolbar.perform(.area)
+
+        let next = try await overlay(for: .screenshot, screen: screen)
+        let selection = try XCTUnwrap(next.contentView as? CaptureOverlayView)
+        XCTAssertTrue(selection.frozenBackground === frame)
+        let ended = expectation(forNotification: .capsoCaptureDidEnd, object: nil)
+        selection.mouseDown(with: try mouse(.leftMouseDown, at: end, in: next, flags: .command))
+        selection.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 70), in: next))
+        let release = CGPoint(x: 3, y: 70)
+        selection.mouseDragged(with: try mouse(.leftMouseDragged, at: release, in: next, flags: .command))
+        let rect = selection.selectionRect
+        XCTAssertEqual(rect.minX, 0)
+        selection.mouseUp(with: try mouse(.leftMouseUp, at: release, in: next))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertFalse(capture.hasQuickAccess)
+        XCTAssertNil(capture.annotationWindow)
+        XCTAssertNil(capture.activeSnapSession)
+        XCTAssertEqual(settings.lastCaptureSelection, .area(rect: rect, screenID: screen.displayID))
+        let data = try XCTUnwrap(board.data(forType: .png))
+        let image = try XCTUnwrap(NSBitmapImageRep(data: data))
+        XCTAssertEqual(image.pixelsWide, Int(rect.width))
+        XCTAssertEqual(image.pixelsHigh, Int(rect.height))
+        let copied = board.changeCount
+        next.onAreaSelected?(rect, screen)
+        XCTAssertEqual(board.changeCount, copied)
+        await fulfillment(of: [ended], timeout: 1)
+        for _ in 0..<200 where history.entries.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        history.loadEntries()
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries.first?.imageWidth, image.pixelsWide)
+        XCTAssertEqual(history.entries.first?.imageHeight, image.pixelsHigh)
+    }
+
+    func testQuickScreenshotCopiesClickedWindowOrPointerDisplayAndRespectsClipboardFormat() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        settings.screenshotClipboardFormat = .tiff
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        capture.captureDisplay = { _ in frame }
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let bounds = CGDisplayBounds(screen.displayID)
+        window.setWindowSnapCandidates([WindowInfo(
+            id: 88, title: "Window", appName: "Example",
+            frame: CGRect(x: bounds.minX - 60, y: bounds.maxY - 310, width: 360, height: 240)
+        )])
+        let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+        let click = CGPoint(x: 80, y: 90)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: click, in: window))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: click, in: window))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let image = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(board.data(forType: .tiff))))
+        XCTAssertEqual(image.pixelsWide, 300)
+        XCTAssertEqual(image.pixelsHigh, 240)
+        XCTAssertFalse(capture.hasQuickAccess)
+
+        capture.captureAllInOne()
+        let full = try await overlay(for: .screenshot, screen: screen)
+        XCTAssertNil(full.handleLocalKeyEvent(try key(3, in: full)))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let display = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(board.data(forType: .tiff))))
+        XCTAssertEqual(display.pixelsWide, frame.width)
+        XCTAssertEqual(display.pixelsHigh, frame.height)
+        XCTAssertEqual(capture.lastCaptureResult?.displayID, screen.displayID)
+    }
+
+    func testQuickScreenshotFixedPresetHonorsCommandOnPressAndCancelDoesNotCopy() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        settings.capturePresetsEnabled = true
+        settings.capturePreset = .fixedSize(width: 160, height: 120, name: nil)
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        capture.captureDisplay = { _ in frame }
+        let original = board.changeCount
+        let point = CGPoint(x: 250, y: 170)
+        capture.captureAllInOne()
+        let first = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(first.contentView as? CaptureOverlayView)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: first, flags: .command))
+        try XCTUnwrap(capture.allInOneToolbarWindow).perform(.cancel)
+        XCTAssertEqual(board.changeCount, original)
+        XCTAssertNil(capture.lastCaptureResult)
+        capture.captureAllInOne()
+        let next = try await overlay(for: .screenshot, screen: screen)
+        let selection = try XCTUnwrap(next.contentView as? CaptureOverlayView)
+        selection.mouseDown(with: try mouse(.leftMouseDown, at: point, in: next))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertEqual(capture.lastCaptureResult?.image.width, 160)
+        XCTAssertEqual(capture.lastCaptureResult?.image.height, 120)
+        XCTAssertNotNil(board.data(forType: .png))
+    }
+
+    func testQuickScreenshotWithoutFrozenImageCopiesLiveAreaAndIgnoresCancelledOverlay() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let id = screen.displayID
+        let rect = CGRect(x: 40, y: 50, width: 240, height: 160)
+        let expected = CGRect(x: 40, y: screen.frame.height - 210, width: 240, height: 160)
+        let image = try XCTUnwrap(frozenFrame(for: screen).cropping(to: expected))
+        settings.screenshotShowsCursor = true
+        capture.captureDisplay = { _ in nil }
+        capture.captureLiveArea = { area, display, cursor in
+            XCTAssertEqual(area, expected)
+            XCTAssertEqual(display, id)
+            XCTAssertTrue(cursor)
+            return CaptureResult(image: image, mode: .area, captureRect: area, displayID: display)
+        }
+        capture.captureAllInOne()
+        let cancelled = try await overlay(for: .screenshot, screen: screen)
+        cancelled.onCancelled?()
+        capture.captureAllInOne()
+        let current = try await overlay(for: .screenshot, screen: screen)
+        cancelled.onAreaSelected?(rect, screen)
+        XCTAssertNil(settings.lastCaptureSelection)
+        XCTAssertTrue(current.isVisible)
+        current.onAreaSelected?(rect, screen)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertEqual(capture.pendingAction, .default)
+        for _ in 0..<100 where capture.lastCaptureResult == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(capture.lastCaptureResult?.captureRect, expected)
+        XCTAssertNotNil(board.data(forType: .png))
+        XCTAssertFalse(capture.hasQuickAccess)
+    }
+
     func testSmartScreenshotFullScreenKeepsFrozenFrameAndBlocksRecordingUntilCancelled() async throws {
         let settings = try makeSettings()
         let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
@@ -323,6 +485,7 @@ final class SmartCaptureTests: XCTestCase {
 
     func testSmartRecordingTracksClickedWindowAndDragUsesDisplayCoordinates() async throws {
         let settings = try makeSettings()
+        settings.quickScreenshot = true
         settings.recordingSelectsWindow = true
         let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
         let bounds = CGDisplayBounds(screen.displayID)
@@ -445,6 +608,20 @@ final class SmartCaptureTests: XCTestCase {
         )?.makeImage())
     }
 
+    private func makeQuickCapture() throws -> (CaptureCoordinator, AppSettings, NSPasteboard) {
+        let settings = try makeSettings()
+        settings.quickScreenshot = true
+        settings.playShutterSound = false
+        let board = NSPasteboard.withUniqueName()
+        let capture = CaptureCoordinator(settings: settings, capturePasteboard: board)
+        addTeardownBlock { @MainActor in
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+            board.releaseGlobally()
+        }
+        return (capture, settings, board)
+    }
+
     private func makeDefaults() throws -> UserDefaults {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -472,9 +649,11 @@ final class SmartCaptureTests: XCTestCase {
         return try XCTUnwrap(current(), "Expected the smart selection overlay")
     }
 
-    private func mouse(_ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow) throws -> NSEvent {
+    private func mouse(
+        _ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow, flags: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
         try XCTUnwrap(NSEvent.mouseEvent(
-            with: type, location: point, modifierFlags: [], timestamp: 1,
+            with: type, location: point, modifierFlags: flags, timestamp: 1,
             windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
         ))
     }

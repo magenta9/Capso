@@ -4,6 +4,20 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test func quickScreenshotDefaultsOffAndReusesTheExistingPreference() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.quickScreenshot)
+        defaults.set(true, forKey: "quickScreenshot")
+        #expect(settings.quickScreenshot)
+        settings.quickScreenshot = false
+        #expect(!AppSettings(defaults: defaults).quickScreenshot)
+        settings.quickScreenshot = true
+        #expect(AppSettings(defaults: defaults).quickScreenshot)
+    }
+
     @Test func selectionSnappingDefaultsAndPersistence() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

@@ -27,6 +27,7 @@ enum CaptureOverlayMode {
 @MainActor
 final class CaptureOverlayView: NSView {
     var onSelectionComplete: ((CGRect) -> Void)?
+    private(set) var selectionModifiers: NSEvent.ModifierFlags = []
     var onWindowSelected: ((CGWindowID) -> Void)?
     /// Fired when Shift is released with two or more windows selected.
     var onWindowsSelected: (([CGWindowID]) -> Void)?
@@ -449,10 +450,10 @@ final class CaptureOverlayView: NSView {
                     context.restoreGState()
                 }
                 if smartSelection != nil {
-                    drawBottomHintBadge(
-                        text: String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel"),
-                        in: context
-                    )
+                    let hint = smartSelection == .screenshot && settings.quickScreenshot
+                        ? String(localized: "Click or drag to copy · Hold ⌘ for tools · F for full screen")
+                        : String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel")
+                    drawBottomHintBadge(text: hint, in: context)
                 }
                 // Freeform or aspect-ratio mode: standard crosshair
                 if let currentMouseLocation {
@@ -1208,8 +1209,7 @@ final class CaptureOverlayView: NSView {
                     width: CGFloat(fixedSize.width),
                     height: CGFloat(fixedSize.height)
                 )
-                restoreCursorIfNeeded()
-                onSelectionComplete?(fixedRect)
+                completeAreaSelection(fixedRect, with: event)
                 return
             }
 
@@ -1363,21 +1363,28 @@ final class CaptureOverlayView: NSView {
             if !snapDragExceeded,
                hypot(lastRawEnd.x - snapPressPoint.x, lastRawEnd.y - snapPressPoint.y) <= Self.snapDragThreshold,
                let window = pendingWindow, let snapped = snappedSelectionRect(for: window) {
-                restoreCursorIfNeeded()
                 if smartSelection == .recording {
+                    restoreCursorIfNeeded()
                     onWindowSelected?(window.id)
                 } else {
-                    onSelectionComplete?(snapped)
+                    completeAreaSelection(snapped, with: event)
                 }
                 needsDisplay = true
                 return
             }
         }
         if validRawSize && rect.width > 5 && rect.height > 5 {
-            restoreCursorIfNeeded()
-            onSelectionComplete?(rect)
+            completeAreaSelection(rect, with: event)
         }
         needsDisplay = true
+    }
+
+    private func completeAreaSelection(_ rect: CGRect, with event: NSEvent) {
+        restoreCursorIfNeeded()
+        // A stationary mouse-up can change ⌘ without changing the snapped rectangle.
+        selectionModifiers = event.modifierFlags
+        defer { selectionModifiers = [] }
+        onSelectionComplete?(rect)
     }
 
     override func mouseMoved(with event: NSEvent) {

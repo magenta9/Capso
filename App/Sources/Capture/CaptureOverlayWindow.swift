@@ -159,6 +159,7 @@ final class CaptureOverlayWindow: NSPanel {
 
     var selectionMode: CaptureOverlayMode { overlayView.mode }
     var isDraggingSelection: Bool { overlayView.isDragging }
+    var selectionModifiers: NSEvent.ModifierFlags { overlayView.selectionModifiers }
 
     func switchSelectionMode(to mode: CaptureOverlayMode) {
         overlayView.resetSelection()

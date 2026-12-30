@@ -25851,6 +25851,76 @@
         }
       }
     },
+    "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auswahl sofort kopieren. Halte beim Loslassen der Maustaste ⌘ gedrückt, um die Werkzeugleiste zu zeigen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copia al seleccionar. Mantén ⌘ al soltar el ratón para ver la barra de herramientas."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copier dès la sélection. Maintenez ⌘ en relâchant la souris pour afficher la barre d’outils."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copia subito dopo la selezione. Tieni premuto ⌘ quando rilasci il mouse per mostrare la barra degli strumenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択後すぐにコピーします。マウスを放すときに ⌘ を押しているとツールバーが表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "선택 즉시 복사합니다. 마우스 버튼을 놓을 때 ⌘를 누르면 도구 막대가 표시됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copia ao selecionar. Segure ⌘ ao soltar o mouse para exibir a barra de ferramentas."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Копировать сразу после выделения. Удерживайте ⌘, отпуская кнопку мыши, чтобы открыть панель инструментов."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seçince hemen kopyala. Araç çubuğunu göstermek için fareyi bırakırken ⌘ tuşunu basılı tutun."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选区确定后立即复制。松开鼠标时按住 ⌘ 可显示工具栏。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選取後立即複製。放開滑鼠時按住 ⌘ 可顯示工具列。"
+          }
+        }
+      }
+    },
     "Copy Link When Upload Starts" : {
       "localizations" : {
         "de" : {
@@ -50958,6 +51028,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快速存取動作"
+          }
+        }
+      }
+    },
+    "Quick Screenshot" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schneller Screenshot"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura rápida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture rapide"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Istantanea rapida"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クイックスクリーンショット"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "빠른 스크린샷"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura rápida"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Быстрый снимок"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hızlı Ekran Görüntüsü"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速截图"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速截圖"
           }
         }
       }
@@ -89520,6 +89660,76 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按一下選取視窗 · 拖曳選取區域 · F 全螢幕 · Esc 取消"
+          }
+        }
+      }
+    },
+    "Click or drag to copy · Hold ⌘ for tools · F for full screen" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicken oder ziehen zum Kopieren · ⌘ für Werkzeuge · F Vollbild"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clic o arrastra para copiar · Mantén ⌘ para herramientas · F pantalla completa"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cliquer ou glisser pour copier · Maintenir ⌘ pour les outils · F plein écran"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fai clic o trascina per copiare · Tieni premuto ⌘ per gli strumenti · F schermo intero"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "クリックまたはドラッグでコピー · ⌘ 長押しでツール · F で画面全体"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "클릭 또는 드래그로 복사 · ⌘를 길게 눌러 도구 표시 · F 전체 화면"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clique ou arraste para copiar · Segure ⌘ para ferramentas · F tela inteira"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щелчок или выделение для копирования · ⌘ инструменты · F весь экран"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kopyalamak için tıkla veya sürükle · Araçlar için ⌘ tuşunu tut · F tam ekran"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "单击或拖动后复制 · 按住 ⌘ 显示工具 · F 全屏"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按一下或拖曳後複製 · 按住 ⌘ 顯示工具 · F 全螢幕"
           }
         }
       }
