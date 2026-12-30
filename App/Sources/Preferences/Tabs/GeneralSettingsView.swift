@@ -146,12 +146,12 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "History") {
                 SettingCard {
-                    SettingRow(label: "Save to History", sublabel: "Automatically save all captures") {
+                    SettingRow(label: "Save to History", sublabel: "Keep captures on this Mac, even when you only copy them. Agent access and cloud sharing are separate settings.") {
                         Toggle("", isOn: $viewModel.historyEnabled)
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Keep History", sublabel: "Auto-delete older captures", showDivider: true) {
+                    SettingRow(label: "Keep History", sublabel: "Older local captures are removed automatically, except those in PDF collections.", showDivider: true) {
                         Picker("", selection: $viewModel.historyRetention) {
                             Text("1 Week").tag("oneWeek")
                             Text("2 Weeks").tag("twoWeeks")

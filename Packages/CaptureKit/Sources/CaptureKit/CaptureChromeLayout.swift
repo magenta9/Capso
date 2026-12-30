@@ -28,27 +28,31 @@ public enum CaptureChromeLayout {
     public static let optionsRowHeight: CGFloat = 44
 
     /// Width of the main bar with every annotation tool visible.
-    public static let fullMainBarWidth: CGFloat = 883
+    public static let fullMainBarWidth: CGFloat = 943
+    /// The upload button and its trailing spacing.
+    private static let uploadSlotWidth: CGFloat = 34
     /// Width of the main bar without annotation tools, for a live (not frozen) selection.
-    public static let actionsOnlyBarWidth: CGFloat = 336
+    public static let actionsOnlyBarWidth: CGFloat = 396
     /// One tool button plus its spacing. The "More tools" menu takes one slot as well.
     public static let toolSlotWidth: CGFloat = 33
-    public static let minimumVisibleTools = 3
+    public static let minimumVisibleTools = 1
 
     public static func availableWidth(visibleFrame: CGRect) -> CGFloat {
         visibleFrame.width - screenMargin * 2
     }
 
     /// How many tools stay in the main bar; the rest move, last first, into "More tools".
-    public static func visibleToolCount(availableWidth: CGFloat, totalTools: Int) -> Int {
-        guard availableWidth < fullMainBarWidth else { return totalTools }
-        let missingSlots = Int(((fullMainBarWidth - availableWidth) / toolSlotWidth).rounded(.up))
+    public static func visibleToolCount(availableWidth: CGFloat, totalTools: Int, showsUpload: Bool = true) -> Int {
+        let full = mainBarWidth(visibleTools: totalTools, totalTools: totalTools, showsUpload: showsUpload)
+        guard availableWidth < full else { return totalTools }
+        let missingSlots = Int(((full - availableWidth) / toolSlotWidth).rounded(.up))
         return min(totalTools, max(minimumVisibleTools, totalTools - missingSlots - 1))
     }
 
-    public static func mainBarWidth(visibleTools: Int, totalTools: Int) -> CGFloat {
-        guard visibleTools < totalTools else { return fullMainBarWidth }
-        return fullMainBarWidth - CGFloat(totalTools - visibleTools - 1) * toolSlotWidth
+    public static func mainBarWidth(visibleTools: Int, totalTools: Int, showsUpload: Bool = true) -> CGFloat {
+        let full = fullMainBarWidth - (showsUpload ? 0 : uploadSlotWidth)
+        guard visibleTools < totalTools else { return full }
+        return full - CGFloat(totalTools - visibleTools - 1) * toolSlotWidth
     }
 
     /// Places the panel below the selection, else above it, else inside its bottom edge.

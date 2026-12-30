@@ -122,6 +122,7 @@ struct AspectRatioExportTests {
             .vertical9x16, size: CGSize(width: 5120, height: 2880), as: .mp4, codec: codec, duration: 0.1
         )
         #expect(image.width * image.height <= 35_000_000 && image.width * image.height > 34_000_000)
-        #expect(abs(Double(image.width) / Double(image.height) - 9.0 / 16) < 0.001)
+        let ratio = Double(image.width) / Double(image.height)
+        #expect(abs(ratio - 9.0 / 16) < 0.001)
     }
 }

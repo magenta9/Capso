@@ -69,6 +69,10 @@ extension NSView {
 }
 
 extension NSWindow {
+    var hasPendingAnnotationText: Bool {
+        contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.pendingText.isEmpty == false
+    }
+
     func routeAnnotationClipboardShortcutToCanvas(_ event: NSEvent) -> Bool {
         guard !(firstResponder is NSTextView),
               !(firstResponder is NSTextField),
@@ -156,6 +160,10 @@ final class AnnotationCanvasNSView: NSView {
     var onScroll: ((CanvasScrollEvent) -> Void)?
 
     var isEditingText: Bool { textEditor != nil }
+    fileprivate var pendingText: String {
+        textEditor?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+    private var isSaving: Bool { (window as? AnnotationEditorWindow)?.isSaving == true }
 
     func commitTextEditingIfNeeded() {
         commitTextEditing()
@@ -181,7 +189,7 @@ final class AnnotationCanvasNSView: NSView {
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     var isCenterLockKeyPressed: (SquareCenterLockShortcut) -> Bool = { $0.isHardwareKeyPressed }
-    private var isDragging = false
+    private(set) var isDragging = false
     private var dragObjectID: ObjectID?
     private enum CopyDrag { case pending, dragging }
     private var copyDrag: CopyDrag?
@@ -925,6 +933,7 @@ final class AnnotationCanvasNSView: NSView {
     // MARK: - Mouse Handling
 
     override func mouseDown(with event: NSEvent) {
+        guard !isSaving else { return }
         // If we're currently editing a text object, any click *outside* the
         // editor commits the edit; clicks inside are forwarded to the editor.
         if let editor = textEditor {
@@ -1421,6 +1430,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard !isSaving else { return }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -1501,6 +1511,7 @@ final class AnnotationCanvasNSView: NSView {
     ///   ⌘V / ⌘D always consume the chord while the canvas is active (even if
     ///   the pasteboard/selection is empty), matching standard editor behavior.
     func performAnnotationClipboardShortcut(with event: NSEvent) -> Bool {
+        guard !isSaving else { return true }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         guard textEditor == nil, let document else { return false }
 
@@ -1610,7 +1621,7 @@ final class AnnotationCanvasNSView: NSView {
     private func commitTextEditing() {
         guard let editor = textEditor, let doc = document else { return }
 
-        let finalText = editor.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalText = pendingText
         let origin = editor.imageOrigin
         let boxSize = editor.boxSize
         let editorFillColor = editor.fillColor.map(AnnotationColor.init(nsColor:))

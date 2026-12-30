@@ -26,33 +26,38 @@ struct CaptureChromeLayoutTests {
 
     @Test("Every tool is visible once the full bar fits")
     func allToolsVisible() {
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 883, totalTools: 12) == 12)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 943, totalTools: 12) == 12)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 909, totalTools: 12, showsUpload: false) == 12)
         #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 2_536, totalTools: 12) == 12)
     }
 
-    @Test("Narrow screens move tools into the menu one slot at a time")
-    func toolsOverflow() {
-        // The menu takes a slot itself, so the first overflow hides two tools.
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 882, totalTools: 12) == 10)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 850, totalTools: 12) == 10)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 849, totalTools: 12) == 9)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 817, totalTools: 12) == 9)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 816, totalTools: 12) == 8)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 619, totalTools: 12) == 3)
+    @Test("Narrow screens move tools into the menu one slot at a time", arguments: [true, false])
+    func toolsOverflow(showsUpload: Bool) {
+        let full: CGFloat = showsUpload ? 943 : 909
+        func count(_ width: CGFloat) -> Int {
+            CaptureChromeLayout.visibleToolCount(availableWidth: width, totalTools: 12, showsUpload: showsUpload)
+        }
+        #expect(CaptureChromeLayout.mainBarWidth(visibleTools: 12, totalTools: 12, showsUpload: showsUpload) == full)
+        #expect(count(full - 1) == 10)
+        #expect(count(full - 33) == 10)
+        #expect(count(full - 34) == 9)
+        #expect(count(full - 66) == 9)
+        #expect(count(full - 67) == 8)
+        #expect(count(619) == (showsUpload ? 1 : 2))
     }
 
     @Test("Tool count never drops below the minimum or exceeds the total")
     func toolCountBounds() {
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 12) == 3)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: -24, totalTools: 12) == 3)
-        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 2) == 2)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 12) == 1)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: -24, totalTools: 12) == 1)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 0) == 0)
     }
 
-    @Test("The resulting bar fits the available width until the minimum is reached")
-    func barFitsAvailableWidth() {
-        for width in stride(from: CGFloat(619), through: 900, by: 1) {
-            let count = CaptureChromeLayout.visibleToolCount(availableWidth: width, totalTools: 12)
-            #expect(CaptureChromeLayout.mainBarWidth(visibleTools: count, totalTools: 12) <= width)
+    @Test("The resulting bar fits a narrow display with and without sharing", arguments: [true, false])
+    func barFitsAvailableWidth(showsUpload: Bool) {
+        for width in stride(from: CGFloat(613), through: 950, by: 1) {
+            let count = CaptureChromeLayout.visibleToolCount(availableWidth: width, totalTools: 12, showsUpload: showsUpload)
+            #expect(CaptureChromeLayout.mainBarWidth(visibleTools: count, totalTools: 12, showsUpload: showsUpload) <= width)
         }
     }
 

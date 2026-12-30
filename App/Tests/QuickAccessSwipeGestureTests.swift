@@ -302,7 +302,7 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
+            sharing: { nil },
             autoUpload: false
         )
         openWindows.append(window)

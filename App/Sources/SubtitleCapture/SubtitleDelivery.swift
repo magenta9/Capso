@@ -17,7 +17,8 @@ struct SubtitleOrigin: Sendable {
         // Use the host's area history category. A composition has its own pixel dimensions.
         return CaptureResult(
             image: image, mode: .area, captureRect: rect, appName: appName,
-            appBundleIdentifier: appBundleIdentifier, timestamp: capturedAt, displayID: displayID, pixelScale: 1
+            appBundleIdentifier: appBundleIdentifier, timestamp: capturedAt, displayID: displayID,
+            pixelScale: 1, longCaptureSource: .subtitles
         )
     }
 }

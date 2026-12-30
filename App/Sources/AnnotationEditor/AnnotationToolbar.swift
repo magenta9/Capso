@@ -235,18 +235,20 @@ struct AnnotationToolbar: View {
             dragActionButton
 
             copyActionButton
+                .disabled(isAutoRedacting)
 
-            AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
+            AnnotationToolbarIconButton(systemName: "pin", help: "Pin", isEnabled: !isAutoRedacting, action: onPin)
                 .keyboardShortcut("p", modifiers: .command)
 
             if let activity {
                 UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 28))
             } else if isUploading {
                 AnnotationToolbarUploadProgress()
-            } else {
+            } else if CloudShareAvailability.shared.isAvailable {
                 AnnotationToolbarIconButton(
                     systemName: "icloud.and.arrow.up",
                     help: "Upload to Cloud",
+                    isEnabled: !isAutoRedacting,
                     action: { handleUploadClick(onUpload) }
                 )
                 .keyboardShortcut("u", modifiers: .command)
@@ -256,6 +258,7 @@ struct AnnotationToolbar: View {
                 systemName: "square.and.arrow.down",
                 help: "Save",
                 isPrimary: true,
+                isEnabled: !isAutoRedacting,
                 action: onSave
             )
             .keyboardShortcut("s", modifiers: .command)
@@ -278,7 +281,7 @@ struct AnnotationToolbar: View {
             .disabled(isDragDisabled)
             .accessibilityHidden(true)
         }
-        .floatingHelp(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
+        .floatingHelp(isEditingText ? "Finish text editing before dragging" : "Drag Edited Image")
         .onHover { hovering in
             if hovering && !isDragDisabled {
                 onPrepareDrag()
@@ -293,6 +296,7 @@ struct AnnotationToolbar: View {
         let button = AnnotationToolbarIconButton(
             systemName: "doc.on.doc",
             help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+            isEnabled: !isAutoRedacting,
             action: onCopy
         )
         .keyboardShortcut("c", modifiers: [.command, .shift])

@@ -12,6 +12,18 @@ enum MenuBarItem: String {
     case recordArea, recordFullscreen, cameraPiP
     case screenshotHistory, hideDesktopIcons
 
+    fileprivate var isInMoreByDefault: Bool {
+        switch self {
+        case .allInOne, .captureSubtitles, .stitchVideoSubtitles, .reopenQuickAccess,
+             .openImageFile, .openProject, .captureText, .captureAndTranslate, .recordArea, .screenshotHistory:
+            false
+        case .captureArea, .captureFullscreen, .captureWindow, .scrollingCapture, .pinFromClipboard,
+             .togglePins, .saveAllQuickAccess, .closeAllQuickAccess, .editClipboardImage,
+             .translateSelectedText, .translateTypedText, .selfTimer, .recordFullscreen, .cameraPiP, .hideDesktopIcons:
+            true
+        }
+    }
+
     var localizedTitle: String {
         switch self {
         case .allInOne: String(localized: "All-in-One")
@@ -76,6 +88,13 @@ enum MenuBarGroup: String, CaseIterable {
         // ToolbarItemLayout accepts any valid raw value, including items from other groups.
         let layout = layout
         return layout.order(from: raw).filter { layout.defaultOrder.contains($0) }
+    }
+
+    /// An explicitly reordered group stays together at the top level. Visibility
+    /// changes alone filter both menus without moving the other commands.
+    func itemsInMore(for order: [MenuBarItem]) -> Set<MenuBarItem> {
+        guard order == layout.defaultOrder else { return [] }
+        return Set(order.filter(\.isInMoreByDefault))
     }
 
     static func resetAll(in defaults: UserDefaults) {

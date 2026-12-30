@@ -117,7 +117,9 @@ struct ShortcutSettingsView: View {
                     )
                     shortcutRow("Self-Timer", name: .selfTimerCapture, showDivider: true)
                     shortcutRow("Capture Area to Clipboard", name: .captureAreaToClipboard, showDivider: true)
-                    shortcutRow("Capture and Share to Cloud", name: .captureAreaAndShare, showDivider: true)
+                    if CloudShareAvailability.shared.isAvailable {
+                        shortcutRow("Capture and Share to Cloud", name: .captureAreaAndShare, showDivider: true)
+                    }
                     shortcutRow("Capture Area & Annotate", name: .captureAreaAndAnnotate, showDivider: true)
                     shortcutRow("Capture Area & Pin", name: .captureAreaAndPin, showDivider: true)
                     shortcutRow(

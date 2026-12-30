@@ -31,7 +31,11 @@ struct QuickAccessView: View {
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
     let targetLanguageDisplay: String?  // e.g. "Simplified Chinese"
-    let shareCoordinator: ShareCoordinator?
+    let sharing: @MainActor () -> ShareCoordinator?
+    let onHistory: (() -> Void)?
+    let prepareDragOnAppear: Bool
+    var shareCoordinator: ShareCoordinator? { sharing() }
+    private var showsUpload: Bool { shareCoordinator != nil || uploadHandle.activity != nil }
     let autoUpload: Bool
     let uploadHandle: UploadRegistry.Handle
     /// Called with the public URL string when a cloud upload succeeds.
@@ -123,7 +127,7 @@ struct QuickAccessView: View {
             onHoverChanged(hovering)
         }
         .onAppear {
-            prepareDragFileIfNeeded()
+            if prepareDragOnAppear { prepareDragFileIfNeeded() }
             startAutoUploadIfNeeded()
         }
         .onDisappear { cleanupPreparedDragFile() }
@@ -131,7 +135,7 @@ struct QuickAccessView: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState, uploadHandle.activity == nil {
+            if case .failed(let err) = visualState, uploadHandle.activity == nil, shareCoordinator != nil {
                 FailureToast(error: err, compact: cardSize == .small) {
                     startUpload()  // retry
                 } onDismiss: {
@@ -288,7 +292,7 @@ struct QuickAccessView: View {
     }
 
     private var visibleActions: [QuickAccessActionKind] {
-        QuickAccessActionLayout.visibleActions(sharingAvailable: shareCoordinator != nil)
+        QuickAccessActionLayout.visibleActions(sharingAvailable: showsUpload)
     }
 
     private func startsNewGroup(_ action: QuickAccessActionKind) -> Bool {
@@ -312,7 +316,7 @@ struct QuickAccessView: View {
                 NSEvent.modifierFlags.contains(.option) ? onSaveAs() : onSave()
             }
         case .upload:
-            if shareCoordinator != nil {
+            if showsUpload {
                 uploadButton
             }
         case .annotate:
@@ -332,6 +336,10 @@ struct QuickAccessView: View {
             .keyboardShortcut("s", modifiers: [.command, .shift])
             ForEach(QuickAccessActionLayout.overflowActions, id: \.rawValue) { action in
                 overflowTool(action)
+            }
+            if let onHistory {
+                Divider()
+                Button(action: onHistory) { Label("Recent Screenshots", systemImage: "clock.arrow.circlepath") }
             }
         } label: {
             toolFace(.overflow, icon: "ellipsis", isPrimary: false)
@@ -368,7 +376,7 @@ struct QuickAccessView: View {
 
     @ViewBuilder
     private var uploadButton: some View {
-        if shareCoordinator != nil {
+        if showsUpload {
             if let activity = uploadHandle.activity {
                 UploadProgressButton(activity: activity, size: CGSize(width: 28, height: 26))
                     .foregroundStyle(Color.accentColor)

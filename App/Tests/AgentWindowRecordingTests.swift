@@ -165,7 +165,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let store = try HistoryStore(directory: root)
         let settings = AppSettings(defaults: defaults)
         settings.historyEnabled = true
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let owner = RecordingCoordinator(settings: settings)
         let video = root.appendingPathComponent("movie.mov")
         try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
@@ -218,7 +218,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let store = try HistoryStore(directory: root)
         let settings = AppSettings(defaults: defaults)
         settings.historyEnabled = true
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let owner = RecordingCoordinator(settings: settings)
         let video = root.appendingPathComponent("movie.mov")
         try FileManager.default.moveItem(at: await DualAudioFixture.make(audioTrackCount: 0), to: video)
@@ -273,7 +273,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         }
         let store = try HistoryStore(directory: root)
         let settings = AppSettings(defaults: defaults)
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let video = root.appendingPathComponent("movie.mov")
         let cursor = root.appendingPathComponent("cursor.json")
         try Data([1]).write(to: video)
@@ -333,7 +333,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let store = try HistoryStore(directory: root)
         let settings = AppSettings(defaults: defaults)
         settings.historyEnabled = true
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let coordinator = RecordingCoordinator(settings: settings)
         let video = root.appendingPathComponent("capture.mov")
         let cursor = root.appendingPathComponent("capture.cursor.json")
@@ -372,7 +372,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let settings = AppSettings(defaults: defaults)
         settings.historyEnabled = true
         let coordinator = RecordingCoordinator(settings: settings)
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         coordinator.historyCoordinator = history
         let target = root.appendingPathComponent("export.mp4")
         let good = root.appendingPathComponent("valid.mov")
@@ -415,7 +415,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         let store = try HistoryStore(directory: root)
         let settings = AppSettings(defaults: defaults)
         settings.historyEnabled = true
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let coordinator = RecordingCoordinator(settings: settings)
         let session = try await start(coordinator)
         // Keep a file present so a stray recovery marker cannot go unnoticed.
@@ -507,7 +507,7 @@ final class AgentWindowRecordingTests: XCTestCase {
         settings.historyEnabled = false
         let folder = root.appendingPathComponent("output")
         settings.setExportLocation(folder)
-        let history = HistoryCoordinator(settings: settings, store: store, sidebarDefaults: defaults)
+        let history = HistoryCoordinator(settings: settings, store: store)
         let coordinator = RecordingCoordinator(settings: settings)
         let result = RecordingResult(fileURL: video, duration: 0.5, format: .video, size: CGSize(width: 160, height: 120))
         let outcome = AgentWindowRecording.Outcome(reason: .stopped, recording: .success(result), cursorURL: nil)

@@ -931,7 +931,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             ),
             settings: settings,
             screen: try XCTUnwrap(NSScreen.main),
-            shareCoordinator: nil,
+            sharing: { nil },
             autoUpload: false
         ), suiteName)
     }

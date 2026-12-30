@@ -1,34 +1,7 @@
 import HistoryKit
 import SwiftUI
 
-@MainActor
-@Observable
-final class HistorySidebarVisibility {
-    private let defaults: UserDefaults
-    private static let key = "historySidebarCollapsed"
-    private(set) var collapsed: Bool
-    var overlay = false
-
-    init(defaults: UserDefaults) {
-        self.defaults = defaults
-        collapsed = defaults.bool(forKey: Self.key)
-    }
-
-    func inline(at width: CGFloat) -> Bool { width >= 640 && !collapsed }
-
-    func toggle(at width: CGFloat) {
-        if width < 640 {
-            overlay.toggle()
-        } else {
-            overlay = false
-            collapsed.toggle()
-            defaults.set(collapsed, forKey: Self.key)
-        }
-    }
-}
-
-/// The rows currently offered by the sidebar. Chips and the empty state share their labels.
-enum HistorySidebarFilter: Hashable {
+enum HistoryFilterOption: Hashable {
     case source(HistoryFilterState.Source)
     case time(HistoryFilterState.Time)
     case app(String), search(String)
@@ -113,29 +86,43 @@ enum HistorySidebarFilter: Hashable {
 }
 
 extension HistoryCoordinator {
-    func showsFilterChips(at width: CGFloat) -> Bool {
-        currentFilter != .collections && filterState.isActive && !sidebar.inline(at: width)
+    var showsFilterChips: Bool {
+        currentFilter != .collections && filterState.isActive
     }
 
-    var sidebarSources: [HistorySidebarFilter] {
+    var sourceOptions: [HistoryFilterOption] {
         guard !filtered.agents.isEmpty || filterState.source != .all else { return [] }
         return [.source(.all), .source(.me)] + filtered.agents.map { .source(.agent($0)) }
     }
 
-    var sidebarStatuses: [HistorySidebarFilter] {
-        showsAnnotationFilters ? HistoryFilterState.Status.options.map(HistorySidebarFilter.status) : [.status(.linked)]
+    var statusOptions: [HistoryFilterOption] {
+        currentFilter != .recordings && showsAnnotationFilters
+            ? HistoryFilterState.Status.options.map(HistoryFilterOption.status) : [.status(.linked)]
     }
 }
 
-struct HistorySidebarView: View {
-    typealias Row = HistorySidebarFilter
+struct HistoryFiltersView: View {
+    typealias Row = HistoryFilterOption
 
     let coordinator: HistoryCoordinator
     @FocusState private var focused: Bool
     @State private var cursor: Row?
     @State private var showDates = false
 
-    private var rows: [Row] { coordinator.sidebarSources + Row.times + coordinator.sidebarStatuses }
+    private var appMenu: some View {
+        let result = coordinator.filtered
+        return Picker("App", selection: Binding(get: { coordinator.filterState.app }, set: { coordinator.filterState.app = $0 })) {
+            Text(verbatim: "\(String(localized: "All Apps")) (\(result.allApps.formatted()))").tag(String?.none)
+            ForEach(result.appNames, id: \.self) { app in
+                Text(verbatim: "\(app) (\(result.apps[app, default: 0].formatted()))")
+                    .foregroundStyle(result.apps[app] == 0 ? .secondary : .primary)
+                    .tag(Optional(app))
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private var rows: [Row] { coordinator.sourceOptions + Row.times + coordinator.statusOptions }
 
     private var width: CGFloat {
         let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]
@@ -147,16 +134,17 @@ struct HistorySidebarView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if !coordinator.sidebarSources.isEmpty {
-                        group("Source", coordinator.sidebarSources)
+                    if !coordinator.sourceOptions.isEmpty {
+                        group("Source", coordinator.sourceOptions)
                     }
                     group("Time", Row.times)
-                    group("Status", coordinator.sidebarStatuses)
+                    group("Status", coordinator.statusOptions)
+                    if coordinator.currentFilter != .recordings { appMenu }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 14)
             }
-            .frame(width: width)
+            .frame(width: max(224, width))
             .background(.quaternary.opacity(0.32))
             .focusable()
             .focused($focused)
@@ -165,7 +153,7 @@ struct HistorySidebarView: View {
                 if active, cursor == nil { cursor = rows.first }
             }
             .onKeyPress(keys: [.upArrow, .downArrow, .return, .space]) { press in
-                // The popover shares the sidebar's key responder chain.
+                // The nested date picker handles its own arrow keys.
                 guard !showDates else { return .ignored }
                 let options = rows
                 let index = cursor.flatMap { options.firstIndex(of: $0) } ?? 0

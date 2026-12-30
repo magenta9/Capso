@@ -36,6 +36,31 @@ struct SubtitlePNGPublicationTests {
         #expect(try !second.removeIfCurrent())
     }
 
+    @Test("Concurrent saves with one suggested name preserve every file")
+    func concurrentSaves() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Screenshot.png")
+        try Data([0]).write(to: url)
+        let destination = ScreenshotFileDestination(suggested: url)
+        var paths = Set<URL>()
+        try await withThrowingTaskGroup(of: (URL, UInt8).self) { group in
+            for index in UInt8(1)...8 {
+                group.addTask {
+                    let saved = try destination.write(Data([index]))
+                    return (try #require(saved.currentURL), index)
+                }
+            }
+            for try await (path, index) in group {
+                paths.insert(path)
+                #expect(try Data(contentsOf: path) == Data([index]))
+            }
+        }
+        #expect(paths.count == 8)
+        #expect(try Data(contentsOf: url) == Data([0]))
+    }
+
     @Test("Rendering a composition without saving never publishes a PNG")
     func renderOnly() async throws {
         let frame = try makePNGFrame()

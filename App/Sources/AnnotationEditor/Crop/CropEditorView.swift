@@ -10,6 +10,7 @@ struct CropEditorView: View {
     /// disabled in that case to avoid orphaning annotations whose coordinates
     /// assume the pre-transform image space.
     let canTransformImage: Bool
+    @Binding var hasDraft: Bool
     let onCancel: () -> Void
     /// Receives the (possibly transformed) image and the committed crop rect.
     /// `image` is nil if no rotate/flip was applied (caller keeps its existing
@@ -21,6 +22,7 @@ struct CropEditorView: View {
     @State private var displayImage: CGImage
     @State private var sourceTransform = CGAffineTransform.identity
     @State private var cropRect: CGRect
+    @State private var hasDimensionDraft = false
     @State private var resizeOutputEnabled: Bool
     @State private var outputWidthDraft: String
     @State private var outputHeightDraft: String
@@ -55,6 +57,7 @@ struct CropEditorView: View {
         initialCropRect: CGRect?,
         initialOutputSize: CGSize?,
         canTransformImage: Bool,
+        hasDraft: Binding<Bool>,
         onCancel: @escaping () -> Void,
         onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?, _ transform: CGAffineTransform) -> Void
     ) {
@@ -62,6 +65,7 @@ struct CropEditorView: View {
         self.initialCropRect = initialCropRect
         self.initialOutputSize = initialOutputSize
         self.canTransformImage = canTransformImage
+        self._hasDraft = hasDraft
         self.onCancel = onCancel
         self.onCommit = onCommit
         let size = CGSize(width: sourceImage.width, height: sourceImage.height)
@@ -76,6 +80,12 @@ struct CropEditorView: View {
 
     private var imageSize: CGSize {
         CGSize(width: displayImage.width, height: displayImage.height)
+    }
+
+    private var changed: Bool {
+        let original = initialCropRect ?? CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        return hasDimensionDraft || cropRect != original || !sourceTransform.isIdentity
+            || resizeOutputEnabled != (initialOutputSize != nil) || committedOutputSize != initialOutputSize
     }
 
     private var isIdentityCrop: Bool {
@@ -97,6 +107,7 @@ struct CropEditorView: View {
                 preset: $preset,
                 selectedCustom: $selectedCustom,
                 cropRect: $cropRect,
+                hasDimensionDraft: $hasDimensionDraft,
                 imageSize: imageSize,
                 canTransformImage: canTransformImage,
                 onRotateCCW: rotateCCW,
@@ -163,6 +174,7 @@ struct CropEditorView: View {
         }
         .focusable()
         .focusEffectDisabled()
+        .onChange(of: changed) { _, changed in hasDraft = changed }
         .onKeyPress(keys: ["r"]) { press in
             cyclePreset(forward: !press.modifiers.contains(.shift))
             return .handled

@@ -31,6 +31,14 @@ struct CloudShareSettingsView: View {
                 notConfiguredView
             }
         }
+        .onAppear {
+            // Retry the existing service setup if the Keychain was locked at launch.
+            if viewModel.isCloudShareConfigured,
+               !viewModel.isOfflineModeActive,
+               !CloudShareAvailability.shared.isAvailable {
+                AppDelegate.shared?.refreshShareCoordinator()
+            }
+        }
         .sheet(isPresented: $showWizard) {
             CloudShareWizardView(viewModel: viewModel, onComplete: {
                 showWizard = false
@@ -52,7 +60,7 @@ struct CloudShareSettingsView: View {
                 viewModel.cloudShareAutoUploadEnabled = true
             }
         } message: {
-            Text(String(localized: "Every new screenshot and recording will be uploaded to your configured storage. Each successful share link will replace the current clipboard contents."))
+            Text(String(localized: "Capso uploads screenshots and manual recordings to your storage. It skips subtitle captures and screenshots sent directly to the editor. Recordings start uploading before you can edit them. Each public link replaces the clipboard contents."))
         }
     }
 
@@ -349,11 +357,7 @@ struct CloudShareSettingsView: View {
         let appDelegate = AppDelegate.shared
         appDelegate?.refreshShareCoordinator()
 
-        // 4. Force the History UI to re-render so the upload button on each row
-        //    re-evaluates `coordinator.shareCoordinator != nil` (now false).
-        appDelegate?.historyCoordinator?.loadEntries()
-
-        // 5. Sanity check (debug builds only). After all the above, the live
+        // 4. Sanity check (debug builds only). After all the above, the live
         //    ShareCoordinator MUST be nil; if not, refresh didn't propagate.
         #if DEBUG
         assert(appDelegate?.shareCoordinator == nil,
@@ -362,7 +366,7 @@ struct CloudShareSettingsView: View {
                "HistoryCoordinator.shareCoordinator should be nil after reset")
         #endif
 
-        // 6. If Keychain delete failed for either entry, alert the user.
+        // 5. If Keychain delete failed for either entry, alert the user.
         if !keychainErrors.isEmpty {
             let list = keychainErrors.joined(separator: ", ")
             testResult = TestResultAlert(

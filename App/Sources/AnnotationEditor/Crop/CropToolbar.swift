@@ -6,6 +6,7 @@ struct CropToolbar: View {
     @Binding var preset: CropPreset
     @Binding var selectedCustom: CustomCropRatio?
     @Binding var cropRect: CGRect
+    @Binding var hasDimensionDraft: Bool
     let imageSize: CGSize
     /// When false (e.g. document already has annotations), the rotate and flip
     /// buttons render disabled with an explanatory tooltip.
@@ -25,6 +26,10 @@ struct CropToolbar: View {
 
     private var activeRatioLabel: String {
         selectedCustom?.label ?? preset.displayName
+    }
+
+    private var editedDimensions: Bool {
+        focusedField != nil && (widthDraft != "\(Int(cropRect.width))" || heightDraft != "\(Int(cropRect.height))")
     }
 
     var body: some View {
@@ -92,6 +97,7 @@ struct CropToolbar: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .onAppear { syncDrafts() }
+        .onChange(of: editedDimensions) { _, changed in hasDimensionDraft = changed }
         .onChange(of: cropRect) { _, _ in
             if focusedField == nil { syncDrafts() }
         }

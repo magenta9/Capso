@@ -15,6 +15,11 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
 
     override var canBecomeKey: Bool { !isCollapsed }
 
+    let entryID: UUID
+    let historyRevision: Int
+    var reopenedFromHistory: Bool
+    private let onHistory: ((QuickAccessWindow) -> Void)?
+
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
     var onSaveAs: (() -> Void)?
@@ -80,11 +85,19 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         settings: AppSettings,
         stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
-        shareCoordinator: ShareCoordinator?,
+        sharing: @escaping @MainActor () -> ShareCoordinator?,
+        entryID: UUID = UUID(),
+        historyRevision: Int = 0,
+        reopenedFromHistory: Bool = false,
+        onHistory: ((QuickAccessWindow) -> Void)? = nil,
         autoUpload: Bool,
         uploadHandle: UploadRegistry.Handle = .init(),
         onUploadSucceeded: ((String) -> Void)? = nil
     ) {
+        self.entryID = entryID
+        self.historyRevision = historyRevision
+        self.reopenedFromHistory = reopenedFromHistory
+        self.onHistory = onHistory
         self.settings = settings
         let cardSize = stackCardSize ?? settings.quickAccessCardSize
         self.cardSize = cardSize
@@ -157,7 +170,11 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             targetLanguageDisplay: targetDisplay,
-            shareCoordinator: shareCoordinator,
+            sharing: sharing,
+            onHistory: onHistory.map { present in
+                { [weak self] in if let self { present(self) } }
+            },
+            prepareDragOnAppear: !reopenedFromHistory,
             autoUpload: autoUpload,
             uploadHandle: uploadHandle,
             onUploadSucceeded: onUploadSucceeded,
@@ -234,6 +251,9 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         add(String(localized: "Translate"), #selector(menuTranslate))
         add(String(localized: "Pin to Screen"), #selector(menuPin))
         menu.addItem(.separator())
+        if onHistory != nil {
+            add(String(localized: "Recent Screenshots"), #selector(menuHistory))
+        }
         if onShowInFinder != nil, canShowInFinder() {
             add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
             menu.addItem(.separator())
@@ -241,6 +261,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         add(String(localized: "Close"), #selector(menuClose))
     }
 
+    @objc private func menuHistory() { onHistory?(self) }
     @objc private func menuCopy() { onCopy?() }
     @objc private func menuSave() { onSave?() }
     @objc private func menuSaveAs() { onSaveAs?() }

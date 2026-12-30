@@ -75,13 +75,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings: settings, ocrPrewarmer: ocrPrewarmer, networkPolicy: networkPolicy
         )
         historyCoordinator = HistoryCoordinator(settings: settings)
-        shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator!.ocrCoordinator = ocrCoordinator
         captureCoordinator!.translationCoordinator = translationCoordinator
         captureCoordinator!.recordingCoordinator = recordingCoordinator
         captureCoordinator!.historyCoordinator = historyCoordinator
-        captureCoordinator!.shareCoordinator = shareCoordinator
-        historyCoordinator!.shareCoordinator = shareCoordinator
+        refreshShareCoordinator()
         recordingCoordinator!.historyCoordinator = historyCoordinator
         historyCoordinator!.recordingExports.flushEdits = { [weak recordingCoordinator] url in
             recordingCoordinator?.flushHistoryEdits(at: url) ?? true
@@ -209,9 +207,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaToClipboard) { [weak self] in
             self?.captureCoordinator?.captureAreaToClipboard()
-        }
-        KeyboardShortcuts.onKeyDown(for: .captureAreaAndShare) { [weak self] in
-            self?.captureCoordinator?.captureAreaAndShare()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaAndAnnotate) { [weak self] in
             self?.captureCoordinator?.captureAreaAndAnnotate()
@@ -450,14 +445,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Rebuild the live `ShareCoordinator` from current `AppSettings` + Keychain.
-    /// Called after the Cloud Share wizard saves new credentials, and after the
-    /// user resets the configuration — so the next capture's share button
-    /// reflects the current state without requiring a relaunch.
+    /// Use the same service at launch and after saving or resetting Cloud Share.
     func refreshShareCoordinator() {
         shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator?.shareCoordinator = shareCoordinator
         historyCoordinator?.shareCoordinator = shareCoordinator
+        CloudShareAvailability.shared.update(with: shareCoordinator) { available in
+            // Removing the handler releases the global key without changing
+            // the user's binding, including a deliberately cleared shortcut.
+            guard available else {
+                KeyboardShortcuts.removeHandler(for: .captureAreaAndShare)
+                return
+            }
+            KeyboardShortcuts.onKeyDown(for: .captureAreaAndShare) { [weak self] in
+                self?.captureCoordinator?.captureAreaAndShare()
+            }
+        }
     }
 
     private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {

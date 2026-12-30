@@ -1,16 +1,12 @@
 // App/Sources/Capture/ScrollCaptureHUD.swift
 import AppKit
 import SwiftUI
-import CaptureKit
-import SharedKit
 
 /// Persistent overlay shown during scrolling capture.
-/// Shows: selection border, live preview on the left, Cancel/Start/Done at the bottom.
 @MainActor
 final class ScrollCaptureOverlay {
     private var borderWindow: NSPanel?
     private var controlsWindow: NSPanel?
-    private var previewWindow: NSPanel?
     private let viewModel = ScrollCaptureViewModel()
     private var localKeyMonitor: Any?
     private var globalKeyMonitor: Any?
@@ -22,17 +18,11 @@ final class ScrollCaptureOverlay {
     var onCancel: (() -> Void)?
 
     func show(selectionRect: CGRect, screen: NSScreen) {
-        let screenOrigin = screen.frame.origin
-        let screenRect = NSRect(
-            x: screenOrigin.x + selectionRect.origin.x,
-            y: screenOrigin.y + selectionRect.origin.y,
-            width: selectionRect.width,
-            height: selectionRect.height
-        )
-
-        showBorder(screenRect: screenRect)
-        showControls(screenRect: screenRect, screen: screen)
-        showPreview(screenRect: screenRect, screen: screen)
+        let rect = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
+        let layout = LongCaptureLayout(selection: rect, visibleFrame: screen.visibleFrame, mode: .scrolling)
+        viewModel.previewVisible = layout.previewOutside
+        showBorder(screenRect: rect, preview: layout.preview)
+        showControls(frame: layout.controls)
         installKeyHandlers()
     }
 
@@ -47,6 +37,9 @@ final class ScrollCaptureOverlay {
     }
 
     func close() {
+        onStart = nil
+        onCancel = nil
+        onDone = nil
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -67,8 +60,6 @@ final class ScrollCaptureOverlay {
         borderWindow = nil
         controlsWindow?.orderOut(nil)
         controlsWindow = nil
-        previewWindow?.orderOut(nil)
-        previewWindow = nil
     }
 
     /// CGWindowIDs of all overlay panels, for excluding from capture.
@@ -76,20 +67,23 @@ final class ScrollCaptureOverlay {
         var ids: [CGWindowID] = []
         if let w = borderWindow { ids.append(CGWindowID(w.windowNumber)) }
         if let w = controlsWindow { ids.append(CGWindowID(w.windowNumber)) }
-        if let w = previewWindow { ids.append(CGWindowID(w.windowNumber)) }
         return ids
+    }
+
+    func handlesKeys(in window: NSWindow?) -> Bool {
+        CaptureKeyboard.accepts(window, for: controlsWindow, borderWindow)
     }
 
     private func installKeyHandlers() {
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
+            guard let self, self.handlesKeys(in: event.window ?? NSApp.keyWindow) else { return event }
 
             switch event.keyCode {
             case 53: // ESC
                 self.onCancel?()
                 return nil // consume the event
             case 36, 76: // Return, keypad Enter
-                self.startCaptureFromKeyboard()
+                self.startCapture()
                 return nil
             default:
                 return event
@@ -99,7 +93,8 @@ final class ScrollCaptureOverlay {
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return } // ESC
             Task { @MainActor in
-                self?.onCancel?()
+                guard let self, self.handlesKeys(in: NSApp.keyWindow) else { return }
+                self.onCancel?()
             }
         }
 
@@ -127,11 +122,15 @@ final class ScrollCaptureOverlay {
                 }
 
                 let overlay = Unmanaged<ScrollCaptureOverlay>.fromOpaque(refcon).takeUnretainedValue()
+                // The tap runs on the main run loop and must decide before consuming the key.
+                guard MainActor.assumeIsolated({ overlay.handlesKeys(in: NSApp.keyWindow) }) else {
+                    return Unmanaged.passUnretained(event)
+                }
                 Task { @MainActor in
                     if keyCode == 53 {
                         overlay.onCancel?()
                     } else {
-                        overlay.startCaptureFromKeyboard()
+                        overlay.startCapture()
                     }
                 }
                 return nil
@@ -148,79 +147,53 @@ final class ScrollCaptureOverlay {
         keyEventTapRunLoopSource = source
     }
 
-    private func startCaptureFromKeyboard() {
+    private func startCapture() {
         guard !viewModel.isCapturing else { return }
         onStart?()
     }
 
-    // MARK: - Border
+    // MARK: - Border and preview
 
-    private func showBorder(screenRect: NSRect) {
-        let inset: CGFloat = 3
-        let borderRect = screenRect.insetBy(dx: -inset, dy: -inset)
-
-        let panel = NSPanel(
-            contentRect: borderRect,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.level = .floating
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
+    private func showBorder(screenRect: NSRect, preview: CGRect) {
+        let borderRect = screenRect.insetBy(dx: -3, dy: -3)
+        let frame = borderRect.union(preview)
+        let panel = makePanel(frame: frame)
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
-        panel.hidesOnDeactivate = false
-
-        let borderView = ScrollCaptureBorderView(frame: NSRect(origin: .zero, size: borderRect.size))
-        panel.contentView = borderView
-
+        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        container.addSubview(ScrollCaptureBorderView(frame: borderRect.offsetBy(dx: -frame.minX, dy: -frame.minY)))
+        // ScreenCaptureKit caches the excluded windows when capture starts.
+        // Keep the preview in the border panel even when it starts collapsed.
+        let host = NSHostingView(rootView: ScrollCapturePreviewView(viewModel: viewModel))
+        host.sizingOptions = []
+        host.frame = preview.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        container.addSubview(host)
+        panel.contentView = container
         self.borderWindow = panel
         panel.orderFrontRegardless()
     }
 
     // MARK: - Controls
 
-    private func showControls(screenRect: NSRect, screen: NSScreen) {
-        let controlsRect = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: screenRect,
-            visibleFrame: screen.visibleFrame
-        )
-
-        let panel = NSPanel(
-            contentRect: controlsRect,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.level = .floating
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
+    private func showControls(frame: CGRect) {
+        let panel = makePanel(frame: frame)
         panel.hasShadow = true
-        panel.hidesOnDeactivate = false
 
         let hostingView = NSHostingView(rootView: ScrollCaptureControlsView(
             viewModel: viewModel,
-            onStart: { [weak self] in self?.onStart?() },
+            onStart: { [weak self] in self?.startCapture() },
             onCancel: { [weak self] in self?.onCancel?() },
             onDone: { [weak self] in self?.onDone?() }
         ))
-        panel.contentView = hostingView
+        panel.installSubtitleContent(hostingView)
 
         self.controlsWindow = panel
         panel.orderFrontRegardless()
     }
 
-    // MARK: - Preview
-
-    private func showPreview(screenRect: NSRect, screen: NSScreen) {
-        guard let previewRect = ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: screenRect,
-            visibleFrame: screen.visibleFrame
-        ) else { return }
-
+    private func makePanel(frame: CGRect) -> NSPanel {
         let panel = NSPanel(
-            contentRect: previewRect,
+            contentRect: frame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -228,15 +201,12 @@ final class ScrollCaptureOverlay {
         panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.ignoresMouseEvents = true
+        panel.sharingType = .none
         panel.hidesOnDeactivate = false
-
-        let hostingView = NSHostingView(rootView: ScrollCapturePreviewView(viewModel: viewModel))
-        panel.contentView = hostingView
-
-        self.previewWindow = panel
-        panel.orderFrontRegardless()
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        return panel
     }
 }
 
@@ -279,6 +249,7 @@ final class ScrollCaptureViewModel {
     var currentHeight: Int = 0
     var frameCount: Int = 0
     var isCapturing: Bool = false
+    var previewVisible = false
 
     var statusText: String {
         if !isCapturing {
@@ -287,7 +258,7 @@ final class ScrollCaptureViewModel {
         if frameCount == 0 {
             return String(localized: "Scroll slowly to capture")
         }
-        return "\(currentHeight)px · \(frameCount) frames"
+        return String(localized: "\(currentHeight) px · Frame \(frameCount)")
     }
 }
 
@@ -300,52 +271,38 @@ struct ScrollCaptureControlsView: View {
     let onDone: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            controlButton(
-                icon: "xmark",
-                label: String(localized: "Cancel"),
-                color: .white.opacity(0.15),
-                action: onCancel
-            )
-
-            if viewModel.isCapturing {
-                controlButton(
-                    icon: "checkmark",
-                    label: String(localized: "Done"),
-                    color: Color.accentColor,
-                    action: onDone
-                )
-            } else {
-                controlButton(
-                    icon: "play.fill",
-                    label: String(localized: "Start Capture"),
-                    color: Color.green,
-                    action: onStart
-                )
-            }
+        ViewThatFits(in: .horizontal) {
+            row(compact: false)
+            row(compact: true)
         }
-        .padding(8)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity)
+        .frame(height: LongCaptureLayout.barHeight)
+        .longCaptureHUD()
     }
 
-    private func controlButton(icon: String, label: String, color: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .semibold))
-                Text(label)
-                    .font(.system(size: 13, weight: .medium))
-                    .fixedSize()
+    private func row(compact: Bool) -> some View {
+        HStack(spacing: 8) {
+            LongCaptureButton("Cancel", "xmark", compact: true, perform: onCancel)
+            LongCaptureButton("Preview", "photo.stack", compact: true,
+                              color: viewModel.previewVisible ? SubtitlePalette.darkAccent : nil) {
+                viewModel.previewVisible.toggle()
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(color)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .accessibilityValue(Text(viewModel.previewVisible ? "On" : "Off"))
+            Text(verbatim: viewModel.statusText)
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: !compact, vertical: false)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .help(viewModel.statusText)
+            if viewModel.isCapturing {
+                LongCaptureButton("Done", "checkmark", compact: compact, color: SubtitlePalette.darkAccent, perform: onDone)
+            } else {
+                LongCaptureButton("Start Capture", "play.fill", compact: compact, color: SubtitlePalette.startCaptureGreen, perform: onStart)
+            }
         }
-        .buttonStyle(.plain)
     }
 }
 
@@ -355,42 +312,20 @@ struct ScrollCapturePreviewView: View {
     let viewModel: ScrollCaptureViewModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            if let image = viewModel.previewImage {
-                // Scale-to-fit: show the entire captured image shrunk to fit the panel
-                GeometryReader { geo in
+        if viewModel.previewVisible {
+            Group {
+                if let image = viewModel.previewImage {
                     Image(nsImage: image)
                         .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: geo.size.width)
-                        .frame(maxHeight: geo.size.height, alignment: .top)
+                        .scaledToFit()
+                } else {
+                    Label("Preview", systemImage: "photo.stack")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                VStack(spacing: 6) {
-                    Image(systemName: "arrow.down.doc")
-                        .font(.system(size: 20))
-                        .foregroundStyle(.tertiary)
-                    Text(viewModel.statusText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
-            HStack {
-                Text(viewModel.statusText)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(.bar)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .longCaptureHUD()
         }
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .environment(\.colorScheme, .dark)
     }
 }

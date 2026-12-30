@@ -32,7 +32,7 @@ final class ScreenSubtitleOverlay {
         let rect = selection.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         self.selection = rect
         visibleFrame = screen.visibleFrame
-        let layout = ScreenSubtitleLayout(selection: rect, visibleFrame: screen.visibleFrame)
+        let layout = LongCaptureLayout(selection: rect, visibleFrame: screen.visibleFrame, mode: .subtitles)
         model = ScreenSubtitleModel(controller: controller, previewVisible: layout.previewOutside)
         controls = SubtitleControlsPanel(contentRect: layout.controls, styleMask: [.borderless, .nonactivatingPanel],
                                          backing: .buffered, defer: false)
@@ -97,8 +97,8 @@ final class ScreenSubtitleOverlay {
             hide()
             return
         }
-        let layout = ScreenSubtitleLayout(
-            selection: selection, visibleFrame: visibleFrame, error: model.controller.message
+        let layout = LongCaptureLayout(
+            selection: selection, visibleFrame: visibleFrame, mode: .subtitles, error: model.controller.message
         )
         if controls.frame != layout.controls { controls.setFrame(layout.controls, display: true) }
         if !border.isVisible { border.orderFrontRegardless() }
@@ -161,10 +161,11 @@ final class ScreenSubtitleOverlay {
         if event.type == .keyUp { return consumedKeys.remove(code) != nil }
         if event.isARepeat { return consumedKeys.contains(code) }
         consumedKeys.remove(code)
-        if let window = event.window, window !== controls, window !== preview, window !== band { return false }
+        let target = event.window ?? NSApp.keyWindow
+        guard CaptureKeyboard.accepts(target, for: controls, preview, band) else { return false }
         guard acceptsKeys, event.modifierFlags.intersection([.command, .control, .shift, .option]).isEmpty,
-              !(event.window?.firstResponder is NSText),
-              (event.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
+              !(target?.firstResponder is NSText),
+              (target?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return false }
         guard code == 53 || (controls.acceptsCaptureKeys && !model.isBusy) else { return false }
         consumedKeys.insert(code)
         if code == 53 || model.controller.isConfirmingDiscard {

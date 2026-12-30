@@ -550,6 +550,13 @@ private struct AllInOneAnnotationCanvasView: View {
                 session.persistWidth(session.textFontSize, for: .text)
             }
         )
+        .annotationToolShortcuts(
+            currentTool: Binding(
+                get: { session.currentTool },
+                set: { session.switchTool($0) }
+            ),
+            isEnabled: !session.isEditingText
+        )
         .background(Color.clear)
     }
 }

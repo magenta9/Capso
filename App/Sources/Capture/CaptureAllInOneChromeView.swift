@@ -10,14 +10,33 @@ enum CaptureAllInOneAction {
     case ocr, pin, upload, save, copy, cancel
 }
 
+extension AllInOneAnnotationSession {
+    var showsUploadControl: Bool {
+        CloudShareAvailability.shared.isAvailable || isUploading || uploadHandle.activity != nil
+    }
+
+    var longCaptureDisabledReason: LocalizedStringResource? {
+        if isEditingText { return "Finish editing text before starting Long Capture." }
+        if !document.objects.isEmpty || document.cropRect != nil {
+            return "Save or undo your annotations before starting Long Capture."
+        }
+        if autoRedactor.isRunning || isUploading {
+            return "Wait for the current operation to finish."
+        }
+        return nil
+    }
+}
+
 @MainActor
 @Observable
 final class CaptureAllInOneChromeState {
     let presets: [CapturePreset]
     var activePreset: CapturePreset
     var optionsRowAboveMainBar = false
+    var scrollingCaptureAvailable = false
     var subtitleCaptureAvailable = false
-    let visibleToolCount: Int
+    var visibleToolCount: Int
+    @ObservationIgnored var onUploadVisibilityChanged: ((Bool) -> Void)?
 
     init(presets: [CapturePreset], activePreset: CapturePreset, visibleToolCount: Int) {
         self.presets = presets
@@ -47,7 +66,7 @@ struct CaptureAllInOneChromeView: View {
             } else {
                 HStack(spacing: 6) {
                     AllInOneCaptureMenu(state: state, onAction: onAction, onPresetSelected: onPresetSelected)
-                    AllInOneActionButton(action: .scrolling, onAction: onAction)
+                    AllInOneLongCaptureMenu(state: state, onAction: onAction)
                     AnnotationToolbarDivider()
                     HStack(spacing: 4) {
                         AllInOneActionButton(action: .ocr, onAction: onAction)
@@ -96,26 +115,15 @@ private struct AllInOneAnnotationChrome: View {
                 optionsRow
             }
         }
-        .annotationToolShortcuts(
-            currentTool: Binding(
-                get: { session.currentTool },
-                set: { session.switchTool($0) }
-            ),
-            isEnabled: !session.isEditingText
-        )
+        .onChange(of: session.showsUploadControl) { _, visible in
+            state.onUploadVisibilityChanged?(visible)
+        }
     }
 
     private var mainBar: some View {
         HStack(spacing: 6) {
-            AllInOneCaptureMenu(
-                state: state, onAction: onAction, onPresetSelected: onPresetSelected,
-                canCaptureSubtitles: session.document.objects.isEmpty && !session.isEditingText
-            )
-            AllInOneActionButton(
-                action: .scrolling,
-                onAction: onAction,
-                isEnabled: session.document.objects.isEmpty && !session.isEditingText
-            )
+            AllInOneCaptureMenu(state: state, onAction: onAction, onPresetSelected: onPresetSelected)
+            AllInOneLongCaptureMenu(state: state, onAction: onAction, reason: session.longCaptureDisabledReason)
             AnnotationToolbarDivider()
             toolGroup
             AnnotationToolbarDivider()
@@ -219,7 +227,7 @@ private struct AllInOneAnnotationChrome: View {
                 UploadProgressButton(activity: activity, size: CGSize(width: 30, height: 28))
             } else if session.isUploading {
                 AnnotationToolbarUploadProgress()
-            } else {
+            } else if CloudShareAvailability.shared.isAvailable {
                 AllInOneActionButton(action: .upload) { action in
                     handleUploadClick { onAction(action) }
                 }
@@ -327,21 +335,50 @@ private struct AllInOneAnnotationChrome: View {
 
 // MARK: - Shared pieces
 
+private struct AllInOneLongCaptureMenu: View {
+    let state: CaptureAllInOneChromeState
+    let onAction: (CaptureAllInOneAction) -> Void
+    var reason: LocalizedStringResource?
+
+    var body: some View {
+        let enabled = reason == nil && (state.scrollingCaptureAvailable || state.subtitleCaptureAvailable)
+        Menu {
+            Button("Scrolling Capture", systemImage: "rectangle.expand.vertical") { onAction(.scrolling) }
+                .disabled(!state.scrollingCaptureAvailable)
+            Button("Subtitle Capture", systemImage: "captions.bubble") { onAction(.subtitles) }
+                .disabled(!state.subtitleCaptureAvailable)
+        } label: {
+            HStack(spacing: 4) {
+                Text("Long Capture")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .frame(width: 90, height: 28)
+            .background(AnnotationToolbarChrome.buttonBackground(isEnabled: enabled))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!enabled)
+        .accessibilityLabel(Text("Long Capture"))
+        .floatingHelp(reason ?? "Long Capture")
+    }
+}
+
 private struct AllInOneActionButton: View {
     let action: CaptureAllInOneAction
     let onAction: (CaptureAllInOneAction) -> Void
-    var isEnabled = true
 
     var body: some View {
         switch action {
-        case .scrolling:
-            button(
-                "rectangle.expand.vertical",
-                help: isEnabled
-                    ? "Capture scrolling content in this selection"
-                    : "Remove annotations to use Scrolling Capture",
-                label: "Scrolling Capture"
-            )
         case .ocr:
             button("text.viewfinder", help: "OCR")
         case .pin:
@@ -354,7 +391,7 @@ private struct AllInOneActionButton: View {
             button("doc.on.doc", help: "Copy selected area (\("⌘C · ⏎ · ⌘⇧C"))", isPrimary: true)
         case .cancel:
             button("xmark", help: "Cancel (\("Esc"))")
-        case .area, .fullscreen, .window, .subtitles, .timer, .recording:
+        case .area, .fullscreen, .window, .scrolling, .subtitles, .timer, .recording:
             EmptyView()
         }
     }
@@ -362,17 +399,15 @@ private struct AllInOneActionButton: View {
     private func button(
         _ systemName: String,
         help: LocalizedStringResource,
-        label: LocalizedStringResource? = nil,
         isPrimary: Bool = false
     ) -> some View {
         AnnotationToolbarIconButton(
             systemName: systemName,
             help: help,
             isPrimary: isPrimary,
-            isEnabled: isEnabled,
             action: { onAction(action) }
         )
-        .accessibilityLabel(Text(label ?? help))
+        .accessibilityLabel(Text(help))
     }
 }
 
@@ -381,16 +416,12 @@ private struct AllInOneCaptureMenu: View {
     let state: CaptureAllInOneChromeState
     let onAction: (CaptureAllInOneAction) -> Void
     let onPresetSelected: (CapturePreset) -> Void
-    var canCaptureSubtitles = true
 
     var body: some View {
         Menu {
             modeButton("Area", icon: "viewfinder", action: .area)
             modeButton("Fullscreen", icon: "display", action: .fullscreen)
             modeButton("Window", icon: "macwindow", action: .window)
-            modeButton("Scrolling", icon: "rectangle.expand.vertical", action: .scrolling)
-            modeButton("Subtitle Capture", icon: "captions.bubble", action: .subtitles)
-                .disabled(!state.subtitleCaptureAvailable || !canCaptureSubtitles)
             modeButton("Timer", icon: "timer", action: .timer)
             modeButton("Recording", icon: "video", action: .recording)
 

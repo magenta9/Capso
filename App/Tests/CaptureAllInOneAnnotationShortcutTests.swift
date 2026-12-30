@@ -242,9 +242,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         for window in NSApp.windows {
             window.contentView?.layoutSubtreeIfNeeded()
         }
-        let canvasWindow = try XCTUnwrap(
-            NSApp.windows.first { $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
-        )
+        let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
         let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
 
         let clickPoint = NSPoint(x: 80, y: 100)
@@ -365,14 +363,13 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             activePreset: .freeform,
             frozenImage: frozenImage
         )
+        defer { toolbar1.close() }
         toolbar1.show()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         for window in NSApp.windows {
             window.contentView?.layoutSubtreeIfNeeded()
         }
-        let canvasWindow1 = try XCTUnwrap(
-            NSApp.windows.first { $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
-        )
+        let canvasWindow1 = try XCTUnwrap(toolbar1.annotationOverlay?.canvasWindow)
         let canvas1 = try XCTUnwrap(canvasWindow1.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         XCTAssertEqual(canvas1.currentTool, .arrow)
 
@@ -410,9 +407,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         for window in NSApp.windows {
             window.contentView?.layoutSubtreeIfNeeded()
         }
-        let canvasWindow2 = try XCTUnwrap(
-            NSApp.windows.first { $0.isVisible && $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
-        )
+        let canvasWindow2 = try XCTUnwrap(toolbar2.annotationOverlay?.canvasWindow)
+        XCTAssertTrue(canvasWindow2.isVisible)
         let canvas2 = try XCTUnwrap(canvasWindow2.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         XCTAssertEqual(canvas2.currentTool, .text)
 
@@ -537,10 +533,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     }
 
     func testCenterLockStillTogglesDuringSelectionCreation() throws {
-        try withCenterLockToolbar(tool: .rectangle) { _, _ in
-            let selection = try XCTUnwrap(NSApp.windows.filter(\.isVisible).compactMap {
-                $0.contentView as? AllInOneSelectionOverlayView
-            }.first)
+        try withCenterLockToolbar(tool: .rectangle) { toolbar, _ in
+            let selection = try XCTUnwrap(toolbar.selectionOverlayView)
             var preview: CGRect?
             selection.onSelectionPreviewChanged = { preview = $0 }
             let end = NSPoint(x: 90, y: 70)
@@ -916,9 +910,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
         document.addObject(redaction)
         document.clearSelection()
-        let selectionView = try XCTUnwrap(NSApp.windows.lazy
-            .filter(\.isVisible)
-            .compactMap { $0.contentView as? AllInOneSelectionOverlayView }.first)
+        let selectionView = try XCTUnwrap(toolbar.selectionOverlayView)
         return RedactionFixture(toolbar: toolbar, selectionView: selectionView, selection: selection)
     }
 

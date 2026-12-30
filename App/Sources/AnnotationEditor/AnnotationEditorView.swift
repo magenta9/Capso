@@ -1,5 +1,6 @@
 // App/Sources/AnnotationEditor/AnnotationEditorView.swift
 import AppKit
+import Combine
 import SwiftUI
 import AnnotationKit
 import CaptureKit
@@ -7,6 +8,8 @@ import OCRKit
 import SharedKit
 
 struct AnnotationEditorView: View {
+    enum SaveCommand { case save, saveAs }
+    let saveCommands: PassthroughSubject<SaveCommand, Never>
     let transfers: EditorUploads
     let initialSourceImage: CGImage
     let document: AnnotationDocument
@@ -17,7 +20,8 @@ struct AnnotationEditorView: View {
     let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
-    let onSave: (AnnotationExport) -> Void
+    let onPendingImageEdits: (Bool) -> Void
+    let onSave: @MainActor (AnnotationExport) async -> Void
     let onSaveAs: (AnnotationExport) -> Void
     let onCopy: (AnnotationExport) -> Void
     let onPin: (AnnotationExport) -> Void
@@ -36,6 +40,7 @@ struct AnnotationEditorView: View {
 
     init(
         sourceImage: CGImage,
+        saveCommands: PassthroughSubject<SaveCommand, Never>,
         transfers: EditorUploads = .init(),
         document: AnnotationDocument,
         autoRedactor: AutoRedactor,
@@ -45,7 +50,8 @@ struct AnnotationEditorView: View {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (AnnotationExport) -> Void,
+        onPendingImageEdits: @escaping (Bool) -> Void,
+        onSave: @escaping @MainActor (AnnotationExport) async -> Void,
         onSaveAs: @escaping (AnnotationExport) -> Void,
         onCopy: @escaping (AnnotationExport) -> Void,
         onPin: @escaping (AnnotationExport) -> Void,
@@ -56,6 +62,7 @@ struct AnnotationEditorView: View {
         onDragEnded: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
+        self.saveCommands = saveCommands
         self.transfers = transfers
         self.initialSourceImage = sourceImage
         self.document = document
@@ -66,6 +73,7 @@ struct AnnotationEditorView: View {
         self.pixelScale = pixelScale
         self.screenshotOutput = screenshotOutput
         self.screenshotFilenameTemplate = screenshotFilenameTemplate
+        self.onPendingImageEdits = onPendingImageEdits
         self.onSave = onSave
         self.onSaveAs = onSaveAs
         self.onCopy = onCopy
@@ -112,12 +120,14 @@ struct AnnotationEditorView: View {
     /// re-editing via double-click).
     @State private var isEditingText = false
     @State private var isUploading = false
+    @State private var isSaving = false
     @State private var beautifySettings = BeautifySettings.saved()
     @State private var showBeautifyPanel = false
     @State private var refreshTrigger = 0
     @State private var zoomScale: CGFloat = 1.0
     @State private var canvasViewportSize: CGSize = .zero
     @State private var isCropMode = false
+    @State private var hasCropDraft = false
     @State private var outputSize: CGSize?
     @State private var commitEditingTrigger = 0
     @State private var dragFileStore = QuickAccessDragFileStore()
@@ -311,7 +321,14 @@ struct AnnotationEditorView: View {
             }
         }
         .background(escapeKeyHandler)
-        .background(saveAsKeyHandler)
+        .onChange(of: hasPendingImageEdits) { _, changed in onPendingImageEdits(changed) }
+        .onReceive(saveCommands) { command in
+            switch command {
+            case .save: save()
+            case .saveAs: saveAs()
+            }
+        }
+        .disabled(isSaving)
         .onDisappear { invalidateDragCache() }
     }
 
@@ -326,15 +343,6 @@ struct AnnotationEditorView: View {
             .opacity(0)
             .accessibilityHidden(true)
             .keyboardShortcut(.escape, modifiers: [])
-    }
-
-    private var saveAsKeyHandler: some View {
-        Button(action: saveAs) { EmptyView() }
-            .buttonStyle(.plain)
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
-            .keyboardShortcut("s", modifiers: [.command, .shift])
     }
 
     private func handleEscape() {
@@ -358,12 +366,18 @@ struct AnnotationEditorView: View {
         }
     }
 
+    // These edits live outside AnnotationDocument until the image is rendered.
+    private var hasPendingImageEdits: Bool {
+        (isCropMode && hasCropDraft) || !sourceTransform.isIdentity || outputSize != nil || beautifySettings.isEnabled
+    }
+
     private var cropEditor: some View {
         CropEditorView(
             sourceImage: sourceImage,
             initialCropRect: document.cropRect,
             initialOutputSize: outputSize,
             canTransformImage: document.objects.isEmpty,
+            hasDraft: $hasCropDraft,
             onCancel: { isCropMode = false },
             onCommit: commitCrop
         )
@@ -385,7 +399,7 @@ struct AnnotationEditorView: View {
             canvasArea
             zoomBar
         }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
+        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText && !isSaving)
     }
 
     private var toolbar: some View {
@@ -426,11 +440,12 @@ struct AnnotationEditorView: View {
                 if let export = dragRenderCache?.export { onDragStarted(export) }
             },
             onDragEnded: onDragEnded,
-            isDragDisabled: isEditingText,
+            isDragDisabled: !canDrag,
             onCancel: onCancel,
             onCrop: {
                 // A crop can rotate or flip the image, which must not happen under new objects.
                 autoRedactor.cancel()
+                hasCropDraft = false
                 isCropMode = true
             },
             presets: presets,
@@ -658,6 +673,7 @@ struct AnnotationEditorView: View {
     }
 
     private func autoRedact() {
+        guard !isSaving else { return }
         autoRedactor.run(
             image: { sourceImage },
             document: document,
@@ -762,8 +778,13 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private var canExport: Bool { !autoRedactor.isRunning && !isCropMode }
+    private var canDrag: Bool { canExport && !isEditingText && !isSaving }
+
     private func renderedOutputImage() -> AnnotationExport? {
-        AnnotationRenderer.export(
+        // The scan may have started after the command, while text was being committed.
+        guard canExport else { return nil }
+        return AnnotationRenderer.export(
             sourceImage: sourceImage, objects: document.objects, cropRect: document.cropRect,
             expandsCanvas: true, sourceTransform: sourceTransform,
             includeAnnotations: includeAnnotations, finish: finishOutput
@@ -791,9 +812,7 @@ struct AnnotationEditorView: View {
     }
 
     private func dragFileURL() -> URL? {
-        guard !isEditingText else {
-            return nil
-        }
+        guard canDrag else { return nil }
         if let fileURL = dragRenderCache?.fileURL,
            FileManager.default.isReadableFile(atPath: fileURL.path) {
             return fileURL
@@ -822,7 +841,7 @@ struct AnnotationEditorView: View {
     }
 
     private func dragPreviewImage() -> NSImage? {
-        guard !isEditingText else { return nil }
+        guard canDrag else { return nil }
         return (dragRenderCache ?? makeDragRenderCache())?.previewImage
     }
 
@@ -846,20 +865,21 @@ struct AnnotationEditorView: View {
     }
 
     private func save() {
+        guard !isSaving, canExport else { return }
         if NSEvent.modifierFlags.contains(.option) {
             saveAs()
             return
         }
         commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onSave(rendered)
-            }
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            if let rendered = renderedOutputImage() { await onSave(rendered) }
         }
     }
 
     private func saveAs() {
-        guard !isCropMode else { return }
+        guard !isSaving, canExport else { return }
         commitEditingTrigger += 1
         DispatchQueue.main.async {
             if let rendered = renderedOutputImage() {
@@ -886,14 +906,13 @@ struct AnnotationEditorView: View {
         }
     }
 
-    /// The editor stays usable during the upload, so it only closes when what was
-    /// uploaded is still what it shows.
     private var hasUploadEdits: Bool {
-        !document.objects.isEmpty || document.cropRect != nil || !sourceTransform.isIdentity || beautifySettings.isEnabled
+        !document.objects.isEmpty || document.cropRect != nil || hasPendingImageEdits
     }
 
+    /// Only close if the editor still shows the uploaded image.
     private func upload() {
-        guard !isUploading else { return }
+        guard !isUploading, !isSaving, canExport, CloudShareAvailability.shared.isAvailable else { return }
         isUploading = true
         commitEditingTrigger += 1
         DispatchQueue.main.async {
@@ -905,7 +924,7 @@ struct AnnotationEditorView: View {
             Task {
                 let uploaded = await onUpload(rendered)
                 isUploading = false
-                guard uploaded, !isEditingText, !isCropMode,
+                guard uploaded, !isEditingText, !isSaving,
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0,
                       renderedOutputImage()?.renderedImage.hasSamePixels(as: rendered.renderedImage) == true else { return }

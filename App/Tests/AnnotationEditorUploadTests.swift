@@ -2,7 +2,7 @@ import AppKit
 import AnnotationKit
 import CaptureKit
 import ExportKit
-import HistoryKit
+@testable import HistoryKit
 @testable import ShareKit
 import SharedKit
 import SQLite3
@@ -265,7 +265,9 @@ final class AnnotationEditorUploadTests: XCTestCase {
         let window = try makeEditor(upload: upload) { closeCount += 1 }
         defer { window.orderOut(nil) }
 
-        try pressCommandU(in: window)
+        XCTAssertFalse(try pressCommandU(in: window))
+        enableCloudShare()
+        XCTAssertTrue(try pressCommandU(in: window))
         try await waitUntil { upload.count == 1 }
         try pressCommandU(in: window)
         try await Task.sleep(for: .milliseconds(100))
@@ -277,6 +279,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
     }
 
     func testFailedUploadKeepsEditorOpenAndCanBeRetried() async throws {
+        enableCloudShare()
         let upload = PendingUpload()
         var closeCount = 0
         let window = try makeEditor(upload: upload) { closeCount += 1 }
@@ -288,6 +291,9 @@ final class AnnotationEditorUploadTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(closeCount, 0)
 
+        CloudShareAvailability.shared.update(with: nil)
+        XCTAssertFalse(try pressCommandU(in: window))
+        enableCloudShare()
         try pressCommandU(in: window)
         try await waitUntil { upload.count == 2 }
         upload.finish(true)
@@ -295,6 +301,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
     }
 
     func testEditsMadeDuringUploadKeepEditorOpen() async throws {
+        enableCloudShare()
         let upload = PendingUpload()
         var closeCount = 0
         let window = try makeEditor(upload: upload) { closeCount += 1 }
@@ -360,6 +367,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
         let gate = PendingUpload()
         let fixture = try Fixture(destination: StubDestination(fails: false, gate: gate))
         defer { fixture.tearDown() }
+        enableCloudShare(using: try XCTUnwrap(fixture.capture.shareCoordinator))
         let screen = try XCTUnwrap(NSScreen.main)
         let frozen = try makeImage(width: 800, height: 600)
         func show() {
@@ -424,7 +432,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
                 XCTAssertEqual(error, .editing)
             }
             switch output {
-            case .save: view.onSave(export)
+            case .save: await view.onSave(export)
             case .saveAs: view.onSaveAs(export)
             case .copy: view.onCopy(export)
             case .pin:
@@ -746,6 +754,826 @@ final class AnnotationEditorUploadTests: XCTestCase {
         }
     }
 
+    func testUploadingAfterRepeatedDragsRetiresOnlyTheOlderStoredImage() async throws {
+        let destination = DelayedUploadDestination()
+        let f = try Fixture(destination: destination)
+        defer { destination.releaseAll(); f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        h.shareCoordinator = f.capture.shareCoordinator
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                   pixelScale: 2, longCaptureSource: .subtitles)
+        f.capture.openAnnotationEditor(source)
+        let editor = try XCTUnwrap(f.capture.annotationWindow)
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        for width in [96, 78] {
+            view.onDragStarted(AnnotationExport(renderedImage: try makeImage(width: width)))
+            view.onDragEnded()
+        }
+        try await waitUntil { h.entries.first?.imageWidth == 78 }
+        let row = try XCTUnwrap(h.entries.first)
+        h.startUpload(row) { XCTFail("Unexpected upload failure \($0)") }
+        let original = try XCTUnwrap(h.uploadActivity(for: row))
+        try await destination.waitFor("original") { destination.keys.count == 1 }
+        let masked = AnnotationExport(renderedImage: try makeImage(width: 40))
+        let replacement = Task { await view.onUpload(masked) }
+        try await destination.waitFor("draft") { h.uploads.draftActivity(row.id) != nil }
+        let cancelled = try XCTUnwrap(original.task).isCancelled
+        XCTAssertTrue(cancelled)
+        destination.finish(0)
+        try await destination.waitFor("replacement") { destination.keys.count == 2 }
+        XCTAssertNil(f.board.string(forType: .string))
+        XCTAssertNil(h.entry(id: row.id)?.cloudURL)
+        destination.finish(1)
+        let success = await replacement.value
+        XCTAssertTrue(success)
+        if cancelled { try await destination.waitFor("cleanup") { !destination.deleted.isEmpty } }
+        XCTAssertEqual(destination.deleted, [destination.keys[0]])
+        try await waitUntil { h.entry(id: row.id)?.imageWidth == 40 }
+        let link = try XCTUnwrap(destination.publicURL(for: destination.keys[1]))
+        XCTAssertEqual(h.entry(id: row.id)?.cloudURL, link.absoluteString)
+        XCTAssertEqual(f.board.string(forType: .string), link.absoluteString)
+        XCTAssertEqual(try f.store.count(), 1)
+    }
+
+    func testQueuedHistoryUploadKeepsTheSelectedPixels() async throws {
+        let destination = DelayedUploadDestination()
+        let f = try Fixture(destination: destination)
+        defer { destination.releaseAll(); f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        let coordinator = try XCTUnwrap(f.capture.shareCoordinator)
+        h.shareCoordinator = coordinator
+        let row = try await savedEntry(in: f)
+        h.loadEntries()
+        let file = try XCTUnwrap(h.fullImageURL(for: row))
+        let selected = try Data(contentsOf: file)
+        let blocker = Task { try await coordinator.upload(file: file, contentType: "image/png") }
+        try await destination.waitFor("blocked queue") { destination.keys.count == 1 }
+        h.startUpload(row) { XCTFail("Unexpected failure: \($0)") }
+        let queued = try XCTUnwrap(h.uploadActivity(for: row))
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(destination.keys.count, 1)
+        let replaced = await h.replaceImage(for: row, with: try makeImage(width: 42), pixelScale: 2).value
+        XCTAssertTrue(replaced)
+        XCTAssertNotEqual(try Data(contentsOf: file), selected)
+        destination.finish(0)
+        _ = try await blocker.value
+        try await destination.waitFor("queued upload") { destination.keys.count == 2 }
+        let sentFile = destination.files[1]
+        XCTAssertEqual(try Data(contentsOf: sentFile), selected)
+        destination.finish(1)
+        _ = try await queued.value()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sentFile.path))
+        XCTAssertNil(try f.store.fetchEntry(id: row.id)?.cloudURL)
+    }
+
+    func testUploadCompletingDuringReplacementOnlyFollowsTheOriginalImage() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        let row = try await savedEntry(in: f)
+        let directory = try XCTUnwrap(h.fullImageURL(for: row)).deletingLastPathComponent()
+        let manager = FileManager.default
+        let mode = try XCTUnwrap(manager.attributesOfItem(atPath: directory.path)[.posixPermissions])
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? manager.setAttributes([.posixPermissions: mode], ofItemAtPath: directory.path) }
+        let original = "https://example.invalid/original"
+        let revision = h.imageRevision(for: row.id)
+        let failed = h.replaceImage(for: row, with: try makeImage(width: 55), pixelScale: 1)
+        h.setCloudURL(id: row.id, url: original, imageRevision: revision)
+        let saved = await failed.value
+        XCTAssertFalse(saved)
+        XCTAssertEqual(try f.store.fetchEntry(id: row.id)?.cloudURL, original)
+        try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: directory.path)
+        let newer = "https://example.invalid/newer"
+        let success = h.replaceImage(for: row, with: try makeImage(width: 56), pixelScale: 1, cloudURL: newer)
+        h.setCloudURL(id: row.id, url: original, imageRevision: revision)
+        let replaced = await success.value
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(try f.store.fetchEntry(id: row.id)?.cloudURL, newer)
+        let last = h.replaceImage(for: row, with: try makeImage(width: 57), pixelScale: 1)
+        try f.store.delete(id: row.id)
+        h.setCloudURL(id: row.id, url: original, imageRevision: h.imageRevision(for: row.id))
+        _ = await last.value
+        XCTAssertNil(try f.store.fetchEntry(id: row.id))
+    }
+
+    func testDeferredFirstUploadCannotOverwriteALaterExportLink() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        let session = HistoryCoordinator.ImageEditSession(history: h)
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                   longCaptureSource: .subtitles)
+        try await f.store.dbQueue.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER delay_link BEFORE UPDATE OF cloudURL ON history_entries
+                BEGIN SELECT RAISE(ABORT, 'link unavailable'); END
+                """)
+        }
+        session.saveLongCapture(source, cloudURL: URL(string: "https://example.invalid/original"))
+        let inserted = await session.write?.value
+        XCTAssertEqual(inserted, true)
+        let row = try XCTUnwrap(h.entry(id: session.id))
+        XCTAssertNil(row.cloudURL)
+        try await f.store.dbQueue.write { try $0.execute(sql: "DROP TRIGGER delay_link") }
+        let newURL = "https://example.invalid/edited"
+        let saved = await h.replaceImage(for: row, with: try makeImage(width: 47), pixelScale: 1,
+                                         cloudURL: newURL).value
+        XCTAssertTrue(saved)
+        h.loadEntries()
+        XCTAssertEqual(try f.store.fetchEntry(id: session.id)?.cloudURL, newURL)
+    }
+
+    func testReopenedCardKeepsUnsavedEditorAndCardUntilDiscardConfirmed() async throws {
+        try await checkSwitchingHistoryEditors(.failedSave)
+    }
+
+    func testReopenedCardRespectsFirstUncommittedTextBeforeSwitchingEditors() async throws {
+        try await checkSwitchingHistoryEditors(.text)
+    }
+
+    func testReopenedCardRespectsUnappliedCropBeforeSwitchingEditors() async throws {
+        try await checkSwitchingHistoryEditors(.crop)
+    }
+
+    private enum FirstEdit { case failedSave, text, crop }
+
+    private func checkSwitchingHistoryEditors(_ edit: FirstEdit) async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.capture.closeAllQuickAccess(); f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        h.settings.quickAccessAutoClose = false
+        let first = try await savedEntry(in: f)
+        let source = CaptureResult(image: try makeImage(width: 68), mode: .area, captureRect: .zero)
+        let id = h.saveCapture(result: source)
+        try await waitUntil { h.entry(id: id) != nil }
+        h.editEntry(first)
+        func active() -> AnnotationEditorWindow? {
+            NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }.first { $0.isVisible }
+        }
+        let editor = try XCTUnwrap(active())
+        defer { active()?.close() }
+        let image = try XCTUnwrap(h.fullImageURL(for: first))
+        let bytes = try Data(contentsOf: image)
+        let card = f.capture.showQuickAccess(for: source, entryID: id, autoUpload: false,
+                                             pasteboard: f.board, historyRevision: 0)
+        try await waitUntil { card.canFollowPointer }
+        var confirmations = 0
+        editor.confirmDiscard = { confirmations += 1; return confirmations == 2 }
+        let crop = CGRect(x: 7, y: 8, width: 76, height: 67)
+        switch edit {
+        case .crop:
+            let area = try await beginCrop(in: editor)
+            let initial = area.cropRect
+            XCTAssertTrue(editor.windowShouldClose(editor))
+            area.onCropRectChanged?(crop)
+            try await waitUntil { area.cropRect == crop }
+            area.onCropRectChanged?(initial)
+            try await waitUntil { area.cropRect == initial }
+            XCTAssertTrue(editor.windowShouldClose(editor))
+            XCTAssertEqual(confirmations, 0)
+            area.onCropRectChanged?(crop)
+            try await waitUntil { area.cropRect == crop }
+            XCTAssertFalse(editor.document.hasUnsavedChanges)
+        case .text:
+            let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+            canvas.currentTool = .text
+            try clickCanvas(canvas, in: editor)
+            let text = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+            XCTAssertTrue(editor.windowShouldClose(editor))
+            XCTAssertEqual(confirmations, 0)
+            text.insertText("First label", replacementRange: NSRange(location: 0, length: 0))
+            XCTAssertFalse(editor.document.hasUnsavedChanges)
+        case .failedSave:
+            let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            editor.document.addObject(ArrowObject(start: .zero, end: CGPoint(x: 32, y: 20)))
+            try FileManager.default.removeItem(at: image)
+            await view.onSave(AnnotationExport(renderedImage: try makeImage(width: 52)))
+            try bytes.write(to: image)
+            XCTAssertTrue(editor.isVisible)
+        }
+        card.onAnnotate?()
+        XCTAssertEqual(confirmations, 1)
+        XCTAssertTrue(card.canFollowPointer)
+        XCTAssertIdentical(active(), editor)
+        switch edit {
+        case .crop:
+            XCTAssertEqual(editor.contentView?.firstSubview(of: CropAreaNSView.self)?.cropRect, crop)
+            XCTAssertNil(editor.document.cropRect)
+        case .text:
+            let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+            XCTAssertTrue(canvas.isEditingText)
+            XCTAssertEqual(canvas.firstSubview(of: NSTextView.self)?.string, "First label")
+        case .failedSave:
+            XCTAssertTrue(editor.document.hasUnsavedChanges)
+        }
+        XCTAssertTrue(f.capture.hasQuickAccess)
+        guard active() === editor else { return }
+        card.onAnnotate?()
+        XCTAssertEqual(confirmations, 2)
+        XCTAssertFalse(editor.isVisible)
+        XCTAssertFalse(f.capture.hasQuickAccess)
+        let next = try XCTUnwrap((active()?.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        XCTAssertEqual(next.initialSourceImage.width, 68)
+        XCTAssertEqual(try Data(contentsOf: image), bytes)
+    }
+
+    private func beginCrop(in editor: AnnotationEditorWindow) async throws -> CropAreaNSView {
+        let root = try XCTUnwrap(editor.contentView)
+        root.layoutSubtreeIfNeeded()
+        func fixedControls(_ view: NSView) -> [CGRect] {
+            if view is NSScrollView { return [] }
+            if view is FloatingTooltipAnchorView { return [view.convert(view.bounds, to: nil)] }
+            return view.subviews.flatMap(fixedControls)
+        }
+        // The first fixed controls in the top row are presets, crop and beautify.
+        func cropButton() -> CGRect? {
+            let frames = fixedControls(root).filter { $0.size == CGSize(width: 30, height: 28) }
+            guard let top = frames.map(\.midY).max() else { return nil }
+            return frames.filter { abs($0.midY - top) < 1 }.sorted { $0.minX < $1.minX }.dropFirst().first
+        }
+        try await waitUntil { cropButton() != nil }
+        let target = try XCTUnwrap(cropButton())
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: target.midX, y: target.midY), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: editor.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+        }
+        try await waitUntil { root.firstSubview(of: CropAreaNSView.self) != nil }
+        return try XCTUnwrap(root.firstSubview(of: CropAreaNSView.self))
+    }
+
+    func testCommandSaveIncludesTheFirstInlineTextAndKeepsItOnFailure() async throws {
+        var exported: AnnotationExport?
+        let editor = AnnotationEditorWindow(
+            image: try makeImage(width: 600, height: 400),
+            screenshotOutput: .init(format: .png, quality: 0.85), screenshotFilenameTemplate: "Screenshot",
+            includeAnnotations: true, onSave: { exported = $0; return false },
+            onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { editor.close() }
+        var offeredSaveAs = false
+        editor.savePanelPresentation = SavePanelPresentation(
+            schedule: { $0() }, chooseURL: { _ in offeredSaveAs = true; return nil }
+        )
+        editor.show()
+        editor.contentView?.layoutSubtreeIfNeeded()
+        let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.currentTool = .text
+        try clickCanvas(canvas, in: editor)
+        let text = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        text.insertText("Draft", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(editor.performKeyEquivalent(with: try editorKey(1, "s", in: editor)))
+        try await waitUntil { exported != nil || offeredSaveAs }
+        XCTAssertFalse(offeredSaveAs)
+        XCTAssertEqual(exported?.snapshot?.annotations.compactMap(\.text), ["Draft"])
+        XCTAssertEqual(editor.document.objects.compactMap { ($0 as? TextObject)?.text }, ["Draft"])
+        XCTAssertTrue(editor.isVisible)
+        exported = nil
+        XCTAssertTrue(editor.performKeyEquivalent(with: try editorKey(1, "S", [.command, .shift], in: editor)))
+        try await waitUntil { offeredSaveAs || exported != nil }
+        XCTAssertTrue(offeredSaveAs)
+        XCTAssertNil(exported)
+        XCTAssertTrue(editor.isVisible)
+        XCTAssertEqual(editor.document.objects.compactMap { ($0 as? TextObject)?.text }, ["Draft"])
+    }
+
+    func testSavingEditorRejectsCanvasChangesAndRestoresInputOnFailure() async throws {
+        for succeeds in [false, true] {
+            let gate = PendingUpload()
+            let image = try makeImage(width: 400, height: 300)
+            let editor = AnnotationEditorWindow(
+                image: image, screenshotOutput: .init(format: .png, quality: 0.85),
+                screenshotFilenameTemplate: "Screenshot", onSave: { _ in await gate.run() },
+                onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+            )
+            defer { gate.finish(false); editor.close() }
+            editor.show()
+            editor.contentView?.layoutSubtreeIfNeeded()
+            let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+            let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            let rect = RectangleObject(rect: CGRect(x: 100, y: 100, width: 50, height: 40))
+            editor.document.addObject(rect)
+            let save = Task { await view.onSave(AnnotationExport(renderedImage: image)) }
+            try await waitUntil { gate.count == 1 }
+            XCTAssertTrue(editor.isSaving)
+            XCTAssertFalse(editor.requestClose())
+            XCTAssertTrue(editor.performKeyEquivalent(with: try editorKey(2, "d", in: editor)))
+            XCTAssertEqual(editor.document.objects.map(\.id), [rect.id])
+            editor.sendEvent(try editorKey(6, "z", in: editor))
+            XCTAssertEqual(editor.document.objects.map(\.id), [rect.id])
+            canvas.keyDown(with: try editorKey(124, "\u{F703}", .function, in: editor))
+            XCTAssertEqual((editor.document.objects.first as? RectangleObject)?.rect.minX, 100)
+            canvas.keyDown(with: try editorKey(51, "\u{7F}", [], in: editor))
+            XCTAssertEqual(editor.document.objects.map(\.id), [rect.id])
+            canvas.currentTool = .counter
+            try clickCanvas(canvas, in: editor)
+            XCTAssertEqual(editor.document.objects.map(\.id), [rect.id])
+            gate.finish(succeeds)
+            await save.value
+            XCTAssertFalse(editor.isSaving)
+            XCTAssertEqual(editor.isVisible, !succeeds)
+            if !succeeds {
+                XCTAssertTrue(editor.performKeyEquivalent(with: try editorKey(2, "d", in: editor)))
+                XCTAssertEqual(editor.document.objects.count, 2)
+                editor.sendEvent(try editorKey(6, "z", in: editor))
+                XCTAssertEqual(editor.document.objects.count, 1)
+            }
+        }
+    }
+
+    private func editorKey(
+        _ code: UInt16, _ value: String, _ flags: NSEvent.ModifierFlags = .command, in window: NSWindow
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false, keyCode: code
+        ))
+    }
+
+    private func clickCanvas(_ canvas: AnnotationCanvasNSView, in editor: AnnotationEditorWindow) throws {
+        let point = canvas.convert(CGPoint(x: 20, y: 20), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: editor.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+        }
+    }
+
+    func testFailedAtomicWritePreservesReopenedCardAndItsLink() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.capture.closeAllQuickAccess(); f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = false
+        h.settings.quickAccessAutoClose = false
+        let row = try await savedEntry(in: f)
+        h.loadEntries()
+        let file = try XCTUnwrap(h.fullImageURL(for: row))
+        let directory = file.deletingLastPathComponent()
+        let bytes = try Data(contentsOf: file)
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions])
+        let revision = h.imageRevision(for: row.id)
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let card = f.capture.showQuickAccess(for: source, entryID: row.id, autoUpload: false,
+                                             pasteboard: f.board, historyRevision: revision)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: directory.path) }
+        let saved = await h.replaceImage(for: row, with: try makeImage(width: 40), pixelScale: 1).value
+        XCTAssertFalse(saved)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: directory.path)
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(h.imageRevision(for: row.id), revision)
+        XCTAssertTrue(h.setCloudURL(id: row.id, url: "https://example.invalid/original", imageRevision: revision))
+        card.onClose?()
+        XCTAssertTrue(f.capture.canReopenQuickAccess)
+        f.capture.reopenQuickAccess()
+        let reopened = NSApp.windows.compactMap { $0 as? QuickAccessWindow }.first { $0.entryID == row.id && $0.isVisible }
+        try XCTUnwrap(reopened).onAnnotate?()
+        let editor = try XCTUnwrap(NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }.first { $0.isVisible })
+        editor.close()
+    }
+
+    func testInitialHistoryFailureCanRetryButDeletingTheLongCaptureIsFinal() async throws {
+        for upload in [false, true] {
+            let f = try Fixture(destination: StubDestination(fails: false))
+            defer { f.tearDown() }
+            let h = f.history
+            h.settings.aiAgentsEnabled = false
+            let session = HistoryCoordinator.ImageEditSession(history: h)
+            let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                       pixelScale: 2, longCaptureSource: .scrolling)
+            let folder = f.store.entriesDirectory.appendingPathComponent(session.id.uuidString)
+            if upload {
+                try await f.store.dbQueue.write { db in
+                    try db.execute(sql: """
+                        CREATE TRIGGER block_insert BEFORE INSERT ON history_entries
+                        BEGIN SELECT RAISE(ABORT, 'insert failed'); END
+                        """)
+                }
+            } else {
+                try Data([1]).write(to: folder)
+            }
+            session.saveLongCapture(source)
+            let inserted = await session.write?.value
+            XCTAssertEqual(inserted, false)
+            XCTAssertEqual(try f.store.count(), 0)
+            if upload {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), "No untracked original may remain")
+                try await f.store.dbQueue.write { try $0.execute(sql: "DROP TRIGGER block_insert") }
+            } else {
+                XCTAssertEqual(try Data(contentsOf: folder), Data([1]))
+                try FileManager.default.removeItem(at: folder)
+            }
+            let crop = try makeImage(width: 42)
+            if upload {
+                let published = await f.capture.uploadEditedImage(
+                    crop, from: source, editor: nil, localLongCapture: session,
+                    handle: h.uploadHandle(for: session.id).draft()
+                )
+                XCTAssertTrue(published)
+            } else {
+                session.saveLongCapture(CaptureResult(image: crop, mode: .area, captureRect: .zero,
+                                                      pixelScale: 2, longCaptureSource: .scrolling))
+            }
+            let retried = await session.write?.value
+            XCTAssertEqual(retried, true)
+            guard let row = try f.store.fetchEntry(id: session.id) else {
+                XCTFail("Missing capture after storage recovered")
+                continue
+            }
+            XCTAssertEqual(row.imageWidth, 42)
+            XCTAssertEqual(row.longCaptureSource, .scrolling)
+            XCTAssertEqual(row.cloudURL != nil, upload)
+            XCTAssertEqual(row.cloudURL, f.board.string(forType: .string))
+            h.deleteEntry(row)
+            session.saveLongCapture(source)
+            let recreated = await session.write?.value
+            XCTAssertEqual(recreated, false)
+            XCTAssertEqual(try f.store.count(), 0)
+        }
+    }
+
+    func testDirectSaveKeepsTheEditorAndRecordsOnlyAfterWritingTheFile() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let blocked = f.store.storageDirectory.appendingPathComponent("export")
+        try Data([1]).write(to: blocked)
+        f.history.settings.setExportLocation(blocked)
+        f.history.settings.screenshotMonthlyFolders = false
+        f.history.settings.aiAgentsEnabled = false
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                   longCaptureSource: .subtitles)
+        f.capture.openAnnotationEditor(source)
+        let editor = try XCTUnwrap(f.capture.annotationWindow)
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        let output = AnnotationExport(renderedImage: try makeImage(width: 45))
+        await view.onSave(output)
+        XCTAssertTrue(editor.isVisible)
+        XCTAssertIdentical(f.capture.annotationWindow, editor)
+        XCTAssertEqual(try Data(contentsOf: blocked), Data([1]))
+        try FileManager.default.removeItem(at: blocked)
+        guard editor.isVisible else { return }
+        let folder = f.store.storageDirectory.appendingPathComponent("ready")
+        f.history.settings.setExportLocation(folder)
+        await view.onSave(output)
+        XCTAssertFalse(editor.isVisible)
+        try await waitUntil { f.history.libraryCount == 1 }
+        XCTAssertEqual(try f.store.fetchAll().first?.imageWidth, 45)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+    }
+
+    func testHistoryEditorPublishesTheCurrentRevisionAndKeepsTheSameRow() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let h = f.history
+        h.shareCoordinator = f.capture.shareCoordinator
+        h.settings.aiAgentsEnabled = false
+        let row = try await savedEntry(in: f)
+        h.loadEntries()
+        h.editEntry(row)
+        let editor = try XCTUnwrap(NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }.first { $0.isVisible })
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        let published = await view.onUpload(AnnotationExport(renderedImage: try makeImage(width: 42)))
+        XCTAssertTrue(published)
+        let link = try XCTUnwrap(f.board.string(forType: .string))
+        let current = try XCTUnwrap(h.entry(id: row.id))
+        XCTAssertEqual(current.imageWidth, 42)
+        XCTAssertEqual(current.cloudURL, link)
+        XCTAssertNotEqual(current.sourceRevision, row.sourceRevision)
+        XCTAssertEqual(try f.store.fetchAll(), [current])
+    }
+
+    func testHistoryEditorCannotUploadOrSaveOverALaterLongCaptureExport() async throws {
+        for queued in [false, true] {
+            let destination = DelayedUploadDestination()
+            let f = try Fixture(destination: destination)
+            defer { destination.releaseAll(); f.tearDown() }
+            let h = f.history
+            h.shareCoordinator = f.capture.shareCoordinator
+            h.settings.aiAgentsEnabled = false
+            let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                       pixelScale: 2, longCaptureSource: .subtitles)
+            f.capture.openAnnotationEditor(source)
+            let direct = try XCTUnwrap(f.capture.annotationWindow)
+            defer { if direct.isVisible { direct.close() } }
+            let original = try XCTUnwrap((direct.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            let export = AnnotationExport(renderedImage: source.image)
+            original.onDragStarted(export)
+            original.onDragEnded()
+            try await waitUntil { h.libraryCount == 1 }
+            let row = try XCTUnwrap(try f.store.fetchAll().first)
+            h.editEntry(row)
+            let second = try XCTUnwrap(NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }
+                .first { $0 !== direct && $0.isVisible })
+            defer { if second.isVisible { second.close() } }
+            let view = try XCTUnwrap((second.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            let upload = Task { await view.onUpload(export) }
+            try await destination.waitFor("history editor upload") { destination.keys.count == 1 }
+            let crop = try makeImage(width: 36)
+            if queued {
+                let replacement = h.replaceImage(for: row, with: crop, pixelScale: 2)
+                destination.finish(0)
+                let saved = await replacement.value
+                XCTAssertTrue(saved)
+            } else {
+                original.onDragStarted(AnnotationExport(renderedImage: crop))
+                original.onDragEnded()
+                try await waitUntil { h.entry(id: row.id)?.imageWidth == 36 }
+                destination.finish(0)
+            }
+            let current = try XCTUnwrap(h.entry(id: row.id))
+            let fullURL = try XCTUnwrap(h.fullImageURL(for: row))
+            let thumbURL = try XCTUnwrap(h.thumbnailURL(for: row))
+            let full = try Data(contentsOf: fullURL)
+            let thumbnail = try Data(contentsOf: thumbURL)
+            let published = await upload.value
+            XCTAssertFalse(published)
+            XCTAssertNil(f.board.string(forType: .string))
+            if !published { try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty } }
+            XCTAssertEqual(destination.deleted, destination.keys)
+            let revision = h.imageRevision(for: row.id)
+            await view.onSave(export)
+            XCTAssertTrue(second.isVisible)
+            XCTAssertEqual(h.imageRevision(for: row.id), revision)
+            XCTAssertEqual(try f.store.fetchAll(), [current])
+            XCTAssertEqual(h.loadFullImage(for: row)?.width, 36)
+            XCTAssertEqual(try Data(contentsOf: fullURL), full)
+            XCTAssertEqual(try Data(contentsOf: thumbURL), thumbnail)
+        }
+    }
+
+    func testPinnedHistoryEditSavesNewFilesWithoutReplacingAnExternalEdit() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.capture.closeAllQuickAccess(); f.tearDown() }
+        let output = f.store.storageDirectory.appendingPathComponent("Export")
+        let settings = f.history.settings
+        settings.aiAgentsEnabled = false
+        settings.screenshotMonthlyFolders = false
+        settings.screenshotOutputFormat = .png
+        settings.screenshotFilenameTemplate = "Screenshot"
+        settings.quickAccessAutoClose = false
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        settings.setExportLocation(output)
+        let oldFile = output.appendingPathComponent("Screenshot.png")
+        let external = Data("changed outside Capso".utf8)
+        try external.write(to: oldFile)
+        let row = try await savedEntry(in: f)
+        f.history.loadEntries()
+        let image = try XCTUnwrap(f.history.loadFullImage(for: row))
+        let source = CaptureResult(image: image, mode: .area, captureRect: .zero, timestamp: row.createdAt)
+        let card = f.capture.showQuickAccess(for: source, entryID: row.id, autoUpload: false, pasteboard: f.board,
+                                             historyRevision: 0)
+        card.onAnnotate?()
+        let editor = try XCTUnwrap(NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }.first { $0.isVisible })
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        view.onPin(AnnotationExport(renderedImage: try makeImage(width: 34)))
+        let pin = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotWindow }.first { $0.isVisible })
+        defer { pin.close() }
+        let menu = try XCTUnwrap(pin.contentView?.menu)
+        let save = try XCTUnwrap(menu.items.firstIndex { $0.action == NSSelectorFromString("saveImage") })
+        menu.performActionForItem(at: save)
+        menu.performActionForItem(at: save)
+        XCTAssertEqual(try Data(contentsOf: oldFile), external)
+        let files = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 3)
+        for file in files where file.lastPathComponent != oldFile.lastPathComponent {
+            XCTAssertEqual(NSImage(contentsOf: file)?.representations.first?.pixelsWide, 34)
+        }
+    }
+
+    func testAgentAttachmentFailureRetiresOriginalImageAndAllowsSafeRetry() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.capture.closeAllQuickAccess(); f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = true
+        h.settings.quickAccessAutoClose = false
+        let row = try await savedEntry(in: f)
+        h.loadEntries()
+        let thumb = try XCTUnwrap(h.thumbnailURL(for: row))
+        let original = try Data(contentsOf: thumb)
+        let drag = try XCTUnwrap(h.dragFileURL(for: row))
+        let image = try XCTUnwrap(h.loadFullImage(for: row))
+        let source = CaptureResult(image: image, mode: .area, captureRect: .zero)
+        _ = f.capture.showQuickAccess(for: source, entryID: row.id, autoUpload: false, pasteboard: f.board)
+        XCTAssertTrue(f.capture.hasQuickAccess)
+        let attachments = thumb.deletingLastPathComponent().appendingPathComponent("annotations.json")
+        try FileManager.default.createDirectory(at: attachments, withIntermediateDirectories: false)
+        try Data([1]).write(to: attachments.appendingPathComponent("block"))
+        h.editEntry(row)
+        func visibleEditor() -> AnnotationEditorWindow? {
+            NSApp.windows.compactMap { $0 as? AnnotationEditorWindow }.first { $0.isVisible }
+        }
+        try await waitUntil { visibleEditor() != nil }
+        let editor = try XCTUnwrap(visibleEditor())
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: view.initialSourceImage, objects: [PixelateObject(rect: CGRect(x: 0, y: 0, width: 20, height: 20))],
+            cropRect: CGRect(x: 0, y: 0, width: 42, height: 80), includeAnnotations: view.includeAnnotations
+        ))
+        await view.onSave(export)
+        XCTAssertTrue(editor.isVisible)
+        let committed = try XCTUnwrap(try f.store.fetchAll().first)
+        XCTAssertEqual(committed.imageWidth, 42)
+        XCTAssertEqual(h.entry(id: row.id), committed)
+        XCTAssertEqual(h.loadFullImage(for: row)?.width, 42)
+        XCTAssertNotEqual(try Data(contentsOf: thumb), original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: drag.path))
+        XCTAssertFalse(f.capture.hasQuickAccess)
+        XCTAssertFalse(f.capture.canReopenQuickAccess)
+        do {
+            _ = try await h.agentCapture(id: row.id)
+            XCTFail("A partial save exposed the original image")
+        } catch { XCTAssertTrue(error == .editing || error == .unavailable) }
+        try FileManager.default.removeItem(at: attachments)
+        await view.onSave(export)
+        XCTAssertFalse(editor.isVisible)
+        XCTAssertEqual(try f.store.fetchAll().map(\.id), [row.id])
+        XCTAssertEqual(h.entry(id: row.id)?.imageWidth, 42)
+        XCTAssertEqual(h.entry(id: row.id)?.agentState, .unavailable)
+    }
+
+    func testDeletingOrReplacingDraggedLongCaptureRejectsLateUpload() async throws {
+        enum Change: CaseIterable { case delete, batch, clear, replaced, replacing }
+        for change in Change.allCases {
+            let destination = DelayedUploadDestination()
+            let f = try Fixture(destination: destination)
+            defer { destination.releaseAll(); f.tearDown() }
+            let h = f.history
+            h.settings.aiAgentsEnabled = false
+            let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero,
+                                       pixelScale: 2, longCaptureSource: .subtitles)
+            f.capture.openAnnotationEditor(source)
+            let editor = try XCTUnwrap(f.capture.annotationWindow)
+            defer { if editor.isVisible { editor.close() } }
+            let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            let export = AnnotationExport(renderedImage: source.image)
+            view.onDragStarted(export)
+            view.onDragEnded()
+            try await waitUntil { h.libraryCount == 1 }
+            let row = try XCTUnwrap(try f.store.fetchAll().first)
+            let upload = Task { await view.onUpload(export) }
+            try await destination.waitFor("long capture upload") { destination.keys.count == 1 }
+            XCTAssertNotNil(h.uploadActivity(for: row))
+            switch change {
+            case .delete: h.deleteEntry(row)
+            case .batch:
+                h.saveCapture(result: source)
+                try await waitUntil { h.libraryCount == 2 }
+                h.deleteEntries(try f.store.fetchAll())
+            case .clear: h.clearAll()
+            case .replaced, .replacing:
+                let replacement = h.replaceImage(for: row, with: try makeImage(width: 42), pixelScale: 2,
+                                                  cloudURL: "https://example.invalid/redacted.png")
+                if change == .replacing { destination.finish(0) }
+                let saved = await replacement.value
+                XCTAssertTrue(saved)
+            }
+            let expected = try f.store.fetchAll()
+            let original = try h.fullImageURL(for: row).map { try Data(contentsOf: $0) }
+            let thumbnail = try h.thumbnailURL(for: row).map { try Data(contentsOf: $0) }
+            if change != .replacing { destination.finish(0) }
+            let published = await upload.value
+            XCTAssertFalse(published, "\(change)")
+            XCTAssertNil(f.board.string(forType: .string))
+            if !published { try await destination.waitFor("remote cleanup") { !destination.deleted.isEmpty } }
+            XCTAssertEqual(destination.deleted, destination.keys)
+            XCTAssertEqual(try f.store.fetchAll(), expected)
+            XCTAssertEqual(try h.fullImageURL(for: row).map { try Data(contentsOf: $0) }, original)
+            XCTAssertEqual(try h.thumbnailURL(for: row).map { try Data(contentsOf: $0) }, thumbnail)
+            if change == .delete {
+                let previous = Set(NSApp.windows.compactMap { $0 as? ToastWindow })
+                f.capture.shareCoordinator = ShareCoordinator(pasteboard: f.board, destination: StubDestination(fails: false))
+                let retried = await view.onUpload(export)
+                XCTAssertFalse(retried)
+                XCTAssertTrue(NSApp.windows.compactMap { $0 as? ToastWindow }.contains { !previous.contains($0) && $0.isVisible })
+                XCTAssertNil(f.board.string(forType: .string))
+            }
+        }
+    }
+
+    func testQueuedLongCaptureExportCannotUndoAnotherEditorsSave() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let h = f.history
+        let session = HistoryCoordinator.ImageEditSession(history: h)
+        let source = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero, longCaptureSource: .subtitles)
+        session.saveLongCapture(source)
+        _ = await session.write?.value
+        let crop = CaptureResult(image: try makeImage(width: 77), mode: .area, captureRect: .zero, longCaptureSource: .subtitles)
+        session.saveLongCapture(crop)
+        _ = await session.write?.value
+        let row = try XCTUnwrap(h.entry(id: session.id))
+        XCTAssertEqual(row.imageWidth, 77)
+        let replacement = h.replaceImage(for: row, with: try makeImage(width: 42), pixelScale: 2)
+        session.saveLongCapture(source)
+        let saved = await replacement.value
+        XCTAssertTrue(saved)
+        let queued = await session.write?.value
+        XCTAssertEqual(queued, false)
+        XCTAssertEqual(h.entry(id: row.id)?.imageWidth, 42)
+        XCTAssertEqual(h.loadFullImage(for: row)?.width, 42)
+    }
+
+    func testTurningAgentsOffBeforeLongCaptureExportKeepsOnePrivateLocalCopy() async throws {
+        let f = try Fixture(destination: StubDestination(fails: false))
+        defer { f.tearDown() }
+        let h = f.history
+        h.settings.aiAgentsEnabled = true
+        let source = CaptureResult(image: try makeImage(), mode: .scrolling, captureRect: .zero,
+                                   appName: "Player", pixelScale: 2, longCaptureSource: .scrolling)
+        f.capture.openAnnotationEditor(source)
+        let editor = try XCTUnwrap(f.capture.annotationWindow)
+        defer { if editor.isVisible { editor.close() } }
+        let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+        XCTAssertTrue(view.includeAnnotations)
+        h.settings.aiAgentsEnabled = false
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: source.image, objects: [], includeAnnotations: view.includeAnnotations
+        ))
+        view.onDragStarted(export)
+        view.onDragEnded()
+        try await waitUntil { h.libraryCount == 1 }
+        let first = try XCTUnwrap(try f.store.fetchAll().first)
+        h.settings.aiAgentsEnabled = true
+        let crop = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: source.image, objects: [], cropRect: CGRect(x: 0, y: 0, width: 42, height: 60),
+            includeAnnotations: view.includeAnnotations
+        ))
+        view.onCopy(crop)
+        try await waitUntil { h.entry(id: first.id)?.imageWidth == 42 }
+        let rows = try f.store.fetchAll()
+        XCTAssertEqual(rows.map(\.id), [first.id])
+        XCTAssertEqual(rows.first?.longCaptureSource, .scrolling)
+        XCTAssertEqual(try XCTUnwrap(rows.first).createdAt.timeIntervalSince(source.timestamp), 0, accuracy: 0.001)
+        XCTAssertEqual(rows.first?.sourceAppName, source.appName)
+        XCTAssertEqual(rows.first?.agentState, .unavailable)
+        let url = try XCTUnwrap(h.fullImageURL(for: first))
+        XCTAssertEqual(ImagePixelScale.ofImageFile(at: url), 2, accuracy: 0.01)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path).sorted(),
+                       ["capture.png", "thumbnail.jpg"])
+        do {
+            _ = try await h.agentCapture(id: first.id)
+            XCTFail("Re-enabling Agent exposed a private capture")
+        } catch { XCTAssertTrue(error == .beforeActivation || error == .unavailable) }
+    }
+
+    func testLongCaptureDragThenCopyOrUploadUpdatesOneLocalRow() async throws {
+        for origin in [LongCaptureSource.subtitles, .scrolling] {
+            let f = try Fixture(destination: StubDestination(fails: false))
+            defer { f.tearDown() }
+            f.history.settings.aiAgentsEnabled = false
+            let source = CaptureResult(
+                image: try makeImage(), mode: origin == .scrolling ? .scrolling : .area, captureRect: .zero,
+                appName: "Player", timestamp: Date(timeIntervalSince1970: 1_770_000_000), pixelScale: 2,
+                longCaptureSource: origin
+            )
+            f.capture.openAnnotationEditor(source)
+            let editor = try XCTUnwrap(f.capture.annotationWindow)
+            defer { if editor.isVisible { editor.close() } }
+            let view = try XCTUnwrap((editor.contentView as? NSHostingView<AnnotationEditorView>)?.rootView)
+            view.onDragStarted(AnnotationExport(renderedImage: source.image))
+            view.onDragEnded()
+            let latest = AnnotationExport(renderedImage: try makeImage(width: 40))
+            if origin == .scrolling {
+                let uploaded = await view.onUpload(latest)
+                XCTAssertTrue(uploaded)
+            } else {
+                view.onCopy(latest)
+            }
+            try await waitUntil {
+                try f.store.fetchAll().contains { $0.imageWidth == 40 && (origin == .subtitles || $0.cloudURL != nil) }
+            }
+            let rows = try f.store.fetchAll()
+            XCTAssertEqual(rows.count, 1)
+            let row = try XCTUnwrap(rows.first)
+            XCTAssertEqual(row.longCaptureSource, origin)
+            XCTAssertEqual(row.createdAt, source.timestamp)
+            XCTAssertEqual(row.sourceAppName, source.appName)
+            XCTAssertNil(row.annotationFileName)
+            XCTAssertEqual(row.agentState, .unavailable)
+            let url = try XCTUnwrap(f.history.fullImageURL(for: row))
+            XCTAssertEqual(ImagePixelScale.ofImageFile(at: url), 2, accuracy: 0.01)
+            XCTAssertEqual(f.history.loadFullImage(for: row)?.width, 40)
+            let files = try FileManager.default.contentsOfDirectory(atPath: f.store.entriesDirectory.path)
+            XCTAssertEqual(files, [row.id.uuidString])
+        }
+    }
+
     func testUploadedEditGetsItsOwnHistoryEntryWithTheLink() async throws {
         let fixture = try Fixture(destination: StubDestination(fails: false))
         defer { fixture.tearDown() }
@@ -855,6 +1683,13 @@ final class AnnotationEditorUploadTests: XCTestCase {
         return try XCTUnwrap(try fixture.store.fetchAll().first)
     }
 
+    private func enableCloudShare(
+        using coordinator: ShareCoordinator = ShareCoordinator(destination: StubDestination(fails: false))
+    ) {
+        CloudShareAvailability.shared.update(with: coordinator)
+        addTeardownBlock { @MainActor in CloudShareAvailability.shared.update(with: nil) }
+    }
+
     private func makeEditor(upload: PendingUpload, onClose: @escaping () -> Void) throws -> AnnotationEditorWindow {
         let window = AnnotationEditorWindow(
             image: try makeImage(),
@@ -871,6 +1706,7 @@ final class AnnotationEditorUploadTests: XCTestCase {
     private func makeAllInOne(
         upload: PendingUpload
     ) throws -> (toolbar: CaptureAllInOneToolbarWindow, finished: Counter) {
+        enableCloudShare()
         let toolbar = CaptureAllInOneToolbarWindow(
             selectionRect: CGRect(x: 100, y: 300, width: 240, height: 160),
             screen: try XCTUnwrap(NSScreen.main),
@@ -884,9 +1720,10 @@ final class AnnotationEditorUploadTests: XCTestCase {
         return (toolbar, finished)
     }
 
-    private func pressCommandU(in window: NSWindow) throws {
+    @discardableResult
+    private func pressCommandU(in window: NSWindow) throws -> Bool {
         window.contentView?.layoutSubtreeIfNeeded()
-        _ = window.performKeyEquivalent(with: try commandU(windowNumber: window.windowNumber))
+        return window.performKeyEquivalent(with: try commandU(windowNumber: window.windowNumber))
     }
 
     private func sendCommandU() throws {
@@ -967,6 +1804,7 @@ private struct Fixture {
 
     func tearDown() {
         UserDefaults().removePersistentDomain(forName: suite)
+        XCTAssertNoThrow(try store.dbQueue.close())
         try? FileManager.default.removeItem(at: directory)
         board.releaseGlobally()
     }

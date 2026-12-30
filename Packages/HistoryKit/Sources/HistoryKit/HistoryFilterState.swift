@@ -77,6 +77,13 @@ public struct HistoryFilterState: Equatable, Sendable {
     public var app: String?
     public var search = ""
 
+    public var forRecordings: Self {
+        var result = self
+        result.app = nil
+        result.status.subtract([.annotated, .redacted])
+        return result
+    }
+
     public init() {}
 
     public var isActive: Bool {

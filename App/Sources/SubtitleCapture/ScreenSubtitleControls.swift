@@ -4,14 +4,18 @@ import KeyboardShortcuts
 import SubtitleKit
 import SwiftUI
 
-struct ScreenSubtitleLayout {
+struct LongCaptureLayout {
+    enum Mode { case scrolling, subtitles }
+
+    static let barHeight: CGFloat = 44
     let controls: CGRect
     let preview: CGRect
     let previewOutside: Bool
 
-    init(selection: CGRect, visibleFrame: CGRect, error: String? = nil) {
-        let safe = visibleFrame.insetBy(dx: 8, dy: 8)
-        let width = min(680, safe.width)
+    init(selection: CGRect, visibleFrame: CGRect, mode: Mode, error: String? = nil) {
+        let margin = ScrollCaptureOverlayPlacement.defaultMargin
+        let safe = visibleFrame.insetBy(dx: margin, dy: margin)
+        let width = min(mode == .scrolling ? 420 : 680, safe.width)
         let extra = error.map {
             let text = NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 12)])
             let bounds = text.boundingRect(
@@ -23,33 +27,44 @@ struct ScreenSubtitleLayout {
         } ?? 0
         var bar = ScrollCaptureOverlayPlacement.controlsFrame(
             selectionRect: selection, visibleFrame: visibleFrame,
-            controlsSize: CGSize(width: width, height: 44 + extra)
+            controlsSize: CGSize(width: width, height: Self.barHeight + extra)
         )
         // On a fullscreen movie, keep the bottom subtitle strip clear.
         if bar.intersects(selection) { bar.origin.y = safe.maxY - bar.height }
         controls = bar
 
-        let gap: CGFloat = 12
+        let gap = ScrollCaptureOverlayPlacement.defaultPreviewGap
+        let minimumWidth = mode == .scrolling ? ScrollCaptureOverlayPlacement.defaultPreviewWidth : 240
         let right = safe.maxX - selection.maxX - gap
         let left = selection.minX - safe.minX - gap
-        let outside = max(right, left) >= 240
-        let useRight = right >= 240
-        let previewWidth = min(296, outside ? (useRight ? right : left) : min(260, safe.width))
-        let x = useRight ? selection.maxX + gap : (outside ? selection.minX - gap - previewWidth : safe.maxX - previewWidth)
+        let maxWidth: CGFloat = mode == .scrolling ? minimumWidth : 296
+        let x, previewWidth: CGFloat
+        if right >= minimumWidth {
+            previewWidth = min(maxWidth, safe.width, right)
+            x = selection.maxX + gap
+        } else if left >= minimumWidth {
+            previewWidth = min(maxWidth, safe.width, left)
+            x = selection.minX - gap - previewWidth
+        } else {
+            previewWidth = min(maxWidth, safe.width, 260)
+            x = safe.maxX - previewWidth
+        }
+        let maxHeight = mode == .scrolling ? ScrollCaptureOverlayPlacement.defaultMaxPreviewHeight : safe.height
+        let height = min(maxHeight, safe.height, max(232, selection.height))
         var panel = CGRect(
-            x: x, y: max(safe.minY, min(selection.maxY, safe.maxY) - max(232, selection.height)),
-            width: previewWidth, height: min(safe.height, max(232, selection.height))
+            x: min(max(x, safe.minX), safe.maxX - previewWidth),
+            y: max(safe.minY, min(selection.maxY, safe.maxY) - height),
+            width: previewWidth, height: height
         )
-        panel.origin.y = min(panel.minY, safe.maxY - panel.height)
         if panel.intersects(bar) {
             let above = safe.maxY - bar.maxY - gap
             let below = bar.minY - safe.minY - gap
-            let height = min(panel.height, max(above, below))
+            let height = min(panel.height, max(0, above, below))
             panel.origin.y = below >= above ? bar.minY - gap - height : bar.maxY + gap
             panel.size.height = height
         }
         preview = panel
-        previewOutside = outside
+        previewOutside = max(right, left) >= minimumWidth
     }
 }
 
@@ -60,12 +75,12 @@ struct ScreenSubtitleControls: View {
     var body: some View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                row(compact: false).fixedSize(horizontal: true, vertical: false)
+                row(compact: false)
                 row(compact: true)
             }
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity)
-            .frame(height: 44)
+            .frame(height: LongCaptureLayout.barHeight)
             if let message = controller.message {
                 Text(verbatim: message)
                     .font(.system(size: 12))
@@ -77,7 +92,7 @@ struct ScreenSubtitleControls: View {
                     .help(message)
             }
         }
-        .subtitleHUD()
+        .longCaptureHUD()
     }
 
     private var modeBinding: Binding<SubtitleCaptureController.Mode> {
@@ -88,58 +103,74 @@ struct ScreenSubtitleControls: View {
         HStack(spacing: 8) {
             if controller.isConfirmingDiscard {
                 if !compact { Text("Discard your edits?") }
-                action("Keep Editing", "arrow.uturn.backward", compact: compact, perform: model.cancel)
-                action("Discard", "trash", compact: compact, color: SubtitlePalette.destructiveRed, perform: controller.confirmDiscard)
+                LongCaptureButton("Keep Editing", "arrow.uturn.backward", compact: compact, perform: model.cancel)
+                LongCaptureButton("Discard", "trash", compact: compact, color: SubtitlePalette.destructiveRed, perform: controller.confirmDiscard)
             } else if model.isAdjusting {
-                action("Cancel", "xmark", compact: compact, perform: model.cancel)
-                action("Reset", "arrow.counterclockwise", compact: compact, perform: model.resetBand)
-                action("Apply", "checkmark", compact: compact, color: SubtitlePalette.darkAccent, perform: model.applyBand)
+                LongCaptureButton("Cancel", "xmark", compact: compact, perform: model.cancel)
+                LongCaptureButton("Reset", "arrow.counterclockwise", compact: compact, perform: model.resetBand)
+                LongCaptureButton("Apply", "checkmark", compact: compact, color: SubtitlePalette.darkAccent, perform: model.applyBand)
             } else {
-                action("Cancel", "xmark", compact: true, perform: model.cancel)
+                LongCaptureButton("Cancel", "xmark", compact: true, perform: model.cancel)
                     .disabled(controller.activity == .exporting || controller.activity == .choosingFile)
-                if !compact {
+                LongCaptureButton(
+                    "Preview", "photo.stack", compact: true,
+                    color: model.previewVisible ? SubtitlePalette.darkAccent : nil, perform: model.togglePreview
+                )
+                .accessibilityValue(Text(model.previewVisible ? "On" : "Off"))
+                if model.phase == .capturing {
                     HStack(spacing: 4) {
-                        Text("Subtitles")
-                        Text(verbatim: "· \(controller.session.stack.strips.count)")
+                        if compact {
+                            Image(systemName: "captions.bubble")
+                        } else {
+                            Text("Subtitles")
+                        }
+                        Text(verbatim: "\(controller.session.stack.strips.count)")
                             .monospacedDigit()
                     }
                     .font(.system(size: 12, weight: .semibold))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Subtitles")
+                    .accessibilityValue(Text(verbatim: "\(controller.session.stack.strips.count)"))
+                } else if !compact {
+                    Text("Subtitle Capture").font(.system(size: 12, weight: .semibold))
                 }
-                action("Preview", "photo.stack", compact: true, color: model.previewVisible ? SubtitlePalette.darkAccent : nil,
-                       perform: model.togglePreview)
-                if !compact {
+                Spacer(minLength: 0)
+                if !compact || model.phase == .ready {
                     SubtitleModePicker(options: [
                         .init(value: SubtitleCaptureController.Mode.manual, label: String(localized: "Manual")),
                         .init(value: .automatic, label: String(localized: "Auto")),
                     ], selection: modeBinding, controlHeight: 28)
                     .frame(width: 118)
                     .disabled(model.isBusy)
+                }
+                if !compact {
                     if model.phase == .ready {
-                        action("Reset", "arrow.counterclockwise", compact: true, perform: model.resetBand)
+                        LongCaptureButton("Reset", "arrow.counterclockwise", compact: true, perform: model.resetBand)
                             .disabled(model.isBusy)
                     } else {
-                        action("Subtitle Strip", "crop", compact: true, perform: model.adjustBand)
+                        LongCaptureButton("Subtitle Strip", "crop", compact: true, perform: model.adjustBand)
                             .disabled(controller.activity != .idle)
                     }
                 }
                 more(compact: compact)
                 if model.phase == .ready {
-                    action("Start Capture", "play.fill", compact: compact,
-                           color: SubtitlePalette.startCaptureGreen, perform: model.start)
-                        .disabled(model.isBusy)
+                    LongCaptureButton(
+                        "Start Capture", "play.fill", compact: compact, color: SubtitlePalette.startCaptureGreen, perform: model.start
+                    )
+                    .disabled(model.isBusy)
                 } else {
                     if controller.mode == .manual {
-                        action("Append Subtitle", "plus", compact: compact, perform: controller.capture)
+                        LongCaptureButton("Append Subtitle", "plus", compact: compact, perform: controller.capture)
                             .help([String(localized: "Append Subtitle"), KeyboardShortcuts.getShortcut(for: .appendSubtitle)?.description]
                                 .compactMap { $0 }.joined(separator: "  "))
                             .disabled(!controller.canCapture)
                     } else if controller.activity == .scanning {
-                        action("Pause", "pause.fill", compact: compact, perform: controller.capture)
+                        LongCaptureButton("Pause", "pause.fill", compact: compact, perform: controller.capture)
                     } else {
-                        action("Resume", "play.fill", compact: compact, perform: controller.capture)
+                        LongCaptureButton("Resume", "play.fill", compact: compact, perform: controller.capture)
                             .disabled(!controller.canCapture)
                     }
-                    action("Done", "checkmark", compact: compact, color: SubtitlePalette.darkAccent) { model.finish(.done) }
+                    LongCaptureButton("Done", "checkmark", compact: compact, color: SubtitlePalette.darkAccent) { model.finish(.done) }
                         .disabled(!model.canExport)
                 }
                 if model.isBusy { ProgressView().controlSize(.small) }
@@ -151,13 +182,13 @@ struct ScreenSubtitleControls: View {
     private func more(compact: Bool) -> some View {
         Menu {
             if compact {
-                Picker("Subtitle Capture", selection: modeBinding) {
-                    Text("Manual").tag(SubtitleCaptureController.Mode.manual)
-                    Text("Automatic").tag(SubtitleCaptureController.Mode.automatic)
-                }
                 if model.phase == .ready {
                     Button("Reset", systemImage: "arrow.counterclockwise", action: model.resetBand)
                 } else {
+                    Picker("Subtitle Capture", selection: modeBinding) {
+                        Text("Manual").tag(SubtitleCaptureController.Mode.manual)
+                        Text("Automatic").tag(SubtitleCaptureController.Mode.automatic)
+                    }
                     Button("Subtitle Strip", systemImage: "crop", action: model.adjustBand)
                         .disabled(controller.activity != .idle)
                 }
@@ -178,11 +209,27 @@ struct ScreenSubtitleControls: View {
         .help("More")
         .disabled(!model.canExport)
     }
+}
 
-    private func action(
+struct LongCaptureButton: View {
+    let title: LocalizedStringKey
+    let icon: String
+    let compact: Bool
+    let color: Color?
+    let perform: () -> Void
+
+    init(
         _ title: LocalizedStringKey, _ icon: String, compact: Bool,
         color: Color? = nil, perform: @escaping () -> Void
-    ) -> some View {
+    ) {
+        self.title = title
+        self.icon = icon
+        self.compact = compact
+        self.color = color
+        self.perform = perform
+    }
+
+    var body: some View {
         Button(action: perform) {
             HStack(spacing: 5) {
                 Image(systemName: icon).frame(width: 14)
@@ -227,7 +274,7 @@ struct ScreenSubtitlePreview: View {
             }
             .padding(8)
         }
-        .subtitleHUD()
+        .longCaptureHUD()
     }
 
     private func output(_ title: LocalizedStringKey, _ icon: String, perform: @escaping () -> Void) -> some View {
@@ -244,8 +291,8 @@ struct ScreenSubtitlePreview: View {
     }
 }
 
-private extension View {
-    func subtitleHUD() -> some View {
+extension View {
+    func longCaptureHUD() -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return background(SubtitlePalette.darkHUDFill, in: shape)
             .clipShape(shape)

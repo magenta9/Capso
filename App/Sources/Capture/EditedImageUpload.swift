@@ -14,7 +14,7 @@ enum EditedImageUpload {
         output: ScreenshotOutputOptions,
         using coordinator: ShareCoordinator,
         progress: @escaping @MainActor (UploadProgress) -> Void = { _ in },
-        commit: @MainActor (URL) -> Void = { _ in }
+        commit: @MainActor (URL) throws -> Void = { _ in }
     ) async throws -> URL {
         // Encode + write off the main actor so large images don't block the UI.
         try Task.checkCancellation()
@@ -52,7 +52,8 @@ enum EditedImageUpload {
         using coordinator: ShareCoordinator?,
         networkPolicy: NetworkPolicy,
         editor: NSWindow?,
-        handle: UploadRegistry.Handle = .init()
+        handle: UploadRegistry.Handle = .init(),
+        session: HistoryCoordinator.ImageEditSession? = nil
     ) async -> URL? {
         guard !networkPolicy.isOffline else {
             showFailure(.offline, editor: editor)
@@ -71,10 +72,14 @@ enum EditedImageUpload {
         }
 
         do {
-            let activity = handle.start { activity in
-                try await upload(image, pixelScale: pixelScale, output: output, using: coordinator, progress: activity.report)
+            let validate = await session?.uploadValidation()
+            let sourceRevision = try validate?()
+            let activity = handle.start(validatedDraftSource: sourceRevision) { activity in
+                try await upload(image, pixelScale: pixelScale, output: output, using: coordinator,
+                                 progress: activity.report, commit: { _ in _ = try validate?() })
             }
             let url = try await activity.value()
+            _ = try validate?()
             showToast(
                 String(localized: "Link copied to clipboard."),
                 icon: "checkmark.circle.fill",

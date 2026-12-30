@@ -201,6 +201,13 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertFalse(SettingsSearch.matches("updates", includeUpdates: false).contains { $0.group == "Updates" })
     }
 
+    func testCloudShareSetupRemainsSearchableWithoutTheUploadShortcut() {
+        XCTAssertTrue(labels("cloud").contains("Cloud Share"))
+        XCTAssertFalse(labels("cloud").contains("Capture and Share to Cloud"))
+        let configured = SettingsSearch.matches("cloud", includeUpdates: true, sharingAvailable: true)
+        XCTAssertTrue(configured.contains { $0.tab == .shortcuts && $0.label == "Capture and Share to Cloud" })
+    }
+
     func testUniqueDestinations() {
         let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
         XCTAssertEqual(keys.count, Set(keys).count)

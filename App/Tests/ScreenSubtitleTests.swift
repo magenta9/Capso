@@ -1,6 +1,7 @@
 import AppKit
 import KeyboardShortcuts
 import SubtitleKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
@@ -176,26 +177,78 @@ final class ScreenSubtitleTests: XCTestCase {
         XCTAssertEqual(editor.activity, .closed)
     }
 
+    func testNarrowScrollingControlsKeepPreviewAndCaptureActionsAccessible() throws {
+        let model = ScrollCaptureViewModel()
+        let bar = CGRect(x: 100, y: 100, width: 304, height: 44)
+        let panel = NSPanel(contentRect: bar, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer { panel.orderOut(nil) }
+        var actions: [String] = []
+        panel.installSubtitleContent(NSHostingView(rootView: ScrollCaptureControlsView(
+            viewModel: model,
+            onStart: {
+                actions.append("start")
+                model.isCapturing = true
+            },
+            onCancel: { actions.append("cancel") },
+            onDone: { actions.append("done") }
+        )))
+        panel.orderFrontRegardless()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        func click(x: CGFloat) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: CGPoint(x: x, y: bar.height / 2), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        try click(x: bar.width - 24)
+        XCTAssertTrue(model.isCapturing)
+        model.currentHeight = 30_000
+        model.frameCount = 404
+        try click(x: 60)
+        XCTAssertTrue(model.previewVisible)
+        try click(x: 60)
+        XCTAssertFalse(model.previewVisible)
+        try click(x: bar.width - 24)
+        try click(x: 24)
+        XCTAssertEqual(actions, ["start", "done", "cancel"])
+    }
+
     func testControlsAndPreviewStayOnTheSelectedDisplay() {
         let display = CGRect(x: -1440, y: -300, width: 1440, height: 870)
-        let left = CGRect(x: -1340, y: -160, width: 900, height: 620)
+        let center = CGRect(x: -1020, y: -160, width: 600, height: 620)
         let right = CGRect(x: -960, y: -160, width: 900, height: 620)
-        let a = ScreenSubtitleLayout(selection: left, visibleFrame: display)
-        let b = ScreenSubtitleLayout(selection: right, visibleFrame: display)
-        XCTAssertTrue(a.previewOutside)
-        XCTAssertTrue(b.previewOutside)
-        XCTAssertGreaterThan(a.preview.minX, left.maxX)
-        XCTAssertLessThan(b.preview.maxX, right.minX)
-        let full = ScreenSubtitleLayout(selection: display, visibleFrame: display)
-        XCTAssertFalse(full.previewOutside)
-        XCTAssertGreaterThan(full.controls.minY, display.midY)
-        let warning = ScreenSubtitleLayout(
-            selection: display, visibleFrame: display, error: String(repeating: "Long error message ", count: 1000)
-        )
-        for layout in [a, b, full, warning] {
-            XCTAssertTrue(display.contains(layout.preview))
-            XCTAssertTrue(display.contains(layout.controls))
+        func check(_ layout: LongCaptureLayout, on screen: CGRect) {
+            XCTAssertTrue(screen.contains(layout.preview))
+            XCTAssertTrue(screen.contains(layout.controls))
             XCTAssertFalse(layout.preview.intersects(layout.controls))
         }
+        for mode in [LongCaptureLayout.Mode.scrolling, .subtitles] {
+            let preferred = LongCaptureLayout(selection: center, visibleFrame: display, mode: mode)
+            XCTAssertTrue(preferred.previewOutside)
+            XCTAssertGreaterThan(preferred.preview.minX, center.maxX)
+            XCTAssertLessThan(preferred.controls.maxY, center.minY)
+            XCTAssertEqual(preferred.controls.height, 44)
+            check(preferred, on: display)
+
+            let fallback = LongCaptureLayout(selection: right, visibleFrame: display, mode: mode)
+            XCTAssertTrue(fallback.previewOutside)
+            XCTAssertLessThan(fallback.preview.maxX, right.minX)
+            check(fallback, on: display)
+
+            for screen in [display, CGRect(x: 1440, y: -100, width: 320, height: 360)] {
+                let full = LongCaptureLayout(selection: screen, visibleFrame: screen, mode: mode)
+                XCTAssertFalse(full.previewOutside)
+                XCTAssertGreaterThan(full.controls.minY, screen.midY)
+                check(full, on: screen)
+            }
+        }
+        let warning = LongCaptureLayout(
+            selection: display, visibleFrame: display, mode: .subtitles, error: String(repeating: "Long error message ", count: 1000)
+        )
+        check(warning, on: display)
     }
 }

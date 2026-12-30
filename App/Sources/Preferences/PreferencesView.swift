@@ -67,6 +67,9 @@ struct PreferencesView: View {
     var body: some View {
         layout
             .frame(width: Self.windowWidth, height: 480)
+            .onChange(of: CloudShareAvailability.shared.isAvailable) {
+                if isSearching { search(query) }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
                 show(notification.object as? PreferencesTab ?? .screenshots)
             }
@@ -150,7 +153,10 @@ struct PreferencesView: View {
         query = text
         selection = 0
         target = nil
-        results = SettingsSearch.matches(text, includeUpdates: updateManager != nil)
+        results = SettingsSearch.matches(
+            text, includeUpdates: updateManager != nil,
+            sharingAvailable: CloudShareAvailability.shared.isAvailable
+        )
     }
 
     private func show(_ tab: PreferencesTab) {

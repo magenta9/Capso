@@ -23,6 +23,7 @@ enum SettingsSearch {
     static func matches(
         _ query: String,
         includeUpdates: Bool,
+        sharingAvailable: Bool = false,
         localize: (String) -> String = { NSLocalizedString($0, comment: "") }
     ) -> [Entry] {
         func fold(_ text: String) -> String {
@@ -38,6 +39,7 @@ enum SettingsSearch {
         var others: [Entry] = []
         for entry in index {
             if !includeUpdates && entry.group == "Updates" { continue }
+            if !sharingAvailable && entry == cloudShareShortcut { continue }
             let labels = [fold(entry.label), fold(localize(entry.label))]
             let keys = [entry.group, entry.tab.title, entry.sublabel].compactMap { $0 } + entry.keywords
             let fields = labels + keys.flatMap { [fold($0), fold(localize($0))] }
@@ -52,6 +54,8 @@ enum SettingsSearch {
         }
         return prefixes + contains + others
     }
+
+    private static let cloudShareShortcut = Entry(.shortcuts, "Customizable Shortcuts", "Capture and Share to Cloud")
 
     static let index: [Entry] = [
         .init(.general, "Language", "Interface Language", keywords: ["System Default", "语言", "語言"]),
@@ -72,8 +76,8 @@ enum SettingsSearch {
         .init(.general, "Updates", "Check Frequency"),
         .init(.general, "Updates", "Automatically Install Updates", "Install updates in the background when available"),
         .init(.general, "Updates", "Check for Updates", "Look for a new version now"),
-        .init(.general, "History", "Save to History", "Automatically save all captures"),
-        .init(.general, "History", "Keep History", "Auto-delete older captures"),
+        .init(.general, "History", "Save to History", "Keep captures on this Mac, even when you only copy them. Agent access and cloud sharing are separate settings.", keywords: ["Recent Screenshots"]),
+        .init(.general, "History", "Keep History", "Older local captures are removed automatically, except those in PDF collections."),
         .init(.general, "Diagnostics", "Diagnostic Logging", "Write local troubleshooting logs when enabled"),
         .init(.general, "Diagnostics", "Diagnostic Logs", "Open Capso's local log folder"),
         .init(.general, "Diagnostics", "Crash Reports", "Open macOS DiagnosticReports"),
@@ -125,7 +129,7 @@ enum SettingsSearch {
               "60 fps looks smoother but makes larger files. Doesn't apply to GIFs."),
         .init(.recording, "Behavior", "Show Countdown", "3-second countdown before recording"),
         .init(.recording, "Behavior", "Hide Desktop Icons", "Cover desktop icons with the wallpaper while recording"),
-        .init(.recording, "Behavior", "Open Editor After Recording", "Edit, trim, and add effects before exporting"),
+        .init(.recording, "Behavior", "Open Editor After Recording", "Turn this on before recording to edit the cursor, camera and keystrokes separately when available.", keywords: ["Edit, trim, and add effects before exporting"]),
         .init(.recording, "Behavior", "Copy to Clipboard", "Copy the finished recording as an MP4 or GIF file"),
         .init(.recording, "Behavior", "Remember Last Recording Area"),
         .init(.recording, "Camera PiP", "Fade on Hover",
@@ -200,7 +204,7 @@ enum SettingsSearch {
               keywords: ["追加字幕", "加入字幕"]),
         .init(.shortcuts, "Customizable Shortcuts", "Self-Timer"),
         .init(.shortcuts, "Customizable Shortcuts", "Capture Area to Clipboard"),
-        .init(.shortcuts, "Customizable Shortcuts", "Capture and Share to Cloud"),
+        cloudShareShortcut,
         .init(.shortcuts, "Customizable Shortcuts", "Capture Area & Annotate"),
         .init(.shortcuts, "Customizable Shortcuts", "Capture Area & Pin"),
         .init(.shortcuts, "Customizable Shortcuts", "Pin from Clipboard"),

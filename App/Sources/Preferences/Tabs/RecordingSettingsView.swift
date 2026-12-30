@@ -64,7 +64,7 @@ struct RecordingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Open Editor After Recording", sublabel: "Edit, trim, and add effects before exporting", showDivider: true) {
+                    SettingRow(label: "Open Editor After Recording", sublabel: "Turn this on before recording to edit the cursor, camera and keystrokes separately when available.", showDivider: true) {
                         Toggle("", isOn: $viewModel.openEditorAfterRecording)
                             .toggleStyle(.switch)
                             .controlSize(.small)

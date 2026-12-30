@@ -316,21 +316,36 @@ extension MenuBarController: NSMenuDelegate {
 
         func update(_ menu: NSMenu, defaults: UserDefaults) {
             menu.removeAllItems()
+            let more = NSMenu(title: String(localized: "More"))
             for group in MenuBarGroup.allCases {
                 let order = group.order(from: defaults.string(forKey: group.orderKey) ?? "")
                 let hidden = group.layout.hidden(from: defaults.string(forKey: group.hiddenKey) ?? "")
-                let items = order.filter { !hidden.contains($0) }.compactMap { makeItem($0) }
-                guard !items.isEmpty else { continue }
-                for item in items {
-                    menu.addItem(item)
-                }
-                menu.addItem(.separator())
+                let visible = order.filter { !hidden.contains($0) }
+                let secondary = group.itemsInMore(for: order)
+                addSection(visible.filter { !secondary.contains($0) }, to: menu)
+                addSection(visible.filter { secondary.contains($0) }, to: more)
             }
+            if more.numberOfItems > 0 {
+                let item = NSMenuItem(title: more.title, action: nil, keyEquivalent: "")
+                item.submenu = more
+                if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+                menu.addItem(item)
+            }
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
 
             menu.addItem(menuItem(String(localized: "Preferences..."), action: #selector(MenuBarController.openPreferences), key: ","))
             menu.addItem(menuItem(String(localized: "About Capso"), action: #selector(MenuBarController.openAbout)))
             menu.addItem(.separator())
             menu.addItem(menuItem(String(localized: "Quit Capso"), action: #selector(MenuBarController.quitApp), key: "q"))
+        }
+
+        private func addSection(_ commands: [MenuBarItem], to menu: NSMenu) {
+            let items = commands.compactMap { makeItem($0) }
+            guard !items.isEmpty else { return }
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            for item in items {
+                menu.addItem(item)
+            }
         }
 
         private func menuItem(_ title: String, action: Selector, key: String = "") -> NSMenuItem {

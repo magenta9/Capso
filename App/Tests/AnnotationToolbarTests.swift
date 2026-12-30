@@ -1,6 +1,7 @@
 import AnnotationKit
 import AppKit
 import CaptureKit
+import ShareKit
 import SharedKit
 import SwiftUI
 import XCTest
@@ -20,7 +21,11 @@ final class AnnotationToolbarTests: XCTestCase {
         // Exercise both the variable overflow glyph and a first row so short
         // that the options row sets the window's width.
         let tools = AnnotationTool.allCases
+        let withoutShare = size(.rectangle)
+        CloudShareAvailability.shared.update(with: ShareCoordinator(destination: DelayedUploadDestination()))
+        defer { CloudShareAvailability.shared.update(with: nil) }
         let fullSize = size(.rectangle)
+        XCTAssertLessThan(withoutShare.width, fullSize.width)
         XCTAssertEqual(fullSize.height, 108)
         for count in [0, 2, tools.count - 1] {
             let hidden = AnnotationTool.toolbarLayout.rawHidden(Set(tools.suffix(count)))

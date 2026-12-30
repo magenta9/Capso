@@ -1,5 +1,6 @@
 // App/Sources/AnnotationEditor/AnnotationEditorWindow.swift
 import AppKit
+import Combine
 import SwiftUI
 import AnnotationKit
 import SharedKit
@@ -20,6 +21,9 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private let onCloseCallback: () -> Void
     private let onCloseUnchanged: () -> Void
     private var didExport = false
+    private var hasPendingImageEdits = false
+    private let saveCommands = PassthroughSubject<AnnotationEditorView.SaveCommand, Never>()
+    private(set) var isSaving = false
     /// Injectable so tests never present a real modal alert.
     var savePanelPresentation = SavePanelPresentation.live
     var confirmDiscard: () -> Bool = { false }
@@ -41,7 +45,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         transfers: EditorUploads = .init(),
         onExternalExport: @escaping (AnnotationExport) -> Void = { _ in },
         onCloseUnchanged: @escaping () -> Void = {},
-        onSave: @escaping (AnnotationExport) -> Bool,
+        onSave: @escaping @MainActor (AnnotationExport) async -> Bool,
         onCopy: @escaping (AnnotationExport) -> Void,
         onPin: @escaping (AnnotationExport, CGRect?) -> Void,
         onUpload: @escaping (AnnotationExport) async -> Bool = { _ in false },
@@ -106,6 +110,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         let view = AnnotationEditorView(
             sourceImage: image,
+            saveCommands: saveCommands,
             transfers: transfers,
             document: document,
             autoRedactor: autoRedactor,
@@ -115,14 +120,13 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             pixelScale: pixelScale,
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
+            onPendingImageEdits: { [weak self] in self?.hasPendingImageEdits = $0 },
             onSave: { [weak self] rendered in
-                // `onSave` may cancel (e.g. the user dismisses an "overwrite
-                // vs. save a copy" prompt) — only close the window when a
-                // save actually happened, otherwise the editor should stay open.
-                guard onSave(rendered) else { return }
-                MainActor.assumeIsolated {
-                    self?.closeAfterExport()
-                }
+                guard let self, !self.isSaving,
+                      self.contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isDragging != true else { return }
+                self.isSaving = true
+                defer { self.isSaving = false }
+                if await onSave(rendered) { self.closeAfterExport() }
             },
             onSaveAs: { [weak self] rendered in
                 MainActor.assumeIsolated {
@@ -218,17 +222,16 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// first. Used by the toolbar's Close button and the red titlebar button
     /// — never by Save/Copy/Pin, which call `close()` directly and should
     /// never prompt. Esc never reaches this; see `AnnotationEscapePolicy`.
-    func requestClose() {
-        guard AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        ) else { return }
+    @discardableResult
+    func requestClose() -> Bool {
+        guard windowShouldClose(self) else { return false }
         close()
+        return true
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
+        !isSaving && AnnotationEditorCloseGuard.shouldClose(
+            hasUnsavedChanges: document.hasUnsavedChanges || hasPendingImageEdits || hasPendingAnnotationText,
             confirmDiscard: confirmDiscard
         )
     }
@@ -273,24 +276,27 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private func handleEditorShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if isSaving || event.isInjectedCopyShortcut { return true }
+        // Resolve both chords here so a hidden Save As action cannot take Command-S.
+        if event.charactersIgnoringModifiers?.lowercased() == "s" {
+            switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+            case .command: saveCommands.send(.save); return true
+            case [.command, .shift]: saveCommands.send(.saveAs); return true
+            default: break
+            }
+        }
+        return routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.isInjectedCopyShortcut {
-            return true
-        }
-        if routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event) {
-            return true
-        }
+        if handleEditorShortcut(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.isInjectedCopyShortcut {
-            return
-        }
-        if event.type == .keyDown,
-           routeAnnotationClipboardShortcutToCanvas(event) {
-            return
-        }
+        if handleEditorShortcut(event) { return }
         super.sendEvent(event)
     }
 }

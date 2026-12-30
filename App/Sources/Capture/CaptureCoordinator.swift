@@ -14,12 +14,25 @@ import SharedKit
 import ShareKit
 
 @MainActor
+protocol ScrollingCapture: AnyObject, Sendable {
+    nonisolated var currentMergedImage: CGImage? { get }
+    func start(
+        onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void,
+        onComplete: @escaping @Sendable (CGImage?) -> Void
+    )
+    func stop()
+}
+
+extension ScrollCaptureController: ScrollingCapture {}
+
+@MainActor
 @Observable
 final class CaptureCoordinator {
     private let settings: AppSettings
     private let networkPolicy: NetworkPolicy
     private let pointerLocation: () -> NSPoint
-    private var overlayWindows: [CaptureOverlayWindow] = []
+    private(set) var overlayWindows: [CaptureOverlayWindow] = []
+    @ObservationIgnored var captureDisplay = CaptureCoordinator.syncCaptureDisplay
     private var pendingWindowToggle: Task<Void, Never>?
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -34,20 +47,19 @@ final class CaptureCoordinator {
     private var isQuickAccessCollapsed = false
     @ObservationIgnored private var quickAccessDisplayTimer: Timer?
     @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
-    /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
-    /// ponytail: only the last one, so at most one extra screenshot is kept in memory.
-    private var reopenLastClosedQuickAccess: (() -> Void)?
+    private var lastClosedCard: (id: UUID, revision: Int, restore: () -> Void)?
     /// Maximum previews kept on-screen. Oldest is evicted when exceeded.
     private let maxQuickAccessStackSize = 5
-    private var quickAccessPreviewWindow: QuickAccessPreviewWindow?
+    private var quickAccessPreview: (id: UUID, window: QuickAccessPreviewWindow)?
     private(set) var annotationWindow: AnnotationEditorWindow?
     private var inlineAnnotationWindow: InlineAnnotationEditorWindow?
     private(set) var allInOneToolbarWindow: CaptureAllInOneToolbarWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
     /// Opaque freeze-screen windows (one per display) that replace the live desktop
     private var freezeWindows: [NSWindow] = []
-    private var scrollCaptureController: ScrollCaptureController?
-    private var scrollCaptureOverlay: ScrollCaptureOverlay?
+    @ObservationIgnored var makeScrollCapture: (ScrollCaptureConfig) -> any ScrollingCapture = ScrollCaptureController.init
+    private var scrollCaptureController: (any ScrollingCapture)?
+    private(set) var scrollCaptureOverlay: ScrollCaptureOverlay?
     @ObservationIgnored lazy var subtitleCapture = SubtitleCaptureCoordinator(owner: self, settings: settings)
     private var selfTimerHUD: SelfTimerHUD?
     private var toastWindow: ToastWindow?
@@ -57,23 +69,38 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+            || scrollCaptureOverlay != nil
+            || scrollCaptureController != nil
             || subtitleCapture.isCapturingScreen
     }
 
     var blocksAgentCapture: Bool {
-        isCaptureSelectionActive || scrollCaptureController != nil
+        isCaptureSelectionActive
     }
 
     var lastCaptureResult: CaptureResult?
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
-    var historyCoordinator: HistoryCoordinator?
+    var historyCoordinator: HistoryCoordinator? {
+        didSet {
+            oldValue?.onReopenScreenshot = nil
+            oldValue?.onImageReplaced = nil
+            historyCoordinator?.onReopenScreenshot = { [weak self] result, id, revision in
+                self?.showQuickAccess(for: result, entryID: id, autoUpload: false, historyRevision: revision)
+            }
+            historyCoordinator?.onImageReplaced = { [weak self] id in self?.discardOriginalImage(for: id) }
+        }
+    }
     var shareCoordinator: ShareCoordinator?
 
-    /// Post-capture action override. When set, ignores Settings toggles.
-    private(set) var pendingAction: PostCaptureAction = .default
-    private var pendingSourceApplication: SourceApplication?
+    private struct CaptureRequest {
+        var action: PostCaptureAction = .default
+        var source: SourceApplication?
+    }
+
+    private var selectionRequest = CaptureRequest()
+    var pendingAction: PostCaptureAction { selectionRequest.action }
 
     private struct SourceApplication: Sendable {
         let name: String?
@@ -144,8 +171,15 @@ final class CaptureCoordinator {
         self.pointerLocation = pointerLocation
     }
 
-    private func rememberSourceApplication() {
-        pendingSourceApplication = currentSourceApplication()
+    /// Take the selected action before any asynchronous capture can yield to the next shortcut.
+    private func takeSelectionRequest() -> CaptureRequest {
+        defer { selectionRequest = CaptureRequest() }
+        return selectionRequest
+    }
+
+    private func cancelSelection() {
+        selectionRequest = CaptureRequest()
+        dismissOverlay()
     }
 
     private func currentSourceApplication() -> SourceApplication? {
@@ -160,9 +194,8 @@ final class CaptureCoordinator {
         return SourceApplication(name: name, bundleIdentifier: bundleIdentifier)
     }
 
-    private func captureResultWithPendingSource(_ result: CaptureResult) -> CaptureResult {
-        defer { pendingSourceApplication = nil }
-        guard let source = pendingSourceApplication,
+    private func captureResult(_ result: CaptureResult, source: SourceApplication?) -> CaptureResult {
+        guard let source,
               result.appName == nil || result.appBundleIdentifier == nil else {
             return result
         }
@@ -176,7 +209,7 @@ final class CaptureCoordinator {
             appBundleIdentifier: result.appBundleIdentifier ?? source.bundleIdentifier,
             timestamp: result.timestamp,
             displayID: result.displayID,
-            pixelScale: result.pixelScale
+            pixelScale: result.pixelScale, longCaptureSource: result.longCaptureSource
         )
     }
 
@@ -191,17 +224,7 @@ final class CaptureCoordinator {
             return result
         }
 
-        return CaptureResult(
-            image: image,
-            mode: result.mode,
-            captureRect: result.captureRect,
-            windowName: result.windowName,
-            appName: result.appName,
-            appBundleIdentifier: result.appBundleIdentifier,
-            timestamp: result.timestamp,
-            displayID: result.displayID,
-            pixelScale: result.pixelScale
-        )
+        return result.replacingImage(image)
     }
 
     private func beautifiedResultIfNeeded(_ result: CaptureResult, action: PostCaptureAction) -> CaptureResult {
@@ -212,17 +235,7 @@ final class CaptureCoordinator {
         style.isEnabled = true
         guard let image = BeautifyRenderer.render(image: result.image, settings: style) else { return result }
 
-        return CaptureResult(
-            image: image,
-            mode: result.mode,
-            captureRect: result.captureRect,
-            windowName: result.windowName,
-            appName: result.appName,
-            appBundleIdentifier: result.appBundleIdentifier,
-            timestamp: result.timestamp,
-            displayID: result.displayID,
-            pixelScale: result.pixelScale
-        )
+        return result.replacingImage(image)
     }
 
     func captureArea() {
@@ -479,8 +492,7 @@ final class CaptureCoordinator {
     func captureAllInOne() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
-        pendingAction = .default
-        rememberSourceApplication()
+        selectionRequest = CaptureRequest(source: currentSourceApplication())
         scheduleSelectionStart { [weak self] in
             self?.showFrozenAllInOneOverlay()
         }
@@ -488,9 +500,8 @@ final class CaptureCoordinator {
 
     private func startAreaCapture(action: PostCaptureAction) {
         guard !isCaptureSelectionActive else { return }
-        pendingAction = action
+        selectionRequest = CaptureRequest(action: action, source: currentSourceApplication())
         isSelectionFlowStarting = true
-        rememberSourceApplication()
         // Always freeze the screen first, then show the selection overlay on top
         // of the frozen backdrop. Freezing captures the current frame (including
         // any open dropdowns/popovers/menus) BEFORE the overlay takes key-window
@@ -508,7 +519,8 @@ final class CaptureCoordinator {
     }
 
     func captureFullscreen() {
-        rememberSourceApplication()
+        guard !isCaptureSelectionActive else { return }
+        let request = CaptureRequest(source: currentSourceApplication())
         // Capture the display the user is currently looking at (the one
         // containing the mouse cursor), not unconditionally the primary.
         // For keyboard-shortcut invocations this matches where attention is;
@@ -525,7 +537,7 @@ final class CaptureCoordinator {
         // dropdowns/popovers/menus are baked into the capture. CGDisplayCreateImage
         // does not include the cursor, so we draw it back onto the frozen frame
         // when the user has opted into cursor-inclusive screenshots.
-        if let image = withQuickAccessHidden({ Self.syncCaptureDisplay(displayID) }) {
+        if let image = withQuickAccessHidden({ captureDisplay(displayID) }) {
             let fullScreenRect = CGRect(origin: .zero, size: targetScreen?.frame.size ?? .zero)
             let outputImage = targetScreen.flatMap {
                 cursorCompositedIfNeeded(on: image, selectionRect: fullScreenRect, screen: $0)
@@ -536,7 +548,7 @@ final class CaptureCoordinator {
                 captureRect: CGDisplayBounds(displayID),
                 displayID: displayID
             )
-            handleCaptureResult(result)
+            handleCaptureResult(result, request: request)
             return
         }
 
@@ -548,7 +560,7 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
-                handleCaptureResult(result)
+                handleCaptureResult(result, request: request)
             } catch {
                 print("Fullscreen capture failed: \(error)")
             }
@@ -556,15 +568,14 @@ final class CaptureCoordinator {
     }
 
     func openSubtitleVideo() {
-        guard !isCaptureSelectionActive, scrollCaptureOverlay == nil else { return }
+        guard !isCaptureSelectionActive else { return }
         subtitleCapture.chooseMovie(using: openPanelURLsProvider)
     }
 
     func captureSubtitles() {
-        guard !isCaptureSelectionActive, scrollCaptureOverlay == nil, subtitleCapture.canBegin() else { return }
+        guard !isCaptureSelectionActive, subtitleCapture.canBegin() else { return }
         isSelectionFlowStarting = true
-        pendingAction = .default
-        rememberSourceApplication()
+        selectionRequest = CaptureRequest(source: currentSourceApplication())
         scheduleSelectionStart { [weak self] in
             self?.showFrozenOverlay { [weak self] rect, screen, frozen in
                 self?.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozen)
@@ -573,8 +584,7 @@ final class CaptureCoordinator {
     }
 
     private func startSubtitleCapture(rect: CGRect, screen: NSScreen, frozenImage: CGImage?) {
-        let app = pendingSourceApplication
-        pendingSourceApplication = nil
+        let app = takeSelectionRequest().source
         subtitleCapture.openScreen(
             rect: rect, screen: screen, frozenImage: frozenImage,
             appName: app?.name, appBundleIdentifier: app?.bundleIdentifier
@@ -584,7 +594,7 @@ final class CaptureCoordinator {
     func captureScrolling() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
-        rememberSourceApplication()
+        selectionRequest = CaptureRequest(source: currentSourceApplication())
         // Freeze first (preserves open dropdowns), then select area on the
         // frozen backdrop. After selection, dismiss the freeze layer and run
         // the live scrolling capture on the real desktop.
@@ -600,8 +610,7 @@ final class CaptureCoordinator {
     func captureAreaWithSelfTimer() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
-        pendingAction = .default
-        rememberSourceApplication()
+        selectionRequest = CaptureRequest(source: currentSourceApplication())
         let seconds = settings.selfTimerDurationSeconds
         // Freeze first (preserves open dropdowns), then select area on the
         // frozen backdrop. After selection, dismiss the freeze layer and run
@@ -614,8 +623,9 @@ final class CaptureCoordinator {
     }
 
     func captureWindow() {
+        guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
-        pendingSourceApplication = nil
+        selectionRequest = CaptureRequest()
         // Enumerate windows first (async, no focus change), then freeze the
         // screen and show the window-selection overlay on the frozen backdrop.
         // Freezing happens AFTER enumeration but BEFORE the overlay takes key
@@ -639,14 +649,6 @@ final class CaptureCoordinator {
         }
     }
 
-    /// Replay the last area or fullscreen capture without showing the
-    /// selection overlay. Bound to the user-assignable "Capture Previous
-    /// Area" global shortcut. Silent no-op when nothing has been captured
-    /// yet, or when the saved display is no longer connected.
-    ///
-    /// `pendingAction` is reset to `.default` on every branch so a previous
-    /// `Capture Area & Annotate` (or any other mode-specific entry point)
-    /// that left `pendingAction` non-default can't leak into the replay.
     /// Set by automation commands that capture with no on-screen step. A capture
     /// that completes before it expires posts a notification; a failed or
     /// skipped capture just lets it lapse.
@@ -656,18 +658,19 @@ final class CaptureCoordinator {
         automatedCaptureDeadline = Date().addingTimeInterval(10)
     }
 
+    /// Replay the last area or display without starting a new selection.
     func replayLastCapture() {
-        guard let selection = settings.lastCaptureSelection else { return }
+        guard !isCaptureSelectionActive, let selection = settings.lastCaptureSelection else { return }
+        selectionRequest = CaptureRequest()
         switch selection {
         case let .area(x, y, width, height, screenID):
             guard let screen = NSScreen.screens.first(where: { $0.displayID == screenID }) else {
                 return
             }
             let rect = CGRect(x: x, y: y, width: width, height: height)
-            pendingAction = .default
             performAreaCapture(rect: rect, screen: screen)
         case let .fullscreen(screenID):
-            pendingAction = .default
+            let request = takeSelectionRequest()
             Task {
                 do {
                     let result = try await self.withQuickAccessHidden {
@@ -676,7 +679,7 @@ final class CaptureCoordinator {
                             showsCursor: self.settings.screenshotShowsCursor
                         )
                     }
-                    handleCaptureResult(result)
+                    handleCaptureResult(result, request: request)
                 } catch {
                     print("Fullscreen replay failed: \(error)")
                 }
@@ -727,14 +730,12 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 self?.performMultiWindowCapture(windowIDs: windowIDs)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.pendingSourceApplication = nil
-                self?.dismissOverlay()
-            }
+            overlay.onCancelled = { [weak self] in self?.cancelSelection() }
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
         }
 
+        guard !overlayWindows.isEmpty else { cancelSelection(); return }
         if isAllInOne {
             attachWindowSnapCandidates(to: overlayWindows)
         } else if areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
@@ -781,10 +782,7 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 self?.performMultiWindowCapture(windowIDs: windowIDs)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.pendingSourceApplication = nil
-                self?.dismissOverlay()
-            }
+            overlay.onCancelled = { [weak self] in self?.cancelSelection() }
             enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
             overlay.activate(mode: .area)
             overlayWindows.append(overlay)
@@ -891,13 +889,14 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .ocr
+            self.selectionRequest.action = .ocr
             self.performAreaCapture(rect: rect, screen: screen)
         }
         toolbar.onOCRRendered = { [weak self] export, _ in
             guard let self else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
+            self.selectionRequest = CaptureRequest()
             self.ocrCoordinator?.startVisualOCR(image: export.renderedImage, anchorScreen: screen)
         }
         toolbar.onRecording = { [weak self] rect in
@@ -905,6 +904,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            self.selectionRequest = CaptureRequest()
             self.recordingCoordinator?.startRecordingFlow(withSelectedArea: rect, screen: screen)
         }
         toolbar.onCopy = { [weak self] rect in
@@ -920,7 +920,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .clipboard
+            self.selectionRequest.action = .clipboard
             self.performAreaCapture(rect: rect, screen: screen)
         }
         toolbar.onCopyRendered = { [weak self] export, rect in
@@ -928,8 +928,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            let sourceApp = self.pendingSourceApplication
-            self.pendingSourceApplication = nil
+            let sourceApp = self.takeSelectionRequest().source
             self.copyRenderedImage(export.renderedImage, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
             self.saveRenderedAllInOneCaptureToHistory(
                 export: export, rect: rect, screen: screen, sourceApp: sourceApp, date: captureDate
@@ -948,7 +947,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .save
+            self.selectionRequest.action = .save
             self.performAreaCapture(rect: rect, screen: screen)
         }
         toolbar.onSaveRendered = { [weak self] export, rect in
@@ -956,8 +955,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            let sourceApp = self.pendingSourceApplication
-            self.pendingSourceApplication = nil
+            let sourceApp = self.takeSelectionRequest().source
             self.saveRenderedImage(
                 export.renderedImage,
                 sourceAppName: sourceApp?.name,
@@ -980,7 +978,7 @@ final class CaptureCoordinator {
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .pin
+            self.selectionRequest.action = .pin
             self.performAreaCapture(rect: rect, screen: screen)
         }
         toolbar.onPinRendered = { [weak self] export, rect in
@@ -990,15 +988,15 @@ final class CaptureCoordinator {
             self.pinRenderedImage(
                 export.renderedImage,
                 anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
-                sourceAppName: self.pendingSourceApplication?.name,
+                sourceAppName: self.selectionRequest.source?.name,
                 pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
             )
             if self.historyCoordinator?.recordsAnnotations == true {
                 self.saveRenderedAllInOneCaptureToHistory(
-                    export: export, rect: rect, screen: screen, sourceApp: self.pendingSourceApplication, date: captureDate
+                    export: export, rect: rect, screen: screen, sourceApp: self.selectionRequest.source, date: captureDate
                 )
             }
-            self.pendingSourceApplication = nil
+            self.selectionRequest = CaptureRequest()
         }
         toolbar.onUploadRendered = { [weak self, weak toolbar] export, rect in
             guard let self else { return false }
@@ -1007,7 +1005,7 @@ final class CaptureCoordinator {
                 image: export.renderedImage,
                 rect: rect,
                 screen: screen,
-                sourceApp: self.pendingSourceApplication, date: captureDate
+                sourceApp: self.selectionRequest.source, date: captureDate
             )
             return await self.uploadEditedImage(
                 export.renderedImage, from: result, editor: toolbar?.toolbarWindow, snapshot: export.snapshot,
@@ -1015,7 +1013,7 @@ final class CaptureCoordinator {
             )
         }
         let dismiss = { [weak self] in
-            self?.pendingSourceApplication = nil
+            self?.selectionRequest = CaptureRequest()
             self?.dismissAllInOneToolbar()
             self?.dismissFreezeWindows()
         }
@@ -1065,8 +1063,7 @@ final class CaptureCoordinator {
             },
             onCancel: { [weak self] in
                 self?.selfTimerHUD = nil
-                // Reset pendingAction; the user explicitly bailed.
-                self?.pendingAction = .default
+                self?.selectionRequest = CaptureRequest()
             }
         )
     }
@@ -1119,7 +1116,9 @@ final class CaptureCoordinator {
                 if let areaSelected {
                     areaSelected(rect, screen, frozenImage)
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
-                    self.handleCaptureResult(result)
+                    self.handleCaptureResult(result, request: self.takeSelectionRequest())
+                } else {
+                    self.selectionRequest = CaptureRequest()
                 }
             }
             overlay.onWindowSelected = { [weak self, weak overlay] windowID in
@@ -1132,7 +1131,7 @@ final class CaptureCoordinator {
                        screen: screen,
                        frozenImage: frozenImage
                    ) {
-                    self.handleCaptureResult(result)
+                    self.handleCaptureResult(result, request: self.takeSelectionRequest())
                 } else {
                     self.performWindowCapture(windowID: windowID)
                 }
@@ -1141,10 +1140,7 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 self?.performMultiWindowCapture(windowIDs: windowIDs)
             }
-            overlay.onCancelled = { [weak self] in
-                self?.pendingSourceApplication = nil
-                self?.dismissOverlay()
-            }
+            overlay.onCancelled = { [weak self] in self?.cancelSelection() }
             enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
@@ -1155,8 +1151,7 @@ final class CaptureCoordinator {
     private func enableMagnifier(on overlay: CaptureOverlayWindow, screen: NSScreen, frozenImage: CGImage) {
         overlay.setFrozenBackground(frozenImage)
         overlay.onColorPicked = { [weak self] value, color in
-            self?.pendingSourceApplication = nil
-            self?.dismissOverlay()
+            self?.cancelSelection()
             self?.showToast(
                 String(localized: "Copied \(value)"),
                 icon: "circle.fill",
@@ -1168,7 +1163,7 @@ final class CaptureCoordinator {
 
     private func selectableWindows() async throws -> [WindowInfo] {
         // Skip our capture chrome, but keep normal Capso windows such as Settings.
-        let excluded = Set((overlayWindows + freezeWindows + quickAccessWindows).map { CGWindowID($0.windowNumber) })
+        let excluded = Set((overlayWindows + freezeWindows + previewWindows).map { CGWindowID($0.windowNumber) })
         return try await ContentEnumerator.windows().filter { !excluded.contains($0.id) }
     }
 
@@ -1234,53 +1229,59 @@ final class CaptureCoordinator {
     private func captureFrozenScreens() -> [(NSScreen, CGImage)] {
         withQuickAccessHidden {
             NSScreen.screens.compactMap { screen in
-                guard let image = Self.syncCaptureDisplay(screen.displayID) else { return nil }
+                guard let image = captureDisplay(screen.displayID) else { return nil }
                 return (screen, image)
             }
         }
     }
 
-    /// Quick Access previews show the preceding capture and must be absent
-    /// from any new screenshot. Hide only visible cards for the sampling
-    /// interval, then restore them immediately.
+    private var previewWindows: [NSWindow] {
+        var windows: [NSWindow] = quickAccessWindows
+        if let preview = quickAccessPreview?.window { windows.append(preview) }
+        windows += historyCoordinator?.captureExclusions ?? []
+        return windows
+    }
+
+    private func restorePreviews(_ hidden: [NSWindow]) {
+        let current = previewWindows
+        for window in hidden where current.contains(window) { window.orderFrontRegardless() }
+    }
+
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
-        let visibleWindows = quickAccessWindows.filter(\.isVisible)
+        let visibleWindows = previewWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
             return try operation()
         }
-        hideQuickAccessWindowsImmediately(visibleWindows)
+        hidePreviewsImmediately(visibleWindows)
         CATransaction.flush()
         // The synchronous display API can otherwise return a stale compositor
         // frame from before orderOut reached WindowServer.
         Thread.sleep(forTimeInterval: 1.0 / 60.0)
-        defer { visibleWindows.forEach { $0.orderFrontRegardless() } }
+        defer { restorePreviews(visibleWindows) }
         return try operation()
     }
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
-        let visibleWindows = quickAccessWindows.filter(\.isVisible)
+        let visibleWindows = previewWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
             return try await operation()
         }
-        hideQuickAccessWindowsImmediately(visibleWindows)
+        hidePreviewsImmediately(visibleWindows)
         CATransaction.flush()
         try? await Task.sleep(for: .milliseconds(20))
-        defer {
-            visibleWindows
-                .filter { window in quickAccessWindows.contains { $0 === window } }
-                .forEach { $0.orderFrontRegardless() }
-        }
+        defer { restorePreviews(visibleWindows) }
         return try await operation()
     }
 
     /// `QuickAccessWindow` normally uses the utility-window transition. That
     /// leaves its fade-out pixels on screen long enough to leak into a capture,
     /// so suppress the animation only while ordering it out for sampling.
-    private func hideQuickAccessWindowsImmediately(_ windows: [QuickAccessWindow]) {
+    private func hidePreviewsImmediately(_ windows: [NSWindow]) {
         windows.forEach { window in
             let animationBehavior = window.animationBehavior
             window.animationBehavior = .none
-            window.orderOut(nil)
+            // Quick Look animates orderOut even with animationBehavior disabled.
+            window.order(.out, relativeTo: 0)
             window.animationBehavior = animationBehavior
         }
     }
@@ -1309,6 +1310,7 @@ final class CaptureCoordinator {
     }
 
     private func performWindowCapture(windowID: CGWindowID) {
+        let request = takeSelectionRequest()
         Task {
             do {
                 // Always capture without system shadow — we generate our own
@@ -1349,10 +1351,10 @@ final class CaptureCoordinator {
                         displayID: result.displayID,
                         pixelScale: result.pixelScale
                     )
-                    handleCaptureResult(enhanced)
+                    handleCaptureResult(enhanced, request: request)
                     return
                 }
-                handleCaptureResult(result)
+                handleCaptureResult(result, request: request)
             } catch {
                 print("Window capture failed: \(error)")
             }
@@ -1362,13 +1364,14 @@ final class CaptureCoordinator {
     /// Capture multiple windows and composite them at their screen positions.
     /// Skips the single-window frosted-glass treatment — it doesn't apply to a scene.
     private func performMultiWindowCapture(windowIDs: [CGWindowID]) {
+        let request = takeSelectionRequest()
         Task {
             do {
                 let result = try await ScreenCaptureManager.captureWindows(
                     windowIDs: windowIDs,
                     showsCursor: settings.screenshotShowsCursor
                 )
-                handleCaptureResult(result)
+                handleCaptureResult(result, request: request)
             } catch {
                 print("Multi-window capture failed: \(error)")
             }
@@ -1524,6 +1527,8 @@ final class CaptureCoordinator {
     private var scrollCaptureDisplayID: CGDirectDisplayID = 0
 
     private func startScrollingCapture(rect: CGRect, screen: NSScreen) {
+        guard scrollCaptureOverlay == nil, scrollCaptureController == nil else { return }
+        let request = takeSelectionRequest()
         let screenFrame = screen.frame
         let clampedSelection = ScrollCaptureGeometry.clampedScreenLocalSelection(
             selectionRect: rect,
@@ -1546,23 +1551,25 @@ final class CaptureCoordinator {
         let overlay = ScrollCaptureOverlay()
         self.scrollCaptureOverlay = overlay
 
-        overlay.onStart = { [weak self] in
-            self?.beginScrollingCaptureLoop()
+        overlay.onStart = { [weak self, weak overlay] in
+            guard let self, let overlay, self.scrollCaptureOverlay === overlay else { return }
+            self.beginScrollingCaptureLoop(request: request)
         }
-
-        overlay.onDone = { [weak self] in
-            self?.finishScrollingCapture()
+        overlay.onDone = { [weak self, weak overlay] in
+            guard let self, let overlay, self.scrollCaptureOverlay === overlay else { return }
+            self.scrollCaptureController?.stop()
         }
-
-        overlay.onCancel = { [weak self] in
-            self?.cancelScrollingCapture()
+        overlay.onCancel = { [weak self, weak overlay] in
+            guard let self, let overlay, self.scrollCaptureOverlay === overlay else { return }
+            self.cancelScrollingCapture()
         }
 
         overlay.show(selectionRect: clampedSelection, screen: screen)
     }
 
     /// Called when user clicks Start — begins the capture loop.
-    private func beginScrollingCaptureLoop() {
+    private func beginScrollingCaptureLoop(request: CaptureRequest) {
+        guard scrollCaptureController == nil else { return }
         let captureRect = scrollCaptureRect
         let displayID = scrollCaptureDisplayID
 
@@ -1571,28 +1578,27 @@ final class CaptureCoordinator {
             displayID: displayID,
             mode: .manual
         )
-        let controller = ScrollCaptureController(config: config)
+        let controller = makeScrollCapture(config)
         self.scrollCaptureController = controller
 
         scrollCaptureOverlay?.setCapturing(true)
 
         controller.start(
             onProgress: { [weak self] progress in
+                guard let image = controller.currentMergedImage else { return }
                 Task { @MainActor in
-                    if let mergedImage = controller.currentMergedImage {
-                        self?.scrollCaptureOverlay?.updatePreview(
-                            image: mergedImage,
-                            height: progress.currentHeight,
-                            frameCount: progress.frameCount
-                        )
-                    }
+                    guard let self, self.scrollCaptureController === controller else { return }
+                    self.scrollCaptureOverlay?.updatePreview(
+                        image: image, height: progress.currentHeight, frameCount: progress.frameCount
+                    )
                 }
             },
             onComplete: { [weak self] image in
                 Task { @MainActor in
-                    self?.scrollCaptureOverlay?.close()
-                    self?.scrollCaptureOverlay = nil
-                    self?.scrollCaptureController = nil
+                    guard let self, self.scrollCaptureController === controller else { return }
+                    self.scrollCaptureOverlay?.close()
+                    self.scrollCaptureOverlay = nil
+                    self.scrollCaptureController = nil
 
                     if let image {
                         let result = CaptureResult(
@@ -1601,15 +1607,14 @@ final class CaptureCoordinator {
                             captureRect: captureRect,
                             displayID: displayID
                         )
-                        self?.handleCaptureResult(result)
+                        self.handleCaptureResult(result, request: request)
+                    } else {
+                        self.showToast(String(localized: "Scrolling capture failed. Select the area again and retry."),
+                                       icon: "exclamationmark.triangle.fill", iconColor: .systemOrange)
                     }
                 }
             }
         )
-    }
-
-    private func finishScrollingCapture() {
-        scrollCaptureController?.stop()
     }
 
     private func cancelScrollingCapture() {
@@ -1620,6 +1625,7 @@ final class CaptureCoordinator {
     }
 
     private func performAreaCapture(rect: CGRect, screen: NSScreen) {
+        let request = takeSelectionRequest()
         Task {
             do {
                 let screenFrame = screen.frame
@@ -1639,7 +1645,7 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
-                handleCaptureResult(result)
+                handleCaptureResult(result, request: request)
             } catch {
                 print("Area capture failed: \(error)")
             }
@@ -1698,8 +1704,9 @@ final class CaptureCoordinator {
 
         dismissAllInOneToolbar()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-        pendingAction = action
-        handleCaptureResult(result)
+        var request = takeSelectionRequest()
+        request.action = action
+        handleCaptureResult(result, request: request)
         dismissFreezeWindows()
         return true
     }
@@ -1862,7 +1869,7 @@ final class CaptureCoordinator {
         return context.makeImage()
     }
 
-    private func handleCaptureResult(_ capturedResult: CaptureResult) {
+    private func handleCaptureResult(_ capturedResult: CaptureResult, request: CaptureRequest) {
         let isAutomated = automatedCaptureDeadline.map { Date() < $0 } ?? false
         if isAutomated {
             Self.postNotification(
@@ -1872,14 +1879,13 @@ final class CaptureCoordinator {
         }
         automatedCaptureDeadline = nil
 
-        let result = captureResultWithPendingSource(capturedResult)
-        let requestedAction = pendingAction
+        let result = captureResult(capturedResult, source: request.source)
+        let requestedAction = request.action
         let action = PostCaptureAction.resolved(
             requestedAction,
             opensEditorAfterCapture: settings.openEditorAfterCapture,
             isAutomated: isAutomated
         )
-        pendingAction = .default
         let outputResult = beautifiedResultIfNeeded(timestampedResultIfNeeded(result), action: action)
         lastCaptureResult = result
 
@@ -1996,8 +2002,21 @@ final class CaptureCoordinator {
         autoUpload: Bool,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
-        animationSourceFrame: NSRect? = nil
+        animationSourceFrame: NSRect? = nil,
+        historyRevision: Int? = nil
     ) -> QuickAccessWindow {
+        let revision = historyRevision ?? 0
+        if let existing = quickAccessWindows.first(where: { $0.entryID == entryID }) {
+            if existing.historyRevision >= revision {
+                if historyRevision != nil { existing.reopenedFromHistory = true }
+                setQuickAccessCollapsed(false)
+                existing.resumeAutoDismiss()
+                existing.makeKeyAndOrderFront(nil)
+                return existing
+            }
+            dismissQuickAccessWindow(existing)
+        }
+
         // If the stack is full, evict the oldest (the one anchored at the
         // bottom slot) with a slide-off-left animation. The remaining
         // previews will slide down one slot as part of the restack below.
@@ -2017,16 +2036,33 @@ final class CaptureCoordinator {
             : nil
         let previewDisplayID = pointerDisplayID ?? result.displayID
         let previewScreen = screens.first { $0.displayID == previewDisplayID }
+        let showHistory: ((QuickAccessWindow) -> Void)?
+        if let historyCoordinator, settings.historyEnabled || historyCoordinator.entry(id: entryID) != nil {
+            showHistory = { [weak historyCoordinator] card in
+                guard let historyCoordinator else { return }
+                let screen = card.targetScreen
+                historyCoordinator.showWindow(focusing: entryID, on: screen) { [weak card] in
+                    card?.resumeAutoDismiss()
+                }
+                card.suspendAutoDismiss()
+            }
+        } else {
+            showHistory = nil
+        }
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
             stackCardSize: quickAccessWindows.first?.cardSize,
             screen: previewScreen,
-            shareCoordinator: shareCoordinator,
-            autoUpload: autoUpload,
-            uploadHandle: historyCoordinator?.uploadHandle(for: entryID) ?? .init(),
+            sharing: { [weak self] in self?.shareCoordinator },
+            entryID: entryID,
+            historyRevision: revision,
+            reopenedFromHistory: historyRevision != nil,
+            onHistory: showHistory,
+            autoUpload: historyRevision == nil && autoUpload,
+            uploadHandle: historyCoordinator?.uploadHandle(for: entryID, revision: revision) ?? .init(),
             onUploadSucceeded: { [weak historyCoordinator] link in
-                historyCoordinator?.setCloudURL(id: entryID, url: link)
+                historyCoordinator?.setCloudURL(id: entryID, url: link, imageRevision: revision)
             }
         )
 
@@ -2034,19 +2070,25 @@ final class CaptureCoordinator {
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
             guard let self, let window else { return }
-            self.copyScreenshotToClipboard(
+            guard self.copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 preferredFileURL: preferredFileURL,
                 pasteboard: pasteboard
-            )
+            ) else {
+                window.suspendAutoDismiss()
+                self.showToast(String(localized: "Could not copy the screenshot. Try Copy again or use Save As."),
+                               icon: "exclamationmark.triangle.fill", iconColor: .systemOrange, screen: window.targetScreen)
+                return
+            }
             self.dismissQuickAccessWindow(window)
         }
         window.onSave = { [weak self, weak window] in
             guard let self, let window else { return }
             guard let savedFileURL = self.saveImageToFile(result) else {
+                window.suspendAutoDismiss()
                 self.showToast(
-                    String(localized: "Failed to save screenshot"),
+                    String(localized: "Could not save the screenshot. Use Save As to choose another folder."),
                     icon: "exclamationmark.triangle.fill",
                     iconColor: .systemOrange,
                     screen: window.targetScreen
@@ -2099,13 +2141,28 @@ final class CaptureCoordinator {
         }
         window.onAnnotate = { [weak self, weak window] in
             guard let self, let window else { return }
-            let anchor = window.targetScreen
-            self.dismissQuickAccessWindow(window)
-            self.openAnnotationEditor(result, anchorScreen: anchor, entryID: entryID)
+            if window.reopenedFromHistory {
+                guard let history = self.historyCoordinator, let row = history.entry(id: entryID),
+                      history.isCurrentImage(entryID, revision: revision), history.fullImageURL(for: row) != nil else {
+                    self.showToast(String(localized: "This capture is unavailable in history."),
+                                   icon: "exclamationmark.triangle.fill", iconColor: .systemOrange, screen: window.targetScreen)
+                    return
+                }
+                window.suspendAutoDismiss()
+                history.editEntry(row) { [weak self, weak window] shown in
+                    guard let window else { return }
+                    if shown { self?.dismissQuickAccessWindow(window) }
+                    else { window.resumeAutoDismiss() }
+                }
+            } else {
+                let anchor = window.targetScreen
+                self.dismissQuickAccessWindow(window)
+                self.openAnnotationEditor(result, anchorScreen: anchor, entryID: entryID)
+            }
         }
         window.onPreview = { [weak self, weak window] in
             guard let self, let window else { return }
-            self.openQuickAccessPreview(result, anchorScreen: window.targetScreen)
+            self.openQuickAccessPreview(result, entryID: entryID, anchorScreen: window.targetScreen)
         }
         window.onPin = { [weak self, weak window] in
             guard let self, let window else { return }
@@ -2133,10 +2190,12 @@ final class CaptureCoordinator {
                 self.dismissQuickAccessWindow(window)
             }
         }
-        window.onDismissedUnused = { [weak self] in
-            self?.reopenLastClosedQuickAccess = { [weak self] in
-                self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false, preferredFileURL: preferredFileURL, pasteboard: pasteboard)
-            }
+        window.onDismissedUnused = { [weak self, weak window] in
+            let storedRevision = window?.reopenedFromHistory == true ? revision : nil
+            self?.lastClosedCard = (entryID, revision, { [weak self] in
+                self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false,
+                                      preferredFileURL: preferredFileURL, pasteboard: pasteboard, historyRevision: storedRevision)
+            })
         }
         window.onClose = { [weak self, weak window] in
             guard let self, let window else { return }
@@ -2161,7 +2220,10 @@ final class CaptureCoordinator {
     }
 
     var hasQuickAccess: Bool { !quickAccessWindows.isEmpty }
-    var canReopenQuickAccess: Bool { reopenLastClosedQuickAccess != nil }
+    var canReopenQuickAccess: Bool {
+        guard let card = lastClosedCard else { return false }
+        return historyCoordinator?.isCurrentImage(card.id, revision: card.revision) ?? (card.revision == 0)
+    }
 
     func saveAllQuickAccess() {
         quickAccessWindows.forEach { $0.onSave?() }
@@ -2181,19 +2243,27 @@ final class CaptureCoordinator {
     }
 
     func reopenQuickAccess() {
-        let reopen = reopenLastClosedQuickAccess
-        reopenLastClosedQuickAccess = nil
-        reopen?()
+        guard canReopenQuickAccess, let card = lastClosedCard else { return }
+        lastClosedCard = nil
+        card.restore()
     }
 
-    private func openQuickAccessPreview(_ result: CaptureResult, anchorScreen: NSScreen?) {
-        quickAccessPreviewWindow?.close()
+    private func discardOriginalImage(for id: UUID) {
+        if lastClosedCard?.id == id { lastClosedCard = nil }
+        if quickAccessPreview?.id == id { quickAccessPreview?.window.close() }
+        if let card = quickAccessWindows.first(where: { $0.entryID == id }) {
+            dismissQuickAccessWindow(card)
+        }
+    }
+
+    private func openQuickAccessPreview(_ result: CaptureResult, entryID: UUID, anchorScreen: NSScreen?) {
+        quickAccessPreview?.window.close()
         let previewWindow = QuickAccessPreviewWindow(image: result.image, anchorScreen: anchorScreen)
         previewWindow.onClose = { [weak self, weak previewWindow] in
-            guard let self, self.quickAccessPreviewWindow === previewWindow else { return }
-            self.quickAccessPreviewWindow = nil
+            guard let self, self.quickAccessPreview?.window === previewWindow else { return }
+            self.quickAccessPreview = nil
         }
-        quickAccessPreviewWindow = previewWindow
+        quickAccessPreview = (entryID, previewWindow)
         previewWindow.show()
     }
 
@@ -2330,11 +2400,19 @@ final class CaptureCoordinator {
         }
         let includeAnnotations = isCapture && (edit != nil || historyCoordinator?.recordsAnnotations == true)
         let sequence = includeAnnotations && edit == nil ? HistoryExportSequence() : nil
+        let localLongCapture = isCapture && entryID == nil && result.longCaptureSource != nil
+            ? historyCoordinator.map { HistoryCoordinator.ImageEditSession(history: $0) } : nil
         let record: (AnnotationExport) -> Void = { [weak self] export in
             guard isCapture, !sourceDeleted else { return }
-            self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
+            if let localLongCapture, localLongCapture.usesLocalHistory(snapshot: export.snapshot) {
+                localLongCapture.saveLongCapture(result.replacingImage(export.renderedImage))
+            } else {
+                self?.recordEditorExport(export, from: result, edit: edit, sequence: sequence)
+            }
         }
-        let transfers = EditorUploads(source: entryID.flatMap { historyCoordinator?.uploadHandle(for: $0) } ?? .init())
+        let source = entryID.flatMap { historyCoordinator?.uploadHandle(for: $0) }
+            ?? localLongCapture.flatMap { historyCoordinator?.uploadHandle(for: $0.id).draft() }
+        let transfers = EditorUploads(source: source ?? .init())
         let window = AnnotationEditorWindow(
             image: result.image,
             anchorScreen: screen,
@@ -2366,14 +2444,20 @@ final class CaptureCoordinator {
                     }
                     return didSave
                 } else {
-                    record(export)
-                    self.saveRenderedImage(
+                    guard self.saveRenderedImage(
                         rendered,
                         sourceAppName: result.appName,
                         sourceWindowTitle: result.windowName,
                         date: result.timestamp,
                         pixelScale: result.pixelScale
-                    )
+                    ) != nil else {
+                        EditedImageUpload.showFailure(
+                            String(localized: "Could not save the screenshot. Use Save As to choose another folder."),
+                            editor: self.annotationWindow
+                        )
+                        return false
+                    }
+                    record(export)
                     self.annotationWindow = nil
                     return true
                 }
@@ -2402,7 +2486,7 @@ final class CaptureCoordinator {
                 return await self.uploadEditedImage(
                     rendered.renderedImage, from: result, editor: self.annotationWindow,
                     snapshot: rendered.snapshot, edit: edit, sourceDeleted: sourceDeleted,
-                    isCapture: isCapture, sequence: sequence, handle: transfers.selected
+                    isCapture: isCapture, sequence: sequence, localLongCapture: localLongCapture, handle: transfers.selected
                 )
             },
             onClose: { [weak self] in
@@ -2565,8 +2649,9 @@ final class CaptureCoordinator {
                 self?.copyRenderedScreenshotToClipboard(image, pixelScale: pixelScale)
             },
             onSave: { [weak self] in
-                self?.saveImageToFile(
-                    image,
+                guard let self else { return }
+                ScreenshotExport.save(
+                    image, using: self.settings,
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
                     date: date,
@@ -2674,8 +2759,8 @@ final class CaptureCoordinator {
 
     @discardableResult
     private func saveImageToFile(_ result: CaptureResult) -> URL? {
-        saveImageToFile(
-            result.image,
+        ScreenshotExport.save(
+            result.image, using: settings,
             sourceAppName: result.appName,
             sourceWindowTitle: result.windowName,
             date: result.timestamp,
@@ -2684,55 +2769,15 @@ final class CaptureCoordinator {
     }
 
     @discardableResult
-    private func saveImageToFile(
-        _ image: CGImage,
-        sourceAppName: String? = nil,
-        sourceWindowTitle: String? = nil,
-        date: Date = Date(),
-        pixelScale: CGFloat = 1
-    ) -> URL? {
-        guard let encoded = screenshotData(from: image, pixelScale: pixelScale) else { return nil }
-        let directory = settings.screenshotMonthlyFolders
-            ? FileNaming.monthlyDirectory(in: settings.exportLocation)
-            : settings.exportLocation
-        let url = FileNaming.generateFileURL(
-            in: directory,
-            type: .screenshot,
-            format: encoded.format.fileFormat,
-            date: date,
-            sourceAppName: sourceAppName,
-            sourceWindowTitle: sourceWindowTitle,
-            template: settings.screenshotFilenameTemplate
-        )
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try encoded.data.write(to: url)
-            return url
-        } catch {
-            return nil
-        }
-    }
-
-    private func screenshotData(
-        from image: CGImage,
-        pixelScale: CGFloat
-    ) -> (data: Data, format: ScreenshotOutputFormat)? {
-        let output = settings.screenshotOutputOptions
-        guard let data = ImageEncoders.default.encode(
-            image, format: output.format, quality: output.quality, pixelScale: pixelScale
-        ) else { return nil }
-        return (data, output.format)
-    }
-
     private func saveRenderedImage(
         _ image: CGImage,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
         date: Date = Date(),
         pixelScale: CGFloat
-    ) {
-        saveImageToFile(
-            image,
+    ) -> URL? {
+        ScreenshotExport.save(
+            image, using: settings,
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
             date: date,
@@ -2836,18 +2881,26 @@ final class CaptureCoordinator {
         _ image: CGImage, from result: CaptureResult, editor: NSWindow?,
         snapshot: AnnotationSnapshot? = nil, edit: HistoryEdit? = nil, sourceDeleted: Bool = false,
         isCapture: Bool = true, sequence: HistoryExportSequence? = nil,
+        localLongCapture: HistoryCoordinator.ImageEditSession? = nil,
         handle: UploadRegistry.Handle = .init()
     ) async -> Bool {
+        let previousExport = localLongCapture?.write
         guard let url = await EditedImageUpload.uploadFromEditor(
             image,
             pixelScale: result.pixelScale,
             output: settings.screenshotOutputOptions,
             using: shareCoordinator,
             networkPolicy: networkPolicy,
-            editor: editor, handle: handle
+            editor: editor, handle: handle, session: localLongCapture
         ) else { return false }
 
         if let historyCoordinator {
+            if let localLongCapture, localLongCapture.usesLocalHistory(snapshot: snapshot) {
+                if localLongCapture.write == previousExport {
+                    localLongCapture.saveLongCapture(result.replacingImage(image), cloudURL: url)
+                }
+                return true
+            }
             if let edit, !sourceDeleted {
                 historyCoordinator.recordExport(AnnotationExport(renderedImage: image, snapshot: snapshot), for: edit)
             }
@@ -2943,6 +2996,6 @@ private extension CaptureResult {
     func replacingImage(_ image: CGImage) -> CaptureResult {
         CaptureResult(image: image, mode: mode, captureRect: captureRect, windowName: windowName,
                       appName: appName, appBundleIdentifier: appBundleIdentifier, timestamp: timestamp,
-                      displayID: displayID, pixelScale: pixelScale)
+                      displayID: displayID, pixelScale: pixelScale, longCaptureSource: longCaptureSource)
     }
 }

@@ -55,7 +55,9 @@ private actor StubDestination: ShareDestination {
 @MainActor
 final class DelayedUploadDestination: ShareDestination {
     private(set) var keys: [String] = []
+    private(set) var files: [URL] = []
     private(set) var deleted: [String] = []
+    var onDelete: ((String) async -> Void)?
     private var requests: [Int: CheckedContinuation<Void, Error>] = [:]
 
     nonisolated func publicURL(for key: String) -> URL? {
@@ -65,6 +67,7 @@ final class DelayedUploadDestination: ShareDestination {
     func upload(file: URL, key: String, contentType: String, events: UploadEvents) async throws -> URL {
         let index = keys.count
         keys.append(key)
+        files.append(file)
         events.report(sent: 100, total: 100)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             requests[index] = continuation
@@ -72,7 +75,10 @@ final class DelayedUploadDestination: ShareDestination {
         return try XCTUnwrap(publicURL(for: key))
     }
 
-    func delete(key: String) async throws { deleted.append(key) }
+    func delete(key: String) async throws {
+        deleted.append(key)
+        await onDelete?(key)
+    }
     func validateConfig() async throws {}
 
     func finish(_ index: Int) {
@@ -792,7 +798,7 @@ final class HistoryRecordingExportTests: XCTestCase {
                             didChangePhase(phase)
                         }
                 }
-                .frame(width: 320, height: 260, alignment: .top)
+                .frame(width: 256, height: HistoryStripLayout.height)
                 .environment(\.layoutDirection, .leftToRight)
             }
         }
@@ -825,7 +831,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             try Data("edited".utf8).write(to: file)
         }
 
-        let window = CardWindow(contentRect: NSRect(x: -10000, y: -10000, width: 320, height: 260),
+        let window = CardWindow(contentRect: NSRect(x: -10000, y: -10000, width: 256, height: HistoryStripLayout.height),
                                 styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -838,7 +844,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         window.alphaValue = 0
         window.orderBack(nil)
         // The rightmost of four 30-point buttons, spaced four points apart.
-        let button = NSPoint(x: 160 + 51, y: 260 - 109)
+        let button = NSPoint(x: host.bounds.midX + 51, y: 12 + 15)
         func send(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) throws {
             window.point = point
             let event = try XCTUnwrap(NSEvent.mouseEvent(

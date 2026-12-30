@@ -2,6 +2,7 @@ import AnnotationKit
 import AppKit
 import CaptureKit
 import SharedKit
+import ShareKit
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -41,68 +42,150 @@ final class CaptureAllInOneChromeTests: XCTestCase {
             fittingWidth(session: nil, visibleTools: AnnotationTool.allCases.count), CaptureChromeLayout.actionsOnlyBarWidth
         )
         let session = AllInOneAnnotationSession(sourceImage: try makeImage(size: CGSize(width: 8, height: 8)), displayScale: 1)
-        for tool in AnnotationTool.allCases {
-            session.switchTool(tool)
-            let width = fittingWidth(session: session, visibleTools: AnnotationTool.allCases.count)
-            XCTAssertLessThanOrEqual(width, CaptureChromeLayout.fullMainBarWidth - 14, "\(tool)")
-        }
-
-        session.switchTool(.select)
+        let availability = CloudShareAvailability.shared
+        defer { availability.update(with: nil) }
         let total = AnnotationTool.allCases.count
-        let visible = CaptureChromeLayout.visibleToolCount(availableWidth: 619, totalTools: total)
-        let width = CaptureChromeLayout.mainBarWidth(visibleTools: visible, totalTools: total)
-        XCTAssertEqual(width, 619)
-        XCTAssertLessThanOrEqual(fittingWidth(session: session, visibleTools: visible), width - 14)
-    }
-
-    func testScrollingButtonUsesCurrentSelectionInFrozenAndLiveToolbars() throws {
-        for frozen in [true, false] {
-            let toolbar = try makeToolbar(frozen: frozen)
-            defer { toolbar.close() }
-            var selections: [CGRect] = []
-            toolbar.onScrolling = { selections.append($0) }
-            toolbar.show()
-            spin()
-            XCTAssertEqual(toolbar.annotationOverlay != nil, frozen)
-            try clickScrolling(in: toolbar)
-            XCTAssertEqual(selections, [try makeSelection()], "frozen = \(frozen)")
+        for hasService in [false, true] {
+            availability.update(with: hasService ? ShareCoordinator(destination: DelayedUploadDestination()) : nil)
+            let regular = CaptureChromeLayout.mainBarWidth(visibleTools: total, totalTools: total, showsUpload: hasService)
+            for tool in AnnotationTool.allCases {
+                session.switchTool(tool)
+                XCTAssertLessThanOrEqual(fittingWidth(session: session, visibleTools: total), regular - 14, "\(tool)")
+            }
+            session.switchTool(.select)
+            let visible = CaptureChromeLayout.visibleToolCount(availableWidth: 619, totalTools: total, showsUpload: hasService)
+            let width = CaptureChromeLayout.mainBarWidth(visibleTools: visible, totalTools: total, showsUpload: hasService)
+            XCTAssertLessThanOrEqual(width, 619)
+            XCTAssertLessThanOrEqual(fittingWidth(session: session, visibleTools: visible), width - 14)
         }
     }
 
-    func testScrollingButtonIsDisabledUntilAnnotationsAreUndoneOrDeleted() throws {
+    func testOpenSelectionReflowsWhenCloudSharingChangesAndRejectsUnavailableActions() throws {
+        let availability = CloudShareAvailability.shared
+        availability.update(with: nil)
         let toolbar = try makeToolbar()
-        defer { toolbar.close() }
-        var calls = 0
-        toolbar.onScrolling = { _ in calls += 1 }
+        defer {
+            toolbar.close()
+            availability.update(with: nil)
+        }
+        var requests = 0
+        toolbar.onUploadRendered = { _, _ in requests += 1; return false }
         toolbar.show()
         spin()
+        let panel = try XCTUnwrap(toolbar.toolbarWindow)
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        func expectedWidth(showsUpload: Bool) -> CGFloat {
+            let available = CaptureChromeLayout.availableWidth(visibleFrame: panel.screen?.visibleFrame ?? .zero)
+            let total = AnnotationTool.allCases.count
+            let count = CaptureChromeLayout.visibleToolCount(availableWidth: available, totalTools: total, showsUpload: showsUpload)
+            return CaptureChromeLayout.mainBarWidth(visibleTools: count, totalTools: total, showsUpload: showsUpload)
+        }
+        XCTAssertEqual(panel.frame.width, expectedWidth(showsUpload: false))
+        toolbar.perform(.upload)
+        XCTAssertFalse(session.isUploading)
+        spin()
+        XCTAssertEqual(requests, 0)
+        availability.update(with: ShareCoordinator(destination: DelayedUploadDestination()))
+        spin()
+        XCTAssertEqual(panel.frame.width, expectedWidth(showsUpload: true))
+        session.isUploading = true
+        availability.update(with: nil)
+        spin()
+        XCTAssertEqual(panel.frame.width, expectedWidth(showsUpload: true))
+        session.isUploading = false
+        spin()
+        XCTAssertEqual(panel.frame.width, expectedWidth(showsUpload: false))
+        let key = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: panel.windowNumber, context: nil, characters: "u", charactersIgnoringModifiers: "u",
+            isARepeat: false, keyCode: 32
+        ))
+        NSApp.sendEvent(key)
+        spin()
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testFrozenSelectionHasOneLongCaptureMenuForBothActions() throws {
+        try checkLongCaptureMenu(frozen: true)
+    }
+
+    func testLiveSelectionHasOneLongCaptureMenuForBothActions() throws {
+        try checkLongCaptureMenu(frozen: false)
+    }
+
+    private func checkLongCaptureMenu(frozen: Bool) throws {
+        let toolbar = try makeToolbar(frozen: frozen)
+        defer { toolbar.close() }
+        var scrolling: [CGRect] = []
+        var subtitles: [CGRect] = []
+        toolbar.onScrolling = { scrolling.append($0) }
+        toolbar.onSubtitles = { subtitles.append($0) }
+        toolbar.show()
+        spin()
+        let modes = try XCTUnwrap(clickMenu(width: 72, in: toolbar))
+        XCTAssertFalse(modes.titles.contains(String(localized: "Scrolling")))
+        XCTAssertFalse(modes.titles.contains(String(localized: "Scrolling Capture")))
+        XCTAssertFalse(modes.titles.contains(String(localized: "Subtitle Capture")))
+
+        let menu = try XCTUnwrap(clickMenu(width: 90, in: toolbar))
+        XCTAssertEqual(menu.titles, [String(localized: "Scrolling Capture"), String(localized: "Subtitle Capture")])
+        XCTAssertEqual(menu.enabled, [true, true])
+        for title in menu.titles { try menu.choose(title) }
+        spin()
+        XCTAssertEqual(scrolling, [try makeSelection()])
+        XCTAssertEqual(subtitles, [try makeSelection()])
+
+        toolbar.onSubtitles = nil
+        spin()
+        let scrollingOnly = try XCTUnwrap(clickMenu(width: 90, in: toolbar))
+        XCTAssertEqual(scrollingOnly.enabled, [true, false])
+        toolbar.close()
+        try scrollingOnly.choose(String(localized: "Scrolling Capture"))
+        spin()
+        XCTAssertEqual(scrolling.count, 1)
+    }
+
+    func testLongCaptureActionsProtectAnnotationsUntilUndoneOrDeleted() throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        var actions: [CaptureAllInOneAction] = []
+        toolbar.onScrolling = { _ in actions.append(.scrolling) }
+        toolbar.onSubtitles = { _ in actions.append(.subtitles) }
+        toolbar.show()
+        spin()
+        func tryBothActions() {
+            toolbar.perform(.scrolling)
+            toolbar.perform(.subtitles)
+        }
         let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
         document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
         spin()
-        try clickScrolling(in: toolbar)
-        XCTAssertEqual(calls, 0)
-
+        XCTAssertNil(try clickMenu(width: 90, in: toolbar))
+        tryBothActions()
+        XCTAssertTrue(actions.isEmpty)
         document.undo()
         spin()
-        try clickScrolling(in: toolbar)
-        XCTAssertEqual(calls, 1)
-
+        XCTAssertNotNil(try clickMenu(width: 90, in: toolbar))
+        tryBothActions()
+        XCTAssertEqual(actions, [.scrolling, .subtitles])
         document.redo()
-        spin()
-        try clickScrolling(in: toolbar)
-        XCTAssertEqual(calls, 1)
-
+        tryBothActions()
+        XCTAssertEqual(actions, [.scrolling, .subtitles])
         document.removeObject(id: try XCTUnwrap(document.objects.first?.id))
-        spin()
-        try clickScrolling(in: toolbar)
-        XCTAssertEqual(calls, 2)
+        tryBothActions()
+        XCTAssertEqual(actions, [.scrolling, .subtitles, .scrolling, .subtitles])
+
+        document.setCropRect(CGRect(x: 10, y: 10, width: 60, height: 50))
+        tryBothActions()
+        XCTAssertEqual(actions.count, 4)
     }
 
-    func testScrollingButtonIsDisabledWhileEditingNewText() throws {
+    func testLongCaptureIsDisabledWhileEditingNewText() throws {
         UserDefaults.standard.set("text", forKey: "annotationLastTool")
         let toolbar = try makeToolbar()
         defer { toolbar.close() }
         toolbar.onScrolling = { _ in XCTFail("Scrolling would discard the text being edited") }
+        toolbar.onSubtitles = { _ in XCTFail("Subtitle capture would discard the text being edited") }
         toolbar.show()
         spin()
         let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
@@ -114,7 +197,9 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         spin()
         XCTAssertTrue(session.isEditingText)
         XCTAssertTrue(session.document.objects.isEmpty)
-        try clickScrolling(in: toolbar)
+        XCTAssertNil(try clickMenu(width: 90, in: toolbar))
+        toolbar.perform(.scrolling)
+        toolbar.perform(.subtitles)
         XCTAssertTrue(session.isEditingText)
     }
 
@@ -265,9 +350,7 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         defer { toolbar.close() }
         toolbar.show()
         let panel = try XCTUnwrap(toolbar.toolbarWindow)
-        let selectionView = try XCTUnwrap(NSApp.windows.lazy
-            .filter(\.isVisible)
-            .compactMap { $0.contentView as? AllInOneSelectionOverlayView }.first)
+        let selectionView = try XCTUnwrap(toolbar.selectionOverlayView)
         let start = panel.frame
         let selection = try makeSelection()
 
@@ -333,13 +416,40 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         }, "\(areas(content))")
     }
 
-    private func clickScrolling(in toolbar: CaptureAllInOneToolbarWindow) throws {
+    // AppKit can restore a pull-down title item after tracking ends.
+    @MainActor private struct TrackedMenu {
+        let menu: NSMenu
+        let titles: [String]
+        let enabled: [Bool]
+
+        func choose(_ title: String) throws {
+            let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
+            menu.performActionForItem(at: index)
+        }
+    }
+
+    private var trackedMenu: TrackedMenu?
+
+    @objc private func menuBeganTracking(_ note: Notification) {
+        guard let menu = note.object as? NSMenu else { return }
+        trackedMenu = TrackedMenu(menu: menu, titles: menu.items.map(\.title), enabled: menu.items.map(\.isEnabled))
+        menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0, inModes: [.eventTracking])
+    }
+
+    private func clickMenu(width: CGFloat, in toolbar: CaptureAllInOneToolbarWindow) throws -> TrackedMenu? {
         let panel = try XCTUnwrap(toolbar.toolbarWindow)
-        let menu = try frameOfControl(width: 72, in: panel)
-        let point = NSPoint(x: menu.maxX + 6 + 15, y: menu.midY)
+        let frame = try frameOfControl(width: width, in: panel)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        let notification = NSMenu.didBeginTrackingNotification
+        NotificationCenter.default.addObserver(self, selector: #selector(menuBeganTracking), name: notification, object: nil)
+        defer {
+            NotificationCenter.default.removeObserver(self, name: notification, object: nil)
+            trackedMenu = nil
+        }
         NSApp.sendEvent(try mouse(.leftMouseDown, at: point, in: panel))
         NSApp.sendEvent(try mouse(.leftMouseUp, at: point, in: panel))
         spin()
+        return trackedMenu
     }
 
     private func assertTextKeepsFocus(
@@ -358,7 +468,13 @@ final class CaptureAllInOneChromeTests: XCTestCase {
             (view is FloatingTooltipAnchorView ? [view] : []) + view.subviews.flatMap(anchors)
         }
         let content = try XCTUnwrap(window.contentView)
-        let anchor = try XCTUnwrap(anchors(content).first { $0.bounds.width == width })
+        func match() -> NSView? { anchors(content).first { $0.bounds.width == width } }
+        let deadline = Date(timeIntervalSinceNow: 0.8)
+        while match() == nil && Date() < deadline {
+            content.layoutSubtreeIfNeeded()
+            spin()
+        }
+        let anchor = try XCTUnwrap(match())
         return anchor.convert(anchor.bounds, to: nil)
     }
 

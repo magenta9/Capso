@@ -579,24 +579,26 @@ final class RecordingCoordinator {
         installEscapeMonitors()
     }
 
+    private func handlesEscape(in window: NSWindow?) -> Bool {
+        CaptureKeyboard.accepts(window, for: toolbarWindow, countdownWindow, selectionBorderWindow, cameraPiPWindow)
+    }
+
     private func installEscapeMonitors() {
         removeEscapeMonitors()
 
         escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // ESC
                 Task { @MainActor in
-                    self?.cancelPendingRecordingFlow()
+                    guard let self, self.handlesEscape(in: NSApp.keyWindow) else { return }
+                    self.cancelPendingRecordingFlow()
                 }
             }
         }
         escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                Task { @MainActor in
-                    self?.cancelPendingRecordingFlow()
-                }
-                return nil
-            }
-            return event
+            guard event.keyCode == 53, let self, self.handlesEscape(in: event.window ?? NSApp.keyWindow)
+            else { return event }
+            Task { @MainActor in self.cancelPendingRecordingFlow() }
+            return nil
         }
 
         installEscapeEventTap()
@@ -633,6 +635,9 @@ final class RecordingCoordinator {
                 }
 
                 let coordinator = Unmanaged<RecordingCoordinator>.fromOpaque(refcon).takeUnretainedValue()
+                guard MainActor.assumeIsolated({ coordinator.handlesEscape(in: NSApp.keyWindow) }) else {
+                    return Unmanaged.passUnretained(event)
+                }
                 Task { @MainActor in
                     coordinator.cancelPendingRecordingFlow()
                 }
@@ -797,6 +802,7 @@ final class RecordingCoordinator {
                     // When opening the editor, keystrokes are rendered non-destructively from telemetry,
                     // so keep the live HUD out of the raw capture. Quick-preview records it directly.
                     var excludedWindows: [NSWindow?] = [self.borderWindow]
+                    excludedWindows += self.historyCoordinator?.captureExclusions ?? []
                     if keystrokePolicy.excludeHUDFromCapture {
                         excludedWindows.append(self.keyPressOverlayWindow)
                     }

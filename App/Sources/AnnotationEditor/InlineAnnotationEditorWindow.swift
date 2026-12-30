@@ -97,16 +97,13 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// — never by Save/Copy/Pin, which call `close()` directly and should
     /// never prompt. Esc never reaches this; see `AnnotationEscapePolicy`.
     func requestClose() {
-        guard AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
-            confirmDiscard: confirmDiscard
-        ) else { return }
+        guard windowShouldClose(self) else { return }
         close()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         AnnotationEditorCloseGuard.shouldClose(
-            hasUnsavedChanges: document.hasUnsavedChanges,
+            hasUnsavedChanges: document.hasUnsavedChanges || hasPendingAnnotationText,
             confirmDiscard: confirmDiscard
         )
     }

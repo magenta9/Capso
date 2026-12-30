@@ -3,11 +3,48 @@ import Foundation
 import GRDB
 
 /// Filter for querying history entries.
-public enum HistoryFilter: Sendable, Equatable {
+public enum HistoryFilter: Sendable, Hashable {
     case all
     case screenshots  // area, fullscreen, window
+    case area, window, fullscreen, longCapture
     case recordings   // recording, gif
     case collections  // PDF decks / collections
+
+    public func includes(_ entry: HistoryEntry) -> Bool {
+        guard entry.captureMode != .pdfPage else { return false }
+        switch self {
+        case .all: return true
+        case .screenshots: return entry.category != .recordings
+        default: return entry.category == self
+        }
+    }
+
+    fileprivate var request: QueryInterfaceRequest<HistoryEntry> {
+        let mode = Column("captureMode")
+        let source = Column("longCaptureSource")
+        switch self {
+        case .all: return HistoryEntry.filter(mode != HistoryCaptureMode.pdfPage.rawValue)
+        case .screenshots: return HistoryEntry.filter([HistoryCaptureMode.area, .fullscreen, .window].contains(mode))
+        case .area: return HistoryEntry.filter(mode == HistoryCaptureMode.area && source == nil)
+        case .longCapture: return HistoryEntry.filter(mode == HistoryCaptureMode.area && source != nil)
+        case .fullscreen: return HistoryEntry.filter(mode == HistoryCaptureMode.fullscreen)
+        case .window: return HistoryEntry.filter(mode == HistoryCaptureMode.window)
+        case .recordings: return HistoryEntry.filter([HistoryCaptureMode.recording, .gif].contains(mode))
+        case .collections: return HistoryEntry.none()
+        }
+    }
+}
+
+extension HistoryEntry {
+    var category: HistoryFilter {
+        switch captureMode {
+        case .area: longCaptureSource == nil ? .area : .longCapture
+        case .fullscreen: .fullscreen
+        case .window: .window
+        case .recording, .gif: .recordings
+        case .pdfPage: .collections
+        }
+    }
 }
 
 /// Persistent store for capture history backed by SQLite via GRDB.
@@ -120,6 +157,11 @@ public final class HistoryStore: Sendable {
                 t.add(column: "cloudVersion", .text)
             }
         }
+        migrator.registerMigration("capso_long_capture_source") { db in
+            try db.alter(table: HistoryEntry.databaseTableName) { t in
+                t.add(column: "longCaptureSource", .text)
+            }
+        }
         return migrator
     }
 
@@ -142,27 +184,7 @@ public final class HistoryStore: Sendable {
 
     public func fetchAll(filter: HistoryFilter = .all) throws -> [HistoryEntry] {
         try dbQueue.read { db in
-            switch filter {
-            case .all:
-                return try HistoryEntry
-                    .filter(Column("captureMode") != HistoryCaptureMode.pdfPage.rawValue)
-                    .order(Column("createdAt").desc)
-                    .fetchAll(db)
-            case .screenshots:
-                let modes: [HistoryCaptureMode] = [.area, .fullscreen, .window]
-                return try HistoryEntry
-                    .filter(modes.map(\.rawValue).contains(Column("captureMode")))
-                    .order(Column("createdAt").desc)
-                    .fetchAll(db)
-            case .recordings:
-                let modes: [HistoryCaptureMode] = [.recording, .gif]
-                return try HistoryEntry
-                    .filter(modes.map(\.rawValue).contains(Column("captureMode")))
-                    .order(Column("createdAt").desc)
-                    .fetchAll(db)
-            case .collections:
-                return []
-            }
+            try filter.request.order(Column("createdAt").desc, Column("id")).fetchAll(db)
         }
     }
 
@@ -175,26 +197,38 @@ public final class HistoryStore: Sendable {
         }
     }
 
-    public func delete(id: UUID) throws {
-        try dbQueue.write { db in
-            _ = try HistoryEntry.deleteOne(db, id: id)
+    /// Includes PDF pages, even after the user navigates out of the collection.
+    public func fetchEntry(id: UUID) throws -> HistoryEntry? {
+        try dbQueue.read { try HistoryEntry.fetchOne($0, id: id) }
+    }
+
+    /// Return the row as it was at deletion, including any upload that finished during confirmation.
+    @discardableResult
+    public func delete(id: UUID) throws -> HistoryEntry? {
+        let deleted = try dbQueue.write { db in
+            try HistoryEntry.filter(id: id).deleteAndFetchAll(db).first
         }
         let directory = entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
         try? FileManager.default.removeItem(at: directory)
+        return deleted
     }
 
     /// Set or clear the cloud share URL for a capture.
-    /// Returns whether a row matched `id`. Callers can use a `false` result to
-    /// defer an update while an asynchronous history insert is still pending.
+    /// A source check in the UPDATE keeps a concurrent replacement's link intact.
     @discardableResult
-    public func setCloudURL(id: UUID, url: String?, version: String? = nil) throws -> Bool {
+    public func setCloudURL(
+        id: UUID, url: String?, version: String? = nil, matchingSourceOf source: HistoryEntry? = nil
+    ) throws -> Bool {
         try dbQueue.write { db in
-            try HistoryEntry
-                .filter(id: id)
-                .updateAll(
-                    db, Column("cloudURL").set(to: url),
-                    Column("cloudVersion").set(to: url == nil ? nil : version)
-                ) > 0
+            var rows = HistoryEntry.filter(id: id)
+            if let source {
+                guard source.id == id else { return false }
+                rows = rows.filter(Column("sourceRevision") == source.sourceRevision)
+            }
+            return try rows.updateAll(
+                db, Column("cloudURL").set(to: url),
+                Column("cloudVersion").set(to: url == nil ? nil : version)
+            ) > 0
         }
     }
 
@@ -220,26 +254,8 @@ public final class HistoryStore: Sendable {
 
     public func count(filter: HistoryFilter = .all) throws -> Int {
         try dbQueue.read { db in
-            switch filter {
-            case .all:
-                let nonPDFCount = try HistoryEntry
-                    .filter(Column("captureMode") != HistoryCaptureMode.pdfPage.rawValue)
-                    .fetchCount(db)
-                let collectionCount = try HistoryCollection.fetchCount(db)
-                return nonPDFCount + collectionCount
-            case .screenshots:
-                let modes: [HistoryCaptureMode] = [.area, .fullscreen, .window]
-                return try HistoryEntry
-                    .filter(modes.map(\.rawValue).contains(Column("captureMode")))
-                    .fetchCount(db)
-            case .recordings:
-                let modes: [HistoryCaptureMode] = [.recording, .gif]
-                return try HistoryEntry
-                    .filter(modes.map(\.rawValue).contains(Column("captureMode")))
-                    .fetchCount(db)
-            case .collections:
-                return try HistoryCollection.fetchCount(db)
-            }
+            let collections = filter == .all || filter == .collections ? try HistoryCollection.fetchCount(db) : 0
+            return try filter.request.fetchCount(db) + collections
         }
     }
 

@@ -31,10 +31,11 @@ final class UploadRegistry {
         case draft(UUID, source: Int)
         case recording(String)
 
-        func replaces(_ earlier: Version) -> Bool {
+        func replaces(_ earlier: Version, validatedDraftSource: Int?) -> Bool {
             switch (self, earlier) {
             case (.stored(let next), .stored(let previous)): next > previous
-            case (.draft(_, let source), .stored(let original)): original <= source
+            // The editor can save multiple revisions without changing its draft identity.
+            case (.draft(_, let source), .stored(let original)): original <= (validatedDraftSource ?? source)
             case (.recording(let next), .recording("raw")): next != "raw"
             default: false
             }
@@ -96,12 +97,15 @@ final class UploadRegistry {
         }
 
         @discardableResult
-        func start(_ perform: @escaping @MainActor (UploadActivity) async throws -> URL) -> UploadActivity {
+        func start(
+            validatedDraftSource: Int? = nil,
+            _ perform: @escaping @MainActor (UploadActivity) async throws -> URL
+        ) -> UploadActivity {
             if let activity { return activity }
             // Saving a project never gets here. Only an explicit upload of
             // the replacement retires the original, even if rendering fails.
             registry.active[id]?.removeAll { earlier in
-                guard version.replaces(earlier.version) else { return false }
+                guard version.replaces(earlier.version, validatedDraftSource: validatedDraftSource) else { return false }
                 earlier.activity.cancel()
                 return true
             }

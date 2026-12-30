@@ -18,7 +18,6 @@ struct HistoryCollectionDetailView: View {
     @State private var isExternalDropTargeted = false
     @State private var showAddScreenshotsSheet = false
     @State private var showRenameSheet = false
-    @State private var renameDraft = ""
     @State private var columns = 1
     @FocusState private var isGridFocused: Bool
 
@@ -31,7 +30,7 @@ struct HistoryCollectionDetailView: View {
     }
 
     private var insertIndexAfterSelection: Int? {
-        guard let anchorID, let idx = entries.firstIndex(of: entries.first(where: { $0.id == anchorID }) ?? entries[0]) else {
+        guard let anchorID, let idx = entries.firstIndex(where: { $0.id == anchorID }) else {
             return nil
         }
         return idx + 1
@@ -41,27 +40,6 @@ struct HistoryCollectionDetailView: View {
         VStack(spacing: 0) {
             headerBar
             Divider()
-
-            if let progress = coordinator.pdfImportProgress {
-                HStack(spacing: 10) {
-                    ProgressView(value: progress.fraction)
-                        .frame(width: 120)
-                    Text("Importing \(progress.fileName) (\(progress.completedPages)/\(progress.totalPages))…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Cancel") {
-                        coordinator.cancelPDFImport()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11.5, weight: .medium))
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .background(.quaternary.opacity(0.25))
-                Divider()
-            }
 
             if entries.isEmpty {
                 emptyDeckState
@@ -84,6 +62,7 @@ struct HistoryCollectionDetailView: View {
                     }
                     .focusable()
                     .focused($isGridFocused)
+                    .onAppear { isGridFocused = true }
                     .focusEffectDisabled()
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
                         moveSelection(press.key, extending: press.modifiers.contains(.shift))
@@ -99,9 +78,7 @@ struct HistoryCollectionDetailView: View {
                     }
                     .onKeyPress(keys: [.delete, .deleteForward, KeyEquivalent("\u{7F}")]) { _ in
                         guard !selectedEntries.isEmpty else { return .ignored }
-                        coordinator.removeEntries(selectedEntries, fromCollection: collection.id)
-                        selection.removeAll()
-                        anchorID = nil
+                        coordinator.confirmRemove(selectedEntries, from: collection.id)
                         return .handled
                     }
                 }
@@ -119,6 +96,10 @@ struct HistoryCollectionDetailView: View {
                     .allowsHitTesting(false)
             }
         }
+        .onChange(of: entries.map(\.id)) { _, ids in
+            selection.formIntersection(ids)
+            if let anchorID, !ids.contains(anchorID) { self.anchorID = nil }
+        }
         .onDrop(of: [.fileURL], isTargeted: $isExternalDropTargeted, perform: handleExternalFileDrop)
         .sheet(isPresented: $showAddScreenshotsSheet) {
             AddScreenshotsToCollectionSheet(
@@ -129,24 +110,7 @@ struct HistoryCollectionDetailView: View {
             )
         }
         .sheet(isPresented: $showRenameSheet) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Rename PDF Collection")
-                    .font(.system(size: 14, weight: .semibold))
-                TextField("Collection Title", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showRenameSheet = false }
-                    Button("Save") {
-                        coordinator.renameCollection(collection.id, to: renameDraft)
-                        showRenameSheet = false
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .padding(20)
-            .frame(width: 300)
+            HistoryCollectionRenameSheet(collection: collection.collection, coordinator: coordinator)
         }
     }
 
@@ -171,7 +135,6 @@ struct HistoryCollectionDetailView: View {
                 .frame(height: 16)
 
             Button {
-                renameDraft = collection.collection.title
                 showRenameSheet = true
             } label: {
                 HStack(spacing: 5) {
@@ -233,6 +196,14 @@ struct HistoryCollectionDetailView: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .disabled(entries.isEmpty)
+
+            Button { coordinator.browserWindow?.close() } label: {
+                Image(systemName: "xmark").frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+            .help("Close")
+            .keyboardShortcut("w", modifiers: .command)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -247,8 +218,7 @@ struct HistoryCollectionDetailView: View {
             isSelected: selection.contains(entry.id),
             pageNumber: index + 1,
             onRemoveFromCollection: {
-                coordinator.removeEntries([entry], fromCollection: collection.id)
-                selection.remove(entry.id)
+                coordinator.confirmRemove([entry], from: collection.id)
             },
             onMoveEarlier: index > 0 ? {
                 coordinator.moveEntry(entry.id, by: -1, inCollection: collection.id)

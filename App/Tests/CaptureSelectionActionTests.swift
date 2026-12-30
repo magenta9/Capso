@@ -1,4 +1,5 @@
 import KeyboardShortcuts
+import CaptureKit
 import SharedKit
 import AppKit
 @testable import ShareKit
@@ -7,6 +8,127 @@ import XCTest
 
 @MainActor
 final class CaptureSelectionActionTests: XCTestCase {
+    private final class ScrollSource: ScrollingCapture {
+        nonisolated var currentMergedImage: CGImage? { nil }
+        private(set) var starts = 0
+        private(set) var stops = 0
+        var finish: (@Sendable (CGImage?) -> Void)?
+
+        func start(
+            onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void,
+            onComplete: @escaping @Sendable (CGImage?) -> Void
+        ) {
+            starts += 1
+            finish = onComplete
+        }
+
+        func stop() { stops += 1 }
+    }
+
+    private func makeCoordinator() throws -> (CaptureCoordinator, CGImage) {
+        let suite = "CaptureSelectionActionTests.\(UUID())"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoCopy = false
+        settings.screenshotAutoSave = false
+        settings.cloudShareAutoUploadEnabled = false
+        settings.playShutterSound = false
+        settings.openEditorAfterCapture = false
+        let owner = CaptureCoordinator(settings: settings)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try XCTUnwrap(context.makeImage())
+        owner.captureDisplay = { _ in image }
+        return (owner, image)
+    }
+
+    private func selection(in owner: CaptureCoordinator) async throws -> CaptureOverlayWindow {
+        for _ in 0..<100 where owner.overlayWindows.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        return try XCTUnwrap(owner.overlayWindows.first)
+    }
+
+    func testCancelShareAndColorPickerNeverUploadTheNextFullscreenOrScrollingCapture() async throws {
+        let (owner, image) = try makeCoordinator()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let rect = CGRect(x: 100, y: 100, width: 320, height: 180)
+        let cloud = DelayedUploadDestination()
+        let board = NSPasteboard.withUniqueName()
+        owner.shareCoordinator = ShareCoordinator(pasteboard: board, destination: cloud)
+        let source = ScrollSource()
+        owner.makeScrollCapture = { _ in source }
+        defer {
+            owner.overlayWindows.first?.onCancelled?()
+            owner.scrollCaptureOverlay?.onCancel?()
+            cloud.releaseAll()
+            board.releaseGlobally()
+        }
+        owner.captureAreaAndShare()
+        try await selection(in: owner).onCancelled?()
+        XCTAssertEqual(owner.pendingAction, .default)
+        owner.captureFullscreen()
+        XCTAssertEqual(owner.lastCaptureResult?.mode, .fullscreen)
+
+        owner.captureAreaAndShare()
+        try await selection(in: owner).onColorPicked?("#FF0000", .red)
+        XCTAssertEqual(owner.pendingAction, .default)
+        owner.captureScrolling()
+        try await selection(in: owner).onAreaSelected?(rect, screen)
+        let overlay = try XCTUnwrap(owner.scrollCaptureOverlay)
+        overlay.onStart?()
+        overlay.onDone?()
+        source.finish?(image)
+        try await cloud.waitFor("scroll result") { owner.lastCaptureResult?.mode == .scrolling }
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertTrue(cloud.keys.isEmpty)
+        XCTAssertNil(board.string(forType: .string))
+
+        owner.captureAreaAndShare()
+        try await selection(in: owner).onAreaSelected?(rect, screen)
+        try await cloud.waitFor("explicit share") { !cloud.keys.isEmpty }
+        XCTAssertEqual(cloud.keys.count, 1)
+        XCTAssertEqual(owner.pendingAction, .default)
+    }
+
+    func testScrollControlsOwnOneCaptureUntilCancellationAndIgnoreLateFrames() async throws {
+        let (owner, image) = try makeCoordinator()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let rect = CGRect(x: 100, y: 100, width: 320, height: 180)
+        let source = ScrollSource()
+        owner.makeScrollCapture = { _ in source }
+        defer {
+            owner.dismissAllInOneForTesting()
+            owner.scrollCaptureOverlay?.onCancel?()
+            owner.overlayWindows.first?.onCancelled?()
+        }
+        owner.showAllInOneToolbarForTesting(selectionRect: rect, screen: screen, frozenImage: nil)
+        owner.allInOneToolbarWindow?.perform(.scrolling)
+        let controls = try XCTUnwrap(owner.scrollCaptureOverlay)
+        XCTAssertTrue(owner.isCaptureSelectionActive)
+        XCTAssertTrue(owner.blocksAgentCapture)
+        let start = try XCTUnwrap(controls.onStart)
+        start()
+        start()
+        XCTAssertEqual(source.starts, 1)
+        owner.captureScrolling()
+        owner.captureArea()
+        owner.captureFullscreen()
+        XCTAssertNil(owner.lastCaptureResult)
+        controls.onCancel?()
+        XCTAssertFalse(owner.isCaptureSelectionActive)
+        XCTAssertFalse(owner.blocksAgentCapture)
+        XCTAssertNil(controls.onStart)
+        XCTAssertNil(controls.onCancel)
+        XCTAssertEqual(source.stops, 1)
+        source.finish?(image)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(owner.overlayWindows.isEmpty)
+        XCTAssertNil(owner.lastCaptureResult)
+        XCTAssertNil(owner.scrollCaptureOverlay)
+    }
+
     func testSwapCaptureShortcutsPreservesBothKeysAndSupportsAnEmptyBinding() {
         let area = KeyboardShortcuts.Name("testArea-\(UUID())")
         let all = KeyboardShortcuts.Name("testAll-\(UUID())")

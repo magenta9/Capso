@@ -1,6 +1,7 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollCaptureController.swift
 import CoreGraphics
 import Foundation
+import os
 import Vision
 @preconcurrency import ScreenCaptureKit
 
@@ -37,7 +38,8 @@ public struct ScrollCaptureProgress: Sendable {
 public final class ScrollCaptureController: @unchecked Sendable {
     private let config: ScrollCaptureConfig
     private let stitcher = ScrollStitcher()
-    private var isCancelled = false
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+    private var isCancelled: Bool { stopped.withLock { $0 } }
     private var frameCount = 0
 
     /// A/B frame model. `shotA` is the last frame that was stitched.
@@ -65,7 +67,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
     }
 
     public func stop() {
-        isCancelled = true
+        stopped.withLock { $0 = true }
     }
 
     // MARK: - Capture Loop

@@ -6,6 +6,47 @@ import XCTest
 
 @MainActor
 final class ScreenshotClipboardContentTests: XCTestCase {
+    func testSavingReopenedCardsPreservesIndependentFilesWithDefaultAndFixedNames() throws {
+        for fixedName in [false, true] {
+            let settings = makeSettings()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            settings.setExportLocation(directory)
+            settings.screenshotAutoSave = true
+            settings.screenshotAutoCopy = true
+            settings.screenshotClipboardContent = .filePath
+            settings.screenshotMonthlyFolders = false
+            settings.screenshotOutputFormat = .png
+            settings.quickAccessAutoClose = false
+            if fixedName { settings.screenshotFilenameTemplate = "Screenshot" }
+            let capture = CaptureCoordinator(settings: settings)
+            defer { capture.closeAllQuickAccess() }
+            let result = try makeCaptureResult()
+            let board = makePasteboard()
+            let original = try XCTUnwrap(capture.applyDefaultPostCaptureActions(result, entryID: UUID(), pasteboard: board))
+            let external = Data("external changes".utf8)
+            try external.write(to: original)
+            func reopen() -> QuickAccessWindow {
+                capture.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, pasteboard: board, historyRevision: 0)
+            }
+            reopen().onSave?()
+            XCTAssertEqual(try Data(contentsOf: original), external)
+            let firstPath = try XCTUnwrap(board.string(forType: .string))
+            XCTAssertNotEqual(firstPath, original.path)
+            _ = reopen()
+            _ = reopen()
+            capture.saveAllQuickAccess()
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            XCTAssertEqual(files.count, 4)
+            XCTAssertEqual(try Data(contentsOf: original), external)
+            XCTAssertNotEqual(board.string(forType: .string), firstPath)
+            for file in files where file.lastPathComponent != original.lastPathComponent {
+                XCTAssertNotNil(NSImage(contentsOf: file))
+            }
+        }
+    }
+
     func testQuickAccessSaveFailureKeepsPreviewAvailableForRetry() throws {
         let settings = makeSettings()
         settings.quickAccessAutoClose = false

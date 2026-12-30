@@ -48,6 +48,69 @@ final class AutoRedactTests: XCTestCase {
         }
     }
 
+    func testSaveAndSaveAsCannotExportTheImageBeforeRedactionCompletes() async throws {
+        let scan = Gate(), write = Gate()
+        var exports: [AnnotationExport] = []
+        var panels = 0
+        let window = AnnotationEditorWindow(
+            image: try makeImage(width: 400, height: 300),
+            screenshotOutput: .init(format: .png, quality: 0.85), screenshotFilenameTemplate: "Screenshot",
+            includeAnnotations: true, onSave: { export in
+                exports.append(export)
+                await write.wait()
+                return true
+            },
+            onCopy: { _ in XCTFail() }, onPin: { _, _ in XCTFail() }, onClose: {}
+        )
+        defer {
+            window.close()
+            Task { await scan.open(); await write.open() }
+        }
+        window.savePanelPresentation = SavePanelPresentation(
+            schedule: { $0() }, chooseURL: { _ in panels += 1; return nil }
+        )
+        let outcomes = record(window.autoRedactor)
+        window.autoRedactor.detect = { _ in await scan.wait(); return Self.regions }
+        window.show()
+        try await settle()
+        try click(autoRedactButton(in: window), in: window)
+        try await waitForScans(1, in: scan)
+
+        func save(asCopy: Bool) throws {
+            let key = asCopy ? "S" : "s"
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: asCopy ? [.command, .shift] : .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 1
+            ))
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+        }
+        try save(asCopy: true)
+        try await settle()
+        try save(asCopy: false)
+        try await settle()
+        XCTAssertEqual(panels, 0)
+        XCTAssertTrue(exports.isEmpty)
+        XCTAssertFalse(window.isSaving)
+
+        await scan.open()
+        try await wait { outcomes.values == [.redacted(3)] }
+        XCTAssertEqual(window.document.objects.count, 3)
+        try save(asCopy: true)
+        try await settle()
+        XCTAssertEqual(panels, 1)
+        try save(asCopy: false)
+        try await wait { !exports.isEmpty }
+        XCTAssertEqual(exports.count, 1)
+        let export = try XCTUnwrap(exports.first)
+        XCTAssertEqual(export.snapshot?.annotations.filter { $0.kind == .redaction }.count, 3)
+        let pixels = NSBitmapImageRep(cgImage: export.renderedImage)
+        XCTAssertEqual(pixels.colorAt(x: 20, y: 20)?.alphaComponent, 1)
+        XCTAssertEqual(pixels.colorAt(x: 200, y: 20)?.alphaComponent, 0)
+        await write.open()
+        try await wait { !window.isVisible }
+    }
+
     /// Exercise the natural width and widths on either side of the tool group’s scrolling threshold.
     private let editorWidths: [CGFloat?] = [nil, 800, 900, 1000, 1024]
 

@@ -217,11 +217,11 @@ final class SelfTimerHUD {
 
     private func installKeyMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // Esc
-                self?.cancelByUser()
-                return nil
-            }
-            return event
+            guard event.keyCode == 53, let self,
+                  CaptureKeyboard.accepts(event.window ?? NSApp.keyWindow, for: self.panel, self.borderPanel)
+            else { return event }
+            self.cancelByUser()
+            return nil
         }
     }
 

@@ -12,10 +12,12 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.host = view
         context.coordinator.currentTool = $currentTool
         context.coordinator.isEnabled = isEnabled
         context.coordinator.install()
-        return NSView(frame: .zero)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
@@ -29,6 +31,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        weak var host: NSView?
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
         private var monitor: Any?
@@ -51,8 +54,9 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
-            guard isEnabled,
-                  !isTextInputActive(in: event.window),
+            guard isEnabled, let window = host?.window,
+                  (event.window ?? NSApp.keyWindow) === window,
+                  !isTextInputActive(in: window),
                   allowsToolShortcutModifiers(event.modifierFlags),
                   let key = event.charactersIgnoringModifiers,
                   let tool = AnnotationToolShortcut.tool(

@@ -1,121 +1,164 @@
-// App/Sources/History/HistoryWindow.swift
 import AppKit
 import Quartz
 import SwiftUI
 
 @MainActor
-final class HistoryWindow {
-    private var window: NSWindow?
-    private let coordinator: HistoryCoordinator
+final class HistoryWindow: NSObject, NSWindowDelegate {
+    private let window: HistoryPanel
+    private let preview = HistoryPreview()
 
     init(coordinator: HistoryCoordinator) {
-        self.coordinator = coordinator
-    }
-
-    func show() {
-        if let window {
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-
-        let window = HistoryNSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 940, height: 600),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
-            backing: .buffered,
-            defer: false
+        let panel = HistoryPanel(
+            contentRect: .zero, styleMask: [.borderless, .closable, .nonactivatingPanel],
+            backing: .buffered, defer: false
         )
-        window.history = coordinator
-        // Switching between inline search and its compact button changes the key view loop.
-        window.autorecalculatesKeyViewLoop = true
-        window.identifier = DockPresenceController.windowIdentifier
-        window.title = String(localized: "Screenshot History")
-        window.minSize = NSSize(width: 480, height: 400)
-        window.isReleasedWhenClosed = false
-        window.center()
+        window = panel
+        super.init()
+        panel.delegate = self
+        panel.history = coordinator
+        panel.autorecalculatesKeyViewLoop = true
+        panel.title = String(localized: "Screenshot History")
+        panel.level = .floating
+        panel.sharingType = .none
+        panel.backgroundColor = .clear
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        panel.isRestorable = false
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        panel.animationBehavior = .none
+        coordinator.browserWindow = panel
 
-        let visualEffect = NSVisualEffectView()
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.material = .sidebar
-        visualEffect.state = .active
-        window.contentView = visualEffect
-
-        let hostingView = NSHostingView(rootView: HistoryView(coordinator: coordinator) { [weak window] urls in
-            window?.toggleQuickLook(for: urls)
+        let content = NSHostingView(rootView: HistoryView(coordinator: coordinator) { [weak preview] urls in
+            preview?.toggle(for: urls)
         })
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-        visualEffect.addSubview(hostingView)
-        NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-        ])
-
-        self.window = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        content.sizingOptions = []
+        panel.contentView = content
     }
 
-    func toggle() {
-        guard let window else {
-            show()
-            return
-        }
+    var captureExclusions: [NSWindow] {
+        [window, window.attachedSheet, preview.controlledPanel].compactMap { $0 }
+    }
 
-        if window.isVisible, !window.isMiniaturized {
-            window.orderOut(nil)
-        } else {
-            show()
+    func show(on screen: NSScreen?) {
+        if !window.isVisible || screen != nil {
+            let target = screen ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+            resize(forCollection: window.history?.activeCollectionID != nil, on: target)
         }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func resize(forCollection: Bool, on target: NSScreen? = nil) {
+        preview.dismiss()
+        guard let visible = (target ?? window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        let center = target == nil && window.isVisible ? window.frame : visible
+        let width = min(964, max(1, visible.width - 24))
+        let height = min(forCollection ? 600 : 318, max(1, visible.height - 24))
+        let x = min(max(visible.minX, center.midX - width / 2), visible.maxX - width)
+        let y = min(max(visible.minY, center.midY - height / 2), visible.maxY - height)
+        window.setFrame(NSRect(x: x.rounded(), y: y.rounded(), width: width, height: height), display: true)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        preview.dismiss()
+        window.history?.windowDidClose()
     }
 
 #if DEBUG
-    var isVisibleForTesting: Bool {
-        window?.isVisible == true && window?.isMiniaturized == false
-    }
+    var isVisibleForTesting: Bool { window.isVisible }
 #endif
 }
 
-/// Hosts Quick Look for the history grid: Space previews the selected captures.
-private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
+private final class HistoryPanel: NSPanel {
     weak var history: HistoryCoordinator?
-    private var previewURLs: [URL] = []
+    private var wheelSum: CGFloat = 0
+    private var lastWheel: TimeInterval = 0
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
-        switch event.type {
-        case .keyDown:
-            // SwiftUI can deliver the focus change after keyUp or flagsChanged.
-            history?.pendingGridTab = event.keyCode == 48
-                && event.modifierFlags.intersection([.command, .control, .option]).isEmpty
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            history?.resetGridFocusRing()
-        default: break
+        if event.type == .scrollWheel, let history, history.activeCollectionID == nil,
+           attachedSheet == nil, history.pendingFocus == nil,
+           (78...boundsTop).contains(event.locationInWindow.y) {
+            let x = event.scrollingDeltaX
+            let y = event.scrollingDeltaY
+            let delta = abs(x) > abs(y) ? x : y
+            if event.timestamp - lastWheel > 0.25 || event.phase == .began || delta * wheelSum < 0 {
+                wheelSum = 0
+            }
+            lastWheel = event.timestamp
+            wheelSum += delta
+            let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 70 : 1
+            if abs(wheelSum) >= threshold {
+                history.selection.move(by: wheelSum > 0 ? -1 : 1)
+                wheelSum = 0
+            }
+            return
         }
         super.sendEvent(event)
     }
 
-    override func resignKey() {
-        history?.resetGridFocusRing()
-        super.resignKey()
+    private var boundsTop: CGFloat { max(78, frame.height - 60) }
+}
+
+// Quick Look takes the key window. A nonactivating panel can't then serve as
+// the main window, so keep the preview owner in the application responder chain.
+private final class HistoryPreview: NSResponder, QLPreviewPanelDataSource {
+    private var previewURLs: [URL] = []
+
+    var controlledPanel: QLPreviewPanel? {
+        guard !previewURLs.isEmpty, let panel = QLPreviewPanel.shared(), panel.dataSource === self else { return nil }
+        return panel
     }
 
-    func toggleQuickLook(for urls: [URL]) {
-        guard let panel = QLPreviewPanel.shared() else { return }
-        if QLPreviewPanel.sharedPreviewPanelExists(), panel.isVisible {
-            panel.orderOut(nil)
+    func toggle(for urls: [URL]) {
+        guard !urls.isEmpty, let panel = QLPreviewPanel.shared() else { return }
+        if panel.isVisible, panel.dataSource === self {
+            dismiss()
             return
         }
-        guard !urls.isEmpty else { return }
+        if previewURLs.isEmpty {
+            nextResponder = NSApp.nextResponder
+            NSApp.nextResponder = self
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(releasePreview(_:)), name: NSWindow.willCloseNotification, object: panel
+            )
+        }
         previewURLs = urls
         panel.makeKeyAndOrderFront(nil)
+        panel.updateController()
+        guard panel.dataSource === self else { return }
         panel.reloadData()
+        panel.currentPreviewItemIndex = 0
     }
 
-    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+    func dismiss() {
+        guard !previewURLs.isEmpty else { return }
+        let panel = controlledPanel
+        releasePreview()
+        if let panel {
+            panel.orderOut(nil)
+            panel.dataSource = nil
+            panel.updateController()
+        }
+    }
+
+    @objc private func releasePreview(_ notification: Notification? = nil) {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        previewURLs.removeAll()
+        if NSApp.nextResponder === self {
+            NSApp.nextResponder = nextResponder
+            nextResponder = nil
+        }
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
+        MainActor.assumeIsolated { !previewURLs.isEmpty }
+    }
 
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
         // Older SDKs don't mark these callbacks main-actor, though AppKit calls them there.
@@ -131,6 +174,7 @@ private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
     }
 
     nonisolated func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> (any QLPreviewItem)! {
-        MainActor.assumeIsolated { previewURLs[index] as NSURL }
+        let url: URL? = MainActor.assumeIsolated { previewURLs.indices.contains(index) ? previewURLs[index] : nil }
+        return url as NSURL?
     }
 }

@@ -1,6 +1,7 @@
 // Packages/HistoryKit/Sources/HistoryKit/HistoryEntry.swift
 import Foundation
 import GRDB
+import SharedKit
 
 /// The type of capture stored in history.
 public enum HistoryCaptureMode: String, Codable, Sendable, DatabaseValueConvertible {
@@ -23,6 +24,7 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
     public let id: UUID
     public let createdAt: Date
     public let captureMode: HistoryCaptureMode
+    public let longCaptureSource: LongCaptureSource?
     public internal(set) var imageWidth: Int
     public internal(set) var imageHeight: Int
     public let sourceAppName: String?
@@ -62,11 +64,13 @@ public struct HistoryEntry: Identifiable, Codable, Sendable, Equatable, Fetchabl
         fileSize: Int64,
         cloudURL: String? = nil,
         agentName: String? = nil,
-        agentHistoryStart: Date? = nil
+        agentHistoryStart: Date? = nil,
+        longCaptureSource: LongCaptureSource? = nil
     ) {
         self.id = id
         self.createdAt = createdAt
         self.captureMode = captureMode
+        self.longCaptureSource = longCaptureSource
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.sourceAppName = sourceAppName

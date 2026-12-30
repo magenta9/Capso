@@ -19,9 +19,17 @@ final class MenuBarItemsTests: XCTestCase {
 
     private var rows: [String] {
         content.update(menu, defaults: defaults)
-        return menu.items.map { item in
+        return rows(in: menu)
+    }
+
+    private var more: NSMenu? {
+        menu.item(withTitle: String(localized: "More"))?.submenu
+    }
+
+    private func rows(in menu: NSMenu) -> [String] {
+        menu.items.map { item in
             if item.isSeparatorItem { return "|" }
-            if item.submenu != nil { return "cameraPiP" }
+            if item.submenu != nil { return item.title == MenuBarItem.cameraPiP.localizedTitle ? "cameraPiP" : "more" }
             return item.action.map(NSStringFromSelector) ?? ""
         }
     }
@@ -34,55 +42,68 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(Set(keys).count, keys.count)
     }
 
-    func testDefaultGroupsAndOrder() {
+    func testDefaultGroupsAndOrder() throws {
         content.hasPins = true
         content.hasQuickAccess = true
         content.canReopen = true
         XCTAssertEqual(rows, [
             "captureAllInOne", "|",
-            "captureArea", "captureFullscreen", "captureWindow", "captureScrolling", "captureSubtitles",
-            "pinFromClipboard", "togglePins",
-            "saveAllQuickAccess", "closeAllQuickAccess", "reopenQuickAccess",
-            "editClipboardImage", "openImageFile", "openSubtitleVideo", "openProject", "|",
-            "captureText", "captureAndTranslate", "translateSelectedText", "translateTypedText",
-            "captureSelfTimer", "|",
-            "recordArea", "recordFullscreen", "cameraPiP", "|",
-            "openHistory", "toggleDesktopIcons", "|",
+            "captureSubtitles", "reopenQuickAccess", "openImageFile", "openSubtitleVideo", "openProject", "|",
+            "captureText", "captureAndTranslate", "|",
+            "recordArea", "|",
+            "openHistory", "|", "more", "|",
         ] + footer)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), [
+            "captureArea", "captureFullscreen", "captureWindow", "captureScrolling",
+            "pinFromClipboard", "togglePins", "saveAllQuickAccess", "closeAllQuickAccess", "editClipboardImage", "|",
+            "translateSelectedText", "translateTypedText", "captureSelfTimer", "|",
+            "recordFullscreen", "cameraPiP", "|", "toggleDesktopIcons",
+        ])
     }
 
     func testOldToolsOrderKeepsScrollingOnlyInScreenshots() throws {
         defaults.set("scrollingCapture,captureText,selfTimer", forKey: MenuBarGroup.tools.orderKey)
-        let actions = rows
+        XCTAssertFalse(rows.contains("captureScrolling"))
+        let actions = rows(in: try XCTUnwrap(more))
         XCTAssertEqual(actions.filter { $0 == "captureScrolling" }.count, 1)
         let window = try XCTUnwrap(actions.firstIndex(of: "captureWindow"))
         XCTAssertEqual(actions.firstIndex(of: "captureScrolling"), window + 1)
     }
 
-    func testChangesApplyOnNextUpdateAndStayInsideGroup() {
+    func testChangesApplyOnNextUpdateAndStayInsideGroup() throws {
         let original = rows
-        defaults.set("captureWindow", forKey: MenuBarGroup.screenshots.hiddenKey)
-        XCTAssertEqual(rows, original.filter { $0 != "captureWindow" })
+        let originalMore = rows(in: try XCTUnwrap(more))
+        defaults.set("captureWindow,openImageFile", forKey: MenuBarGroup.screenshots.hiddenKey)
+        let filtered = original.filter { $0 != "openImageFile" }
+        XCTAssertEqual(rows, filtered)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), originalMore.filter { $0 != "captureWindow" })
 
         defaults.set("captureArea,cameraPiP,recordFullscreen", forKey: MenuBarGroup.recording.orderKey)
-        var expected = original.filter { $0 != "captureWindow" }
-        expected.swapAt(expected.firstIndex(of: "recordArea")!, expected.firstIndex(of: "cameraPiP")!)
+        var expected = filtered
+        let index = try XCTUnwrap(expected.firstIndex(of: "recordArea"))
+        expected.insert(contentsOf: ["cameraPiP", "recordFullscreen"], at: index)
         XCTAssertEqual(rows, expected)
+        let updated = rows(in: try XCTUnwrap(more))
+        XCTAssertFalse(updated.contains("cameraPiP"))
+        XCTAssertFalse(updated.contains("recordFullscreen"))
+        XCTAssertEqual(updated.filter { $0 == "captureArea" }.count, 1)
 
         MenuBarGroup.resetAll(in: defaults)
         XCTAssertEqual(rows, original)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), originalMore)
     }
 
-    func testHiddenGroupsLeaveOnlySeparatorsBetweenVisibleGroups() {
+    func testHiddenGroupsLeaveOnlySeparatorsBetweenVisibleGroups() throws {
         for group in [MenuBarGroup.allInOne, .screenshots, .tools, .other] {
             hideGroup(group)
         }
-        XCTAssertEqual(rows, ["recordArea", "recordFullscreen", "cameraPiP", "|"] + footer)
+        XCTAssertEqual(rows, ["recordArea", "|", "more", "|"] + footer)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), ["recordFullscreen", "cameraPiP"])
         hideGroup(.recording)
         XCTAssertEqual(rows, footer)
     }
 
-    func testConditionalItemsNeedBothVisibilityAndAvailability() {
+    func testConditionalItemsNeedBothVisibilityAndAvailability() throws {
         for group in MenuBarGroup.allCases where group != .screenshots {
             hideGroup(group)
         }
@@ -93,11 +114,13 @@ final class MenuBarItemsTests: XCTestCase {
         XCTAssertEqual(rows, footer)
 
         content.hasPins = true
-        XCTAssertEqual(rows, ["togglePins", "|"] + footer)
+        XCTAssertEqual(rows, ["more", "|"] + footer)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), ["togglePins"])
         content.hasQuickAccess = true
         content.canReopen = true
         defaults.set(group.layout.rawHidden(hidden.union([.togglePins, .saveAllQuickAccess])), forKey: group.hiddenKey)
-        XCTAssertEqual(rows, ["closeAllQuickAccess", "reopenQuickAccess", "|"] + footer)
+        XCTAssertEqual(rows, ["reopenQuickAccess", "|", "more", "|"] + footer)
+        XCTAssertEqual(rows(in: try XCTUnwrap(more)), ["closeAllQuickAccess"])
         hideGroup(group)
         XCTAssertEqual(rows, footer)
     }
@@ -108,10 +131,12 @@ final class MenuBarItemsTests: XCTestCase {
         content.desktopIconsHidden = true
         content.settings.selfTimerDurationSeconds = 5
         defaults.set(true, forKey: "cameraPiPClickThrough")
-        let actions = rows
+        content.update(menu, defaults: defaults)
+        let submenu = try XCTUnwrap(more)
         func item(_ name: String) throws -> NSMenuItem {
-            let index = try XCTUnwrap(actions.firstIndex(of: name))
-            return menu.items[index]
+            let parent = rows(in: menu).contains(name) ? menu : submenu
+            let index = try XCTUnwrap(rows(in: parent).firstIndex(of: name))
+            return parent.items[index]
         }
         XCTAssertEqual(try item("togglePins").title, String(localized: "Show All Pins"))
         XCTAssertEqual(try item("toggleDesktopIcons").state, .on)

@@ -66,7 +66,7 @@ final class CaptureAllInOneToolbarWindow {
     private static let chromeAnimationDuration: TimeInterval = 0.16
 
     private var selectionOverlayWindow: NSPanel?
-    private weak var selectionOverlayView: AllInOneSelectionOverlayView?
+    private(set) weak var selectionOverlayView: AllInOneSelectionOverlayView?
     private(set) var toolbarWindow: NSPanel?
     private(set) var annotationOverlay: CaptureAllInOneAnnotationOverlay?
     private var globalEscMonitor: Any?
@@ -88,8 +88,12 @@ final class CaptureAllInOneToolbarWindow {
     var onArea: ((CGRect) -> Void)?
     var onFullscreen: (() -> Void)?
     var onWindow: (() -> Void)?
-    var onScrolling: ((CGRect) -> Void)?
-    var onSubtitles: ((CGRect) -> Void)?
+    var onScrolling: ((CGRect) -> Void)? {
+        didSet { chromeState.scrollingCaptureAvailable = onScrolling != nil }
+    }
+    var onSubtitles: ((CGRect) -> Void)? {
+        didSet { chromeState.subtitleCaptureAvailable = onSubtitles != nil }
+    }
     var onTimer: ((CGRect) -> Void)?
     var onOCR: ((CGRect) -> Void)?
     var onRecording: ((CGRect) -> Void)?
@@ -121,7 +125,8 @@ final class CaptureAllInOneToolbarWindow {
             activePreset: activePreset,
             visibleToolCount: CaptureChromeLayout.visibleToolCount(
                 availableWidth: CaptureChromeLayout.availableWidth(visibleFrame: screen.visibleFrame),
-                totalTools: AnnotationTool.allCases.count
+                totalTools: AnnotationTool.allCases.count,
+                showsUpload: CloudShareAvailability.shared.isAvailable
             )
         )
         self.screen = screen
@@ -135,12 +140,12 @@ final class CaptureAllInOneToolbarWindow {
         )
         showSelectionOverlay()
         showAnnotationOverlayIfPossible()
-        chromeState.subtitleCaptureAvailable = onSubtitles != nil
         showToolbar()
         installKeyboardMonitor()
     }
 
     func close() {
+        onScrolling = nil
         onSubtitles = nil
         removeKeyboardMonitor()
         dismissColorPanel()
@@ -208,6 +213,14 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showToolbar() {
+        chromeState.onUploadVisibilityChanged = { [weak self] visible in
+            guard let self else { return }
+            self.chromeState.visibleToolCount = CaptureChromeLayout.visibleToolCount(
+                availableWidth: CaptureChromeLayout.availableWidth(visibleFrame: self.screen.visibleFrame),
+                totalTools: AnnotationTool.allCases.count, showsUpload: visible
+            )
+            self.layoutChrome(animated: false)
+        }
         let placement = chromePlacement()
         chromeEdge = placement.edge
         chromeState.optionsRowAboveMainBar = placement.optionsRowAboveMainBar
@@ -256,7 +269,8 @@ final class CaptureAllInOneToolbarWindow {
         return CGSize(
             width: CaptureChromeLayout.mainBarWidth(
                 visibleTools: chromeState.visibleToolCount,
-                totalTools: AnnotationTool.allCases.count
+                totalTools: AnnotationTool.allCases.count,
+                showsUpload: annotationOverlay?.session?.showsUploadControl == true
             ),
             height: CaptureChromeLayout.mainBarHeight + CaptureChromeLayout.optionsRowHeight
         )
@@ -278,10 +292,10 @@ final class CaptureAllInOneToolbarWindow {
         case .area: onArea?(screenLocalSelectionRect)
         case .fullscreen: onFullscreen?()
         case .window: onWindow?()
-        case .scrolling: onScrolling?(screenLocalSelectionRect)
-        case .subtitles:
-            if let session = annotationOverlay?.session, !session.document.objects.isEmpty || session.isEditingText { return }
-            onSubtitles?(screenLocalSelectionRect)
+        case .scrolling, .subtitles:
+            guard annotationOverlay?.session?.longCaptureDisabledReason == nil else { return }
+            let capture = action == .scrolling ? onScrolling : onSubtitles
+            capture?(screenLocalSelectionRect)
         case .timer: onTimer?(screenLocalSelectionRect)
         case .recording: onRecording?(screenLocalSelectionRect)
         case .ocr: performOutput(.ocr)
@@ -352,7 +366,7 @@ final class CaptureAllInOneToolbarWindow {
             ? Self.chromeAnimationDuration
             : 0
         guard duration > 0 || isAnimating else {
-            toolbarWindow.setFrameOrigin(placement.frame.origin)
+            toolbarWindow.setFrame(placement.frame, display: true)
             return
         }
         // A zero duration replaces a move that is still running, so a drag
@@ -453,11 +467,12 @@ final class CaptureAllInOneToolbarWindow {
 
     /// Keeps the annotations on screen until the upload succeeds.
     private func upload() {
-        guard let session = annotationOverlay?.session, !session.isUploading else { return }
+        guard CloudShareAvailability.shared.isAvailable,
+              let session = annotationOverlay?.session, !session.isUploading else { return }
         session.isUploading = true
         let rect = screenLocalSelectionRect
         session.renderImage(for: .upload, includeAnnotations: includeAnnotations) { [weak self] rendered in
-            guard let rendered, let onUploadRendered = self?.onUploadRendered else {
+            guard CloudShareAvailability.shared.isAvailable, let rendered, let onUploadRendered = self?.onUploadRendered else {
                 session.isUploading = false
                 return
             }
@@ -474,11 +489,8 @@ final class CaptureAllInOneToolbarWindow {
         }
     }
 
-    /// The key window when it isn't one of the All-in-One windows.
-    private var externalKeyWindow: NSWindow? {
-        guard let keyWindow = NSApp.keyWindow else { return nil }
-        let ownWindows = [annotationOverlay?.canvasWindow, selectionOverlayWindow, toolbarWindow]
-        return ownWindows.contains { $0 === keyWindow } ? nil : keyWindow
+    private func ownsKeyboard(in window: NSWindow?) -> Bool {
+        CaptureKeyboard.accepts(window, for: annotationOverlay?.canvasWindow, selectionOverlayWindow, toolbarWindow)
     }
 
     /// Whether the system color panel was opened from the tool panel. One left
@@ -502,7 +514,10 @@ final class CaptureAllInOneToolbarWindow {
     private func installKeyboardMonitor() {
         globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return }
-            Task { @MainActor in _ = self?.handleEscape() }
+            Task { @MainActor in
+                guard let self, self.ownsKeyboard(in: NSApp.keyWindow) else { return }
+                _ = self.handleEscape()
+            }
         }
         localEscMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             self?.handleKeyboardEvent(event)
@@ -511,7 +526,8 @@ final class CaptureAllInOneToolbarWindow {
         // route flags changes to the selection view here too. Double delivery
         // (view + monitor) is a no-op.
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.selectionOverlayView?.handleFlagsChanged(event)
+            guard let self, self.ownsKeyboard(in: event.window ?? NSApp.keyWindow) else { return event }
+            self.selectionOverlayView?.handleFlagsChanged(event)
             return event
         }
     }
@@ -538,7 +554,7 @@ final class CaptureAllInOneToolbarWindow {
             // Checked apart from the key window: the color panel may not become
             // key when it opens while another app is active.
             isColorPanelVisible: isColorPanelVisible,
-            isExternalWindowKey: externalKeyWindow != nil,
+            isExternalWindowKey: !ownsKeyboard(in: NSApp.keyWindow),
             hasSelectedObject: annotationOverlay?.hasSelectedObject == true
         )
         switch action {
@@ -554,15 +570,22 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
+        let target = event.window ?? NSApp.keyWindow
+        if !ownsKeyboard(in: target) {
+            // Focus can move to History before the user releases Space.
+            if event.type == .keyUp, event.keyCode == 49, selectionOverlayView?.isSpaceHeld == true {
+                selectionOverlayView?.isSpaceHeld = false
+                updateSelectionMouseHandling()
+            }
+            guard event.keyCode == 53, isColorPanelVisible, target === NSColorPanel.shared else { return event }
+        }
         if event.keyCode == 53 {
             // The text view commits on Esc itself, after any input-method composition.
             guard event.type == .keyDown, annotationOverlay?.isTextViewFocused != true else { return event }
             // Holding Esc must not run through every step and cancel the capture.
-            if event.isARepeat, externalKeyWindow == nil { return nil }
+            if event.isARepeat { return nil }
             return handleEscape() ? nil : event
         }
-        // Typing in another window, e.g. a HEX value in the color panel.
-        if externalKeyWindow?.firstResponder is NSText { return event }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         if let selectionOverlayView, annotationOverlay?.isTextViewFocused != true {
             if let canvas = annotationOverlay?.canvasWindow?.firstResponder as? AnnotationCanvasNSView,
@@ -590,7 +613,7 @@ final class CaptureAllInOneToolbarWindow {
             isEditingText: annotationOverlay?.isEditingText == true || annotationOverlay?.isTextViewFocused == true,
             hasSelectedObject: annotationOverlay?.hasSelectedObject == true,
             isColorPanelVisible: isColorPanelVisible,
-            isExternalWindowKey: externalKeyWindow != nil
+            isExternalWindowKey: !ownsKeyboard(in: NSApp.keyWindow)
         ) {
             nudgeSelection(by: delta)
             return nil
@@ -634,7 +657,7 @@ final class CaptureAllInOneToolbarWindow {
         case "p":
             performOutput(.pin)
             return nil
-        case "u" where annotationOverlay != nil:
+        case "u" where annotationOverlay != nil && CloudShareAvailability.shared.isAvailable:
             performOutput(.upload)
             return nil
         default:

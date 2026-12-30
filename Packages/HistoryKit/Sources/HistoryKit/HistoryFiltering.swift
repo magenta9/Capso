@@ -15,7 +15,10 @@ public enum HistoryFiltering {
         public fileprivate(set) var agents: [String] = []
         public fileprivate(set) var appNames: [String] = []
         public fileprivate(set) var hasAnnotationHistory = false
+        /// Switching to Recordings clears screenshot-only filters. The menu previews that result.
+        public fileprivate(set) var availableRecordings = 0
         fileprivate var screenshots = 0
+        fileprivate var kinds: [HistoryFilter: Int] = [:]
         fileprivate var recordings = 0
         fileprivate var collections = 0
 
@@ -27,6 +30,7 @@ public enum HistoryFiltering {
             case .screenshots: screenshots
             case .recordings: recordings
             case .collections: collections
+            case .area, .window, .fullscreen, .longCapture: kinds[category, default: 0]
             }
         }
     }
@@ -50,6 +54,7 @@ public enum HistoryFiltering {
         let range = state.time.bounds(calendar: calendar, now: now)
         var timeCounts = Array(repeating: 0, count: ranges.count)
         let required = Status.options.map { state.status.union($0).rawValue }
+        let recordingStatus = state.forRecordings.status.rawValue
         var statusCounts = Array(repeating: 0, count: required.count)
         let words = state.search.split(whereSeparator: \.isWhitespace).map(String.init)
         let locale = calendar.locale ?? Locale.current
@@ -93,11 +98,19 @@ public enum HistoryFiltering {
             if entry.cloudURL != nil { flags |= Status.linked.rawValue }
             let statusOK = flags & state.status.rawValue == state.status.rawValue
             let matches = sourceOK && timeOK && appOK && statusOK
-            if matches {
-                if recording { result.recordings += 1 } else { result.screenshots += 1 }
+            if recording && sourceOK && timeOK && flags & recordingStatus == recordingStatus {
+                result.availableRecordings += 1
             }
-            if (category == .screenshots && recording) || (category == .recordings && !recording) { continue }
-            if matches && category != .collections { result.entries.append(entry) }
+            if matches {
+                if recording {
+                    result.recordings += 1
+                } else {
+                    result.screenshots += 1
+                    result.kinds[entry.category, default: 0] += 1
+                }
+            }
+            guard category.includes(entry) else { continue }
+            if matches { result.entries.append(entry) }
 
             if timeOK && appOK && statusOK {
                 result.sources[.all, default: 0] += 1

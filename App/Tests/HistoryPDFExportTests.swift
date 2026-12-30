@@ -13,10 +13,9 @@ final class HistoryPDFExportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         let first = try writePNG(width: 40, height: 20, to: dir.appendingPathComponent("a.png"))
         let second = try writePNG(width: 10, height: 30, to: dir.appendingPathComponent("b.png"))
-        let missing = dir.appendingPathComponent("missing.png")
         let pdfURL = dir.appendingPathComponent("out.pdf")
 
-        XCTAssertTrue(HistoryCoordinator.writePDF(pages: [first, missing, second], to: pdfURL))
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: [first, second], to: pdfURL))
 
         let document = try XCTUnwrap(PDFDocument(url: pdfURL))
         XCTAssertEqual(document.pageCount, 2)
@@ -28,6 +27,39 @@ final class HistoryPDFExportTests: XCTestCase {
         let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
         XCTAssertFalse(HistoryCoordinator.writePDF(pages: [URL(fileURLWithPath: "/nonexistent.png")], to: pdfURL))
         XCTAssertFalse(FileManager.default.fileExists(atPath: pdfURL.path))
+    }
+
+    func testMissingOrCorruptPageKeepsTheExistingPDFIntact() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let image = try writePNG(width: 48, height: 27, to: dir.appendingPathComponent("source.png"))
+        let bad = dir.appendingPathComponent("missing.png")
+        let pdf = dir.appendingPathComponent("previous.pdf")
+        let original = Data("Keep the previous export".utf8)
+        for corrupt in [false, true] {
+            if corrupt { try Data("not a png".utf8).write(to: bad) }
+            try original.write(to: pdf)
+            XCTAssertFalse(HistoryCoordinator.writePDF(pages: [image, bad, image], to: pdf))
+            XCTAssertEqual(try Data(contentsOf: pdf), original)
+        }
+    }
+
+    func testScreenshotSaveAsKeepsTheSourceAndExistingDestinationOnFailure() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let image = try writePNG(width: 40, height: 20, to: dir.appendingPathComponent("a.png"))
+        let original = try Data(contentsOf: image)
+        let alias = dir.appendingPathComponent("alias.png")
+        try FileManager.default.linkItem(at: image, to: alias)
+        try HistoryCoordinator.copyItemReplacingExisting(from: image, to: image)
+        try HistoryCoordinator.copyItemReplacingExisting(from: image, to: alias)
+        XCTAssertEqual(try Data(contentsOf: image), original)
+        XCTAssertEqual(try Data(contentsOf: alias), original)
+        let missing = dir.appendingPathComponent("missing")
+        XCTAssertThrowsError(try HistoryCoordinator.copyItemReplacingExisting(from: missing, to: image))
+        XCTAssertEqual(try Data(contentsOf: image), original)
     }
 
     @MainActor

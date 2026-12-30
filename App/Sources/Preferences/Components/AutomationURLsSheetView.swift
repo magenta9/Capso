@@ -19,7 +19,7 @@ struct AutomationURLsSheetView: View {
     @State private var copiedURL: String? = nil
     @State private var copiedAll = false
 
-    private let sections: [AutomationCommandSection] = [
+    private static let allSections: [AutomationCommandSection] = [
         AutomationCommandSection(
             id: "screenshots",
             title: "Screenshots",
@@ -82,6 +82,15 @@ struct AutomationURLsSheetView: View {
             ]
         )
     ]
+
+    var sections: [AutomationCommandSection] {
+        if CloudShareAvailability.shared.isAvailable { return Self.allSections }
+        return Self.allSections.map { section in
+            AutomationCommandSection(
+                id: section.id, title: section.title, items: section.items.filter { $0.id != "share" }
+            )
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -174,16 +183,14 @@ struct AutomationURLsSheetView: View {
         }
     }
 
+    var allURLs: String {
+        sections.flatMap(\.items).map(\.urlString).joined(separator: "\n")
+    }
+
     private func copyAllURLs() {
-        var lines: [String] = []
-        for section in sections {
-            for item in section.items {
-                lines.append(item.urlString)
-            }
-        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(lines.joined(separator: "\n"), forType: .string)
+        pasteboard.setString(allURLs, forType: .string)
         copiedAll = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedAll = false

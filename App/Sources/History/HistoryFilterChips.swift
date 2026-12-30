@@ -8,7 +8,7 @@ struct HistoryFilterChips: View {
         HStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    ForEach(HistorySidebarFilter.active(in: coordinator.filterState), id: \.self) { row in
+                    ForEach(HistoryFilterOption.active(in: coordinator.filterState), id: \.self) { row in
                         Button {
                             row.remove(from: &coordinator.filterState)
                         } label: {
@@ -59,7 +59,7 @@ struct HistoryNoMatchesView: View {
                 .foregroundStyle(.secondary)
             Text("No matching captures")
                 .font(.system(size: 14, weight: .semibold))
-            let labels = HistorySidebarFilter.active(in: coordinator.filterState).map { $0.title(in: coordinator) }
+            let labels = HistoryFilterOption.active(in: coordinator.filterState).map { $0.title(in: coordinator) }
             Text(verbatim: labels.formatted(.list(type: .and)))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

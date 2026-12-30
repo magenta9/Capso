@@ -56,6 +56,7 @@ private struct MenuBarGroupList: View {
     }
 
     var body: some View {
+        let secondary = group.itemsInMore(for: group.order(from: orderRaw))
         ReorderableVisibilityList(
             layout: group.layout,
             orderRaw: Binding(
@@ -67,6 +68,11 @@ private struct MenuBarGroupList: View {
         ) { item in
             Text(item.localizedTitle)
                 .font(.system(size: 13))
+            if secondary.contains(item) {
+                Text("More")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

@@ -29,9 +29,6 @@ struct HistoryItemView: View {
     private var uploadBusy: Bool { busy && coordinator.replaceableRecordingTransfer(entry) == nil }
     private var linkHelp: String { String(localized: "This link contains an earlier version.") }
 
-    // Delete confirmation
-    @State private var showDeleteConfirm = false
-
     private var modeBadge: (String, Color) {
         switch entry.captureMode {
         case .area: ("Area", .blue)
@@ -52,29 +49,6 @@ struct HistoryItemView: View {
         return "\(entry.imageWidth) × \(entry.imageHeight)"
     }
 
-    private var displayName: String {
-        if entry.captureMode == .pdfPage {
-            if let page = entry.sourceWindowTitle, !page.isEmpty {
-                return page
-            }
-            if let name = entry.sourceAppName, !name.isEmpty {
-                return name
-            }
-            return String(localized: "PDF Page")
-        }
-        if let name = entry.sourceAppName, !name.isEmpty {
-            return name
-        }
-        switch entry.captureMode {
-        case .area: return String(localized: "Area Capture")
-        case .fullscreen: return String(localized: "Fullscreen")
-        case .window: return String(localized: "Window")
-        case .recording: return String(localized: "Recording")
-        case .gif: return String(localized: "GIF")
-        case .pdfPage: return String(localized: "PDF Page")
-        }
-    }
-
     private var isScreenshot: Bool {
         switch entry.captureMode {
         case .area, .fullscreen, .window, .pdfPage:
@@ -87,11 +61,11 @@ struct HistoryItemView: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                Color.clear
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .overlay {
-                        thumbnailView
-                    }
+                if pageNumber != nil {
+                    Color.clear.aspectRatio(16.0 / 10.0, contentMode: .fit).overlay { thumbnailView }
+                } else {
+                    Color.clear.overlay { thumbnailView }.clipped()
+                }
 
                 // Page number badge when shown inside a PDF collection
                 if let pageNumber {
@@ -106,19 +80,20 @@ struct HistoryItemView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
 
-                // Mode badge
-                let (label, color) = modeBadge
-                Text(label)
-                    .font(.system(size: 9, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.3)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(color.opacity(0.85))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .padding(6)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                if entry.isRecording || pageNumber != nil {
+                    let (label, color) = modeBadge
+                    Text(label)
+                        .font(.system(size: 9, weight: .semibold))
+                        .textCase(.uppercase)
+                        .tracking(0.3)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(color.opacity(0.85))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .padding(6)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                }
 
                 if entry.isRecording {
                     editBadge
@@ -130,7 +105,8 @@ struct HistoryItemView: View {
                 if isHovered || busy {
                     hoverActionButtons
                         .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: pageNumber == nil ? .bottom : .center)
+                        .padding(.bottom, pageNumber == nil ? 12 : 0)
                 }
 
                 if let notice = coordinator.recordingExports.notices[entry.id] {
@@ -146,54 +122,55 @@ struct HistoryItemView: View {
                     .strokeBorder(.white.opacity(isHovered ? 0.1 : 0.04), lineWidth: 0.5)
             )
 
-            // Info row
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(displayName)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    if let agent = entry.agentName {
-                        Text(verbatim: agent)
-                            .font(.system(size: 9, weight: .medium))
+            if pageNumber != nil {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(entry.historyTitle)
+                            .font(.system(size: 11.5, weight: .medium))
                             .lineLimit(1)
-                            .truncationMode(.middle)
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
-                            .help(agent)
-                            .accessibilityLabel(String(localized: "Captured by \(agent)"))
+                            .truncationMode(.tail)
+
+                        if let agent = entry.agentName {
+                            Text(verbatim: agent)
+                                .font(.system(size: 9, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                                .help(agent)
+                                .accessibilityLabel(String(localized: "Captured by \(agent)"))
+                        }
+
+                        Spacer(minLength: 0)
+
+                        // Persistent cloud indicator when URL is saved
+                        if entry.cloudURL != nil {
+                            Image(systemName: "checkmark.icloud.fill")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.blue.opacity(0.7))
+                                .overlay(alignment: .bottomTrailing) { staleDot }
+                                .help(stale ? linkHelp : String(localized: "Uploaded to cloud"))
+                        }
                     }
 
-                    Spacer(minLength: 0)
-
-                    // Persistent cloud indicator when URL is saved
-                    if entry.cloudURL != nil {
-                        Image(systemName: "checkmark.icloud.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.blue.opacity(0.7))
-                            .overlay(alignment: .bottomTrailing) { staleDot }
-                            .help(stale ? linkHelp : String(localized: "Uploaded to cloud"))
+                    HStack(spacing: 4) {
+                        Text(timeString)
+                        if let dimensionString {
+                            Circle()
+                                .fill(.tertiary)
+                                .frame(width: 2, height: 2)
+                            Text(dimensionString)
+                        }
                     }
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
                 }
-
-                HStack(spacing: 4) {
-                    Text(timeString)
-                    if let dimensionString {
-                        Circle()
-                            .fill(.tertiary)
-                            .frame(width: 2, height: 2)
-                        Text(dimensionString)
-                    }
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 7)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
         }
         .background(.white.opacity(isHovered ? 0.06 : 0.03))
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -206,13 +183,14 @@ struct HistoryItemView: View {
                 .strokeBorder(Color.accentColor, lineWidth: isSelected ? 2 : 0)
         )
         .shadow(color: .black.opacity(isHovered ? 0.2 : 0), radius: 8, y: 2)
-        .scaleEffect(isHovered ? 1.02 : 1.0)
+        .scaleEffect(isHovered && pageNumber != nil ? 1.02 : 1.0)
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .onHover { isHovered = $0 }
-        .onAppear { loadThumbnail() }
-        .onChange(of: entry.fileSize) { _, _ in loadThumbnail() }
-        .onChange(of: entry.imageWidth) { _, _ in loadThumbnail() }
-        .onChange(of: entry.imageHeight) { _, _ in loadThumbnail() }
+        .task(id: HistoryThumbnail(entry, coordinator: coordinator)) {
+            thumbnailImage = nil
+            let image = await HistoryThumbnail.load(entry, coordinator: coordinator)
+            if !Task.isCancelled { thumbnailImage = image }
+        }
         .contextMenu { contextMenu }
         .sheet(isPresented: $showReplaceConfirm) {
             VStack(alignment: .leading, spacing: 16) {
@@ -229,26 +207,11 @@ struct HistoryItemView: View {
                         performUpload(deleteOld: deletePrevious)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(coordinator.shareCoordinator == nil)
                 }
             }
             .padding(20)
             .frame(width: 350)
-        }
-        .sheet(isPresented: $showDeleteConfirm) {
-            DeleteConfirmSheet(
-                canDeleteFromCloud: entry.cloudURL != nil && coordinator.shareCoordinator != nil,
-                onDelete: { alsoDeleteCloud in
-                    showDeleteConfirm = false
-                    coordinator.recordingExports.cancel(entry.id)
-                    Task {
-                        if alsoDeleteCloud {
-                            await coordinator.deleteCloudCopy(for: entry)
-                        }
-                        coordinator.deleteEntry(entry)
-                    }
-                },
-                onCancel: { showDeleteConfirm = false }
-            )
         }
     }
 
@@ -294,7 +257,7 @@ struct HistoryItemView: View {
             .accessibilityHidden(true)
         }
         .help(String(localized: "Drag Screenshot"))
-        .onAppear { coordinator.prepareDragFile(for: entry) }
+        .onHover { if $0 { coordinator.prepareDragFile(for: entry) } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text("Drag Screenshot"))
     }
@@ -323,12 +286,12 @@ struct HistoryItemView: View {
 
     @ViewBuilder
     private func linkActions(_ url: String) -> some View {
-        if stale {
+        if stale && coordinator.shareCoordinator != nil {
             Button("Upload Current Version") {
                 deletePrevious = true
                 showReplaceConfirm = true
             }
-            .disabled(uploadBusy || coordinator.shareCoordinator == nil)
+            .disabled(uploadBusy)
         }
         Button(stale ? String(localized: "Copy Old Link") : String(localized: "Copy Cloud Link")) {
             copyLink(url)
@@ -400,7 +363,7 @@ struct HistoryItemView: View {
     }
 
     private func performUpload(from pressed: HistoryEntry? = nil, deleteOld: Bool = false) {
-        guard !uploadBusy else { return }
+        guard coordinator.shareCoordinator != nil, !uploadBusy else { return }
         coordinator.startUpload(pressed ?? entry, deleteOld: deleteOld) { error in
             let message = (error as? ShareError).map(shareErrorMessage) ?? error.localizedDescription
             coordinator.recordingExports.notify(entry.id, message)
@@ -451,7 +414,7 @@ struct HistoryItemView: View {
         if let thumbnailImage {
             Image(nsImage: thumbnailImage)
                 .resizable()
-                .aspectRatio(contentMode: .fit)
+                .aspectRatio(contentMode: pageNumber == nil && entry.longCaptureSource == nil ? .fill : .fit)
         } else {
             Rectangle()
                 .fill(.quaternary.opacity(0.3))
@@ -533,85 +496,14 @@ struct HistoryItemView: View {
             Button("Remove from PDF Collection", role: .destructive, action: onRemoveFromCollection)
         } else {
             Button("Delete from History", role: .destructive) {
-                showDeleteConfirm = true
+                coordinator.confirmDelete([entry])
             }
         }
     }
 
-    private func loadThumbnail() {
-        guard let url = coordinator.thumbnailURL(for: entry) else { return }
-        thumbnailImage = NSImage(contentsOf: url)
-    }
 }
 
-// MARK: - Delete Confirmation Sheet
-
-/// A custom sheet used for delete confirmation because SwiftUI's `.alert`
-/// does not support `Toggle` in its action builder.
-/// Shows a "Also delete from cloud" toggle only when the entry has a cloud URL
-/// and Cloud Share is active (not offline / unconfigured).
-private struct DeleteConfirmSheet: View {
-    let canDeleteFromCloud: Bool
-    let onDelete: (Bool) -> Void
-    let onCancel: () -> Void
-
-    @State private var alsoDeleteFromCloud: Bool
-
-    init(canDeleteFromCloud: Bool, onDelete: @escaping (Bool) -> Void, onCancel: @escaping () -> Void) {
-        self.canDeleteFromCloud = canDeleteFromCloud
-        self.onDelete = onDelete
-        self.onCancel = onCancel
-        // Default to true (delete cloud copy) only when cloud deletion is available
-        _alsoDeleteFromCloud = State(initialValue: canDeleteFromCloud)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Delete capture?")
-                    .font(.system(size: 14, weight: .semibold))
-
-                if canDeleteFromCloud {
-                    Text("This will remove the capture from this Mac. You can also remove the cloud copy.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("This will remove the capture from this Mac.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if canDeleteFromCloud {
-                Toggle(isOn: $alsoDeleteFromCloud) {
-                    Text("Also delete from cloud")
-                        .font(.system(size: 12))
-                }
-                .toggleStyle(.checkbox)
-            }
-
-            HStack {
-                Spacer()
-                Button(String(localized: "Cancel")) {
-                    onCancel()
-                }
-                .keyboardShortcut(.defaultAction)
-
-                Button(String(localized: "Delete")) {
-                    onDelete(alsoDeleteFromCloud)
-                }
-                .keyboardShortcut(.return, modifiers: .command)
-                .foregroundStyle(.red)
-                .buttonStyle(.borderedProminent)
-                .tint(.red.opacity(0.85))
-            }
-        }
-        .padding(20)
-        .frame(width: 320)
-    }
-}
-
-// Grid focus can also be true when a descendant has focus. The outer
+// Parent focus can also be true when a descendant has focus. The outer
 // Space handler gets first refusal, so explicitly yield to card controls.
 private extension FocusedValues {
     @Entry var historyCardControl: Bool?

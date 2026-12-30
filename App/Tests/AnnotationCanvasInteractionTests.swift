@@ -365,7 +365,13 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         pumpRunLoop()
         XCTAssertTrue(canvas.isEditingText)
         let tv1 = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        window.confirmDiscard = { false }
+        XCTAssertTrue(window.windowShouldClose(window))
         tv1.insertText("Inline 1", replacementRange: NSRange(location: 0, length: 0))
+        window.requestClose()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(canvas.isEditingText)
+        XCTAssertEqual(tv1.string, "Inline 1")
 
         click(canvas, at: point2, windowNumber: window.windowNumber)
         pumpRunLoop()

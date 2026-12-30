@@ -74,6 +74,18 @@ func setCloudURLRoundTrip() throws {
     // Setting on a non-existent ID is silently a no-op (must not throw)
     let missingEntryMatched = try store.setCloudURL(id: UUID(), url: "https://x.com/none.png")
     #expect(missingEntryMatched == false)
+
+    // A transfer can finish on either side of a source replacement transaction.
+    let original = try #require(initial)
+    #expect(try store.setCloudURL(id: entryID, url: "original", matchingSourceOf: original))
+    try store.replaceSource(id: entryID, width: 80, height: 50, fileSize: 512, cloudURL: "replacement")
+    #expect(try !store.setCloudURL(id: entryID, url: "stale", matchingSourceOf: original))
+    let updated = try #require(try store.fetchEntry(id: entryID))
+    #expect(updated.cloudURL == "replacement")
+    #expect(try store.setCloudURL(id: entryID, url: "updated", matchingSourceOf: updated))
+    try store.replaceSource(id: entryID, width: 90, height: 50, fileSize: 600, cloudURL: nil)
+    #expect(try !store.setCloudURL(id: entryID, url: "stale", matchingSourceOf: updated))
+    #expect(try store.fetchEntry(id: entryID)?.cloudURL == nil)
 }
 
 @Test("holds a fast upload URL until the history insert finishes")
@@ -211,4 +223,36 @@ func collectionsLifecycleAndRetentionProtection() throws {
     #expect(orphanedFromDelete.map(\.id) == [page2.id])
     #expect(try store.count(filter: .collections) == 0)
     #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [screenshot.id])
+}
+
+@Test func longCapturesKeepTheirSourceAcrossReopensWithoutChangingAreaMode() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let plain = HistoryEntry(captureMode: .area, imageWidth: 40, imageHeight: 4000,
+                             thumbnailFileName: "t", fullImageFileName: "p", fileSize: 10)
+    let scroll = HistoryEntry(captureMode: .area, imageWidth: 40, imageHeight: 4000,
+                              thumbnailFileName: "t", fullImageFileName: "p", fileSize: 10,
+                              longCaptureSource: .scrolling)
+    let subtitles = HistoryEntry(captureMode: .area, imageWidth: 500, imageHeight: 100,
+                                 thumbnailFileName: "t", fullImageFileName: "p", fileSize: 10,
+                                 longCaptureSource: .subtitles)
+    do {
+        let store = try HistoryStore(directory: root)
+        for entry in [plain, scroll, subtitles] { try store.insert(entry) }
+    }
+    let reopened = try HistoryStore(directory: root)
+    let rows = try reopened.fetchAll(filter: .screenshots)
+    #expect(rows.count == 3)
+    let longIDs = Set([scroll.id, subtitles.id])
+    #expect(try reopened.fetchAll(filter: .area).map(\.id) == [plain.id])
+    #expect(try Set(reopened.fetchAll(filter: .longCapture).map(\.id)) == longIDs)
+    #expect(try reopened.count(filter: .longCapture) == 2)
+    let filtered = HistoryFiltering.apply(rows, state: .init(), calendar: .current, now: Date(), category: .longCapture)
+    #expect(Set(filtered.entries.map(\.id)) == longIDs)
+    #expect(filtered.count(for: .area) == 1)
+    #expect(filtered.count(for: .screenshots) == 3)
+    #expect(rows.allSatisfy { $0.captureMode == .area })
+    #expect(rows.first(where: { $0.id == plain.id })?.longCaptureSource == nil)
+    #expect(rows.first(where: { $0.id == subtitles.id })?.longCaptureSource == .subtitles)
+    #expect(rows.first(where: { $0.id == scroll.id })?.longCaptureSource == .scrolling)
 }
