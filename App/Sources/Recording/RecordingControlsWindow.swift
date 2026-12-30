@@ -33,7 +33,7 @@ final class RecordingControlsWindow: NSPanel {
         self.level = .floating
         self.isOpaque = false
         self.backgroundColor = .clear
-        self.hasShadow = false
+        self.hasShadow = true
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = .none
@@ -52,87 +52,71 @@ private struct RecordingControlsView: View {
     let onDelete: () -> Void
     let recordingLabel: String?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var paused: Bool { recorder.state == .paused }
+    private var accent: Color { paused ? .orange : Color(red: 1, green: 0.32, blue: 0.35) }
+
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             Button(action: onStop) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.red.opacity(0.95))
-                    .frame(width: 28, height: 28)
-                    .background(.red.opacity(0.14))
-                    .clipShape(Circle())
+                    .frame(width: 32, height: 32)
+                    .background(Color(red: 0.79, green: 0.12, blue: 0.18), in: Circle())
             }
-            .buttonStyle(.plain)
+            .disabled(!recorder.state.isActive)
+            .accessibilityLabel(Text("Stop recording"))
             .help("Stop recording")
 
-            Text(formatTime(recorder.elapsedTime))
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.red.opacity(0.95))
-                .frame(minWidth: 52, alignment: .leading)
+            HStack(spacing: 5) {
+                Circle().fill(accent).frame(width: 6, height: 6)
+                Text(formatTime(recorder.elapsedTime))
+                    .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            .foregroundStyle(accent)
+            .frame(minWidth: 59)
 
             Divider().frame(height: 18)
-
             if let recordingLabel {
                 Text(recordingLabel)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .help(recordingLabel)
             } else {
-                userControls
+                control(paused ? "play.fill" : "pause.fill", paused ? "Resume recording" : "Pause recording",
+                        highlighted: paused) {
+                    if recorder.state == .recording { recorder.pause() }
+                    else if paused { recorder.resume() }
+                }
+                control("arrow.counterclockwise", "Restart recording", action: onRestart)
+                control("trash", "Delete recording", action: onDelete)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.black.opacity(0.78))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(.white.opacity(0.08), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .frame(height: 50)
+        .background(RecordingPanelBackground())
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: paused)
     }
 
-    @ViewBuilder private var userControls: some View {
-        Button(action: {
-            if recorder.state == .recording {
-                recorder.pause()
-            } else if recorder.state == .paused {
-                recorder.resume()
-            }
-        }) {
-            Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
+    private func control(_ symbol: String, _ label: LocalizedStringKey, highlighted: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
                 .frame(width: 28, height: 28)
-                .background(.white.opacity(0.08))
-                .clipShape(Circle())
+                .background(highlighted ? Color.orange.opacity(0.38) : .white.opacity(0.09),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .buttonStyle(.plain)
-        .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
-
-        Button(action: onRestart) {
-            Image(systemName: "arrow.counterclockwise")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.92))
-                .frame(width: 28, height: 28)
-                .background(.white.opacity(0.08))
-                .clipShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help("Restart recording")
-
-        Button(action: onDelete) {
-            Image(systemName: "trash")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.72))
-                .frame(width: 28, height: 28)
-                .background(.white.opacity(0.05))
-                .clipShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .help("Delete recording")
+        .disabled(!recorder.state.isActive)
+        .accessibilityLabel(Text(label))
+        .help(Text(label))
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

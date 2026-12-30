@@ -473,14 +473,14 @@ final class PreferencesViewModel {
             }
         }
     }
-    var recordingFPS: Int {
+    var recordingProfile: RecordingProfile {
         get {
-            access(keyPath: \.recordingFPS)
-            return settings.recordingFPS
+            access(keyPath: \.recordingProfile)
+            return settings.recordingProfile(for: recordingFormat)
         }
         set {
-            withMutation(keyPath: \.recordingFPS) {
-                settings.recordingFPS = newValue
+            withMutation(keyPath: \.recordingProfile) {
+                settings.setRecordingProfile(newValue)
             }
         }
     }
@@ -547,17 +547,6 @@ final class PreferencesViewModel {
         set {
             withMutation(keyPath: \.hideDesktopIconsWhileRecording) {
                 settings.hideDesktopIconsWhileRecording = newValue
-            }
-        }
-    }
-    var openEditorAfterRecording: Bool {
-        get {
-            access(keyPath: \.openEditorAfterRecording)
-            return settings.openEditorAfterRecording
-        }
-        set {
-            withMutation(keyPath: \.openEditorAfterRecording) {
-                settings.openEditorAfterRecording = newValue
             }
         }
     }

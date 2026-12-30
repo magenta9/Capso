@@ -45,14 +45,41 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Behavior") {
                 SettingCard {
-                    SettingRow(label: "Frame Rate", sublabel: "60 fps looks smoother but makes larger files. Doesn't apply to GIFs.") {
-                        Picker("Frame Rate", selection: $viewModel.recordingFPS) {
-                            Text("30 fps").tag(30)
-                            Text("60 fps").tag(60)
+                    SettingRow(label: "Recording Format") {
+                        Picker("Recording Format", selection: $viewModel.recordingFormat) {
+                            Text("MP4").tag(RecordingFormat.mp4)
+                            Text("GIF").tag(RecordingFormat.gif)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(width: 140)
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "Output Size", showDivider: true) {
+                        Picker("Output Size", selection: $viewModel.recordingProfile.resolution) {
+                            ForEach(viewModel.recordingFormat.resolutions, id: \.self) { resolution in
+                                Text(resolution.title).tag(resolution)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "Frame Rate", showDivider: true) {
+                        Picker("Frame Rate", selection: $viewModel.recordingProfile.fps) {
+                            ForEach(viewModel.recordingFormat.frameRates, id: \.self) { fps in
+                                Text(verbatim: "\(fps) fps").tag(fps)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "After Recording", showDivider: true) {
+                        Picker("After Recording", selection: $viewModel.recordingProfile.completion) {
+                            ForEach(RecordingCompletion.allCases, id: \.self) { action in
+                                Text(action.title).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
                     }
                     SettingRow(label: "Show Countdown", sublabel: "3-second countdown before recording", showDivider: true) {
                         Toggle("", isOn: $viewModel.showCountdown)
@@ -61,11 +88,6 @@ struct RecordingSettingsView: View {
                     }
                     SettingRow(label: "Hide Desktop Icons", sublabel: "Cover desktop icons with the wallpaper while recording", showDivider: true) {
                         Toggle("", isOn: $viewModel.hideDesktopIconsWhileRecording)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Open Editor After Recording", sublabel: "Turn this on before recording to edit the cursor, camera and keystrokes separately when available.", showDivider: true) {
-                        Toggle("", isOn: $viewModel.openEditorAfterRecording)
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -116,26 +138,6 @@ struct RecordingSettingsView: View {
                     }
                 }
             }
-
-            // TODO: Re-enable the "Format" group once AppSettings.recordingFormat
-            // is actually honored as the *default* pick in RecordingToolbar.
-            // Today the format (MP4 / GIF) is chosen per-session via the
-            // toolbar button and the setting value is never read anywhere,
-            // so this picker is dead UI.
-            // SettingGroup(title: "Format") {
-            //     SettingCard {
-            //         SettingRow(label: "Default Recording Format") {
-            //             Picker("", selection: $viewModel.recordingFormat) {
-            //                 Text("MP4").tag(RecordingFormat.mp4)
-            //                 Text("GIF").tag(RecordingFormat.gif)
-            //             }
-            //             .pickerStyle(.segmented)
-            //             .frame(width: 140)
-            //         }
-            //     }
-            // }
         }
     }
-
-
 }

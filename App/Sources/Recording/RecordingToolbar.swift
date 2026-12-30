@@ -3,9 +3,46 @@ import SwiftUI
 import AVFoundation
 import SharedKit
 
-enum RecordingFormatChoice: String, CaseIterable {
-    case video
-    case gif
+extension RecordingResolution {
+    var title: String {
+        switch self {
+        case .original: String(localized: "Original Size")
+        case .uhd4K: "4K"
+        case .hd1080: "1080p"
+        case .hd720: "720p"
+        case .gif1920: "1920 px"
+        case .gif1080: "1080 px"
+        case .gif720: "720 px"
+        }
+    }
+}
+
+extension RecordingCompletion {
+    var title: String {
+        switch self {
+        case .preview: String(localized: "Show Preview")
+        case .save: String(localized: "Save Directly")
+        case .editor: String(localized: "Open Editor")
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .preview: String(localized: "Preview")
+        case .save: String(localized: "Save")
+        case .editor: String(localized: "Edit")
+        }
+    }
+}
+
+struct RecordingPanelBackground: View {
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        shape.fill(.ultraThinMaterial)
+            .overlay(shape.fill(Color(white: 0.09).opacity(0.82)))
+            .overlay(shape.strokeBorder(.white.opacity(0.28), lineWidth: 0.75))
+            .environment(\.colorScheme, .dark)
+    }
 }
 
 /// Microphone choice shown in the recording toolbar, restored from settings.
@@ -36,17 +73,17 @@ struct RecordingMicSelection: Equatable {
     }
 }
 
-/// Recording toolbar with a two-section layout: controls row + action rows.
 struct RecordingToolbarView: View {
-    let width: Int
-    let height: Int
+    static let panelSize = CGSize(width: 446, height: 146)
+    let outputSize: CGSize
+    @Binding var format: RecordingFormat
+    @Binding var profile: RecordingProfile
     @Binding var cameraEnabled: Bool
     @Binding var selectedCameraID: String?
     @Binding var micEnabled: Bool
     @Binding var systemAudioEnabled: Bool
     let settings: SharedKit.AppSettings
-    let onRecordVideo: () -> Void
-    let onRecordGIF: () -> Void
+    let onRecord: () -> Void
     let onChangeArea: () -> Void
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
@@ -55,148 +92,131 @@ struct RecordingToolbarView: View {
     @State private var cameraMenuRevision = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Top section: dimensions + controls
-            VStack(spacing: 8) {
-                // Dimensions display
-                HStack(spacing: 6) {
-                    Text("\(width)")
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(minWidth: 48)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                    Text("\u{00D7}")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.5))
-
-                    Text("\(height)")
-                        .font(.system(size: 13, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.9))
-                        .frame(minWidth: 48)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                    Text("px")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.45))
+        VStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Button(action: onChangeArea) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "viewfinder").font(.system(size: 15, weight: .semibold))
+                        Text(verbatim: "\(Int(outputSize.width)) × \(Int(outputSize.height)) px")
+                            .font(.system(size: 14, weight: .bold)).monospacedDigit()
+                            .contentTransition(.numericText())
+                    }
+                    .contentShape(Rectangle())
                 }
-
-                // Controls row
-                HStack(spacing: 4) {
-                    // Mic menu
+                .buttonStyle(.plain)
+                .help("Change Area")
+                .accessibilityHint(Text("Change Area"))
+                Spacer(minLength: 4)
+                HStack(spacing: 6) {
                     micMenuButton
-
                     toolbarToggle(
                         icon: systemAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
                         isOn: $systemAudioEnabled,
                         tooltip: "System Audio"
                     )
-
-                    // Camera menu
                     cameraMenuButton
                 }
+                .disabled(format == .gif)
+                .opacity(format == .gif ? 0.35 : 1)
+                Divider().frame(height: 16)
+                Button(action: onCancel) {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .medium))
+                        .frame(width: 24, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Cancel"))
+                .help("Cancel")
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .frame(height: 30)
 
-            Divider()
-                .background(.white.opacity(0.15))
-
-            // Action rows
-            VStack(spacing: 0) {
-                // Record GIF
-                Button(action: onRecordGIF) {
-                    HStack(spacing: 10) {
-                        Text("GIF")
-                            .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(.purple.opacity(0.6))
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-
-                        Text("Record GIF")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-
-                        Spacer()
-
-                        HStack(spacing: 2) {
-                            shortcutKey("\u{2325}")  // Option
-                            shortcutKey("\u{21A9}")  // Return
-                        }
+            HStack(spacing: 15) {
+                Picker("Recording Format", selection: $format) {
+                    Text("MP4").tag(RecordingFormat.mp4)
+                    Text("GIF").tag(RecordingFormat.gif)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 103)
+                optionMenu("Output Size", items: format.resolutions, selection: $profile.resolution,
+                           title: { $0.title })
+                    .frame(width: 135)
+                optionMenu("Frame Rate", items: format.frameRates, selection: $profile.fps,
+                           title: { "\($0) fps" })
+                    .frame(width: 93)
+            }
+            Rectangle().fill(.white.opacity(0.17)).frame(height: 1)
+            HStack(spacing: 9) {
+                Text("After Recording").font(.system(size: 12, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.78)
+                optionMenu("After Recording", items: RecordingCompletion.allCases, selection: $profile.completion,
+                           title: { $0.title }, shortTitle: profile.completion.shortTitle)
+                    .frame(width: 132)
+                Spacer(minLength: 0)
+                Button(action: onRecord) {
+                    HStack(spacing: 7) {
+                        Circle().frame(width: 9, height: 9)
+                        Text("Start Recording")
+                            .font(.system(size: 13, weight: .bold))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                        Image(systemName: "return").font(.system(size: 11, weight: .medium))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
+                    .padding(.horizontal, 10)
+                    .frame(width: 161, height: 32)
+                    .background(Color(red: 0.79, green: 0.12, blue: 0.18),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
-
-                Divider()
-                    .background(.white.opacity(0.1))
-
-                // Record Video
-                Button(action: onRecordVideo) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "record.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.red)
-
-                        Text("Record Video")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-
-                        Spacer()
-
-                        shortcutKey("\u{21A9}")  // Return
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Divider()
-                    .background(.white.opacity(0.1))
-
-                Button(action: onChangeArea) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "selection.pin.in.out")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.white.opacity(0.8))
-
-                        Text("Change Area")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                .accessibilityLabel(Text("Start Recording"))
+                .help("Start Recording")
             }
         }
-        .frame(width: 220)
-        .background(.black.opacity(0.8))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(.white.opacity(0.1), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.5), radius: 12, y: 6)
-        // Force dark appearance so `.white` always resolves to true
-        // white — the toolbar has a dark background regardless of the
-        // system color scheme.
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .frame(width: Self.panelSize.width, height: Self.panelSize.height)
+        .background(RecordingPanelBackground())
         .environment(\.colorScheme, .dark)
         .onAppear { restoreMicSelection() }
+    }
+
+    private func optionMenu<Value: Hashable>(
+        _ label: LocalizedStringKey, items: [Value], selection: Binding<Value>,
+        title: @escaping (Value) -> String, shortTitle: String? = nil
+    ) -> some View {
+        Menu {
+            ForEach(items, id: \.self) { item in
+                Button { selection.wrappedValue = item } label: {
+                    if item == selection.wrappedValue {
+                        Label(title(item), systemImage: "checkmark")
+                    } else {
+                        Text(title(item))
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if let shortTitle {
+                    ViewThatFits(in: .horizontal) {
+                        Text(title(selection.wrappedValue)).fixedSize()
+                        Text(shortTitle).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                } else {
+                    Text(title(selection.wrappedValue))
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold))
+            }
+            .font(.system(size: 13, weight: .medium))
+            .padding(.horizontal, 11)
+            .frame(height: 25)
+            .background(.white.opacity(0.085), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel(Text(label))
+        .accessibilityValue(Text(title(selection.wrappedValue)))
+        .help(Text(label))
     }
 
     // MARK: - Mic Menu
@@ -240,6 +260,7 @@ struct RecordingToolbarView: View {
         .frame(width: 36, height: 30)
         .background(micEnabled ? .white.opacity(0.15) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel(Text("Microphone"))
         .help("Microphone")
     }
 
@@ -323,6 +344,7 @@ struct RecordingToolbarView: View {
         .frame(width: 36, height: 30)
         .background(cameraEnabled ? .white.opacity(0.15) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel(Text("Camera"))
         .help("Camera")
     }
 
@@ -394,15 +416,6 @@ struct RecordingToolbarView: View {
 
     // MARK: - Helpers
 
-    private func toolbarIcon(systemName: String, active: Bool) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14))
-            .foregroundStyle(active ? .white : .white.opacity(0.4))
-            .frame(width: 36, height: 30)
-            .background(active ? .white.opacity(0.15) : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-
     private func toolbarToggle(icon: String, isOn: Binding<Bool>, tooltip: LocalizedStringKey) -> some View {
         Button(action: { isOn.wrappedValue.toggle() }) {
             Image(systemName: icon)
@@ -413,17 +426,8 @@ struct RecordingToolbarView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Text(tooltip))
         .help(tooltip)
-    }
-
-    private func shortcutKey(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10))
-            .foregroundStyle(.white.opacity(0.4))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
-            .background(.white.opacity(0.08))
-            .clipShape(RoundedRectangle(cornerRadius: 3))
     }
 
     private func micDevices() -> [AVCaptureDevice] {

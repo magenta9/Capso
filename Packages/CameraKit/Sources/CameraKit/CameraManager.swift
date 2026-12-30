@@ -88,6 +88,9 @@ public final class CameraManager {
         default:
             throw CameraError.permissionDenied
         }
+        // The user may have switched to GIF or closed the toolbar while the
+        // permission prompt was open.
+        try Task.checkCancellation()
         try start()
     }
 

@@ -1,88 +1,110 @@
-// App/Sources/Recording/RecordingToolbarWindow.swift
 import AppKit
 import Observation
 import SwiftUI
 import SharedKit
 
-@Observable
-@MainActor
-private final class RecordingToolbarState {
+struct RecordingStartRequest {
+    let profile: RecordingProfile
+    let cameraEnabled: Bool
+    let cameraID: String?
+    let micEnabled: Bool
+    let micID: String?
+    let systemAudioEnabled: Bool
+}
+
+@Observable @MainActor
+final class RecordingToolbarState {
     var cameraEnabled = false
     var selectedCameraID: String?
     var micEnabled = false
-    var systemAudioEnabled = true
+    var systemAudioEnabled: Bool
+    var format: RecordingFormat
+    private var video: RecordingProfile
+    private var gif: RecordingProfile
+    let settings: AppSettings
+    let selectionSize: CGSize
+    let scale: CGFloat
+
+    init(settings: AppSettings, selectionSize: CGSize, scale: CGFloat) {
+        self.settings = settings
+        self.selectionSize = selectionSize
+        self.scale = scale
+        systemAudioEnabled = settings.recordingSystemAudioEnabled
+        format = settings.recordingFormat
+        video = settings.recordingProfile(for: .mp4)
+        gif = settings.recordingProfile(for: .gif)
+    }
+
+    var profile: RecordingProfile {
+        get { format == .mp4 ? video : gif }
+        set {
+            if newValue.format == .mp4 { video = newValue } else { gif = newValue }
+        }
+    }
+
+    var outputSize: CGSize { profile.resolution.pixelSize(for: selectionSize, scale: scale) }
+    var usesCamera: Bool { format == .mp4 && cameraEnabled }
+
+    func request(forceGIF: Bool = false) -> RecordingStartRequest {
+        let chosen = forceGIF ? gif : profile
+        settings.setRecordingProfile(chosen)
+        let video = chosen.format == .mp4
+        if video { settings.recordingSystemAudioEnabled = systemAudioEnabled }
+        return RecordingStartRequest(
+            profile: chosen,
+            cameraEnabled: video && cameraEnabled,
+            cameraID: video && cameraEnabled ? selectedCameraID : nil,
+            micEnabled: video && micEnabled,
+            micID: video && micEnabled ? settings.recordingMicDeviceID : nil,
+            systemAudioEnabled: video && systemAudioEnabled
+        )
+    }
 }
 
-/// Floating toolbar shown after area selection, before recording starts.
+/// Floating toolbar shown after area or window selection, before recording starts.
 @MainActor
 final class RecordingToolbarWindow: NSPanel {
-    private let settings: AppSettings
     private let onCancelAction: () -> Void
-    private let onRecordAction: (RecordingFormatChoice, Bool, String?, Bool, Bool) -> Void
-    private let toolbarState = RecordingToolbarState()
+    private let onRecordAction: (RecordingStartRequest) -> Void
+    let toolbarState: RecordingToolbarState
 
     init(
         selectionRect: CGRect,
         screen: NSScreen,
         settings: AppSettings,
-        onRecord: @escaping (RecordingFormatChoice, Bool, String?, Bool, Bool) -> Void,
+        onRecord: @escaping (RecordingStartRequest) -> Void,
         onCameraToggled: @escaping (Bool, String?) async -> Bool,
         onChangeArea: @escaping () -> Void,
         onCancel: @escaping () -> Void,
         onCameraSettingsChanged: @escaping () -> Void
     ) {
-        self.settings = settings
         self.onCancelAction = onCancel
         self.onRecordAction = onRecord
-        let width: CGFloat = 240
-        let height: CGFloat = 220
-
-        let screenFrame = screen.visibleFrame
-        var x = selectionRect.midX - width / 2
-        var y = selectionRect.midY - height / 2
-
-        x = max(screenFrame.minX + 8, min(x, screenFrame.maxX - width - 8))
-        y = max(screenFrame.minY + 8, min(y, screenFrame.maxY - height - 8))
-
+        toolbarState = RecordingToolbarState(
+            settings: settings, selectionSize: selectionRect.size, scale: screen.backingScaleFactor
+        )
+        let size = RecordingToolbarView.panelSize
+        let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let x = max(frame.minX, min(selectionRect.midX - size.width / 2, frame.maxX - size.width))
+        let y = max(frame.minY, min(selectionRect.midY - size.height / 2, frame.maxY - size.height))
         super.init(
-            contentRect: NSRect(x: x, y: y, width: width, height: height),
+            contentRect: NSRect(origin: NSPoint(x: x, y: y), size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
 
-        self.level = .screenSaver + 1
-        self.isOpaque = false
-        self.backgroundColor = .clear
-        self.hasShadow = false
-        self.collectionBehavior = [.canJoinAllSpaces, .transient]
-        self.isMovableByWindowBackground = true
-
-        let outputSize = Self.outputVideoSize(for: selectionRect, screen: screen)
-        let view = RecordingToolbarWrapper(
-            width: outputSize.width,
-            height: outputSize.height,
-            settings: settings,
-            state: toolbarState,
-            onRecord: onRecord,
-            onCameraToggled: onCameraToggled,
-            onChangeArea: onChangeArea,
-            onCancel: onCancel,
-            onCameraSettingsChanged: onCameraSettingsChanged
-        )
-        self.contentView = NSHostingView(rootView: view)
-    }
-
-    private static func outputVideoSize(for selectionRect: CGRect, screen: NSScreen) -> (width: Int, height: Int) {
-        let scale = max(screen.backingScaleFactor, 1)
-        return (
-            width: ensureEven(max(1, Int(ceil(selectionRect.width * scale)))),
-            height: ensureEven(max(1, Int(ceil(selectionRect.height * scale))))
-        )
-    }
-
-    private static func ensureEven(_ value: Int) -> Int {
-        value % 2 == 0 ? value : value + 1
+        level = .screenSaver + 1
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        collectionBehavior = [.canJoinAllSpaces, .transient]
+        isMovableByWindowBackground = true
+        sharingType = .none
+        contentView = NSHostingView(rootView: RecordingToolbarWrapper(
+            state: toolbarState, onRecord: onRecord, onCameraToggled: onCameraToggled,
+            onChangeArea: onChangeArea, onCancel: onCancel, onCameraSettingsChanged: onCameraSettingsChanged
+        ))
     }
 
     func show() {
@@ -92,23 +114,17 @@ final class RecordingToolbarWindow: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { // ESC
+        if event.keyCode == 53 {
             onCancelAction()
             return
         }
-        if event.keyCode == 36 { // Return
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 36 || event.keyCode == 76 {
+            let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
             guard modifiers.isEmpty || modifiers == .option else {
                 super.keyDown(with: event)
                 return
             }
-            onRecordAction(
-                modifiers == .option ? .gif : .video,
-                toolbarState.cameraEnabled,
-                toolbarState.selectedCameraID,
-                toolbarState.micEnabled,
-                toolbarState.systemAudioEnabled
-            )
+            if !event.isARepeat { onRecordAction(toolbarState.request(forceGIF: modifiers == .option)) }
             return
         }
         super.keyDown(with: event)
@@ -119,68 +135,43 @@ final class RecordingToolbarWindow: NSPanel {
 }
 
 private struct RecordingToolbarWrapper: View {
-    let width: Int
-    let height: Int
-    let settings: AppSettings
     @Bindable var state: RecordingToolbarState
-    let onRecord: (RecordingFormatChoice, Bool, String?, Bool, Bool) -> Void
+    let onRecord: (RecordingStartRequest) -> Void
     let onCameraToggled: (Bool, String?) async -> Bool
     let onChangeArea: () -> Void
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
 
-    @State private var cameraToggleTask: Task<Void, Never>?
-
     var body: some View {
         RecordingToolbarView(
-            width: width,
-            height: height,
+            outputSize: state.outputSize,
+            format: $state.format,
+            profile: $state.profile,
             cameraEnabled: $state.cameraEnabled,
             selectedCameraID: $state.selectedCameraID,
             micEnabled: $state.micEnabled,
             systemAudioEnabled: $state.systemAudioEnabled,
-            settings: settings,
-            onRecordVideo: {
-                onRecord(
-                    .video,
-                    state.cameraEnabled,
-                    state.selectedCameraID,
-                    state.micEnabled,
-                    state.systemAudioEnabled
-                )
-            },
-            onRecordGIF: {
-                onRecord(
-                    .gif,
-                    state.cameraEnabled,
-                    state.selectedCameraID,
-                    state.micEnabled,
-                    state.systemAudioEnabled
-                )
-            },
+            settings: state.settings,
+            onRecord: { onRecord(state.request()) },
             onChangeArea: onChangeArea,
             onCancel: onCancel,
             onCameraSettingsChanged: onCameraSettingsChanged
         )
-        .onChange(of: state.cameraEnabled) { _, newValue in
-            updateCamera(enabled: newValue, deviceID: state.selectedCameraID)
+        .onChange(of: state.usesCamera ? state.selectedCameraID : nil) { _, deviceID in
+            updateCamera(deviceID: deviceID)
         }
-        .onChange(of: state.selectedCameraID) { _, newValue in
-            if state.cameraEnabled {
-                updateCamera(enabled: true, deviceID: newValue)
-            }
-        }
-        .onDisappear {
-            cameraToggleTask?.cancel()
-        }
+        .onDisappear { cameraToggleTask?.cancel() }
     }
 
-    private func updateCamera(enabled: Bool, deviceID: String?) {
+    @State private var cameraToggleTask: Task<Void, Never>?
+
+    private func updateCamera(deviceID: String?) {
         cameraToggleTask?.cancel()
         cameraToggleTask = Task { @MainActor in
-            let didApply = await onCameraToggled(enabled, deviceID)
             guard !Task.isCancelled else { return }
-            if enabled && !didApply {
+            let didApply = await onCameraToggled(deviceID != nil, deviceID)
+            guard !Task.isCancelled else { return }
+            if deviceID != nil && !didApply {
                 state.cameraEnabled = false
                 state.selectedCameraID = nil
             }
