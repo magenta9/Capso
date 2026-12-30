@@ -94,7 +94,7 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Fullscreen & window capture** — one-click full screen or window capture with smart snapping
 - **Scrolling capture** — stitch long webpages, chat threads, and documents into one seamless image
 - **Subtitle Capture** — select the video in your player, adjust the subtitle strip, then press **⌥⇧↩** for each new line or use Auto. The image keeps the full first frame and the original pixels of each strip. For a local movie, choose **Stitch Video Subtitles…** in the menu bar.
-- **Quick Access** — floating preview with copy, save, annotate, OCR, translate, cloud share, pin, and a drag handle for dropping directly into other apps
+- **Quick Access** — screenshots and recordings share a stack on each display. Page through cards, copy, save, drag or open history. Annotate, pin, recognize or translate screenshots. Play or edit recordings. Cloud sharing appears after setup.
 
 ### Annotation Editor & Auto-Redact
 - **12 built-in tools** — Select, Arrow (Standard, Filled, Double, Tapered), Line, Rectangle, Ellipse, Text, Highlighter, Redact (Pixelate / Blur / Solid), Counter, Freehand, Spotlight, and **Circular Loupe Magnifier (`M`, `1.5×–4×`)** guaranteed never to leak redacted content
@@ -103,9 +103,10 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Screenshot Beautification** — Solid, 6 curated Gradients, Liquid Glass, multi-aspect ratios (`1:1`, `4:3`, `16:9`, `4:5`, `9:16`), Auto Balance, padding, rounded corners, and soft shadows
 
 ### OCR & QR Code Recognition
+- **Review Window** (default) — compare the image with editable text. Use **⌘C** for a selection, **⌘↩** to copy everything and close, **⌘T** to translate your edits, or **Esc** to close without copying. Change the OCR result mode in Settings.
 - **Instant OCR** — select an area and copy recognized text straight to the clipboard
 - **Visual OCR** — highlight detected text blocks and click individual blocks to copy
-- **QR Code Recognition** — natively detects QR codes in Instant & Visual OCR so you can open links or copy payloads in one click
+- **QR codes** — all three modes detect QR codes. The review window shows their contents and lets you open web links.
 
 ### Translation
 - **Capture & Translate** — select any screen area, extract text with OCR, and show translated text in a floating card
@@ -123,7 +124,9 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Localization** — English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, Spanish, Italian, Brazilian Portuguese, Russian, Turkish
 
 ### Built-In Screen Recording & Non-Destructive Video Editor
-- **Video (MP4 / HEVC)** and **GIF** recording with system audio + microphone capture, countdown overlay, pause/restart controls, and reusable `.capso` project bundles
+- **Recording controls** — choose MP4 (original, 4K, 1080p or 720p at 15/24/30/60 fps) or GIF (1920/1080/720 px longest edge at up to 10/15/20/25 fps). The panel shows the expected output size. Only MP4 supports system audio, microphone and camera.
+- Press **Return** to start with the selected format or **⌥↩** for GIF. Use the optional countdown, pause or restart a recording, and reopen saved `.capso` projects in the editor.
+- **After recording** — choose a preview, direct save or the editor. Each format remembers its own settings. If a save fails, retry from the preview or choose another folder. Separate camera tracks open in the editor.
 - **Metal GPU Motion Blur & Vector Cursors** — 4-level Metal motion blur (Off / Subtle / Medium / Strong), 9 crisp resolution-independent vector cursors, scalable cursor size (`0.5×–2.5×`), and cursor smoothing
 - **Independent Webcam Track** — recorded to its own `camera.mov` stream so you can change shape (circle, rounded rect, square), corner, size, and **Shrink on Zoom** *after* recording — plus live fullscreen presentation mode
 - **4-Lane Non-Destructive Timeline** — Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
