@@ -50,6 +50,21 @@ struct RecordingMicSelection: Equatable {
     var enabled: Bool
     var deviceID: String?
 
+    static func devices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified
+        ).devices.filter(\.isConnected)
+    }
+
+    static func initial(settings: AppSettings) -> Self {
+        restored(
+            enabled: settings.recordingMicEnabled,
+            storedDeviceID: settings.recordingMicDeviceID,
+            availableDeviceIDs: devices().map(\.uniqueID),
+            defaultDeviceID: AVCaptureDevice.default(for: .audio)?.uniqueID
+        )
+    }
+
     /// Restores the last microphone choice against the devices available now.
     /// - A remembered device that is still connected stays selected.
     /// - If it's gone, the mic stays on and the system default is marked.
@@ -81,6 +96,7 @@ struct RecordingToolbarView: View {
     @Binding var cameraEnabled: Bool
     @Binding var selectedCameraID: String?
     @Binding var micEnabled: Bool
+    @Binding var selectedMicID: String?
     @Binding var systemAudioEnabled: Bool
     let settings: SharedKit.AppSettings
     let onRecord: () -> Void
@@ -88,8 +104,8 @@ struct RecordingToolbarView: View {
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
 
-    @State private var selectedMicID: String?
     @State private var cameraMenuRevision = 0
+    @State private var microphones: [AVCaptureDevice] = []
 
     var body: some View {
         VStack(spacing: 10) {
@@ -175,7 +191,12 @@ struct RecordingToolbarView: View {
         .frame(width: Self.panelSize.width, height: Self.panelSize.height)
         .background(RecordingPanelBackground())
         .environment(\.colorScheme, .dark)
-        .onAppear { restoreMicSelection() }
+        .onAppear { microphones = RecordingMicSelection.devices() }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)
+            .merge(with: NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification))
+            .receive(on: RunLoop.main)) { _ in
+            microphones = RecordingMicSelection.devices()
+        }
     }
 
     private func optionMenu<Value: Hashable>(
@@ -237,7 +258,7 @@ struct RecordingToolbarView: View {
 
             Divider()
 
-            ForEach(micDevices(), id: \.uniqueID) { device in
+            ForEach(microphones, id: \.uniqueID) { device in
                 Button {
                     micEnabled = true
                     selectedMicID = device.uniqueID
@@ -262,17 +283,6 @@ struct RecordingToolbarView: View {
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityLabel(Text("Microphone"))
         .help("Microphone")
-    }
-
-    private func restoreMicSelection() {
-        let selection = RecordingMicSelection.restored(
-            enabled: settings.recordingMicEnabled,
-            storedDeviceID: settings.recordingMicDeviceID,
-            availableDeviceIDs: micDevices().map(\.uniqueID),
-            defaultDeviceID: AVCaptureDevice.default(for: .audio)?.uniqueID
-        )
-        micEnabled = selection.enabled
-        selectedMicID = selection.deviceID
     }
 
     private func persistMicSelection() {
@@ -428,14 +438,6 @@ struct RecordingToolbarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(Text(tooltip))
         .help(tooltip)
-    }
-
-    private func micDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified
-        ).devices
     }
 
     private func cameraDevices() -> [AVCaptureDevice] {

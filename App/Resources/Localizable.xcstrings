@@ -43464,6 +43464,76 @@
         }
       }
     },
+    "Microphone unavailable. Reconnect it or choose another input." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mikrofon nicht verfügbar. Schließe es wieder an oder wähle einen anderen Eingang."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Micrófono no disponible. Vuelve a conectarlo o elige otra entrada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microphone indisponible. Reconnectez-le ou choisissez une autre entrée."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microfono non disponibile. Ricollegalo o scegli un altro ingresso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "マイクを使用できません。再接続するか、別の入力を選択してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "마이크를 사용할 수 없습니다. 다시 연결하거나 다른 입력을 선택하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Microfone indisponível. Reconecte-o ou escolha outra entrada."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Микрофон недоступен. Подключите его заново или выберите другой источник звука."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mikrofon kullanılamıyor. Yeniden bağlayın veya başka bir giriş seçin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麦克风不可用，请重新连接或选择其他输入设备。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "麥克風無法使用，請重新連接或選擇其他輸入裝置。"
+          }
+        }
+      }
+    },
     "Mirror" : {
       "localizations" : {
         "de" : {

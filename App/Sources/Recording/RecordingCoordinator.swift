@@ -41,6 +41,11 @@ enum KeyPressOverlayPermissionDecision: Equatable {
 final class RecordingCoordinator {
     private let settings: AppSettings
     let recorder = ScreenRecorder()
+    @ObservationIgnored lazy var startStream = recorder.startRecording
+    @ObservationIgnored var microphoneAvailable: (String?) -> Bool = { id in
+        let device = if let id { AVCaptureDevice(uniqueID: id) } else { AVCaptureDevice.default(for: .audio) }
+        return device?.isConnected == true && device?.hasMediaType(.audio) == true
+    }
     let cameraManager = CameraManager()
     var historyCoordinator: HistoryCoordinator?
     weak var captureCoordinator: CaptureCoordinator?
@@ -544,8 +549,11 @@ final class RecordingCoordinator {
                     NSSound.beep()
                     return
                 }
-                let willShowCountdown = self.settings.showCountdown && self.selectedScreen != nil
-                self.dismissToolbarUI(keepCamera: request.cameraEnabled, removeEscapeMonitors: !willShowCountdown)
+                guard self.checkMicrophone(request) else { return }
+                // Keep the user's draft until the inputs pass the final check.
+                self.toolbarWindow?.orderOut(nil)
+                self.selectionBorderWindow?.orderOut(nil)
+                if !request.cameraEnabled { self.stopCameraPreview() }
                 if let device = request.cameraID { self.cameraManager.selectedDeviceID = device }
                 self.startRecording(request)
             },
@@ -691,22 +699,45 @@ final class RecordingCoordinator {
         selectedTarget = nil
     }
 
-    private func dismissToolbarUI(keepCamera: Bool = false, removeEscapeMonitors shouldRemoveEscapeMonitors: Bool = true) {
+    private func dismissToolbarUI(keepCamera: Bool = false) {
         toolbarWindow?.close()
         toolbarWindow = nil
         selectionBorderWindow?.close()
         selectionBorderWindow = nil
-        if !keepCamera {
-            cameraPiPWindow?.close()
-            cameraPiPWindow = nil
-            cameraManager.stop()
-        }
-        if shouldRemoveEscapeMonitors {
-            removeEscapeMonitors()
-        }
+        if !keepCamera { stopCameraPreview() }
+        removeEscapeMonitors()
+    }
+
+    private func stopCameraPreview() {
+        cameraPiPWindow?.close()
+        cameraPiPWindow = nil
+        cameraManager.stop()
     }
 
     // MARK: - Step 3: Start Recording
+
+    private func checkMicrophone(_ request: RecordingStartRequest) -> Bool {
+        guard request.micEnabled, !microphoneAvailable(request.micID) else { return true }
+        captureCoordinator?.showToast(
+            String(localized: "Microphone unavailable. Reconnect it or choose another input."),
+            icon: "mic.slash.fill", iconColor: .systemOrange, screen: selectedScreen
+        )
+        return false
+    }
+
+    private func returnToSetup(_ request: RecordingStartRequest) {
+        desktopIconsCover?.setHiddenForRecording(false)
+        if let toolbarWindow {
+            selectionBorderWindow?.show()
+            toolbarWindow.show()
+            installEscapeMonitors()
+        } else if let screen = selectedScreen, let frame = appKitRecordingFrame() {
+            // A restart has no existing setup panel.
+            showToolbar(selectionViewRect: frame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY), screen: screen)
+            toolbarWindow?.toolbarState.micEnabled = request.micEnabled
+            toolbarWindow?.toolbarState.selectedMicID = request.micID
+        }
+    }
 
     private func makeRecordingConfig(
         format: RecordingKit.RecordingFormat,
@@ -760,7 +791,6 @@ final class RecordingCoordinator {
         }
         let keyPressOverlayReady = keyPressOverlayDecision == .showOverlay
 
-        currentRecordingRequest = request
         let profile = request.profile
         let cameraEnabled = request.cameraEnabled
         let rendersOverlaysInEditor = profile.completion == .editor
@@ -780,11 +810,7 @@ final class RecordingCoordinator {
             config.cameraVideoURL = ScreenRecorder.recordingDirectory
                 .appendingPathComponent("capso_recording_\(UUID().uuidString).camera.mov")
         }
-        if request.micEnabled {
-            // An unplugged device falls back to the system default, matching the toolbar.
-            config.microphoneDeviceID = request.micID
-                .flatMap { AVCaptureDevice(uniqueID: $0)?.uniqueID }
-        }
+        config.microphoneDeviceID = request.micID
 
         if settings.hideDesktopIconsWhileRecording {
             desktopIconsCover?.setHiddenForRecording(true)
@@ -794,7 +820,13 @@ final class RecordingCoordinator {
             guard let self else { return }
             Task { @MainActor in
                 // Another recording may have started during the countdown; its UI and cursor data must survive.
-                guard !self.isRecording else { return }
+                guard !self.isRecording, self.selectedTarget != nil else { return }
+                guard self.checkMicrophone(request) else {
+                    self.returnToSetup(request)
+                    return
+                }
+                self.dismissToolbarUI(keepCamera: cameraEnabled)
+                self.currentRecordingRequest = request
                 do {
                     if cameraEnabled {
                         // Recheck the device after the countdown, including a restart without a preview.
@@ -837,7 +869,7 @@ final class RecordingCoordinator {
                             Task { @MainActor in InterruptedRecording.trackWritten(file, writingCamera: true) }
                         }
                     }
-                    try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
+                    try await self.startStream(config, excludeIDs)
                     self.interruptedAgentStop = false
                     self.startClickHighlight()
                 } catch {
@@ -1046,7 +1078,7 @@ final class RecordingCoordinator {
     }
 
     private func restartRecording() {
-        guard let request = currentRecordingRequest else { return }
+        guard let request = currentRecordingRequest, checkMicrophone(request) else { return }
         let restoredCameraPiPState = request.cameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
 
         Task {

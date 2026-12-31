@@ -17,6 +17,7 @@ final class RecordingToolbarState {
     var cameraEnabled = false
     var selectedCameraID: String?
     var micEnabled = false
+    var selectedMicID: String?
     var systemAudioEnabled: Bool
     var format: RecordingFormat
     private var video: RecordingProfile
@@ -29,6 +30,7 @@ final class RecordingToolbarState {
         self.settings = settings
         self.selectionSize = selectionSize
         self.scale = scale
+        selectedMicID = settings.recordingMicDeviceID
         systemAudioEnabled = settings.recordingSystemAudioEnabled
         format = settings.recordingFormat
         video = settings.recordingProfile(for: .mp4)
@@ -55,7 +57,7 @@ final class RecordingToolbarState {
             cameraEnabled: video && cameraEnabled,
             cameraID: video && cameraEnabled ? selectedCameraID : nil,
             micEnabled: video && micEnabled,
-            micID: video && micEnabled ? settings.recordingMicDeviceID : nil,
+            micID: video && micEnabled ? selectedMicID : nil,
             systemAudioEnabled: video && systemAudioEnabled
         )
     }
@@ -83,6 +85,9 @@ final class RecordingToolbarWindow: NSPanel {
         toolbarState = RecordingToolbarState(
             settings: settings, selectionSize: selectionRect.size, scale: screen.backingScaleFactor
         )
+        let microphone = RecordingMicSelection.initial(settings: settings)
+        toolbarState.micEnabled = microphone.enabled
+        toolbarState.selectedMicID = microphone.deviceID
         let size = RecordingToolbarView.panelSize
         let frame = screen.visibleFrame.insetBy(dx: 8, dy: 8)
         let x = max(frame.minX, min(selectionRect.midX - size.width / 2, frame.maxX - size.width))
@@ -150,6 +155,7 @@ private struct RecordingToolbarWrapper: View {
             cameraEnabled: $state.cameraEnabled,
             selectedCameraID: $state.selectedCameraID,
             micEnabled: $state.micEnabled,
+            selectedMicID: $state.selectedMicID,
             systemAudioEnabled: $state.systemAudioEnabled,
             settings: state.settings,
             onRecord: { onRecord(state.request()) },

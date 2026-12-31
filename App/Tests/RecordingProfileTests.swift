@@ -5,6 +5,22 @@ import XCTest
 
 @MainActor
 final class RecordingProfileTests: XCTestCase {
+    func testRecordingUsesTheMicrophoneShownInSetupEvenWhenTheSavedDeviceIsMissing() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingMicDeviceID = "disconnected"
+        let state = RecordingToolbarState(settings: settings, selectionSize: CGSize(width: 640, height: 480), scale: 2)
+        state.micEnabled = true
+        state.selectedMicID = "shown"
+
+        let request = state.request()
+        XCTAssertEqual(request.micID, "shown")
+        XCTAssertEqual(settings.recordingMicDeviceID, "disconnected")
+        XCTAssertNil(state.request(forceGIF: true).micID)
+    }
+
     func testSwitchingFormatRestoresDraftAndRequestExcludesGIFDevices() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

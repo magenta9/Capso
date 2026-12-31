@@ -1,4 +1,5 @@
 import AppKit
+import enum RecordingKit.RecordingError
 import XCTest
 @testable import Capso
 import SharedKit
@@ -225,6 +226,102 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertFalse(NSApp.windows.contains { $0 is RecordingSelectionModeWindow && $0.isVisible })
         XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
         XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+    }
+
+    func testLostMicrophoneDuringCountdownReturnsToSetupAndAllowsReconnection() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = true
+        settings.showKeyPressesWhileRecording = false
+        settings.warnAboutLowDiskSpace = false
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "usb"
+        let coordinator = RecordingCoordinator(settings: settings)
+        let screen = try XCTUnwrap(NSScreen.main)
+        var devices: Set<String> = ["usb", "built-in"]
+        coordinator.microphoneAvailable = { id in devices.contains(id ?? "built-in") }
+        var starts: [String?] = []
+        coordinator.startStream = { config, _ in
+            starts.append(config.microphoneDeviceID)
+            throw RecordingError.cancelled
+        }
+
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 640, height: 480), screen: screen)
+        let target = try XCTUnwrap(coordinator.selectedTarget)
+        let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+        defer {
+            coordinator.countdownWindow?.cancel()
+            if let esc = try? makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: toolbar.windowNumber) {
+                toolbar.keyDown(with: esc)
+            }
+        }
+        toolbar.toolbarState.micEnabled = true
+        toolbar.toolbarState.selectedMicID = "usb"
+        toolbar.toolbarState.profile.fps = 24
+        let start = try makeKeyEvent("\r", keyCode: 36, windowNumber: toolbar.windowNumber)
+        toolbar.keyDown(with: start)
+        XCTAssertNotNil(coordinator.countdownWindow)
+        devices.remove("usb")
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !toolbar.isVisible && starts.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertTrue(toolbar.isVisible)
+        XCTAssertTrue(coordinator.isPreparingRecording)
+        XCTAssertFalse(coordinator.isRecording)
+        XCTAssertEqual(coordinator.selectedTarget, target)
+        XCTAssertEqual(settings.recordingMicDeviceID, "usb")
+        XCTAssertEqual(toolbar.toolbarState.selectedMicID, "usb")
+        XCTAssertEqual(toolbar.toolbarState.profile.fps, 24)
+
+        guard toolbar.isVisible else { return }
+        settings.showCountdown = false
+        devices.insert("usb")
+        toolbar.keyDown(with: start)
+        let retryDeadline = ContinuousClock.now + .seconds(2)
+        while starts.isEmpty && ContinuousClock.now < retryDeadline { await Task.yield() }
+        XCTAssertEqual(starts, ["usb"])
+    }
+
+    func testMissingMicRequiresReselectionOrTurningItOffEvenWithoutCountdown() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        for replacement in ["built-in", nil] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = AppSettings(defaults: defaults)
+            settings.showCountdown = false
+            settings.showKeyPressesWhileRecording = false
+            settings.warnAboutLowDiskSpace = false
+            let coordinator = RecordingCoordinator(settings: settings)
+            coordinator.microphoneAvailable = { $0 == "built-in" }
+            var starts: [String?] = []
+            coordinator.startStream = { config, _ in
+                XCTAssertEqual(config.captureMicrophone, replacement != nil)
+                starts.append(config.microphoneDeviceID)
+                throw RecordingError.cancelled
+            }
+            coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 640, height: 480), screen: screen)
+            let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+            let start = try makeKeyEvent("\r", keyCode: 36, windowNumber: toolbar.windowNumber)
+            let state = toolbar.toolbarState
+            state.micEnabled = true
+            state.selectedMicID = "usb"
+            toolbar.keyDown(with: start)
+            XCTAssertTrue(toolbar.isVisible)
+            XCTAssertTrue(starts.isEmpty)
+
+            state.micEnabled = replacement != nil
+            state.selectedMicID = replacement
+            toolbar.keyDown(with: start)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while starts.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertEqual(starts, [replacement])
+            XCTAssertFalse(coordinator.isPreparingRecording)
+        }
     }
 
     private func makeKeyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) throws -> NSEvent {
