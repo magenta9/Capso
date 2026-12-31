@@ -2,6 +2,8 @@
 import Foundation
 import CoreGraphics
 import enum SharedKit.RecordingResolution
+import struct SharedKit.RecordingProfile
+import struct SharedKit.DeliveryFileSnapshot
 
 public enum RecordingState: String, Sendable {
     case idle
@@ -42,6 +44,7 @@ public struct AgentRecordingSource: Codable, Equatable, Sendable {
 
 public struct RecordingConfig: Sendable {
     public var agentSource: AgentRecordingSource?
+    public var recoveryProfile: RecordingProfile?
     public let target: RecordingTarget
     public var format: RecordingFormat
     public var fps: Int
@@ -103,6 +106,7 @@ public struct RecordingConfig: Sendable {
 
 public struct RecordingResult: Sendable {
     public internal(set) var stopInterrupted = false
+    public internal(set) var sourceFile: DeliveryFileSnapshot?
     public let fileURL: URL
     public let duration: TimeInterval
     public let format: RecordingFormat
@@ -118,6 +122,7 @@ public struct RecordingResult: Sendable {
                 showsCursorInEditor: Bool = false) {
         self.showsCursorInEditor = showsCursorInEditor
         self.fileURL = fileURL
+        self.sourceFile = DeliveryFileSnapshot(fileURL)
         self.duration = duration
         self.format = format
         self.size = size

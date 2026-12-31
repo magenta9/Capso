@@ -7,6 +7,26 @@ import Foundation
 struct ScreenRecorderInterruptionTests {
     private struct StreamStopped: Error {}
 
+    @Test func stopDuringPreparationCancelsOnlyThatStart() {
+        let recorder = ScreenRecorder()
+        recorder.state = .preparing
+        recorder.cancelPreparation()
+        recorder.handleStreamStopped(error: StreamStopped())
+        guard let error = recorder.error, case RecordingError.cancelled = error else {
+            Issue.record("A late stream failure displaced the user's cancellation")
+            return
+        }
+    }
+
+    @Test("A stop during startup prevents activation without trying to finalize an idle writer")
+    func interruptionWhilePreparing() {
+        let recorder = ScreenRecorder()
+        recorder.state = .preparing
+        recorder.onStreamInterrupted = { _ in Issue.record("Startup errors belong to the caller of startRecording") }
+        recorder.handleStreamStopped(error: StreamStopped())
+        #expect(recorder.error is StreamStopped)
+    }
+
     @Test("Stream stop while idle is ignored")
     func streamStopWhileIdleIsIgnored() {
         let recorder = ScreenRecorder()
@@ -17,6 +37,18 @@ struct ScreenRecorderInterruptionTests {
 
         #expect(interruptions == 0)
         #expect(recorder.state == .idle)
+    }
+
+    @Test("An encoder failure followed by a stream stop notifies the owner only once")
+    func writerAndStreamStopTogether() {
+        let recorder = ScreenRecorder()
+        recorder.state = .recording
+        var interruptions = 0
+        recorder.onStreamInterrupted = { _ in interruptions += 1 }
+        recorder.handleWriterFailure(StreamStopped())
+        #expect(interruptions == 1)
+        recorder.handleStreamStopped(error: StreamStopped())
+        #expect(interruptions == 1)
     }
 
     @Test("Stream stop while recording notifies the owner once")

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import struct SharedKit.DeliveryFileSnapshot
 @testable import RecordingKit
 
 @Suite("ScreenRecorder disk space")
@@ -88,6 +89,25 @@ struct ScreenRecorderDiskSpaceTests {
         )
     }
 
+    @Test("Moving the finalized movie never replaces a same-named temporary file")
+    func occupiedTemporaryPath() throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let name = "capso_recording_\(UUID()).mov"
+        let original = folder.appendingPathComponent(name)
+        let existing = fm.temporaryDirectory.appendingPathComponent(name)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            try? fm.removeItem(at: folder)
+            try? fm.removeItem(at: existing)
+        }
+        try Data([1]).write(to: original)
+        try Data([2]).write(to: existing)
+        let moved = ScreenRecorder.moveToTemporaryDirectory(original)
+        #expect(try Data(contentsOf: moved) == Data([1]))
+        #expect(try Data(contentsOf: existing) == Data([2]))
+    }
+
     @Test("Only old leftovers are deleted")
     func staleFiles() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -98,7 +118,11 @@ struct ScreenRecorderDiskSpaceTests {
         try Data().write(to: new)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -1000)], ofItemAtPath: old.path)
 
-        ScreenRecorder.removeStaleRecordings(in: dir, before: Date(timeIntervalSinceNow: -500))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        for url in [old, new] {
+            InterruptedRecording.registerLeftover(try #require(DeliveryFileSnapshot(url)), defaults: defaults)
+        }
+        ScreenRecorder.removeStaleRecordings(in: dir, before: Date(timeIntervalSinceNow: -500), defaults: defaults)
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["new.mov"])
     }
 

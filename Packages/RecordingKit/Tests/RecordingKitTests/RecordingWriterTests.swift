@@ -178,6 +178,48 @@ struct RecordingWriterTests {
         return writer
     }
 
+    @Test("Stopping an empty recording preserves a replacement or external edit", arguments: [true, false])
+    func replacedEmptyRecording(replaced: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try movie(Backpressure(), at: url)
+        writer.activate(at: at(0))
+        let replacement = Data("replacement".utf8)
+        if replaced {
+            try replacement.write(to: url, options: .atomic)
+        } else {
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: replacement)
+            try handle.close()
+        }
+        _ = writer.deactivate(at: at(1))
+        do {
+            try await writer.finalize()
+            Issue.record("A replacement must not be returned as a completed video")
+        } catch RecordingError.noFramesCaptured {}
+        #expect(try Data(contentsOf: url) == replacement)
+    }
+
+    @Test("A stalled stream with several seconds of audio never leaves an audio-only movie")
+    func stalledBeforeFirstImage() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try movie(Backpressure(), at: url, audio: true)
+        writer.activate(at: at(0))
+        for step in 0..<70 {
+            let time = at(0) + CMTime(value: Int64(step), timescale: 10)
+            writer.appendSystemAudio(try makeAudio(at: time, frames: 4800, planar: false))
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        _ = writer.deactivate(at: at(7))
+        do {
+            try await writer.finalize()
+            Issue.record("An audio-only movie was accepted")
+        } catch RecordingError.noFramesCaptured {}
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test("A user recording without an accepted video frame cannot go to the editor")
     func userPressureWithoutVideo() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
@@ -260,6 +302,65 @@ struct RecordingWriterTests {
     }
 
     private func at(_ second: Int64) -> CMTime { CMTime(value: 100 + second, timescale: 1) }
+
+    @Test("A static first frame blocked once must be retried while audio is arriving")
+    func staticFirstFrameUnderPressure() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let gate = Backpressure()
+        gate.block(1)
+        let writer = RecordingWriter(videoReady: gate.ready)
+        let config = RecordingConfig(windowID: 1, captureSystemAudio: true, captureMicrophone: true)
+        try writer.setup(
+            outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
+            pauseTimeline: PauseTimeline(), onFirstVideoFrame: nil
+        )
+        let start = at(0)
+        writer.activate(at: start)
+        writer.appendVideo(try makeVideo(at: start))
+        for step in 0..<210 {
+            let pts = start + CMTime(value: Int64(step), timescale: 30)
+            let audio = try makeAudio(at: pts, frames: 1600, planar: false)
+            writer.appendSystemAudio(audio)
+            writer.appendMicAudio(audio)
+            try await Task.sleep(for: .milliseconds(3))
+        }
+        #expect(writer.hasWrittenFrames)
+        _ = writer.deactivate(at: at(7))
+        try await writer.finalize()
+        let asset = AVURLAsset(url: url)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        #expect(audio.count == 2)
+        for track in audio {
+            // Track duration includes empty edits. Check the actual media samples.
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            reader.add(output)
+            try #require(reader.startReading())
+            var mediaDuration: Double = 0
+            while let sample = output.copyNextSampleBuffer() {
+                if sample.numSamples > 0 { mediaDuration += sample.duration.seconds }
+            }
+            #expect(reader.status == .completed)
+            #expect(abs(mediaDuration - 7) < 0.1)
+        }
+    }
+
+    @Test("Cancelling after activation removes only the movie this writer owns", arguments: [false, true])
+    func discardAfterActivation(replace: Bool) async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let writer = try movie(Backpressure(), at: url)
+        writer.appendVideo(try makeVideo(at: at(0)))
+        writer.activate(at: at(0))
+        for i in 1...8 { writer.appendVideo(try makeVideo(at: at(Int64(i)))) }
+        #expect(writer.hasWrittenFrames)
+        try await Task.sleep(for: .milliseconds(100))
+        if replace { try Data([42]).write(to: url, options: .atomic) }
+        writer.discardOutput()
+        if replace { #expect(try Data(contentsOf: url) == Data([42])) }
+        else { #expect(!FileManager.default.fileExists(atPath: url.path)) }
+    }
 
     @Test("The only image survives backpressure at activation and at stop")
     func blockedEarlyImage() async throws {

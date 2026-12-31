@@ -1,9 +1,17 @@
 import Foundation
 import os
+import struct SharedKit.DeliveryFileIdentity
+import struct SharedKit.DeliveryFileSnapshot
 
 /// The movie is still owned by recovery. It must not be read as a finished file.
 public struct UnfinishedAgentRecording: Error {
     public let fileURL: URL
+    let fileID: DeliveryFileIdentity.ID?
+
+    init(fileURL: URL, fileID: DeliveryFileIdentity.ID? = nil) {
+        self.fileURL = fileURL
+        self.fileID = fileID
+    }
 }
 
 extension ScreenRecorder {
@@ -58,14 +66,18 @@ final class AgentRecordingStop {
 
         let written = await wait(limit: limit, timeout: WriterResult.unfinished, begin: finishWriter)
         guard written != .noFrames else {
-            InterruptedRecording.clear(defaults: defaults)
+            InterruptedRecording.clear(for: result.fileURL, defaults: defaults)
             throw RecordingError.noFramesCaptured
         }
         // Even a timed-out writer may have left playable movie fragments.
-        InterruptedRecording.awaitHistoryInsert(defaults: defaults)
-        guard written == .sealed else { throw UnfinishedAgentRecording(fileURL: result.fileURL) }
+        InterruptedRecording.awaitHistoryInsert(for: result.fileURL, sealed: written == .sealed, defaults: defaults)
+        guard written == .sealed, let sealed = DeliveryFileSnapshot(result.fileURL),
+              sealed.identity.id == result.sourceFile?.identity.id else {
+            throw UnfinishedAgentRecording(fileURL: result.fileURL, fileID: result.sourceFile?.identity.id)
+        }
         timing.emitEvent("File finalized")
         var movie = result
+        movie.sourceFile = sealed
         movie.stopInterrupted = !stopped
         return movie
     }
