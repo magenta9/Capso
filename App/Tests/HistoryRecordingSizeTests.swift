@@ -6,6 +6,29 @@ import XCTest
 
 @MainActor
 final class HistoryRecordingSizeTests: XCTestCase {
+    func testHistoryRollbackKeepsUnrelatedFilesAndReplacedDirectories() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.mov")
+        try Data([1]).write(to: source)
+        for replaceDirectory in [false, true] {
+            let directory = root.appendingPathComponent(UUID().uuidString)
+            var files = try RecordingHistoryFiles(directory: directory)
+            let copy = try files.copy(XCTUnwrap(DeliveryFileSnapshot(source)), named: "recording.mov")
+            try files.validate()
+            if replaceDirectory {
+                try fm.moveItem(at: directory, to: directory.appendingPathExtension("previous"))
+                try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+            }
+            try Data([42]).write(to: copy.url, options: .atomic)
+            XCTAssertThrowsError(try files.validate())
+            files.discard()
+            XCTAssertEqual(try Data(contentsOf: copy.url), Data([42]))
+        }
+    }
+
     private func makeHistory() throws -> HistoryCoordinator {
         let suite = UUID().uuidString
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)

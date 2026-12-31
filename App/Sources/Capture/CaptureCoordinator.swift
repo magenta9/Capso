@@ -2243,7 +2243,7 @@ final class CaptureCoordinator {
             }
         )
         window.onPreview = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, recording.original?.currentURL != nil else { return }
             let preview = QuickAccessPreviewWindow(recording: recording, anchorScreen: window.targetScreen)
             self.presentQuickAccessPreview(preview, entryID: entryID)
         }

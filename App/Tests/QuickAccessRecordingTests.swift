@@ -208,6 +208,54 @@ final class QuickAccessRecordingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: second), Data("encoded".utf8))
     }
 
+    func testSaveAsReplacesOnlyTheSelectedFileAndReportsThePublishedCopy() async throws {
+        let probe = RecordingRenderProbe()
+        await probe.release()
+        let recording = try card(probe)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("take.gif")
+        try Data([1]).write(to: target)
+        let saved = try await recording.saveFile(to: target, replacing: true)
+        XCTAssertEqual(saved.currentURL, target)
+        XCTAssertEqual(try Data(contentsOf: target), Data("encoded".utf8))
+        try Data([42]).write(to: target, options: .atomic)
+        XCTAssertNil(saved.currentURL)
+        let duplicate = try await recording.saveFile(to: target)
+        XCTAssertNotEqual(duplicate.currentURL, target)
+        XCTAssertEqual(try Data(contentsOf: target), Data([42]))
+        let other = directory.appendingPathComponent("other.gif", isDirectory: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+        try Data([2]).write(to: other.appendingPathComponent("keep"))
+        do {
+            _ = try await recording.saveFile(to: other, replacing: true)
+            XCTFail("Save As must not replace a folder")
+        } catch {}
+        XCTAssertEqual(try Data(contentsOf: other.appendingPathComponent("keep")), Data([2]))
+    }
+
+    func testSaveDoesNotUseOrDeleteReplacedRenderOrSource() async throws {
+        let probe = RecordingRenderProbe()
+        await probe.release()
+        var item: RecordingCard? = try card(probe)
+        let cached = try await XCTUnwrap(item).file()
+        let folder = cached.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let replacement = Data("unrelated".utf8)
+        try replacement.write(to: cached, options: .atomic)
+        let regenerated = try await XCTUnwrap(item).file()
+        XCTAssertEqual(try Data(contentsOf: regenerated), Data("encoded".utf8))
+        try FileManager.default.removeItem(at: regenerated)
+        try replacement.write(to: XCTUnwrap(item).source, options: .atomic)
+        do {
+            _ = try await XCTUnwrap(item).file()
+            XCTFail("A different movie at the same path must not be exported")
+        } catch {}
+        item = nil
+        XCTAssertEqual(try Data(contentsOf: cached), replacement)
+    }
+
     func testCopyAndDragUseTheSameRenderedGIFInsteadOfTheMovieOrPoster() async throws {
         let probe = RecordingRenderProbe()
         let gif = try card(probe)

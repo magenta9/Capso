@@ -3,10 +3,13 @@ import CoreMedia
 import EffectsKit
 import Foundation
 import RecordingKit
+import struct SharedKit.DeliveryFileSnapshot
+import class SharedKit.RecordingOutputFile
 
 @MainActor
 protocol WindowRecordingDriver: AnyObject {
     var directory: URL { get }
+    var recordingOutput: RecordingOutputFile? { get }
     var availableBytes: Int64? { get }
     var hasPermission: Bool { get }
     func windowExists(_ id: CGWindowID) -> Bool
@@ -43,10 +46,26 @@ final class AgentWindowRecording {
     enum StartError: Error { case lowDiskSpace, noPermission }
     enum EndReason { case stopped, lowDiskSpace, windowClosed, interrupted(Error) }
 
-    struct Outcome {
+    @MainActor final class Outcome {
         let reason: EndReason
         let recording: Result<RecordingResult, Error>
-        let cursorURL: URL?
+        let cursorFile: DeliveryFileSnapshot?
+        private var output: RecordingOutputFile?
+        var cursorURL: URL? { cursorFile?.currentURL }
+
+        convenience init(reason: EndReason, recording: Result<RecordingResult, Error>, cursorURL: URL?) {
+            self.init(reason: reason, recording: recording, cursorFile: cursorURL.flatMap(DeliveryFileSnapshot.init))
+        }
+
+        init(reason: EndReason, recording: Result<RecordingResult, Error>, cursorFile: DeliveryFileSnapshot?,
+             output: RecordingOutputFile? = nil) {
+            self.reason = reason
+            self.recording = recording
+            self.cursorFile = cursorFile
+            self.output = output
+        }
+
+        func releaseOutput() { output = nil }
     }
 
     private let driver: any WindowRecordingDriver
@@ -57,7 +76,9 @@ final class AgentWindowRecording {
 
     init(size: CGSize, driver: any WindowRecordingDriver) {
         self.driver = driver
-        telemetry = CursorTelemetry(recordingRect: CGRect(origin: .zero, size: size), reportsOnly: true)
+        telemetry = CursorTelemetry(recordingRect: CGRect(origin: .zero, size: size), reportsOnly: true) { file in
+            Task { @MainActor in InterruptedRecording.trackWritten(file) }
+        }
         cursorURL = driver.directory.appendingPathComponent("capso_recording_\(UUID()).cursor.json")
     }
 
@@ -86,7 +107,7 @@ final class AgentWindowRecording {
         } catch {
             completion = nil
             telemetry.stop()
-            try? FileManager.default.removeItem(at: cursorURL)
+            telemetry.recoveryFile?.removeIfCurrent()
             throw error
         }
         // A single-window stream can go silent without reporting an interruption.
@@ -115,6 +136,7 @@ final class AgentWindowRecording {
         self.completion = nil
         windowCheck?.cancel()
         Task {
+            let output = driver.recordingOutput
             let recording: Result<RecordingResult, Error>
             var end = reason
             do {
@@ -127,16 +149,16 @@ final class AgentWindowRecording {
                 recording = .failure(error)
             } catch {
                 telemetry.stop()
-                try? FileManager.default.removeItem(at: cursorURL)
+                telemetry.recoveryFile?.removeIfCurrent()
                 completion(Outcome(reason: reason, recording: .failure(error), cursorURL: nil))
                 return
             }
             telemetry.stop()
-            let saved = await Task.detached(priority: .utility) { [telemetry, cursorURL] in
-                (try? telemetry.save(to: cursorURL)) != nil
+            let cursor = await Task.detached(priority: .utility) { [telemetry, cursorURL] in
+                (try? telemetry.saveForRecovery(to: cursorURL)) ?? telemetry.recoveryFile
             }.value
-            let cursor = saved || FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
-            completion(Outcome(reason: end, recording: recording, cursorURL: cursor))
+            if let cursor { InterruptedRecording.trackWritten(cursor) }
+            completion(Outcome(reason: end, recording: recording, cursorFile: cursor, output: output))
         }
     }
 }

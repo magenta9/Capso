@@ -64,7 +64,7 @@ private struct RecordingControlsView: View {
                     .frame(width: 32, height: 32)
                     .background(Color(red: 0.79, green: 0.12, blue: 0.18), in: Circle())
             }
-            .disabled(!recorder.state.isActive)
+            .disabled(!recorder.state.isActive && !(recordingLabel == nil && recorder.state == .preparing))
             .accessibilityLabel(Text("Stop recording"))
             .help("Stop recording")
 

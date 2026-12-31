@@ -108,6 +108,7 @@ extension RecordingCoordinator {
                            source: AgentRecordingSource, history: HistoryCoordinator,
                            defaults: UserDefaults = .standard,
                            notify: @MainActor (String, String) -> Void = CaptureCoordinator.postNotification) async throws -> SavedRecording? {
+        defer { outcome.releaseOutput() }
         if case .failure(RecordingError.noFramesCaptured) = outcome.recording {
             if reason == .discarded { return nil }
             notify(String(localized: "Couldn't save recording"), String(localized: "No video frames were recorded."))
@@ -115,10 +116,12 @@ extension RecordingCoordinator {
         }
         if case .failure(let error as UnfinishedAgentRecording) = outcome.recording {
             if reason == .discarded {
-                InterruptedRecording.forget(error.fileURL, defaults: defaults)
-                try Self.discardRecording(video: error.fileURL, cursor: outcome.cursorURL)
+                do { try InterruptedRecording.discardUnfinished(error, defaults: defaults) }
+                catch { throw RecordingFailure.discard }
+                try Self.discardRecording(video: nil, cursor: outcome.cursorFile)
                 return nil
             }
+            if let file = outcome.cursorFile { InterruptedRecording.trackWritten(file, defaults: defaults) }
             notify(String(localized: "Couldn't save recording"),
                    String(localized: "The recording couldn’t be saved to History. The file is still here. Reopen Capso to recover it."))
             throw RecordingFailure.save
@@ -126,8 +129,16 @@ extension RecordingCoordinator {
         let result = try outcome.recording.get()
         if reason == .discarded {
             InterruptedRecording.forget(result.fileURL, defaults: defaults)
-            try Self.discardRecording(video: result.fileURL, cursor: outcome.cursorURL)
+            try Self.discardRecording(video: result.sourceFile, cursor: outcome.cursorFile)
             return nil
+        }
+        guard let movie = result.sourceFile, movie.currentURL != nil else { throw RecordingFailure.save }
+        if let file = outcome.cursorFile { InterruptedRecording.trackWritten(file, defaults: defaults) }
+        let hasCursor = outcome.cursorURL != nil
+        func finishDelivery() {
+            InterruptedRecording.forget(result.fileURL, defaults: defaults)
+            movie.removeIfCurrent()
+            outcome.cursorFile?.removeIfCurrent()
         }
         let timing = OSSignposter(subsystem: "com.awesomemacapps.capso", category: "AgentRecording")
         timing.emitEvent("History save started")
@@ -144,9 +155,8 @@ extension RecordingCoordinator {
                 )
                 throw RecordingFailure.save
             }
-            if let saved = await exportRecording(result.fileURL, format: .video) {
-                InterruptedRecording.forget(result.fileURL, defaults: defaults)
-                if let cursor = outcome.cursorURL { try? FileManager.default.removeItem(at: cursor) }
+            if let saved = await exportRecording(result) {
+                finishDelivery()
                 let folder = saved.deletingLastPathComponent().path
                 notify(String(localized: "Recording saved"),
                        String(localized: "The recording was saved to \(folder) instead of History."))
@@ -156,14 +166,12 @@ extension RecordingCoordinator {
             throw RecordingFailure.historyOff
         }
         timing.emitEvent("History saved")
-        InterruptedRecording.forget(result.fileURL, defaults: defaults)
-        try? Self.discardRecording(video: result.fileURL, cursor: outcome.cursorURL)
+        finishDelivery()
         if reason == .disconnected {
             notify(String(localized: "Recording saved"),
                    String(localized: "\(source.agentName) disconnected. The recording is in History."))
         }
         let duration = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? result.duration
-        let hasCursor = outcome.cursorURL != nil
         return SavedRecording(id: id, duration: duration, available: {
             history.recordsAnnotations && FileManager.default.fileExists(atPath: url.path)
                 && (try? history.containsRecording(id)) == true
@@ -194,11 +202,10 @@ extension RecordingCoordinator {
         return frame.image
     }
 
-    static func discardRecording(video: URL, cursor: URL?) throws {
-        let files = [video, cursor].compactMap { $0 }
-        for url in files { try? FileManager.default.removeItem(at: url) }
-        if files.contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {
-            throw RecordingFailure.discard
+    static func discardRecording(video: DeliveryFileSnapshot?, cursor: DeliveryFileSnapshot?) throws {
+        for file in [video, cursor].compactMap({ $0 }) {
+            file.removeIfCurrent()
+            if file.currentURL != nil { throw RecordingFailure.discard }
         }
     }
 }

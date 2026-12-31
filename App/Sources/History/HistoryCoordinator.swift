@@ -13,6 +13,59 @@ import struct RecordingKit.AgentRecordingSource
 import ShareKit
 import SharedKit
 
+/// A history entry is assembled across thumbnail and duration awaits. Validate the
+/// directory and each completed file before publishing, and roll back only our files.
+struct RecordingHistoryFiles {
+    private let directory: URL
+    private let device: dev_t
+    private let inode: ino_t
+    private var files: [DeliveryFileSnapshot] = []
+
+    init(directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        var info = stat()
+        guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
+            throw RecordingDeliveryError.missing
+        }
+        self.directory = directory
+        device = info.st_dev
+        inode = info.st_ino
+    }
+
+    private var ownsDirectory: Bool {
+        var info = stat()
+        return lstat(directory.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && info.st_dev == device && info.st_ino == inode
+    }
+
+    func validate() throws {
+        guard ownsDirectory, files.allSatisfy({ $0.currentURL != nil }) else { throw RecordingDeliveryError.missing }
+    }
+
+    @discardableResult
+    mutating func copy(_ file: DeliveryFileSnapshot, named name: String) throws -> DeliveryFileSnapshot {
+        try validate()
+        let saved = try file.copy(to: directory.appendingPathComponent(name))
+        files.append(saved)
+        return saved
+    }
+
+    mutating func write(_ name: String, using body: (URL) throws -> Void) throws {
+        try validate()
+        let url = directory.appendingPathComponent(name)
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
+        try body(url)
+        guard let file = DeliveryFileSnapshot(url) else { throw RecordingDeliveryError.missing }
+        files.append(file)
+    }
+
+    func discard() {
+        guard ownsDirectory else { return }
+        for file in files { file.removeIfCurrent() }
+        rmdir(directory.path)
+    }
+}
+
 @MainActor
 @Observable
 final class HistoryCoordinator {
@@ -1280,45 +1333,43 @@ final class HistoryCoordinator {
 
     func enqueueRecording(
         url: URL, mode: HistoryCaptureMode, entryID: UUID, cursorTelemetryURL: URL?, cameraVideoURL: URL?,
-        info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?
+        info: HistoryRecordingInfo?, agentSource: AgentRecordingSource?, recovering: Bool = false
     ) -> Task<URL?, Never>? {
         guard settings.historyEnabled, let store else { return nil }
 
+        let requireAllTracks = recovering || agentSource != nil
+        guard let movie = DeliveryFileSnapshot(url) else { return nil }
+        let cursor = cursorTelemetryURL.flatMap(DeliveryFileSnapshot.init)
+        let camera = cameraVideoURL.flatMap(DeliveryFileSnapshot.init)
+        if requireAllTracks && ((cursorTelemetryURL != nil && cursor == nil) || (cameraVideoURL != nil && camera == nil)) {
+            return nil
+        }
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
-        let fm = FileManager.default
 
         return Task.detached(priority: .utility) {
-            var created = false
             do {
-                try fm.createDirectory(at: entryDir, withIntermediateDirectories: agentSource == nil)
-                created = true
-
+                var files = try RecordingHistoryFiles(directory: entryDir)
+                var committed = false
+                defer { if !committed { files.discard() } }
                 let fileName = url.lastPathComponent
-                let destURL = entryDir.appendingPathComponent(fileName)
-                try fm.copyItem(at: url, to: destURL)
-
-                let fileSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
-                if let cursorTelemetryURL {
-                    let destination = entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName)
-                    if agentSource != nil { try fm.copyItem(at: cursorTelemetryURL, to: destination) }
-                    else { try? fm.copyItem(at: cursorTelemetryURL, to: destination) }
-                }
-                if let cameraVideoURL {
-                    try? fm.copyItem(at: cameraVideoURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
-                }
+                let saved = try files.copy(movie, named: fileName)
+                let destURL = saved.url
+                let fileSize = saved.identity.fileSize
+                if let cursor { try files.copy(cursor, named: HistoryRecordingSource.cursorFileName) }
+                if let camera { try files.copy(camera, named: HistoryRecordingSource.cameraFileName) }
                 if let info {
-                    let destination = entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName)
-                    if agentSource != nil { try JSONEncoder().encode(info).write(to: destination) }
-                    else { try? JSONEncoder().encode(info).write(to: destination) }
+                    try files.write(HistoryRecordingSource.infoFileName) { destination in
+                        try JSONEncoder().encode(info).write(to: destination, options: .withoutOverwriting)
+                    }
                 }
 
                 let thumbName = "thumbnail.jpg"
-                let thumbURL = entryDir.appendingPathComponent(thumbName)
                 let preview = await Self.recordingPreview(from: destURL)
+                try files.validate()
                 if let thumbImage = preview.frame,
                    let thumbData = ThumbnailGenerator.generateThumbnail(from: thumbImage) {
-                    try thumbData.write(to: thumbURL)
+                    try files.write(thumbName) { try thumbData.write(to: $0, options: .withoutOverwriting) }
                 }
 
                 let frontmost = agentSource == nil ? NSWorkspace.shared.frontmostApplication : nil
@@ -1345,14 +1396,15 @@ final class HistoryCoordinator {
                             entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName)
                         }, duration: duration, pixels: preview.size, area: area ?? preview.size
                     )
-                    try CapsoProjectBundle.saveManifest(manifest, to: entryDir.appendingPathComponent(HistoryRecordingSource.projectFileName))
-                    guard self.settings.historyEnabled else { throw CancellationError() }
+                    try files.write(HistoryRecordingSource.projectFileName) { try CapsoProjectBundle.saveManifest(manifest, to: $0) }
                 }
+                guard movie.currentURL != nil, self.settings.historyEnabled else { throw CancellationError() }
+                try files.validate()
                 try store.insert(entry)
+                committed = true
                 await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
                 return destURL
             } catch {
-                if agentSource != nil, created { try? fm.removeItem(at: entryDir) }
                 await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
                 return nil
             }
