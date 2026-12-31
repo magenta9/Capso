@@ -5,9 +5,45 @@ import UniformTypeIdentifiers
 /// "Save As…" for screenshots: the user picks the name and folder each time.
 @MainActor
 enum ScreenshotSavePanel {
-    /// Calls `completion` with the written file, or nil when the user cancels
-    /// or the write fails. Returns before the panel is shown; see
-    /// `SavePanelPresentation`.
+    struct Choice {
+        let url: URL
+        let output: ScreenshotOutputOptions
+        let pngOnly: Bool
+        private let destination: ScreenshotFileDestination
+        private let folderPath: String
+
+        init(url: URL, output: ScreenshotOutputOptions, pngOnly: Bool) {
+            self.url = url
+            self.output = output
+            self.pngOnly = pngOnly
+            destination = ScreenshotFileDestination(chosen: url)
+            folderPath = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        }
+
+        var suggestedName: String {
+            guard pngOnly, url.pathExtension.lowercased() != "png" else { return url.lastPathComponent }
+            return url.deletingPathExtension().appendingPathExtension("png").lastPathComponent
+        }
+
+        func write(_ image: CGImage, pixelScale: CGFloat) throws -> SavedScreenshotFile {
+            if pngOnly, !url.pathExtension.isEmpty, url.pathExtension.lowercased() != "png" {
+                throw CocoaError(.fileWriteInvalidFileName)
+            }
+            func checkFolder() throws {
+                guard url.deletingLastPathComponent().resolvingSymlinksInPath().path == folderPath else {
+                    throw CocoaError(.fileWriteNoPermission)
+                }
+            }
+            try checkFolder()
+            guard let data = ImageEncoders.default.encode(
+                image, format: output.format, quality: output.quality, pixelScale: pixelScale
+            ) else { throw CocoaError(.fileWriteUnknown) }
+            return try destination.write(data, checkBeforePublishing: checkFolder)
+        }
+    }
+
+    /// A custom failure handler takes the place of completion on write errors.
+    /// Retrying a valid choice can complete synchronously.
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
@@ -17,12 +53,23 @@ enum ScreenshotSavePanel {
         sourceWindowTitle: String?,
         template: String,
         presentation: SavePanelPresentation = .live,
-        onFailure: ((Error) -> Void)? = nil,
-        completion: @escaping @MainActor (URL?) -> Void
+        pngOnly: Bool = false,
+        retrying choice: Choice? = nil,
+        onFailure: ((Error, Choice) -> Void)? = nil,
+        completion: @escaping @MainActor (SavedScreenshotFile?) -> Void
     ) {
+        // The original destination still guards against new or replaced files.
+        // If it refuses the write, ask for a new confirmation with the same options.
+        if let choice, let saved = try? choice.write(image, pixelScale: pixelScale) {
+            completion(saved)
+            return
+        }
+        let pngOnly = choice?.pngOnly ?? pngOnly
+        let output = choice?.output ?? (pngOnly ? ScreenshotOutputOptions(format: .png, quality: 1) : output)
         let fileFormat = output.format.fileFormat
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = FileNaming.generateFileName(
+        if let choice { panel.directoryURL = choice.url.deletingLastPathComponent() }
+        panel.nameFieldStringValue = choice?.suggestedName ?? FileNaming.generateFileName(
             for: .screenshot,
             format: fileFormat,
             date: date,
@@ -30,9 +77,9 @@ enum ScreenshotSavePanel {
             sourceWindowTitle: sourceWindowTitle,
             template: template
         )
-        let formats = ScreenshotOutputFormat.allCases.filter { $0 == output.format || $0.isAvailable }
+        let formats = pngOnly ? [.png] : ScreenshotOutputFormat.allCases.filter { $0 == output.format || $0.isAvailable }
         panel.allowedContentTypes = formats.map(\.fileFormat.contentType)
-        panel.showsContentTypes = true
+        panel.showsContentTypes = !pngOnly
         panel.currentContentType = fileFormat.contentType
         panel.canCreateDirectories = true
 
@@ -42,32 +89,21 @@ enum ScreenshotSavePanel {
                 return
             }
             // A typed extension can differ from the selection. Match the final filename.
-            let format = FileFormat(pathExtension: url.pathExtension).flatMap(ScreenshotOutputFormat.init)
+            let format = pngOnly ? .png : FileFormat(pathExtension: url.pathExtension).flatMap(ScreenshotOutputFormat.init)
                 ?? formats.first { $0.fileFormat.contentType == panel.currentContentType }
                 ?? output.format
             let options = ScreenshotOutputOptions(format: format, quality: output.quality)
-            completion(write(image, output: options, pixelScale: pixelScale, to: url, onFailure: onFailure))
-        }
-    }
-
-    private static func write(
-        _ image: CGImage,
-        output: ScreenshotOutputOptions,
-        pixelScale: CGFloat,
-        to url: URL, onFailure: ((Error) -> Void)?
-    ) -> URL? {
-        do {
-            guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality, pixelScale: pixelScale
-            ) else {
-                throw CocoaError(.fileWriteUnknown)
+            let choice = Choice(url: url, output: options, pngOnly: pngOnly)
+            do {
+                completion(try choice.write(image, pixelScale: pixelScale))
+            } catch {
+                if let onFailure {
+                    onFailure(error, choice)
+                } else {
+                    NSAlert(error: error).runModal()
+                    completion(nil)
+                }
             }
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            if let onFailure { onFailure(error) }
-            else { NSAlert(error: error).runModal() }
-            return nil
         }
     }
 }

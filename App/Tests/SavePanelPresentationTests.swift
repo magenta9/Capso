@@ -110,7 +110,7 @@ final class SavePanelPresentationTests: XCTestCase {
             presentation: presentation
         ) { url in
             didComplete = true
-            saved = url
+            saved = url?.currentURL
         }
 
         XCTAssertEqual(chooseCount, 0)
@@ -185,7 +185,7 @@ final class SavePanelPresentationTests: XCTestCase {
             sourceWindowTitle: nil,
             template: "Shot",
             presentation: presentation
-        ) { saved = $0 }
+        ) { saved = $0?.currentURL }
 
         let url = try XCTUnwrap(saved)
         XCTAssertEqual(url.lastPathComponent, filename ?? "Shot.\(FileNaming.fileExtension(for: defaultFormat.fileFormat))")
@@ -213,7 +213,7 @@ final class SavePanelPresentationTests: XCTestCase {
             presentation: presentation
         ) { url in
             didComplete = true
-            saved = url
+            saved = url?.currentURL
         }
 
         XCTAssertFalse(didComplete)

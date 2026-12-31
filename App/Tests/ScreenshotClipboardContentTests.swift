@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import SharedKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
 
@@ -79,6 +80,97 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertFalse(window.isVisible)
         let files = try FileManager.default.contentsOfDirectory(at: exportRoot, includingPropertiesForKeys: nil)
         XCTAssertTrue(files.contains { $0.pathExtension == "png" })
+    }
+
+    func testRetryUsesConfirmedNameFormatAndFolderWhenTheFolderReturns() throws {
+        let settings = makeSettings()
+        settings.screenshotOutputFormat = .png
+        settings.screenshotAutoCopy = true
+        settings.screenshotClipboardContent = .filePath
+        let coordinator = CaptureCoordinator(settings: settings)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = folder.appendingPathComponent("Confirmed.JpEg")
+        let board = makePasteboard()
+        defer {
+            coordinator.closeAllQuickAccess()
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        var choices = 0
+        coordinator.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            choices += 1
+            guard choices == 1 else { return nil }
+            panel.currentContentType = .jpeg
+            return file
+        })
+        let card = coordinator.showQuickAccess(
+            for: try makeCaptureResult(), entryID: UUID(), autoUpload: false, pasteboard: board
+        )
+        card.onSaveAs?()
+        XCTAssertNotNil(card.delivery.failure)
+        XCTAssertTrue(card.delivery.holdsCard)
+        XCTAssertNil(board.string(forType: .string))
+
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        card.delivery.retry()
+
+        XCTAssertEqual(choices, 1)
+        XCTAssertNil(card.delivery.failure)
+        XCTAssertEqual(board.string(forType: .string), file.path)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.jpeg.identifier)
+        XCTAssertEqual(settings.screenshotOutputFormat, .png)
+    }
+
+    func testRetryAsksBeforeUsingAChangedDestinationAndSurvivesCancellation() throws {
+        for redirectFolder in [false, true] {
+            let files = FileManager.default
+            let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = root.appendingPathComponent("Missing")
+            let other = root.appendingPathComponent("Other")
+            try files.createDirectory(at: other, withIntermediateDirectories: true)
+            let chosen = folder.appendingPathComponent("OneTime.jpg")
+            let fresh = root.appendingPathComponent("New.png")
+            let settings = makeSettings()
+            settings.screenshotAutoCopy = false
+            let coordinator = CaptureCoordinator(settings: settings)
+            let board = makePasteboard()
+            defer {
+                coordinator.closeAllQuickAccess()
+                board.releaseGlobally()
+                try? files.removeItem(at: root)
+            }
+            var prompts = 0
+            coordinator.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { panel in
+                prompts += 1
+                if prompts == 1 { return chosen }
+                XCTAssertEqual(panel.nameFieldStringValue, chosen.lastPathComponent)
+                XCTAssertEqual(panel.currentContentType, .jpeg)
+                return prompts == 2 ? nil : fresh
+            })
+            let window = coordinator.showQuickAccess(
+                for: try makeCaptureResult(), entryID: UUID(), autoUpload: false, pasteboard: board
+            )
+            window.onSaveAs?()
+            let failure = try XCTUnwrap(window.delivery.failure)
+            let external = Data("another file".utf8)
+            if redirectFolder {
+                try files.createSymbolicLink(at: folder, withDestinationURL: other)
+            } else {
+                try files.createDirectory(at: folder, withIntermediateDirectories: false)
+                try external.write(to: chosen)
+            }
+            window.delivery.retry()
+            XCTAssertEqual(prompts, 2)
+            XCTAssertEqual(window.delivery.failure, failure)
+            window.delivery.retry()
+            XCTAssertEqual(prompts, 3)
+            XCTAssertNil(window.delivery.failure)
+            XCTAssertEqual(try files.contentsOfDirectory(atPath: other.path), [])
+            if !redirectFolder { XCTAssertEqual(try Data(contentsOf: chosen), external) }
+            let saved = try XCTUnwrap(CGImageSourceCreateWithURL(fresh as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetType(saved) as String?, UTType.png.identifier)
+        }
     }
 
     func testFilePathContentCopiesReadableManagedFileWithoutPreview() throws {

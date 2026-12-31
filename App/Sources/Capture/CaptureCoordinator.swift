@@ -35,6 +35,7 @@ final class CaptureCoordinator {
     private(set) var overlayWindows: [CaptureOverlayWindow] = []
     @ObservationIgnored var captureDisplay = CaptureCoordinator.syncCaptureDisplay
     @ObservationIgnored var captureLiveArea = ScreenCaptureManager.captureArea
+    @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
     private var pendingWindowToggle: Task<Void, Never>?
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -2125,42 +2126,8 @@ final class CaptureCoordinator {
             self.finishDelivery(of: window, message: String(localized: "Saved"))
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window, !SavePanelPresentation.isPresenting,
-                  window.delivery.begin(.saveAs) else { return }
-            // The card's auto-dismiss timer does not fire during the modal
-            // session, then becomes overdue and closes the card the moment
-            // the panel returns. Hold it across Save As so Cancel leaves the
-            // card up.
-            window.suspendAutoDismiss()
-            ScreenshotSavePanel.save(
-                result.image,
-                output: self.settings.screenshotOutputOptions,
-                pixelScale: result.pixelScale,
-                date: result.timestamp,
-                sourceAppName: result.appName,
-                sourceWindowTitle: result.windowName,
-                template: self.settings.screenshotFilenameTemplate,
-                onFailure: { [weak window] error in
-                    window?.delivery.fail(error.localizedDescription) { [weak window] in window?.onSaveAs?() }
-                }
-            ) { [weak self, weak window] savedFileURL in
-                guard let self, let window else { return }
-                guard let savedFileURL else {
-                    window.delivery.cancelSaveAs()
-                    window.resumeAutoDismiss()
-                    return
-                }
-                if self.settings.screenshotAutoCopy,
-                   self.settings.screenshotClipboardContent == .filePath {
-                    self.copyScreenshotToClipboard(
-                        result,
-                        entryID: entryID,
-                        preferredFile: SavedScreenshotFile(savedFileURL),
-                        pasteboard: pasteboard
-                    )
-                }
-                self.finishDelivery(of: window, message: String(localized: "Saved"))
-            }
+            guard let self, let window else { return }
+            self.saveScreenshotAs(result, from: window, entryID: entryID, pasteboard: pasteboard)
         }
         window.onAnnotate = { [weak self, weak window] in
             guard let self, let window else { return }
@@ -2254,6 +2221,56 @@ final class CaptureCoordinator {
         }
         presentQuickAccess(window)
         return window
+    }
+
+    private func saveScreenshotAs(
+        _ result: CaptureResult, from window: QuickAccessWindow?, entryID: UUID, pasteboard: NSPasteboard,
+        pngOnly: Bool = false, retrying choice: ScreenshotSavePanel.Choice? = nil
+    ) {
+        // Direct PNG export has no card yet. Keep the stitch accessible if the panel cannot save it.
+        let recoveryCard = { [weak self] in
+            window ?? self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false, pasteboard: pasteboard)
+        }
+        guard !SavePanelPresentation.isPresenting else {
+            _ = recoveryCard()
+            return
+        }
+        // Hold the card across the modal session so Cancel leaves it available.
+        if let window {
+            guard !window.isClosing, window.delivery.begin(.saveAs) else { return }
+            window.suspendAutoDismiss()
+        }
+        ScreenshotSavePanel.save(
+            result.image, output: settings.screenshotOutputOptions, pixelScale: result.pixelScale,
+            date: result.timestamp, sourceAppName: result.appName, sourceWindowTitle: result.windowName,
+            template: settings.screenshotFilenameTemplate, presentation: savePanelPresentation,
+            pngOnly: pngOnly, retrying: choice,
+            onFailure: { [weak self] error, failedChoice in
+                guard let window = recoveryCard(), !window.isClosing else { return }
+                window.delivery.fail(error.localizedDescription) { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.saveScreenshotAs(result, from: window, entryID: entryID, pasteboard: pasteboard,
+                                          pngOnly: failedChoice.pngOnly, retrying: failedChoice)
+                }
+                window.resumeAutoDismiss()
+            }
+        ) { [weak self] savedFile in
+            guard let self, window?.isClosing != true else { return }
+            guard let savedFile else {
+                let card = recoveryCard()
+                card?.delivery.cancelSaveAs()
+                card?.resumeAutoDismiss()
+                return
+            }
+            if !pngOnly, self.settings.screenshotAutoCopy, self.settings.screenshotClipboardContent == .filePath {
+                self.copyScreenshotToClipboard(result, entryID: entryID, preferredFile: savedFile, pasteboard: pasteboard)
+            }
+            if let window {
+                self.finishDelivery(of: window, message: String(localized: "Saved"))
+            } else {
+                self.showToast(String(localized: "Saved"), screen: self.screenFor(result: result))
+            }
+        }
     }
 
     func finishDelivery(of window: QuickAccessWindow, message: String) {
