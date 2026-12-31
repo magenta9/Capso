@@ -4,6 +4,29 @@ import Testing
 
 @Suite("Recording profiles")
 struct RecordingProfileTests {
+    @Test func explicitMainCodecSupersedesAnOlderUpstreamPreferenceOnce() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("hevc", forKey: "videoExportCodec")
+        defaults.set("h264", forKey: "recordingVideoCodec")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.videoExportCodec == .h264)
+        settings.videoExportCodec = .hevc
+        #expect(AppSettings(defaults: defaults).videoExportCodec == .hevc)
+    }
+
+    @Test func legacyRecordingCodecSeedsExportUntilAnExportPreferenceIsChosen() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("hevc", forKey: "recordingVideoCodec")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.videoExportCodec == .hevc)
+        settings.videoExportCodec = .h264
+        #expect(AppSettings(defaults: defaults).videoExportCodec == .h264)
+    }
+
     @Test func settingsMigrateAndRemainIndependentWhenSwitchingFormat() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -59,6 +82,8 @@ struct RecordingProfileTests {
         defaults.set("hd720", forKey: "recordingResolution.mp4")
         defaults.set(10, forKey: "recordingFPS.gif")
         defaults.set("gif1080", forKey: "recordingResolution.gif")
+        // An earlier install may have left this flag before the global save choice was made.
+        defaults.set(true, forKey: "openEditorAfterRecording")
         defaults.set("save", forKey: "recordingCompletion")
         let settings = AppSettings(defaults: defaults)
         #expect(settings.recordingProfile(for: .mp4) == RecordingProfile(
@@ -67,6 +92,10 @@ struct RecordingProfileTests {
         #expect(settings.recordingProfile(for: .gif) == RecordingProfile(
             format: .gif, resolution: .gif1080, fps: 10, completion: .save
         ))
+        settings.setRecordingProfile(RecordingProfile(format: .mp4, resolution: .hd720, fps: 24, completion: .editor))
+        let reopened = AppSettings(defaults: defaults)
+        #expect(reopened.recordingProfile(for: .mp4).completion == .editor)
+        #expect(reopened.recordingProfile(for: .gif).completion == .save)
     }
 
     @Test func corruptAndCrossFormatPreferencesFallBackToUsableChoices() throws {

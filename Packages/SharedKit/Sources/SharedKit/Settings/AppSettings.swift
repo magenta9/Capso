@@ -565,11 +565,15 @@ public final class AppSettings: @unchecked Sendable {
 
     public var videoExportCodec: VideoCodec {
         get {
-            guard let raw = defaults.string(forKey: "videoExportCodec"),
-                  let value = VideoCodec(rawValue: raw) else { return .h264 }
-            return value
+            // The old recording preference superseded any earlier export choice.
+            defaults.string(forKey: "recordingVideoCodec").flatMap(VideoCodec.init(rawValue:))
+                ?? defaults.string(forKey: "videoExportCodec").flatMap(VideoCodec.init(rawValue:))
+                ?? .h264
         }
-        set { defaults.set(newValue.rawValue, forKey: "videoExportCodec") }
+        set {
+            defaults.set(newValue.rawValue, forKey: "videoExportCodec")
+            defaults.removeObject(forKey: "recordingVideoCodec")
+        }
     }
 
     // MARK: Quick Access
@@ -643,7 +647,7 @@ public final class AppSettings: @unchecked Sendable {
         return RecordingProfile(
             format: format, resolution: resolution.flatMap { format.resolutions.contains($0) ? $0 : nil } ?? fallback.0,
             fps: format.frameRates.contains(fps) ? fps : fallback.1,
-            completion: completion ?? (defaults.bool(forKey: "openEditorAfterRecording") ? .editor : legacyAction ?? .preview)
+            completion: completion ?? legacyAction ?? (defaults.bool(forKey: "openEditorAfterRecording") ? .editor : .preview)
         )
     }
 
