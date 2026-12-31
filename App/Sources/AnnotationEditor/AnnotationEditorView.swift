@@ -160,7 +160,6 @@ struct AnnotationEditorView: View {
     private struct DragRenderCache {
         let export: AnnotationExport
         let previewImage: NSImage
-        var fileURL: URL?
     }
 
     /// The image, grown to hold annotations drawn past its edges. A crop turns growing off.
@@ -812,32 +811,17 @@ struct AnnotationEditorView: View {
     }
 
     private func dragFileURL() -> URL? {
-        guard canDrag else { return nil }
-        if let fileURL = dragRenderCache?.fileURL,
-           FileManager.default.isReadableFile(atPath: fileURL.path) {
-            return fileURL
-        }
-        guard var cache = dragRenderCache ?? makeDragRenderCache() else {
-            return nil
-        }
-
-        do {
-            let fileURL = try dragFileStore.fileURL(
-                for: cache.export.renderedImage,
-                id: dragFileID,
-                output: screenshotOutput,
-                date: captureDate,
-                sourceAppName: sourceAppName,
-                sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate,
-                pixelScale: pixelScale
-            )
-            cache.fileURL = fileURL
-            dragRenderCache = cache
-            return fileURL
-        } catch {
-            return nil
-        }
+        guard canDrag, let cache = dragRenderCache ?? makeDragRenderCache() else { return nil }
+        return try? dragFileStore.fileURL(
+            for: cache.export.renderedImage,
+            id: dragFileID,
+            output: screenshotOutput,
+            date: captureDate,
+            sourceAppName: sourceAppName,
+            sourceWindowTitle: sourceWindowTitle,
+            template: screenshotFilenameTemplate,
+            pixelScale: pixelScale
+        )
     }
 
     private func dragPreviewImage() -> NSImage? {

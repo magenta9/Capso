@@ -2,7 +2,7 @@
 import CoreGraphics
 import Foundation
 import os
-import SharedKit
+@testable import SharedKit
 import Testing
 
 struct SubtitlePNGPublicationTests {
@@ -100,7 +100,7 @@ struct SubtitlePNGPublicationTests {
             }
             #expect(resume.wait(timeout: .now() + 5) == .success)
         }
-        let publications = OSAllocatedUnfairLock(initialState: [(CGImage, SavedScreenshotFile, Data)]())
+        let publications = OSAllocatedUnfairLock<[(CGImage, SavedScreenshotFile, Data)]>(initialState: [])
         let save = Task { @MainActor [destination] in
             defer { signal.finish() }
             return try await session.export(savingPNGTo: destination) { image, file, data in

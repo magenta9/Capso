@@ -707,6 +707,29 @@ final class HistoryBrowserTests: XCTestCase {
         XCTAssertEqual(h.calendar.locale?.identifier, "fr_FR")
     }
 
+    func testHistoryDragDoesNotReuseOrDeleteAReplacementFile() throws {
+        let f = try fixture()
+        let entry = try f.add()
+        let history = f.history
+        history.loadEntries()
+        let image = try XCTUnwrap(history.loadFullImage(for: entry))
+        let other = try XCTUnwrap(ImageUtilities.resized(image, width: 43, height: 40))
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: other))
+        let first = try XCTUnwrap(history.dragFileURL(for: entry))
+        defer { try? FileManager.default.removeItem(at: first) }
+        let original = try Data(contentsOf: first)
+        try replacement.write(to: first, options: .atomic)
+
+        let second = try XCTUnwrap(history.dragFileURL(for: entry))
+        defer { try? FileManager.default.removeItem(at: second) }
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try Data(contentsOf: second), original)
+        try replacement.write(to: second, options: .atomic)
+        history.deleteEntry(entry)
+        XCTAssertEqual(try Data(contentsOf: first), replacement)
+        XCTAssertEqual(try Data(contentsOf: second), replacement)
+    }
+
     func testOnlyVisibleSelectionFeedsBulkActions() throws {
         let f = try fixture()
         let h = f.history

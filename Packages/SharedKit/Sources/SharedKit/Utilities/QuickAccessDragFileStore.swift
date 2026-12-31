@@ -1,6 +1,7 @@
 // Packages/SharedKit/Sources/SharedKit/Utilities/QuickAccessDragFileStore.swift
 import CoreGraphics
 import Foundation
+import Synchronization
 
 public enum QuickAccessDragFileStoreError: Error, Equatable {
     case encodingFailed
@@ -17,7 +18,19 @@ public final class QuickAccessDragFileStore {
 
     private let fileManager: FileManager
     private let encoder: Encoder?
-    private var cachedFileURLs: [UUID: URL] = [:]
+
+    private struct CachedFile {
+        weak var source: CGImage?
+        let output: ScreenshotOutputOptions
+        let pixelScale: CGFloat
+        let file: SavedScreenshotFile
+    }
+
+    private var cachedFiles: [UUID: CachedFile] = [:]
+
+    // Background preparations and clipboard copies use separate stores but share
+    // one directory. A replacement must not inherit the previous file's expiry.
+    private static let issued = Mutex<[String: [String: SavedScreenshotFile.Version]]>([:])
 
     public init(
         directory: URL? = nil,
@@ -43,12 +56,29 @@ public final class QuickAccessDragFileStore {
         template: String? = nil,
         pixelScale: CGFloat = 1
     ) throws -> URL {
+        let scale = ImagePixelScale.normalized(pixelScale)
+        if let cached = cachedFiles[id], cached.source === image, cached.output == output,
+           cached.pixelScale == scale, let url = cached.file.currentURL { return url }
+        let file = try prepareFile(
+            for: image, output: output, date: date, sourceAppName: sourceAppName,
+            sourceWindowTitle: sourceWindowTitle, template: template, pixelScale: pixelScale
+        )
+        guard let url = file.currentURL else { throw QuickAccessDragFileStoreError.storageUnavailable }
+        cachedFiles[id] = CachedFile(source: image, output: output, pixelScale: scale, file: file)
+        return url
+    }
+
+    /// A background preparation transfers ownership of the file to its caller.
+    public func prepareFile(
+        for image: CGImage,
+        output: ScreenshotOutputOptions,
+        date: Date,
+        sourceAppName: String?,
+        sourceWindowTitle: String?,
+        template: String?,
+        pixelScale: CGFloat
+    ) throws -> SavedScreenshotFile {
         try prepareStorage()
-
-        if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
-            return cachedURL
-        }
-
         guard let data = encodedData(from: image, output: output, pixelScale: pixelScale) else {
             throw QuickAccessDragFileStoreError.encodingFailed
         }
@@ -62,52 +92,54 @@ public final class QuickAccessDragFileStore {
             sourceWindowTitle: sourceWindowTitle,
             template: template
         )
-        let fileURL = availableFileURL(for: preferredURL)
 
         do {
-            try data.write(to: fileURL, options: [.atomic])
+            let file = try ScreenshotFileDestination(suggested: preferredURL).write(data)
+            let directoryKey = directory.resolvingSymlinksInPath().path
+            Self.issued.withLock { $0[directoryKey, default: [:]][file.url.lastPathComponent] = file.version }
+            return file
         } catch {
             throw QuickAccessDragFileStoreError.storageUnavailable
         }
-
-        cachedFileURLs[id] = fileURL
-        return fileURL
     }
 
     @discardableResult
     public func pruneStaleFiles(referenceDate: Date = Date()) throws -> [URL] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
 
-        let preservedURLs = Set(cachedFileURLs.values.map { $0.standardizedFileURL })
+        let preserved = Set(cachedFiles.values.map { $0.file.url.lastPathComponent })
         let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
+        let directoryKey = directory.resolvingSymlinksInPath().path
+        let issued = Self.issued.withLock { $0[directoryKey] ?? [:] }
         let fileURLs = try fileManager.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
         )
 
+        var missing = Set(issued.keys)
         var removed: [URL] = []
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let standardizedURL = fileURL.standardizedFileURL
-            guard !preservedURLs.contains(standardizedURL) else { continue }
-
-            let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
-            guard values.isRegularFile == true,
-                  let modificationDate = values.contentModificationDate,
-                  modificationDate < cutoff else { continue }
-
-            try fileManager.removeItem(at: fileURL)
+            let name = fileURL.lastPathComponent
+            missing.remove(name)
+            guard !preserved.contains(name), let file = SavedScreenshotFile(fileURL),
+                  file.identity.modificationDate < cutoff,
+                  issued[name] == nil || issued[name] == file.version,
+                  try file.removeIfCurrent() else { continue }
+            missing.insert(name)
             removed.append(fileURL)
         }
-
+        Self.issued.withLock { directories in
+            for name in missing where directories[directoryKey]?[name] == issued[name] {
+                directories[directoryKey]?[name] = nil
+            }
+            if directories[directoryKey]?.isEmpty == true { directories[directoryKey] = nil }
+        }
         return removed
     }
 
     public func removeFile(for id: UUID) throws {
-        guard let fileURL = cachedFileURLs.removeValue(forKey: id),
-              fileManager.fileExists(atPath: fileURL.path) else { return }
-
-        try fileManager.removeItem(at: fileURL)
+        try cachedFiles.removeValue(forKey: id)?.file.removeIfCurrent()
     }
 
     private static let prunableExtensions: Set<String> = Set(
@@ -121,27 +153,6 @@ public final class QuickAccessDragFileStore {
         return ImageEncoders.default.encode(
             image, format: output.format, quality: output.quality, pixelScale: pixelScale
         )
-    }
-
-    private func availableFileURL(for preferredURL: URL) -> URL {
-        guard fileManager.fileExists(atPath: preferredURL.path) else {
-            return preferredURL
-        }
-
-        let directory = preferredURL.deletingLastPathComponent()
-        let baseName = preferredURL.deletingPathExtension().lastPathComponent
-        let pathExtension = preferredURL.pathExtension
-
-        var index = 2
-        while true {
-            let candidate = directory
-                .appendingPathComponent("\(baseName) \(index)", isDirectory: false)
-                .appendingPathExtension(pathExtension)
-            if !fileManager.fileExists(atPath: candidate.path) {
-                return candidate
-            }
-            index += 1
-        }
     }
 
     private func prepareStorage() throws {

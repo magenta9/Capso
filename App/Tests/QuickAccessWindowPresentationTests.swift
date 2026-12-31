@@ -525,23 +525,24 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
         let title = String(localized: "Show in Finder")
         try Data([1]).write(to: url)
-        let saved = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFileURL: url)
+        let file = try XCTUnwrap(SavedScreenshotFile(url))
+        let saved = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFile: file)
         let menu = try XCTUnwrap(saved.contentView?.menu)
         let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
         menu.performActionForItem(at: index)
         XCTAssertEqual(revealed, [url])
         XCTAssertFalse(coordinator.hasQuickAccess)
 
-        let deleted = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFileURL: url)
+        let deleted = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFile: file)
         try FileManager.default.removeItem(at: url)
         let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
         deleted.menuNeedsUpdate(deletedMenu)
         XCTAssertNil(deletedMenu.item(withTitle: title))
         deleted.onShowInFinder?()
         XCTAssertEqual(revealed, [url])
-        for preferredURL in [url, nil] {
+        for preferredFile in [file, nil] {
             let card = coordinator.showQuickAccess(
-                for: result, entryID: UUID(), autoUpload: false, preferredFileURL: preferredURL
+                for: result, entryID: UUID(), autoUpload: false, preferredFile: preferredFile
             )
             let cardMenu = try XCTUnwrap(card.contentView?.menu)
             XCTAssertNil(cardMenu.item(withTitle: title))
@@ -778,6 +779,53 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
     }
 
+    func testEditorDragDoesNotReuseAReplacedExport() throws {
+        let editor = AnnotationEditorWindow(
+            image: try makeImage(width: 400, height: 300),
+            anchorScreen: try XCTUnwrap(NSScreen.main),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Editor drag",
+            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { editor.close() }
+        editor.show()
+        settleRunLoop(for: 0.3)
+        let source = try XCTUnwrap(dragSourceView(in: editor))
+        let first = try XCTUnwrap(source.fileURLProvider())
+        defer { try? FileManager.default.removeItem(at: first) }
+        let original = try Data(contentsOf: first)
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: makeImage(width: 43, height: 60)))
+        try replacement.write(to: first, options: .atomic)
+        let second = try XCTUnwrap(source.fileURLProvider())
+        defer { try? FileManager.default.removeItem(at: second) }
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try Data(contentsOf: second), original)
+        XCTAssertEqual(try Data(contentsOf: first), replacement)
+    }
+
+    func testPreparedDragRechecksTheFileOnDragAndOnDismissal() throws {
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: makeImage(width: 43, height: 60)))
+        var paths = Set<URL>()
+        defer { for url in paths { try? FileManager.default.removeItem(at: url) } }
+        _ = try dragFileURLAfterCardCloses { source, window in
+            let first = try XCTUnwrap(source.fileURLProvider())
+            paths.insert(first)
+            let original = try Data(contentsOf: first)
+            try replacement.write(to: first, options: .atomic)
+            let second = try XCTUnwrap(source.fileURLProvider())
+            paths.insert(second)
+            XCTAssertNotEqual(first, second)
+            XCTAssertEqual(try Data(contentsOf: second), original)
+            XCTAssertEqual(try Data(contentsOf: first), replacement)
+
+            try replacement.write(to: second, options: .atomic)
+            window.onClose?()
+        }
+        for url in paths {
+            XCTAssertEqual(try Data(contentsOf: url), replacement)
+        }
+    }
+
     func testDroppedFileOutlivesTheCardThatClosesAfterTheDrop() throws {
         let fileURL = try dragFileURLAfterCardCloses { dragSource, _ in
             dragSource.onDragStarted()
@@ -996,7 +1044,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     /// Shows a card the way the app does, so closing it releases the window and tears down its view.
     private func dragFileURLAfterCardCloses(
-        _ interact: (DragSourceNSView, QuickAccessWindow) -> Void
+        _ interact: (DragSourceNSView, QuickAccessWindow) throws -> Void
     ) throws -> URL {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -1018,7 +1066,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             let dragSource = try XCTUnwrap(dragSourceView(in: window))
             let fileURL = try XCTUnwrap(dragSource.fileURLProvider())
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-            interact(dragSource, window)
+            try interact(dragSource, window)
             return fileURL
         }
         settleRunLoop(for: 1.2)

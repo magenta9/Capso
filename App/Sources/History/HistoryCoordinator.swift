@@ -153,9 +153,8 @@ final class HistoryCoordinator {
     private var historyWindow: HistoryWindow?
     private var annotationWindow: AnnotationEditorWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
-    private let dragFileStore = QuickAccessDragFileStore()
     private let networkPolicy: NetworkPolicy
-    private var dragFileURLs: [UUID: URL] = [:]
+    private var dragFiles: [UUID: SavedScreenshotFile] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
     private var pdfImportTask: Task<Void, Never>?
@@ -1559,92 +1558,47 @@ final class HistoryCoordinator {
         return Self.loadCGImage(from: url)
     }
 
+    private func dragFileWriter(for entry: HistoryEntry) -> (@Sendable () -> SavedScreenshotFile?)? {
+        guard let source = SavedScreenshotFile(fullImageURL(for: entry)) else { return nil }
+        let output = settings.screenshotOutputOptions
+        let template = settings.screenshotFilenameTemplate
+        return {
+            guard let url = source.currentURL, let image = Self.loadCGImage(from: url) else { return nil }
+            let file = try? QuickAccessDragFileStore().prepareFile(
+                for: image, output: output, date: entry.createdAt, sourceAppName: entry.sourceAppName,
+                sourceWindowTitle: entry.sourceWindowTitle, template: template,
+                pixelScale: ImagePixelScale.ofImageFile(at: url)
+            )
+            guard source.currentURL != nil else {
+                _ = try? file?.removeIfCurrent()
+                return nil
+            }
+            return file
+        }
+    }
+
     func prepareDragFile(for entry: HistoryEntry) {
-        guard isScreenshot(entry) else { return }
-        if let cachedURL = dragFileURLs[entry.id] {
-            if FileManager.default.isReadableFile(atPath: cachedURL.path) {
+        let id = entry.id
+        guard isScreenshot(entry), dragFiles[id]?.currentURL == nil, dragPreparationTasks[id] == nil,
+              let write = dragFileWriter(for: entry) else { return }
+        dragPreparationTasks[id] = Task { [weak self] in
+            let file = await Task.detached(priority: .utility, operation: write).value
+            guard let self, !Task.isCancelled else {
+                _ = try? file?.removeIfCurrent()
                 return
             }
-            dragFileURLs[entry.id] = nil
-        }
-
-        guard dragFileURLs[entry.id] == nil,
-              dragPreparationTasks[entry.id] == nil,
-              let fullURL = fullImageURL(for: entry) else { return }
-
-        let id = entry.id
-        let output = settings.screenshotOutputOptions
-        let date = entry.createdAt
-        let sourceAppName = entry.sourceAppName
-        let sourceWindowTitle = entry.sourceWindowTitle
-        let template = settings.screenshotFilenameTemplate
-
-        dragPreparationTasks[id] = Task { [weak self] in
-            let preparedURL = await Task.detached(priority: .utility) { () -> URL? in
-                guard let image = Self.loadCGImage(from: fullURL) else { return nil }
-                let store = QuickAccessDragFileStore()
-                return try? store.fileURL(
-                    for: image,
-                    id: id,
-                    output: output,
-                    date: date,
-                    sourceAppName: sourceAppName,
-                    sourceWindowTitle: sourceWindowTitle,
-                    template: template,
-                    pixelScale: ImagePixelScale.ofImageFile(at: fullURL)
-                )
-            }.value
-            let wasCancelled = Task.isCancelled
-
-            await MainActor.run {
-                guard let self else {
-                    if let preparedURL {
-                        try? FileManager.default.removeItem(at: preparedURL)
-                    }
-                    return
-                }
-
-                self.dragPreparationTasks[id] = nil
-                guard let preparedURL else { return }
-                if wasCancelled || self.dragFileURLs[id] != nil {
-                    try? FileManager.default.removeItem(at: preparedURL)
-                    return
-                }
-                self.dragFileURLs[id] = preparedURL
-            }
+            self.dragPreparationTasks[id] = nil
+            self.dragFiles[id] = file
         }
     }
 
     func dragFileURL(for entry: HistoryEntry) -> URL? {
         guard isScreenshot(entry) else { return nil }
-        if let cachedURL = dragFileURLs[entry.id] {
-            if FileManager.default.isReadableFile(atPath: cachedURL.path) {
-                return cachedURL
-            }
-            dragFileURLs[entry.id] = nil
-        }
-
-        dragPreparationTasks[entry.id]?.cancel()
-        dragPreparationTasks[entry.id] = nil
-
-        guard let image = loadFullImage(for: entry) else { return nil }
-
-        do {
-            let fileURL = try dragFileStore.fileURL(
-                for: image,
-                id: entry.id,
-                output: settings.screenshotOutputOptions,
-                date: entry.createdAt,
-                sourceAppName: entry.sourceAppName,
-                sourceWindowTitle: entry.sourceWindowTitle,
-                template: settings.screenshotFilenameTemplate,
-                pixelScale: pixelScale(for: entry)
-            )
-            dragFileURLs[entry.id] = fileURL
-            return fileURL
-        } catch {
-            return nil
-        }
+        if let url = dragFiles[entry.id]?.currentURL { return url }
+        dragPreparationTasks.removeValue(forKey: entry.id)?.cancel()
+        let file = dragFileWriter(for: entry)?()
+        dragFiles[entry.id] = file
+        return file?.currentURL
     }
 
     var recordsAnnotations: Bool {
@@ -1946,29 +1900,21 @@ final class HistoryCoordinator {
     }
 
     private func clearDragFileCache(for id: UUID) {
-        dragPreparationTasks[id]?.cancel()
-        dragPreparationTasks[id] = nil
-        if let fileURL = dragFileURLs.removeValue(forKey: id) {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-        try? dragFileStore.removeFile(for: id)
+        dragPreparationTasks.removeValue(forKey: id)?.cancel()
+        _ = try? dragFiles.removeValue(forKey: id)?.removeIfCurrent()
     }
 
     private func clearDragFileCaches() {
-        for task in dragPreparationTasks.values {
-            task.cancel()
-        }
+        for task in dragPreparationTasks.values { task.cancel() }
         dragPreparationTasks.removeAll()
-        for fileURL in dragFileURLs.values {
-            try? FileManager.default.removeItem(at: fileURL)
-        }
-        dragFileURLs.removeAll()
+        for file in dragFiles.values { _ = try? file.removeIfCurrent() }
+        dragFiles.removeAll()
     }
 
     @discardableResult
     func copyScreenshotToClipboard(
         _ image: CGImage,
-        preferredFileURL: URL? = nil,
+        preferredFile: SavedScreenshotFile? = nil,
         pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
@@ -1980,10 +1926,7 @@ final class HistoryCoordinator {
             pixelScale: pixelScale,
             pasteboard: pasteboard
         ) {
-            if let preferredFileURL,
-               FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
-                return preferredFileURL
-            }
+            if let url = preferredFile?.currentURL { return url }
             return try temporaryFileStore.fileURL(
                 for: image,
                 id: UUID(),
@@ -2031,13 +1974,14 @@ final class HistoryCoordinator {
             deliverRecording(entry) { try await self.copyRecording(entry) }
             return
         }
-        guard let sourceURL = fullImageURL(for: entry),
-              let image = Self.loadCGImage(from: sourceURL) else {
+        guard let source = SavedScreenshotFile(fullImageURL(for: entry)),
+              let sourceURL = source.currentURL, let image = Self.loadCGImage(from: sourceURL),
+              source.currentURL != nil else {
             notice = String(localized: "The original file is missing or unreadable.")
             return
         }
         let copied = copyScreenshotToClipboard(
-            image, preferredFileURL: sourceURL, pixelScale: ImagePixelScale.ofImageFile(at: sourceURL)
+            image, preferredFile: source, pixelScale: ImagePixelScale.ofImageFile(at: sourceURL)
         )
         if !copied { notice = String(localized: "Could not copy the screenshot. Try Copy again or use Save As.") }
     }

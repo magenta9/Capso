@@ -1979,13 +1979,13 @@ final class CaptureCoordinator {
             return  // history already saved above; skip the call below
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
-            let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
+            let savedFile = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
             if settings.screenshotShowPreview {
                 showQuickAccess(
                     for: outputResult,
                     entryID: entryID,
                     autoUpload: shouldAutoUpload,
-                    preferredFileURL: savedFileURL,
+                    preferredFile: savedFile,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
@@ -2046,7 +2046,7 @@ final class CaptureCoordinator {
         for result: CaptureResult,
         entryID: UUID,
         autoUpload: Bool,
-        preferredFileURL: URL? = nil,
+        preferredFile: SavedScreenshotFile? = nil,
         pasteboard: NSPasteboard = .general,
         animationSourceFrame: NSRect? = nil,
         historyRevision: Int? = nil
@@ -2093,7 +2093,7 @@ final class CaptureCoordinator {
             guard self.copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
-                preferredFileURL: preferredFileURL,
+                preferredFile: preferredFile,
                 pasteboard: pasteboard
             ) else {
                 window.delivery.fail(String(localized: "Could not copy the screenshot. Try Copy again or use Save As.")) {
@@ -2105,20 +2105,20 @@ final class CaptureCoordinator {
         }
         window.onSave = { [weak self, weak window] in
             guard let self, let window, window.delivery.begin(.save) else { return }
-            let url = ScreenshotExport.save(
+            let savedFile = ScreenshotExport.save(
                 result.image, using: self.settings,
                 sourceAppName: result.appName, sourceWindowTitle: result.windowName,
                 date: result.timestamp, pixelScale: result.pixelScale
             ) { error in
                 window.delivery.fail(error.localizedDescription) { [weak window] in window?.onSave?() }
             }
-            guard let savedFileURL = url else { return }
+            guard let savedFile else { return }
             if self.settings.screenshotAutoCopy,
                self.settings.screenshotClipboardContent == .filePath {
                 self.copyScreenshotToClipboard(
                     result,
                     entryID: entryID,
-                    preferredFileURL: savedFileURL,
+                    preferredFile: savedFile,
                     pasteboard: pasteboard
                 )
             }
@@ -2155,7 +2155,7 @@ final class CaptureCoordinator {
                     self.copyScreenshotToClipboard(
                         result,
                         entryID: entryID,
-                        preferredFileURL: savedFileURL,
+                        preferredFile: SavedScreenshotFile(savedFileURL),
                         pasteboard: pasteboard
                     )
                 }
@@ -2205,11 +2205,11 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
         }
-        if let savedFileURL = preferredFileURL {
-            window.canShowInFinder = { FileManager.default.isReadableFile(atPath: savedFileURL.path) }
+        if let preferredFile {
+            window.canShowInFinder = { preferredFile.currentURL != nil }
             window.onShowInFinder = { [weak self, weak window] in
-                guard let self, let window, window.canShowInFinder() else { return }
-                self.revealInFinder(savedFileURL)
+                guard let self, let window, let url = preferredFile.currentURL else { return }
+                self.revealInFinder(url)
                 self.dismissQuickAccessWindow(window)
             }
         }
@@ -2217,7 +2217,7 @@ final class CaptureCoordinator {
             let storedRevision = window?.reopenedFromHistory == true ? revision : nil
             self?.lastClosedCard = (entryID, revision, { [weak self] in
                 self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false,
-                                      preferredFileURL: preferredFileURL, pasteboard: pasteboard, historyRevision: storedRevision)
+                                      preferredFile: preferredFile, pasteboard: pasteboard, historyRevision: storedRevision)
             })
         }
         presentQuickAccess(window, animationSourceFrame: followsPointer ? nil : animationSourceFrame)
@@ -2833,7 +2833,7 @@ final class CaptureCoordinator {
     func copyScreenshotToClipboard(
         _ result: CaptureResult,
         entryID: UUID,
-        preferredFileURL: URL? = nil,
+        preferredFile: SavedScreenshotFile? = nil,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
         let temporaryFileStore = QuickAccessDragFileStore()
@@ -2844,10 +2844,7 @@ final class CaptureCoordinator {
             pixelScale: result.pixelScale,
             pasteboard: pasteboard
         ) {
-            if let preferredFileURL,
-               FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
-                return preferredFileURL
-            }
+            if let url = preferredFile?.currentURL { return url }
             return try temporaryFileStore.fileURL(
                 for: result.image,
                 id: entryID,
@@ -2866,7 +2863,7 @@ final class CaptureCoordinator {
         _ result: CaptureResult,
         entryID: UUID,
         pasteboard: NSPasteboard = .general
-    ) -> URL? {
+    ) -> SavedScreenshotFile? {
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .image {
             copyScreenshotToClipboard(
@@ -2875,7 +2872,7 @@ final class CaptureCoordinator {
                 pasteboard: pasteboard
             )
         }
-        let savedFileURL = settings.screenshotAutoSave
+        let savedFile = settings.screenshotAutoSave
             ? saveImageToFile(result)
             : nil
         if settings.screenshotAutoCopy,
@@ -2883,15 +2880,15 @@ final class CaptureCoordinator {
             copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
-                preferredFileURL: savedFileURL,
+                preferredFile: savedFile,
                 pasteboard: pasteboard
             )
         }
-        return savedFileURL
+        return savedFile
     }
 
     @discardableResult
-    private func saveImageToFile(_ result: CaptureResult) -> URL? {
+    private func saveImageToFile(_ result: CaptureResult) -> SavedScreenshotFile? {
         ScreenshotExport.save(
             result.image, using: settings,
             sourceAppName: result.appName,
@@ -2915,7 +2912,7 @@ final class CaptureCoordinator {
             sourceWindowTitle: sourceWindowTitle,
             date: date,
             pixelScale: pixelScale
-        )
+        )?.currentURL
     }
 
     private func copyRenderedImage(_ image: CGImage, pixelScale: CGFloat) {

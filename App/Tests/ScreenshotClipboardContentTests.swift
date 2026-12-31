@@ -24,7 +24,9 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             defer { capture.closeAllQuickAccess() }
             let result = try makeCaptureResult()
             let board = makePasteboard()
-            let original = try XCTUnwrap(capture.applyDefaultPostCaptureActions(result, entryID: UUID(), pasteboard: board))
+            let original = try XCTUnwrap(capture.applyDefaultPostCaptureActions(
+                result, entryID: UUID(), pasteboard: board
+            )?.currentURL)
             let external = Data("external changes".utf8)
             try external.write(to: original)
             func reopen() -> QuickAccessWindow {
@@ -113,7 +115,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertTrue(coordinator.copyScreenshotToClipboard(
             try makeCaptureResult(),
             entryID: UUID(),
-            preferredFileURL: savedURL,
+            preferredFile: SavedScreenshotFile(savedURL),
             pasteboard: pasteboard
         ))
 
@@ -191,20 +193,18 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         settings.screenshotAutoSave = true
         let coordinator = CaptureCoordinator(settings: settings)
 
-        // Both captures share a timestamp, so they save to the same name:
-        // check each file before the next save replaces it.
         let retinaURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             try makeCaptureResult(pixelScale: 2),
             entryID: UUID(),
             pasteboard: makePasteboard()
-        ))
+        )?.currentURL)
         XCTAssertEqual(ImagePixelScale.ofImageFile(at: retinaURL), 2)
 
         let standardURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             try makeCaptureResult(pixelScale: 1),
             entryID: UUID(),
             pasteboard: makePasteboard()
-        ))
+        )?.currentURL)
         XCTAssertEqual(ImagePixelScale.ofImageFile(at: standardURL), 1)
     }
 
@@ -224,7 +224,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let result = try makeCaptureResult()
         let entryID = UUID()
 
-        let savedFileURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
+        let savedFile = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             result,
             entryID: entryID,
             pasteboard: pasteboard
@@ -233,7 +233,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             for: result,
             entryID: entryID,
             autoUpload: false,
-            preferredFileURL: savedFileURL,
+            preferredFile: savedFile,
             pasteboard: pasteboard
         )
         window.onCopy?()
@@ -241,8 +241,73 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertEqual(
             URL(fileURLWithPath: try XCTUnwrap(pasteboard.string(forType: .string)))
                 .resolvingSymlinksInPath(),
-            savedFileURL.resolvingSymlinksInPath()
+            try XCTUnwrap(savedFile.currentURL).resolvingSymlinksInPath()
         )
+    }
+
+    func testQuickAccessCopyRegeneratesTheCapturedImageAfterTheSavedFileIsReplaced() throws {
+        try checkCopyAfterChange(.replace)
+        try checkCopyAfterChange(.replaceBeforePreview)
+    }
+
+    func testQuickAccessCopyAfterEditOrDeletion() throws {
+        try checkCopyAfterChange(.edit)
+        try checkCopyAfterChange(.delete)
+    }
+
+    private enum SavedFileChange { case replace, replaceBeforePreview, edit, delete }
+
+    private func checkCopyAfterChange(_ change: SavedFileChange) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = makeSettings()
+        settings.setExportLocation(directory)
+        settings.screenshotAutoCopy = false
+        settings.screenshotAutoSave = true
+        settings.screenshotClipboardContent = .filePath
+        settings.screenshotOutputFormat = .png
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer { coordinator.closeAllQuickAccess() }
+        let board = makePasteboard()
+        defer { board.releaseGlobally() }
+        let result = try makeCaptureResult()
+        let entryID = UUID()
+        let file = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(result, entryID: entryID, pasteboard: board))
+        let saved = try XCTUnwrap(file.currentURL)
+        let original = try Data(contentsOf: saved)
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: makeCaptureResult(width: 43, height: 60).image))
+        if change == .replaceBeforePreview { try replacement.write(to: saved, options: .atomic) }
+        let window = coordinator.showQuickAccess(
+            for: result, entryID: entryID, autoUpload: false, preferredFile: file, pasteboard: board
+        )
+        switch change {
+        case .replace: try replacement.write(to: saved, options: .atomic)
+        case .replaceBeforePreview: break
+        case .edit:
+            let handle = try FileHandle(forWritingTo: saved)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: replacement)
+            try handle.close()
+        case .delete: try FileManager.default.removeItem(at: saved)
+        }
+        XCTAssertFalse(window.canShowInFinder())
+        window.onCopy?()
+
+        let copied = URL(fileURLWithPath: try XCTUnwrap(board.string(forType: .string)))
+        XCTAssertNotEqual(copied.resolvingSymlinksInPath(), saved.resolvingSymlinksInPath())
+        defer { try? FileManager.default.removeItem(at: copied) }
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(copied as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(image.width, result.image.width)
+        XCTAssertEqual(image.height, result.image.height)
+        XCTAssertEqual(try Data(contentsOf: copied), original)
+        if change == .delete {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: saved.path))
+        } else {
+            XCTAssertEqual(try Data(contentsOf: saved), replacement)
+        }
     }
 
     func testQuickAccessSaveReplacesManagedTemporaryPathWithSavedPath() throws {
@@ -307,7 +372,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertTrue(coordinator.copyScreenshotToClipboard(
             try makeCaptureResult().image,
-            preferredFileURL: sourceURL,
+            preferredFile: SavedScreenshotFile(sourceURL),
             pasteboard: pasteboard
         ))
 
@@ -329,22 +394,22 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         return pasteboard
     }
 
-    private func makeCaptureResult(pixelScale: CGFloat? = nil) throws -> CaptureResult {
+    private func makeCaptureResult(pixelScale: CGFloat? = nil, width: Int = 8, height: Int = 6) throws -> CaptureResult {
         let context = try XCTUnwrap(CGContext(
             data: nil,
-            width: 8,
-            height: 6,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
-            bytesPerRow: 32,
+            bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.setFillColor(CGColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 8, height: 6))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return CaptureResult(
             image: try XCTUnwrap(context.makeImage()),
             mode: .area,
-            captureRect: CGRect(x: 0, y: 0, width: 8, height: 6),
+            captureRect: CGRect(x: 0, y: 0, width: width, height: height),
             windowName: "Terminal",
             appName: "Agent",
             timestamp: Date(timeIntervalSince1970: 1_800),

@@ -1,5 +1,6 @@
 // Packages/SharedKit/Tests/SharedKitTests/QuickAccessDragFileStoreTests.swift
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -8,6 +9,88 @@ import Testing
 
 @Suite("QuickAccessDragFileStore")
 struct QuickAccessDragFileStoreTests {
+    @Test("A same-length edit with restored modification time cannot be reused or removed")
+    func sameLengthEdit() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
+        let image = try makeImage(width: 192, height: 120)
+        let id = UUID()
+        let first = try store.fileURL(for: image, id: id, template: "Drag")
+        let original = try Data(contentsOf: first)
+        let replacement = try #require(ImageUtilities.pngData(from: makeImage(width: 43, height: 60)))
+        try #require(replacement.count < original.count)
+        let handle = try FileHandle(forWritingTo: first)
+        var info = stat()
+        try #require(fstat(handle.fileDescriptor, &info) == 0)
+        try handle.write(contentsOf: replacement)
+        try #require(futimens(handle.fileDescriptor, [info.st_atimespec, info.st_mtimespec]) == 0)
+        try handle.close()
+        #expect(DeliveryFileIdentity.of(first) == DeliveryFileIdentity(info))
+        let edited = try Data(contentsOf: first)
+
+        let second = try store.fileURL(for: image, id: id, template: "Drag")
+        #expect(second != first)
+        #expect(try Data(contentsOf: second) == original)
+        try FileManager.default.removeItem(at: second)
+        let third = try store.fileURL(for: image, id: id, template: "Drag")
+        #expect(try Data(contentsOf: third) == original)
+        #expect(try Data(contentsOf: first) == edited)
+    }
+
+    @Test("An existing drag ID must not return a different source image or the wrong output format")
+    func sourceAndFormatChange() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
+        let id = UUID()
+        let first = try store.fileURL(for: makeImage(), id: id, template: "Drag")
+        let image = try makeImage(width: 192, height: 120)
+        let next = try store.fileURL(for: image, id: id, template: "Drag")
+        #expect(next != first)
+        let source = try #require(CGImageSourceCreateWithURL(next as CFURL, nil))
+        #expect(try #require(CGImageSourceCreateImageAtIndex(source, 0, nil)).width == 192)
+        let jpeg = try store.fileURL(for: image, id: id, output: .init(format: .jpeg, quality: 0.85))
+        #expect(jpeg.pathExtension == "jpeg")
+    }
+
+    @Test("A different drag store can expire a delivered file but never its replacement")
+    func pruningDoesNotClaimReplacements() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let writer = QuickAccessDragFileStore(directory: directory)
+        let first = try writer.fileURL(for: makeImage(), id: UUID(), template: "First")
+        let second = try writer.fileURL(for: makeImage(), id: UUID(), template: "Second")
+        let replacement = try #require(ImageUtilities.pngData(from: makeImage(width: 43)))
+        try replacement.write(to: first, options: .atomic)
+        let cleaner = QuickAccessDragFileStore(directory: directory, staleFileAge: 60)
+        let removed = try cleaner.pruneStaleFiles(referenceDate: Date().addingTimeInterval(120))
+        #expect(removed.map(\.lastPathComponent) == [second.lastPathComponent])
+        #expect(try Data(contentsOf: first) == replacement)
+    }
+
+    @Test("A second drag regenerates the original screenshot and keeps a replacement untouched")
+    func repeatedDragAfterReplacement() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
+        let image = try makeImage(width: 192, height: 120)
+        let id = UUID()
+        let first = try store.fileURL(for: image, id: id, template: "Drag")
+        let original = try Data(contentsOf: first)
+        let replacement = try #require(ImageUtilities.pngData(from: makeImage(width: 43, height: 120)))
+        try replacement.write(to: first, options: .atomic)
+
+        let second = try store.fileURL(for: image, id: id, template: "Drag")
+        #expect(first != second)
+        let source = try #require(CGImageSourceCreateWithURL(second as CFURL, nil))
+        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(decoded.width == image.width)
+        #expect(try Data(contentsOf: second) == original)
+        try store.removeFile(for: id)
+        #expect(try Data(contentsOf: first) == replacement)
+    }
+
     @Test("creates readable PNG file in app-managed temp storage")
     func createsReadablePNGFile() throws {
         let directory = temporaryDirectory()
@@ -200,12 +283,12 @@ struct QuickAccessDragFileStoreTests {
         try? FileManager.default.removeItem(at: url)
     }
 
-    private func makeImage() throws -> CGImage {
+    private func makeImage(width: Int = 2, height: Int = 2) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,
-            width: 2,
-            height: 2,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
             bytesPerRow: 0,
             space: colorSpace,
@@ -215,7 +298,7 @@ struct QuickAccessDragFileStoreTests {
         }
 
         context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1.0))
-        context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         guard let image = context.makeImage() else {
             throw TestError.imageCreationFailed

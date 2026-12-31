@@ -1,6 +1,5 @@
 import AppKit
 import SharedKit
-import struct SubtitleKit.ScreenshotFileDestination
 
 /// Saves with a generated name. Only an explicit user choice may replace a file.
 @MainActor
@@ -10,7 +9,7 @@ enum ScreenshotExport {
         _ image: CGImage, using settings: AppSettings,
         sourceAppName: String?, sourceWindowTitle: String?, date: Date, pixelScale: CGFloat,
         onFailure: ((Error) -> Void)? = nil
-    ) -> URL? {
+    ) -> SavedScreenshotFile? {
         let output = settings.screenshotOutputOptions
         guard let data = ImageEncoders.default.encode(
             image, format: output.format, quality: output.quality, pixelScale: pixelScale
@@ -28,7 +27,7 @@ enum ScreenshotExport {
         )
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return try ScreenshotFileDestination(suggested: url).write(data).currentURL
+            return try ScreenshotFileDestination(suggested: url).write(data)
         } catch {
             onFailure?(error)
             return nil

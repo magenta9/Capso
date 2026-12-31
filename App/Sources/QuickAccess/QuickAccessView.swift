@@ -65,15 +65,13 @@ struct QuickAccessView: View {
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
     @State private var didStartAutoUpload = false
-    @State private var dragFileStore = QuickAccessDragFileStore()
-    @State private var dragFileID = UUID()
-    @State private var preparedDragFileURL: URL?
+    @State private var preparedDragFile: SavedScreenshotFile?
     @State private var dragPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
     @State private var didDropDragFile = false
     @FocusState private var isFocused: Bool
 
-    private typealias DragPreparationResult = Result<URL, QuickAccessDragFileStoreError>
+    private typealias DragPreparationResult = Result<SavedScreenshotFile, QuickAccessDragFileStoreError>
 
     private enum PanelUploadState: Equatable {
         case idle
@@ -565,110 +563,69 @@ struct QuickAccessView: View {
         String(localized: "Drag unavailable because the temporary screenshot file could not be created")
     }
 
+    private var dragFileWriter: (@Sendable () -> DragPreparationResult)? {
+        guard let captureImage else { return nil }
+        return { [screenshotOutput, capturedAt, sourceAppName, sourceWindowTitle, screenshotFilenameTemplate, pixelScale] in
+            do {
+                return .success(try QuickAccessDragFileStore().prepareFile(
+                    for: captureImage, output: screenshotOutput, date: capturedAt,
+                    sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle,
+                    template: screenshotFilenameTemplate, pixelScale: pixelScale
+                ))
+            } catch let error as QuickAccessDragFileStoreError {
+                return .failure(error)
+            } catch {
+                return .failure(.storageUnavailable)
+            }
+        }
+    }
+
     private func dragFileURL() -> URL? {
         guard !delivery.busy else { return nil }
         if let recording { return recording.renderedURL }
-        guard let captureImage else { return nil }
-        if let preparedDragFileURL,
-           FileManager.default.isReadableFile(atPath: preparedDragFileURL.path) {
-            return preparedDragFileURL
-        }
+        if let url = preparedDragFile?.currentURL { return url }
+        guard let write = dragFileWriter else { return nil }
+        return acceptDragFile(write())
+    }
 
-        prepareDragFileIfNeeded()
-
-        do {
-            let url = try dragFileStore.fileURL(
-                for: captureImage,
-                id: dragFileID,
-                output: screenshotOutput,
-                date: capturedAt,
-                sourceAppName: sourceAppName,
-                sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate,
-                pixelScale: pixelScale
-            )
-            preparedDragFileURL = url
+    @discardableResult
+    private func acceptDragFile(_ result: DragPreparationResult) -> URL? {
+        switch result {
+        case .success(let file):
+            guard let url = file.currentURL else {
+                dragError = .storageUnavailable
+                return nil
+            }
+            preparedDragFile = file
             dragError = nil
             return url
-        } catch let error as QuickAccessDragFileStoreError {
+        case .failure(let error):
             dragError = error
-            return nil
-        } catch {
-            dragError = .storageUnavailable
             return nil
         }
     }
 
     private func prepareDragFileIfNeeded() {
-        guard let captureImage, preparedDragFileURL == nil, dragPreparationTask == nil else { return }
-
-        let image = captureImage
-        let pixelScale = pixelScale
-        let id = dragFileID
-        let output = screenshotOutput
-        let date = capturedAt
-        let sourceAppName = sourceAppName
-        let sourceWindowTitle = sourceWindowTitle
-        let template = screenshotFilenameTemplate
-
+        guard preparedDragFile?.currentURL == nil, dragPreparationTask == nil, let write = dragFileWriter else { return }
         dragPreparationTask = Task { @MainActor in
-            let result = await Task.detached(priority: .utility) { () -> DragPreparationResult in
-                let store = QuickAccessDragFileStore()
-                do {
-                    let url = try store.fileURL(
-                        for: image,
-                        id: id,
-                        output: output,
-                        date: date,
-                        sourceAppName: sourceAppName,
-                        sourceWindowTitle: sourceWindowTitle,
-                        template: template,
-                        pixelScale: pixelScale
-                    )
-                    return .success(url)
-                } catch let error as QuickAccessDragFileStoreError {
-                    return .failure(error)
-                } catch {
-                    return .failure(.storageUnavailable)
-                }
-            }.value
-
-            dragPreparationTask = nil
-            if Task.isCancelled {
-                if case .success(let url) = result {
-                    try? FileManager.default.removeItem(at: url)
-                }
+            let result = await Task.detached(priority: .utility, operation: write).value
+            if !Task.isCancelled { dragPreparationTask = nil }
+            // A foreground drag may already have produced a file while this write was running.
+            guard !Task.isCancelled, preparedDragFile?.currentURL == nil else {
+                if case .success(let file) = result { _ = try? file.removeIfCurrent() }
                 return
             }
-
-            switch result {
-            case .success(let url):
-                if let preparedDragFileURL, preparedDragFileURL != url {
-                    try? FileManager.default.removeItem(at: url)
-                    return
-                }
-                preparedDragFileURL = url
-                dragError = nil
-            case .failure(let error):
-                dragError = error
-            }
+            acceptDragFile(result)
         }
     }
 
     private func cleanupPreparedDragFile() {
-        guard captureImage != nil else { return }
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
-
-        // The app that received a dropped file may read it long after the card closes; stale-file pruning removes it later.
+        // The recipient may still need a dropped file after the card closes.
         guard !didDropDragFile else { return }
-
-        if let preparedDragFileURL {
-            try? FileManager.default.removeItem(at: preparedDragFileURL)
-            self.preparedDragFileURL = nil
-        }
-
-        try? dragFileStore.removeFile(for: dragFileID)
+        _ = try? preparedDragFile?.removeIfCurrent()
+        preparedDragFile = nil
     }
 
     private func startUpload() {

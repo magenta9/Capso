@@ -99,7 +99,7 @@ struct SubtitleDelivery {
         if showPreview {
             owner.showQuickAccess(
                 for: result, entryID: entryID, autoUpload: false,
-                preferredFileURL: (prepared.savedFile ?? prepared.clipboardFile)?.currentURL, pasteboard: pasteboard
+                preferredFile: prepared.savedFile ?? prepared.clipboardFile, pasteboard: pasteboard
             )
         }
         owner.historyCoordinator?.saveCapture(result: result, entryID: entryID)
