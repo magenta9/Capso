@@ -1,6 +1,13 @@
 import AppKit
 
 enum SelectedTextReader {
+    @MainActor private static var pendingCopy: Task<String?, Never>?
+    private static let protectedTypes: Set<String> = [
+        "com.apple.pasteboard.promised-file-url", "com.apple.pasteboard.promised-file-content-type",
+        "com.apple.NSFilePromiseItemMetaData", "Apple files promise pasteboard type",
+        "org.nspasteboard.ConcealedType", "com.apple.pasteboard.concealed",
+    ]
+
     @MainActor
     static func readSelectedText() async -> String? {
         if let text = accessibilitySelectedText() {
@@ -35,28 +42,64 @@ enum SelectedTextReader {
     }
 
     @MainActor
-    private static func copySelectedText() async -> String? {
-        let pasteboard = NSPasteboard.general
-        let savedItems = (pasteboard.pasteboardItems ?? []).map { item -> NSPasteboardItem in
-            let copy = NSPasteboardItem()
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    copy.setData(data, forType: type)
-                }
+    static func copySelectedText(
+        pasteboard: NSPasteboard = .general,
+        postCopy: @MainActor () -> Void = postCopyShortcut
+    ) async -> String? {
+        while let pendingCopy {
+            _ = await pendingCopy.value
+        }
+        guard !Task.isCancelled else { return nil }
+        let original = pasteboard.changeCount
+        guard let savedItems = backup(pasteboard, version: original),
+              !Task.isCancelled, pasteboard.changeCount == original else { return nil }
+        postCopy()
+        // The posted keystroke can still arrive after the translation is cancelled.
+        // Finish restoring the clipboard before another request can use it.
+        let copy = Task<String?, Never> { @MainActor in
+            defer { pendingCopy = nil }
+            try? await Task.sleep(for: .milliseconds(120))
+            let expected = original + 1
+            guard pasteboard.changeCount == expected,
+                  let items = pasteboard.pasteboardItems, !items.isEmpty,
+                  !items.contains(where: isProtected) else { return nil }
+            let copied = cleaned(pasteboard.string(forType: .string))
+            guard pasteboard.changeCount == expected else { return nil }
+            pasteboard.clearContents()
+            if !savedItems.isEmpty {
+                pasteboard.writeObjects(savedItems)
             }
-            return copy
+            return copied
         }
+        pendingCopy = copy
+        let text = await copy.value
+        return Task.isCancelled ? nil : text
+    }
 
-        pasteboard.clearContents()
-        postCopyShortcut()
-        try? await Task.sleep(nanoseconds: 120_000_000)
-        let copied = cleaned(pasteboard.string(forType: .string))
+    private static func isProtected(_ item: NSPasteboardItem) -> Bool {
+        item.types.contains { protectedTypes.contains($0.rawValue) }
+    }
 
-        pasteboard.clearContents()
-        if !savedItems.isEmpty {
-            pasteboard.writeObjects(savedItems)
+    @MainActor
+    private static func backup(_ pasteboard: NSPasteboard, version: Int) -> [NSPasteboardItem]? {
+        let items = pasteboard.pasteboardItems ?? []
+        guard !items.isEmpty || (pasteboard.types ?? []).isEmpty,
+              !items.contains(where: isProtected) else { return nil }
+        var remaining = 4 * 1024 * 1024
+        var saved: [NSPasteboardItem] = []
+        for item in items {
+            let types = item.types
+            guard !types.isEmpty else { return nil }
+            let copy = NSPasteboardItem()
+            for type in types {
+                guard pasteboard.changeCount == version,
+                      let data = item.data(forType: type), data.count <= remaining,
+                      copy.setData(data, forType: type) else { return nil }
+                remaining -= data.count
+            }
+            saved.append(copy)
         }
-        return copied
+        return saved
     }
 
     private static func postCopyShortcut() {
