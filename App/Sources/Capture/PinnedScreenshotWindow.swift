@@ -5,7 +5,7 @@ import CaptureKit
 @MainActor
 final class PinnedScreenshotWindow: NSPanel {
     let windowID = UUID()
-    private let image: CGImage
+    private let baseSize: NSSize
     private let onCopy: () -> Void
     private let onSave: () -> Void
     let activatesAppWhenShown: Bool
@@ -19,10 +19,26 @@ final class PinnedScreenshotWindow: NSPanel {
     private var dragStartMouse: NSPoint?
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
+    private var resizeStartScale: CGFloat = 1
     private var isResizing = false
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    static func initialSize(for pixels: NSSize, in visible: NSRect) -> NSSize {
+        let longSide = max(pixels.width, pixels.height)
+        let scale = min(
+            max(100 / longSide, min(1, 800 / longSide)),
+            max(1, visible.width - 32) / pixels.width,
+            max(1, visible.height - 32) / pixels.height
+        )
+        return NSSize(width: pixels.width * scale, height: pixels.height * scale)
+    }
+
+    // Keep the unrounded image dimensions for the next zoom step, even for sub-point widths.
+    private static func panelSize(_ size: NSSize, scale: CGFloat) -> NSSize {
+        NSSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+    }
 
     init(
         image: CGImage,
@@ -32,29 +48,23 @@ final class PinnedScreenshotWindow: NSPanel {
         onSave: @escaping () -> Void,
         onDidClose: @escaping (UUID) -> Void
     ) {
-        self.image = image
         self.onCopy = onCopy
         self.onSave = onSave
         activatesAppWhenShown = activatesApp
         self.onDidClose = onDidClose
-
-        let imageWidth = CGFloat(image.width)
-        let imageHeight = CGFloat(image.height)
-        let maxLongSide: CGFloat = 800
-        let scale = min(1.0, maxLongSide / max(imageWidth, imageHeight))
-        let width = max(100, imageWidth * scale)
-        let height = max(100, imageHeight * scale)
 
         let screen = anchorRect
             .flatMap { anchor in NSScreen.screens.first(where: { $0.visibleFrame.intersects(anchor) }) }
             ?? NSScreen.main
             ?? NSScreen.screens.first!
         let visible = screen.visibleFrame
-        let x = min(max(visible.midX - width / 2, visible.minX + 16), visible.maxX - width - 16)
-        let y = min(max(visible.midY - height / 2, visible.minY + 16), visible.maxY - height - 16)
+        let pixels = NSSize(width: image.width, height: image.height)
+        baseSize = Self.initialSize(for: pixels, in: visible)
+        let size = Self.panelSize(baseSize, scale: 1)
+        let origin = NSPoint(x: floor(visible.midX - size.width / 2), y: floor(visible.midY - size.height / 2))
 
         super.init(
-            contentRect: NSRect(x: x, y: y, width: width, height: height),
+            contentRect: NSRect(origin: origin, size: size),
             styleMask: activatesApp ? [.borderless] : [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -67,14 +77,12 @@ final class PinnedScreenshotWindow: NSPanel {
         hidesOnDeactivate = false
         isMovableByWindowBackground = false
         collectionBehavior = [.canJoinAllSpaces]
-        contentAspectRatio = NSSize(width: image.width, height: image.height)
-
-        let minScale = max(100 / imageWidth, 100 / imageHeight)
-        minSize = NSSize(width: imageWidth * minScale, height: imageHeight * minScale)
+        contentAspectRatio = pixels
+        minSize = Self.panelSize(baseSize, scale: minimumScale)
 
         screenshotView = PinnedScreenshotContentView(
             image: image,
-            frame: NSRect(origin: .zero, size: NSSize(width: width, height: height))
+            frame: NSRect(origin: .zero, size: size)
         )
         screenshotView.autoresizingMask = [.width, .height]
         contentView = screenshotView
@@ -154,25 +162,27 @@ final class PinnedScreenshotWindow: NSPanel {
         alphaValue = value
     }
 
-    private var baseDisplayWidth: CGFloat {
-        max(100, CGFloat(image.width) * min(1.0, 400 / max(CGFloat(image.width), CGFloat(image.height))))
+    private var minimumScale: CGFloat {
+        min(1, 100 / max(baseSize.width, baseSize.height))
     }
 
     private func adjustScale(by factor: CGFloat, animate: Bool = true) {
-        let oldFrame = frame
-        let newWidth = min(max(160, oldFrame.width * factor), 1400)
-        let aspect = CGFloat(image.height) / CGFloat(image.width)
-        let newHeight = newWidth * aspect
+        applyScale(currentScale * factor, animate: animate)
+    }
 
-        let newOrigin = NSPoint(
-            x: oldFrame.midX - newWidth / 2,
-            y: oldFrame.midY - newHeight / 2
-        )
-
-        setFrame(NSRect(origin: newOrigin, size: NSSize(width: newWidth, height: newHeight)), display: true, animate: animate)
-        currentScale = newWidth / baseDisplayWidth
+    private func applyScale(_ scale: CGFloat, resizingFrom start: NSRect? = nil, animate: Bool = false) {
+        currentScale = min(max(minimumScale, scale), 1400 / max(1, baseSize.width))
+        let size = Self.panelSize(baseSize, scale: currentScale)
+        let origin: NSPoint
+        if let start {
+            origin = NSPoint(x: start.minX, y: start.maxY - size.height)
+        } else {
+            // Reuse the same whole-point center when alternating between odd and even sizes.
+            origin = NSPoint(x: floor(frame.midX) - floor(size.width / 2), y: floor(frame.midY) - floor(size.height / 2))
+        }
+        setFrame(NSRect(origin: origin, size: size), display: true, animate: animate)
         onFrameChanged?(frame)
-        onScaleChanged?(Int(currentScale * 100))
+        onScaleChanged?(Int((currentScale * 100).rounded()))
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -196,7 +206,8 @@ final class PinnedScreenshotWindow: NSPanel {
         if screenshotView.isPointInResizeHandle(localInScreenshot) {
             isResizing = true
             resizeStartFrame = frame
-            resizeStartMouse = NSEvent.mouseLocation
+            resizeStartMouse = convertPoint(toScreen: localInWindow)
+            resizeStartScale = currentScale
             return
         }
 
@@ -208,24 +219,11 @@ final class PinnedScreenshotWindow: NSPanel {
         if isResizing,
            let startFrame = resizeStartFrame,
            let startMouse = resizeStartMouse {
-            let currentMouse = NSEvent.mouseLocation
+            let currentMouse = convertPoint(toScreen: event.locationInWindow)
             let dx = currentMouse.x - startMouse.x
             let dy = startMouse.y - currentMouse.y
-            let delta = max(dx, dy)
-
-            let aspect = CGFloat(image.height) / CGFloat(image.width)
-            let newWidth = min(max(160, startFrame.width + delta), 1400)
-            let newHeight = newWidth * aspect
-            let newFrame = NSRect(
-                x: startFrame.minX,
-                y: startFrame.maxY - newHeight,
-                width: newWidth,
-                height: newHeight
-            )
-            setFrame(newFrame, display: true)
-            currentScale = newWidth / baseDisplayWidth
-            onFrameChanged?(frame)
-            onScaleChanged?(Int(currentScale * 100))
+            let delta = abs(dx) > abs(dy) ? dx / baseSize.width : dy / baseSize.height
+            applyScale(resizeStartScale + delta, resizingFrom: startFrame)
             return
         }
 
