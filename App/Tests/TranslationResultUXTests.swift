@@ -1,6 +1,7 @@
 import Foundation
 import OCRKit
 import SharedKit
+import SwiftUI
 import TranslationKit
 import XCTest
 @testable import Capso
@@ -29,6 +30,61 @@ final class TranslationResultUXTests: XCTestCase {
         let longText = String(repeating: "A sentence that needs translation. ", count: 100)
 
         XCTAssertEqual(TranslationResultWindow.preferredHeight(for: longText), 520)
+    }
+
+    func testLongTranslationFitsShortAndNarrowDisplaysInEveryPosition() {
+        let height = TranslationResultWindow.preferredHeight(for: String(repeating: "A long sample text\n", count: 100))
+        let size = NSSize(width: 420, height: height)
+        for visible in [
+            NSRect(x: -1100, y: -80, width: 1100, height: 440),
+            NSRect(x: 1536, y: -518, width: 360, height: 504),
+            NSRect(x: -1480, y: 80, width: 1280, height: 768)
+        ] {
+            let available = visible.insetBy(dx: 12, dy: 12)
+            for position in TranslationCardPosition.allCases {
+                let frame = TranslationResultWindow.positionedFrame(
+                    size: size, anchor: NSRect(x: visible.midX, y: visible.midY, width: 10, height: 20),
+                    visibleFrame: visible, position: position
+                )
+                XCTAssertTrue(available.contains(frame), "\(position) put \(frame) outside \(available)")
+                XCTAssertEqual(frame.width, min(size.width, available.width))
+                XCTAssertEqual(frame.height, min(size.height, available.height))
+            }
+        }
+    }
+
+    func testTranslationUsesSpaceBelowOrAboveSelectionWithinTheSourceScreen() {
+        let visible = NSRect(x: -1440, y: -120, width: 1440, height: 840)
+        let size = NSSize(width: 420, height: 240)
+        for y: CGFloat in [visible.minY + 10, visible.maxY - 60] {
+            let anchor = NSRect(x: visible.maxX - 50, y: y, width: 24, height: 20)
+            let frame = TranslationResultWindow.positionedFrame(
+                size: size, anchor: anchor, visibleFrame: visible, position: .belowSelection
+            )
+            XCTAssertEqual(frame.maxX, visible.maxX - 12)
+            if y > visible.midY {
+                XCTAssertEqual(frame.maxY, anchor.minY - 12)
+            } else {
+                XCTAssertEqual(frame.minY, anchor.maxY + 12)
+            }
+        }
+    }
+
+    func testTranslationContentAcceptsTheSmallerWindowSize() throws {
+        let window = makeWindow(autoDismissDelay: 1)
+        defer { window.close() }
+        // Empty input reaches the local no-text state without a provider request.
+        window.showTranslation(
+            regions: [], target: "es", provider: .custom,
+            providerConfig: TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+        )
+        let host = try XCTUnwrap(window.contentView as? NSHostingView<TranslationResultView>)
+        let available = NSSize(width: 336, height: 416)
+        let controller = NSHostingController(rootView: host.rootView)
+        XCTAssertEqual(controller.sizeThatFits(in: available), available)
+        window.setContentSize(available)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.bounds.size, available)
     }
 
     func testRecognizingFeedbackAppearsBeforeTranslationResult() {
@@ -92,7 +148,8 @@ final class TranslationResultUXTests: XCTestCase {
         let resized = TranslationResultWindow.frameAfterResize(
             currentFrame: draggedFrame,
             lastProgrammaticFrame: lastProgrammaticFrame,
-            preferredFrame: preferredFrame
+            preferredFrame: preferredFrame,
+            visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900)
         )
 
         XCTAssertEqual(resized.minX, draggedFrame.minX)
@@ -108,10 +165,27 @@ final class TranslationResultUXTests: XCTestCase {
             TranslationResultWindow.frameAfterResize(
                 currentFrame: currentFrame,
                 lastProgrammaticFrame: currentFrame,
-                preferredFrame: preferredFrame
+                preferredFrame: preferredFrame,
+                visibleFrame: NSRect(x: 0, y: 0, width: 1440, height: 900)
             ),
             preferredFrame
         )
+    }
+
+    func testDraggedTranslationStaysVisibleWhenTheResultGrowsOnAnotherScreen() {
+        let visible = NSRect(x: -1100, y: -80, width: 1100, height: 440)
+        let preferred = TranslationResultWindow.positionedFrame(
+            size: NSSize(width: 420, height: 520), anchor: NSRect(x: 200, y: 800, width: 50, height: 25),
+            visibleFrame: visible, position: .belowSelection
+        )
+        let frame = TranslationResultWindow.frameAfterResize(
+            currentFrame: NSRect(x: -170, y: -50, width: 420, height: 160),
+            lastProgrammaticFrame: NSRect(x: 400, y: 20, width: 420, height: 160),
+            preferredFrame: preferred, visibleFrame: visible
+        )
+        XCTAssertEqual(frame.maxX, visible.maxX - 12)
+        XCTAssertEqual(frame.minY, visible.minY + 12)
+        XCTAssertTrue(visible.contains(frame))
     }
 
     private func makeWindow(autoDismissDelay: TimeInterval) -> TranslationResultWindow {

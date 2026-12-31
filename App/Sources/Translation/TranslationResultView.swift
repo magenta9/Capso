@@ -18,7 +18,6 @@ struct TranslationResultView: View {
     let onPinChanged: (Bool) -> Void
     let onChangeLanguage: () -> Void
     let onTranslationCompleted: () -> Void
-    let height: CGFloat
 
     enum Phase {
         case loading
@@ -48,7 +47,7 @@ struct TranslationResultView: View {
 
             footer(copiedMessage: shouldShowCopied ? "Copied" : nil)
         }
-        .frame(width: 420, height: height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(hiddenEscape)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))

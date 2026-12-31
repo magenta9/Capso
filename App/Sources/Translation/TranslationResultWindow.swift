@@ -9,10 +9,12 @@ import TranslationKit
 final class TranslationResultWindow: NSPanel {
     private static let cardWidth: CGFloat = 420
     private static let recognizingHeight: CGFloat = 160
+    private static let padding: CGFloat = 12
 
     private let settings: AppSettings
     private let anchor: NSRect?
-    private let anchorScreen: NSScreen?
+    private let anchorDisplayID: CGDirectDisplayID?
+    private var requestedHeight: CGFloat = recognizingHeight
     private var dismissTimer: Timer?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
@@ -33,12 +35,13 @@ final class TranslationResultWindow: NSPanel {
     ) {
         self.settings = settings
         self.anchor = anchor
-        self.anchorScreen = anchorScreen
+        anchorDisplayID = anchorScreen?.displayID
 
         let frame = Self.positionedFrame(
             size: NSSize(width: Self.cardWidth, height: Self.recognizingHeight),
             anchor: anchor,
-            anchorScreen: anchorScreen,
+            visibleFrame: (anchorScreen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: Self.cardWidth + 2 * Self.padding, height: Self.recognizingHeight + 2 * Self.padding),
             position: settings.translationCardPosition
         )
 
@@ -57,13 +60,29 @@ final class TranslationResultWindow: NSPanel {
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenParametersChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil
+        )
+    }
+
+    @objc private func screenParametersChanged() {
+        guard isVisible else { return }
+        resize(height: requestedHeight)
+    }
+
+    private func installContent(_ view: some View) {
+        // The window owns the size. Let the scroll view fit the available height.
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        contentView = host
     }
 
     func showRecognizing() {
         translationCompleted = false
         disarmAutoDismiss()
         resize(height: Self.recognizingHeight)
-        contentView = NSHostingView(rootView: TranslationRecognizingView(
+        installContent(TranslationRecognizingView(
             onClose: { [weak self] in self?.onClose?() }
         ))
         makeKeyAndOrderFront(nil)
@@ -92,12 +111,9 @@ final class TranslationResultWindow: NSPanel {
             onClose:          { [weak self] in self?.onClose?() },
             onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },
             onChangeLanguage: { [weak self] in self?.onChangeLanguage?() },
-            onTranslationCompleted: { [weak self] in self?.translationDidComplete() },
-            height: height
+            onTranslationCompleted: { [weak self] in self?.translationDidComplete() }
         )
-        // Plain NSHostingView (no NSHostingController sizingOptions) — prevents
-        // the window <=> SwiftUI layout feedback loop that was causing stack overflow.
-        contentView = NSHostingView(rootView: view)
+        installContent(view)
 
         makeKeyAndOrderFront(nil)
     }
@@ -115,16 +131,18 @@ final class TranslationResultWindow: NSPanel {
     static func frameAfterResize(
         currentFrame: NSRect,
         lastProgrammaticFrame: NSRect?,
-        preferredFrame: NSRect
+        preferredFrame: NSRect,
+        visibleFrame: NSRect
     ) -> NSRect {
         guard let lastProgrammaticFrame,
               abs(currentFrame.minX - lastProgrammaticFrame.minX) > 0.5
                 || abs(currentFrame.minY - lastProgrammaticFrame.minY) > 0.5 else {
             return preferredFrame
         }
+        let available = visibleFrame.insetBy(dx: padding, dy: padding)
         return NSRect(
-            x: currentFrame.minX,
-            y: currentFrame.maxY - preferredFrame.height,
+            x: max(available.minX, min(currentFrame.minX, available.maxX - preferredFrame.width)),
+            y: max(available.minY, min(currentFrame.maxY, available.maxY) - preferredFrame.height),
             width: preferredFrame.width,
             height: preferredFrame.height
         )
@@ -176,21 +194,23 @@ final class TranslationResultWindow: NSPanel {
     }
 
     private func resize(height: CGFloat) {
+        requestedHeight = height
+        let source = NSScreen.screens.first { $0.displayID == anchorDisplayID }
+        guard let visible = (screen ?? source ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame else { return }
         let preferredFrame = Self.positionedFrame(
             size: NSSize(width: Self.cardWidth, height: height),
             anchor: anchor,
-            anchorScreen: anchorScreen,
+            visibleFrame: visible,
             position: settings.translationCardPosition
         )
         let resizedFrame = Self.frameAfterResize(
             currentFrame: frame,
             lastProgrammaticFrame: lastProgrammaticFrame,
-            preferredFrame: preferredFrame
+            preferredFrame: preferredFrame,
+            visibleFrame: visible
         )
-        let targetScreen = anchorScreen ?? screen ?? NSScreen.main ?? NSScreen.screens.first!
-        let constrainedFrame = constrainFrameRect(resizedFrame, to: targetScreen)
-        setFrame(constrainedFrame, display: true)
-        lastProgrammaticFrame = constrainedFrame
+        setFrame(resizedFrame, display: true)
+        lastProgrammaticFrame = frame
     }
 
     private func installClickOutsideMonitors() {
@@ -219,15 +239,14 @@ final class TranslationResultWindow: NSPanel {
         }
     }
 
-    private static func positionedFrame(
+    static func positionedFrame(
         size: NSSize,
         anchor: NSRect?,
-        anchorScreen: NSScreen?,
+        visibleFrame visible: NSRect,
         position: TranslationCardPosition
     ) -> NSRect {
-        let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first!
-        let visible = screen.visibleFrame
-        let padding: CGFloat = 12
+        let available = visible.insetBy(dx: padding, dy: padding)
+        let size = NSSize(width: min(size.width, available.width), height: min(size.height, available.height))
 
         func centered() -> NSRect {
             NSRect(
@@ -243,15 +262,15 @@ final class TranslationResultWindow: NSPanel {
             return centered()
 
         case .belowSelection:
-            guard let anchor else { return centered() }
+            guard let anchor, visible.intersects(anchor) || visible.contains(anchor.origin) else { return centered() }
             let rawX = anchor.midX - size.width / 2
-            let x = max(visible.minX + padding, min(visible.maxX - size.width - padding, rawX))
+            let x = max(available.minX, min(available.maxX - size.width, rawX))
             let belowY = anchor.minY - size.height - padding
-            if belowY >= visible.minY + padding {
+            if belowY >= available.minY {
                 return NSRect(x: x, y: belowY, width: size.width, height: size.height)
             }
             let aboveY = anchor.maxY + padding
-            if aboveY + size.height <= visible.maxY - padding {
+            if aboveY + size.height <= available.maxY {
                 return NSRect(x: x, y: aboveY, width: size.width, height: size.height)
             }
             return centered()
@@ -288,7 +307,7 @@ private struct TranslationRecognizingView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, 24)
         }
-        .frame(width: 420, height: 160)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
