@@ -175,8 +175,23 @@ public enum SensitiveDataDetector {
         languages: [String]? = nil,
         level: RecognitionLevel = .accurate
     ) async throws -> [SensitiveRegion] {
-        let imageSize = CGSize(width: image.width, height: image.height)
-        let regions = try await TextRecognizer.withFastFallback(
+        try await scan(in: image, languages: languages, level: level).regions
+    }
+
+    public struct Scan: Sendable {
+        public let regions: [SensitiveRegion]
+        public let isComplete: Bool
+
+        public init(regions: [SensitiveRegion], isComplete: Bool = true) {
+            self.regions = regions
+            self.isComplete = isComplete
+        }
+    }
+
+    public static func scan(
+        in image: CGImage, languages: [String]? = nil, level: RecognitionLevel = .accurate
+    ) async throws -> Scan {
+        try await TextRecognizer.withFastFallback(
             level: level,
             allowsFastFallback: TextRecognizer.fastReadsPreferredLanguages
         ) { level in
@@ -184,29 +199,36 @@ public enum SensitiveDataDetector {
             try await TextRecognizer.performRequest(
                 image: image, languages: languages, level: level, usesLanguageCorrection: false
             ) { reading in
-                func matches(_ line: RecognizedLine) -> [SensitiveRegion] {
-                    guard let candidate = line.observation.topCandidates(1).first else { return [] }
-                    let lineBox = line.box
-                    return detectMatches(in: candidate.string).map { match in
-                        let exactBox = (try? candidate.boundingBox(for: match.range)).map {
-                            line.pixelRect($0.boundingBox)
-                        }
-                        let initial = region(
-                            for: match,
-                            box: exactBox ?? estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox),
-                            imageSize: imageSize
-                        )
-                        guard match.kind == .email, level == .accurate else { return initial }
-                        let prefix = candidate.string[..<match.range.lowerBound].trimmingCharacters(in: .whitespaces)
-                        return verifyEmailBoundary(initial, prefix: prefix, in: image, languages: languages)
-                    }
-                }
-                // A tile can read only a valid suffix of an address. Merge both
-                // passes by area so neither can uncover pixels found by the other.
-                return reading.lines.flatMap(matches) + reading.fallback.flatMap(matches)
+                scan(reading, in: image, languages: languages, level: level)
             }
         }
-        return mergeDuplicates(regions)
+    }
+
+    static func scan(
+        _ reading: TiledTextRequest.Reading, in image: CGImage, languages: [String]?, level: RecognitionLevel
+    ) -> Scan {
+        let imageSize = CGSize(width: image.width, height: image.height)
+        func matches(_ line: RecognizedLine) -> [SensitiveRegion] {
+            guard let candidate = line.observation.topCandidates(1).first else { return [] }
+            let lineBox = line.box
+            return detectMatches(in: candidate.string).map { match in
+                let exactBox = (try? candidate.boundingBox(for: match.range)).map {
+                    line.pixelRect($0.boundingBox)
+                }
+                let initial = region(
+                    for: match,
+                    box: exactBox ?? estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox),
+                    imageSize: imageSize
+                )
+                guard match.kind == .email, level == .accurate else { return initial }
+                let prefix = candidate.string[..<match.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                return verifyEmailBoundary(initial, prefix: prefix, in: image, languages: languages)
+            }
+        }
+        // A tile can read only a valid suffix of an address. Merge both
+        // passes by area so neither can uncover pixels found by the other.
+        let regions = reading.lines.flatMap(matches) + reading.fallback.flatMap(matches)
+        return Scan(regions: mergeDuplicates(regions), isComplete: reading.tileError == nil)
     }
 
     /// Same as `detectRegions(in:)` for text that was already recognized. The position

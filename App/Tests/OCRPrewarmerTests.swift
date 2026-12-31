@@ -194,7 +194,7 @@ final class OCRPrewarmerTests: XCTestCase {
         @Sendable func recognize(_ level: RecognitionLevel) async throws {
             _ = try await OCRProcessFallback.recognize(
                 image: image, languages: nil, level: level, detectURLs: false,
-                run: { _, _, level, _, _ in
+                run: { _, _, level, _, _, _ in
                     if level == .accurate { recognized.fulfill() }
                     return []
                 },

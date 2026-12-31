@@ -44,6 +44,29 @@ enum TiledTextRequest {
         var lines: [RecognizedLine] = []
         // An edge cut can contain a whole field even if it is unsuitable for text layout.
         var fallback: [RecognizedLine] = []
+        var tileError: Error?
+
+        func textLines(requireComplete: Bool) throws -> [RecognizedLine] {
+            if let tileError, requireComplete || lines.isEmpty { throw tileError }
+            return lines
+        }
+
+        mutating func recoverWholeImage(in bounds: CGRect, after error: Error) throws {
+            try TextRecognizer.checkCancellation(error)
+            tileError = error
+            // Keep the more detailed tiled lines. Promote whole-image lines that were
+            // not read again, leaving edge fragments available only to redaction.
+            let confirmed = lines.filter { $0.tile != bounds }.map { $0.outline(padding: linePadding) }
+            fallback.removeAll { line in
+                guard line.tile == bounds else { return false }
+                let box = line.box
+                let center = CGPoint(x: box.midX, y: box.midY)
+                guard !confirmed.contains(where: { $0.contains(center) }) else { return false }
+                lines.append(line)
+                return true
+            }
+            if lines.isEmpty && fallback.isEmpty { throw error }
+        }
     }
 
     /// 13 px text is still found in an image this size, but not in one of 1400 px.
@@ -56,9 +79,9 @@ enum TiledTextRequest {
     private static let overlap = 100
     private static let linePadding: CGFloat = 2
 
-    static func perform(on image: CGImage, configure: (VNRecognizeTextRequest) -> Void) throws -> Reading {
+    static func perform(on image: CGImage, read: (CGImage, CGRect) throws -> [RecognizedLine]) throws -> Reading {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        let wholeImageLines = try read(image, tile: bounds, configure: configure)
+        let wholeImageLines = try read(image, bounds)
         let smallestLine = wholeImageLines.map(\.textHeight).min() ?? 0
         let tileSize = min(max(minimumTileSize, Int(smallestLine * readableLineHeights)), maximumTileSize)
         guard max(image.width, image.height) > tileSize else { return Reading(lines: wholeImageLines) }
@@ -82,7 +105,14 @@ enum TiledTextRequest {
                 var nextX = x + tileSize - overlap
                 let tile = CGRect(x: x, y: y, width: tileSize, height: tileSize).intersection(bounds)
                 if let unread = painting(over: reading.lines, in: image, tile: tile) {
-                    for line in try read(unread, tile: tile, configure: configure) {
+                    let lines: [RecognizedLine]
+                    do {
+                        lines = try read(unread, tile)
+                    } catch {
+                        try reading.recoverWholeImage(in: bounds, after: error)
+                        return reading
+                    }
+                    for line in lines {
                         let box = line.box
                         // A line cut between two words ends a space before the edge.
                         let isCutAtRight = tile.maxX < bounds.maxX && box.maxX > tile.maxX - line.textHeight

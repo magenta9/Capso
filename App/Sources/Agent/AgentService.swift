@@ -158,11 +158,15 @@ final class AgentService {
             guard let data = try? Data(contentsOf: capture.imageURL) else { throw AgentFailure.unavailable }
             return AuthorizedImage(bytes: data, annotations: capture.annotations)
         }, recognizeFrame: { image in
-            try await TextRecognizer.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
+            try await TextRecognizer.recognize(
+                image: image, detectURLs: false, usesLanguageCorrection: false, requireComplete: true
+            ).map {
                 RecognizedLine(text: $0.text, bounds: $0.boundingBox)
             }
         }, recognize: { image in
-            try await OCRProcessFallback.recognize(image: image, detectURLs: false, usesLanguageCorrection: false).map {
+            try await OCRProcessFallback.recognize(
+                image: image, detectURLs: false, usesLanguageCorrection: false, requireComplete: true
+            ).map {
                 RecognizedLine(text: $0.text, bounds: $0.boundingBox)
             }
         })

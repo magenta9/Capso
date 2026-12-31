@@ -19,6 +19,7 @@ public enum TextRecognizer {
     /// Recognize text regions in a CGImage.
     /// Returns regions sorted top-to-bottom, left-to-right.
     /// Bounding boxes are in image coordinates (top-left origin, pixel dimensions).
+    /// Set `requireComplete` when using the result to decide whether an image is safe to share.
     ///
     /// The `.accurate` level runs Vision's neural network on the Apple Neural
     /// Engine. When that system runtime is degraded — a macOS-wide condition
@@ -32,7 +33,8 @@ public enum TextRecognizer {
         languages: [String]? = nil,
         level: RecognitionLevel = .accurate,
         detectURLs: Bool = true,
-        usesLanguageCorrection: Bool = true
+        usesLanguageCorrection: Bool = true,
+        requireComplete: Bool = false
     ) async throws -> [TextRegion] {
         try await recognize(
             image: image,
@@ -40,6 +42,7 @@ public enum TextRecognizer {
             level: level,
             detectURLs: detectURLs,
             usesLanguageCorrection: usesLanguageCorrection,
+            requireComplete: requireComplete,
             allowsFastFallback: fastReadsPreferredLanguages,
             run: recognizeWithVision
         )
@@ -53,22 +56,35 @@ public enum TextRecognizer {
         level: RecognitionLevel,
         detectURLs: Bool,
         usesLanguageCorrection: Bool = true,
+        requireComplete: Bool = false,
         allowsFastFallback: () -> Bool = { true },
-        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool) async throws -> [TextRegion]
+        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool, Bool) async throws -> [TextRegion]
     ) async throws -> [TextRegion] {
         try await withFastFallback(level: level, allowsFastFallback: allowsFastFallback) { level in
-            try await run(image, languages, level, detectURLs, usesLanguageCorrection)
+            try await run(image, languages, level, detectURLs, usesLanguageCorrection, requireComplete)
         }
     }
 
-    static func withFastFallback<Region: Sendable>(
+    static func checkCancellation(_ error: Error) throws {
+        try Task.checkCancellation()
+        let failure = error as NSError
+        if error is CancellationError || (failure.domain == VNErrorDomain && failure.code == VNErrorCode.requestCancelled.rawValue) {
+            throw CancellationError()
+        }
+    }
+
+    static func withFastFallback<Output: Sendable>(
         level: RecognitionLevel,
         allowsFastFallback: () -> Bool,
-        run: @Sendable (RecognitionLevel) async throws -> [Region]
-    ) async throws -> [Region] {
+        run: @Sendable (RecognitionLevel) async throws -> Output
+    ) async throws -> Output {
+        try Task.checkCancellation()
         do {
-            return try await run(level)
+            let result = try await run(level)
+            try Task.checkCancellation()
+            return result
         } catch let accurateError {
+            try checkCancellation(accurateError)
             // Only `.accurate` has a fallback; an explicit `.fast` failure is
             // the underlying error and must propagate unchanged.
             guard level == .accurate, allowsFastFallback() else { throw accurateError }
@@ -78,8 +94,11 @@ public enum TextRecognizer {
                 \(accurateError.localizedDescription, privacy: .public)
                 """)
             do {
-                return try await run(.fast)
+                let result = try await run(.fast)
+                try Task.checkCancellation()
+                return result
             } catch {
+                try checkCancellation(error)
                 throw accurateError
             }
         }
@@ -108,7 +127,8 @@ public enum TextRecognizer {
         languages: [String]?,
         level: RecognitionLevel,
         detectURLs: Bool,
-        usesLanguageCorrection: Bool = true
+        usesLanguageCorrection: Bool = true,
+        requireComplete: Bool = false
     ) async throws -> [TextRegion] {
         try await performRequest(image: image, languages: languages, level: level,
                                  usesLanguageCorrection: usesLanguageCorrection) { reading in
@@ -118,7 +138,7 @@ public enum TextRecognizer {
             )
 
             var regions: [TextRegion] = []
-            for line in reading.lines {
+            for line in try reading.textLines(requireComplete: requireComplete) {
                 guard let candidate = line.observation.topCandidates(1).first else { continue }
 
                 let text = candidate.string
@@ -158,24 +178,26 @@ public enum TextRecognizer {
     }
 
     /// Reads the image with Vision and maps the lines it finds.
-    static func performRequest<Region: Sendable>(
+    static func performRequest<Output: Sendable>(
         image: CGImage,
         languages: [String]?,
         level: RecognitionLevel,
         usesLanguageCorrection: Bool = true,
-        transform: @escaping @Sendable (TiledTextRequest.Reading) -> [Region]
-    ) async throws -> [Region] {
+        transform: @escaping @Sendable (TiledTextRequest.Reading) throws -> Output
+    ) async throws -> Output {
         try await withCheckedThrowingContinuation { continuation in
             // Vision blocks; keep it off the Swift concurrency thread pool.
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(with: Result {
-                    transform(try TiledTextRequest.perform(on: image) { request in
-                        request.recognitionLevel = level == .fast ? .fast : .accurate
-                        if let languages {
-                            request.recognitionLanguages = languages
+                    try transform(TiledTextRequest.perform(on: image) { input, tile in
+                        try TiledTextRequest.read(input, tile: tile) { request in
+                            request.recognitionLevel = level == .fast ? .fast : .accurate
+                            if let languages {
+                                request.recognitionLanguages = languages
+                            }
+                            request.automaticallyDetectsLanguage = languages == nil
+                            request.usesLanguageCorrection = usesLanguageCorrection
                         }
-                        request.automaticallyDetectsLanguage = languages == nil
-                        request.usesLanguageCorrection = usesLanguageCorrection
                     })
                 })
             }

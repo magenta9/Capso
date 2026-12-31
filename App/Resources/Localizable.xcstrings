@@ -64342,6 +64342,76 @@
         }
       }
     },
+    "Scan incomplete. Check the image before sharing." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan unvollständig. Prüfe das Bild vor dem Teilen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Análisis incompleto. Revisa la imagen antes de compartirla."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analyse incomplète. Vérifiez l’image avant de la partager."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scansione incompleta. Controlla l’immagine prima di condividerla."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スキャンが完了しませんでした。共有前に画像を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "스캔이 완료되지 않았습니다. 공유하기 전에 이미지를 확인하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Análise incompleta. Verifique a imagem antes de compartilhá-la."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сканирование не завершено. Проверьте изображение перед отправкой."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tarama tamamlanmadı. Paylaşmadan önce görüntüyü kontrol edin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扫描未完成，请在分享前检查图片。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "掃描未完成，請在分享前檢查圖片。"
+          }
+        }
+      }
+    },
     "Scan visible subtitles from the current position to the end of the video." : {
       "localizations" : {
         "de" : {

@@ -3,6 +3,20 @@ import XCTest
 @testable import OCRKit
 
 final class OCRKitTests: XCTestCase {
+    func testCancellationNeverRestartsRecognitionInFastMode() async {
+        do {
+            let _: [TextRegion] = try await TextRecognizer.withFastFallback(
+                level: .accurate, allowsFastFallback: { true }
+            ) { level in
+                if level == .accurate { throw CancellationError() }
+                return []
+            }
+            XCTFail("Cancelling recognition must discard its results")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
     func testPrewarmRecognizesChineseAndEnglish() async {
         let success = await TextRecognizer.prewarm()
         XCTAssertTrue(success)
@@ -123,8 +137,10 @@ final class OCRKitTests: XCTestCase {
             languages: nil,
             level: .accurate,
             detectURLs: false,
-            usesLanguageCorrection: false
-        ) { _, _, level, _, correction in
+            usesLanguageCorrection: false,
+            requireComplete: true
+        ) { _, _, level, _, correction, requireComplete in
+            XCTAssertTrue(requireComplete)
             XCTAssertFalse(correction)
             levels.withLock { $0.append(level) }
             switch level {
@@ -152,7 +168,7 @@ final class OCRKitTests: XCTestCase {
                 level: .accurate,
                 detectURLs: false,
                 allowsFastFallback: { false }
-            ) { _, _, level, _, _ in
+            ) { _, _, level, _, _, _ in
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -183,7 +199,8 @@ final class OCRKitTests: XCTestCase {
             languages: nil,
             level: .accurate,
             detectURLs: false
-        ) { _, _, level, _, correction in
+        ) { _, _, level, _, correction, requireComplete in
+            XCTAssertFalse(requireComplete)
             XCTAssertTrue(correction)
             levels.withLock { $0.append(level) }
             return [accurateRegion]
@@ -205,7 +222,7 @@ final class OCRKitTests: XCTestCase {
                 languages: nil,
                 level: .fast,
                 detectURLs: false
-            ) { _, _, level, _, _ in
+            ) { _, _, level, _, _, _ in
                 levels.withLock { $0.append(level) }
                 throw Self.accurateEngineError
             }
@@ -229,7 +246,7 @@ final class OCRKitTests: XCTestCase {
                 languages: nil,
                 level: .accurate,
                 detectURLs: false
-            ) { _, _, level, _, _ in
+            ) { _, _, level, _, _, _ in
                 levels.withLock { $0.append(level) }
                 if level == .fast {
                     throw NSError(domain: "TextRecognition.FastFailure", code: 7)

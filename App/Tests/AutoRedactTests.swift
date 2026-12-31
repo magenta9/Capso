@@ -70,7 +70,7 @@ final class AutoRedactTests: XCTestCase {
             schedule: { $0() }, chooseURL: { _ in panels += 1; return nil }
         )
         let outcomes = record(window.autoRedactor)
-        window.autoRedactor.detect = { _ in await scan.wait(); return Self.regions }
+        window.autoRedactor.detect = { _ in await scan.wait(); return .init(regions: Self.regions) }
         window.show()
         try await settle()
         try click(autoRedactButton(in: window), in: window)
@@ -123,7 +123,7 @@ final class AutoRedactTests: XCTestCase {
 
     private func checkButton(in window: NSWindow, document: AnnotationDocument, redactor: AutoRedactor) async throws {
         let outcomes = record(redactor)
-        redactor.detect = { _ in Self.regions }
+        redactor.detect = { _ in .init(regions: Self.regions) }
         try await settle()
 
         try click(autoRedactButton(in: window), in: window)
@@ -209,6 +209,26 @@ final class AutoRedactTests: XCTestCase {
 
     // MARK: - Scan lifecycle
 
+    func testIncompleteScanCoversKnownRegionsAndWarnsEvenWhenNothingNewIsAdded() async throws {
+        let session = try makeSession()
+        let outcomes = record(session.autoRedactor)
+        session.autoRedactor.detect = { _ in .init(regions: Self.regions, isComplete: false) }
+        session.autoRedact()
+        try await wait { outcomes.values.count == 1 }
+        XCTAssertEqual(outcomes.values.last, .incomplete)
+        XCTAssertEqual(session.document.objects.map(\.bounds), Self.regions.map(\.boundingBox))
+        session.autoRedact()
+        try await wait { outcomes.values.count == 2 }
+        XCTAssertEqual(outcomes.values.last, .incomplete)
+        session.document.undo()
+        XCTAssertTrue(session.document.objects.isEmpty)
+        session.autoRedactor.detect = { _ in .init(regions: [], isComplete: false) }
+        session.autoRedact()
+        try await wait { outcomes.values.count == 3 }
+        XCTAssertEqual(outcomes.values.last, .incomplete)
+        XCTAssertFalse(session.document.canUndo)
+    }
+
     func testRescanRepairsOnlyTheUncoveredStripAndUndoRestoresTheOriginalMask() async throws {
         let target = CGRect(x: 0, y: 0, width: 960, height: 128)
         let image = try makeImage(width: 960, height: 128)
@@ -218,7 +238,7 @@ final class AutoRedactTests: XCTestCase {
         document.addObject(existing)
         let redactor = AutoRedactor(screen: { nil })
         redactor.detect = { _ in
-            [SensitiveRegion(kind: .email, matchedText: "harbor@example.org", boundingBox: target)]
+            .init(regions: [SensitiveRegion(kind: .email, matchedText: "harbor@example.org", boundingBox: target)])
         }
         let outcomes = record(redactor)
         func scan() async throws {
@@ -249,7 +269,7 @@ final class AutoRedactTests: XCTestCase {
     func testFindingNothingOrFailingLeavesTheHistoryAlone() async throws {
         let session = try makeSession()
         let outcomes = record(session.autoRedactor)
-        session.autoRedactor.detect = { _ in [] }
+        session.autoRedactor.detect = { _ in .init(regions: []) }
         session.autoRedact()
         try await wait { outcomes.values == [.nothingFound] }
         session.autoRedactor.detect = { _ in throw URLError(.unknown) }
@@ -263,7 +283,7 @@ final class AutoRedactTests: XCTestCase {
         let session = try makeSession()
         let outcomes = record(session.autoRedactor)
         let gate = Gate()
-        session.autoRedactor.detect = { _ in await gate.wait(); return Self.regions }
+        session.autoRedactor.detect = { _ in await gate.wait(); return .init(regions: Self.regions) }
         session.autoRedact()
         session.autoRedact()
         XCTAssertTrue(session.autoRedactor.isRunning)
@@ -302,7 +322,7 @@ final class AutoRedactTests: XCTestCase {
     ) async throws {
         let outcomes = record(redactor)
         let gate = Gate()
-        redactor.detect = { _ in await gate.wait(); return Self.regions }
+        redactor.detect = { _ in await gate.wait(); return .init(regions: Self.regions) }
         try start()
         try await waitForScans(1, in: gate)
         close()
@@ -319,7 +339,7 @@ final class AutoRedactTests: XCTestCase {
         let gate = Gate()
         session.autoRedactor.detect = { image in
             await gate.wait()
-            return image.width == 120 ? [] : [Self.regions[0]]
+            return .init(regions: image.width == 120 ? [] : [Self.regions[0]])
         }
         session.autoRedact()
         try await waitForScans(1, in: gate)
@@ -334,7 +354,7 @@ final class AutoRedactTests: XCTestCase {
         let toolbar = try makeToolbar()
         toolbar.show()
         let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
-        session.autoRedactor.detect = { _ in [] }
+        session.autoRedactor.detect = { _ in .init(regions: []) }
         session.autoRedact()
         func toast() -> NSWindow? { NSApp.windows.first { $0 is ToastWindow && $0.isVisible } }
         try await wait { toast() != nil }

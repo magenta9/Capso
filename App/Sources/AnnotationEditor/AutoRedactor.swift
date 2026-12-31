@@ -12,10 +12,11 @@ final class AutoRedactor {
         case redacted(Int)
         case alreadyRedacted
         case nothingFound
+        case incomplete
         case failed
     }
 
-    typealias Detector = @Sendable (CGImage) async throws -> [SensitiveRegion]
+    typealias Detector = @Sendable (CGImage) async throws -> SensitiveDataDetector.Scan
 
     private(set) var isRunning = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -46,7 +47,7 @@ final class AutoRedactor {
         isRunning = true
         task = Task { [weak self, detect] in
             var scanned = image()
-            var result: Result<[SensitiveRegion], Error>
+            var result: Result<SensitiveDataDetector.Scan, Error>
             while true {
                 do {
                     result = .success(try await detect(scanned))
@@ -60,8 +61,7 @@ final class AutoRedactor {
             }
             guard let self else { return }
             self.isRunning = false
-            let outcome = Self.apply(result, to: document, mode: mode, style: style)
-            if case .redacted = outcome { onAdded() }
+            let outcome = Self.apply(result, to: document, mode: mode, style: style, onAdded: onAdded)
             self.present(outcome)
         }
     }
@@ -76,27 +76,33 @@ final class AutoRedactor {
     }
 
     private static func apply(
-        _ result: Result<[SensitiveRegion], Error>,
+        _ result: Result<SensitiveDataDetector.Scan, Error>,
         to document: AnnotationDocument,
         mode: RedactionMode,
-        style: AnnotationKit.StrokeStyle
+        style: AnnotationKit.StrokeStyle,
+        onAdded: () -> Void
     ) -> Outcome {
-        guard case .success(let regions) = result else { return .failed }
-        guard !regions.isEmpty else { return .nothingFound }
-        let count = document.addRedactions(in: regions.map(\.boundingBox), mode: mode, style: style)
+        guard case .success(let scan) = result else { return .failed }
+        guard !scan.regions.isEmpty else { return scan.isComplete ? .nothingFound : .incomplete }
+        let count = document.addRedactions(in: scan.regions.map(\.boundingBox), mode: mode, style: style)
+        if count > 0 { onAdded() }
+        guard scan.isComplete else { return .incomplete }
         return count == 0 ? .alreadyRedacted : .redacted(count)
     }
 
-    private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
+    private static func detectSensitiveRegions(in image: CGImage) async throws -> SensitiveDataDetector.Scan {
         try await OCRPrewarmer.shared.waitForHelper()
         do {
-            return try await SensitiveDataDetector.detectRegions(in: image)
+            return try await SensitiveDataDetector.scan(in: image)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             try Task.checkCancellation()
             let lines = try await OCRProcessFallback.recognize(image: image, detectURLs: false)
-            return SensitiveDataDetector.detectRegions(
+            let regions = SensitiveDataDetector.detectRegions(
                 from: lines, imageSize: CGSize(width: image.width, height: image.height)
             )
+            return .init(regions: regions, isComplete: false)
         }
     }
 
@@ -112,6 +118,11 @@ final class AutoRedactor {
             toast = ToastWindow(
                 message: String(localized: "No sensitive data found"),
                 icon: "info.circle.fill", iconColor: .systemYellow, screen: screen
+            )
+        case .incomplete:
+            toast = ToastWindow(
+                message: String(localized: "Scan incomplete. Check the image before sharing."),
+                icon: "exclamationmark.triangle.fill", iconColor: .systemYellow, screen: screen
             )
         case .failed:
             toast = ToastWindow(

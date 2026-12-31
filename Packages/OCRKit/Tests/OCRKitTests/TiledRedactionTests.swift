@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreText
+import Vision
 import XCTest
 @testable import OCRKit
 
@@ -29,6 +30,80 @@ final class TiledRedactionTests: XCTestCase {
         CTLineDraw(line, context)
         context.restoreGState()
         return line
+    }
+
+    func testFailureInSecondTileKeepsBothWholeImageLinesWithoutDuplicatingTheFirstTile() throws {
+        let context = try canvas(width: 1000, height: 3450)
+        let addresses = ["harbor@example.org", "lighthouse@example.org"]
+        draw(addresses[0], in: context, x: 90, y: 200, size: 46)
+        draw(addresses[1], in: context, x: 90, y: 2500, size: 46)
+        let image = try XCTUnwrap(context.makeImage())
+        var interrupted = false
+        let reading = try TiledTextRequest.perform(on: image) { input, tile in
+            if tile.minY > 0 {
+                interrupted = true
+                throw URLError(.cannotDecodeContentData)
+            }
+            return try TiledTextRequest.read(input, tile: tile) { $0.recognitionLanguages = ["en-US"] }
+        }
+        XCTAssertTrue(interrupted)
+        let lines = try reading.textLines(requireComplete: false)
+        XCTAssertEqual(lines.compactMap { $0.observation.topCandidates(1).first?.string }.sorted(), addresses)
+        XCTAssertThrowsError(try reading.textLines(requireComplete: true)) {
+            XCTAssertEqual(($0 as? URLError)?.code, .cannotDecodeContentData)
+        }
+    }
+
+    func testTileFailureWithoutUsableTextAndVisionCancellationPropagate() throws {
+        let context = try canvas(width: 1000, height: 3450)
+        draw("harbor@example.org", in: context, x: 90, y: 200, size: 46)
+        let image = try XCTUnwrap(context.makeImage())
+        for cancelled in [false, true] {
+            XCTAssertThrowsError(try TiledTextRequest.perform(on: image) { input, tile in
+                if input.height == image.height {
+                    guard cancelled else { return [] }
+                    return try TiledTextRequest.read(input, tile: tile) { $0.recognitionLanguages = ["en-US"] }
+                }
+                if cancelled { throw NSError(domain: VNErrorDomain, code: VNErrorCode.requestCancelled.rawValue) }
+                throw URLError(.cannotDecodeContentData)
+            }) { error in
+                if cancelled {
+                    XCTAssertTrue(error is CancellationError)
+                } else {
+                    XCTAssertEqual((error as? URLError)?.code, .cannotDecodeContentData)
+                }
+            }
+        }
+    }
+
+    func testIncompleteScanKeepsAnAddressFoundOnlyInAnEarlierTile() throws {
+        let context = try canvas(width: 1000, height: 3450)
+        draw("harbor@example.org", in: context, x: 90, y: 200, size: 46)
+        draw("unread row", in: context, x: 90, y: 1600, size: 46)
+        let image = try XCTUnwrap(context.makeImage())
+        let reading = try TiledTextRequest.perform(on: image) { input, tile in
+            if input.height == image.height { return [] }
+            if tile.minY > 0 { throw URLError(.cannotDecodeContentData) }
+            return try TiledTextRequest.read(input, tile: tile) { $0.recognitionLanguages = ["en-US"] }
+        }
+        let scan = SensitiveDataDetector.scan(reading, in: image, languages: ["en-US"], level: .accurate)
+        XCTAssertFalse(scan.isComplete)
+        XCTAssertEqual(scan.regions.map(\.matchedText), ["harbor@example.org"])
+        XCTAssertTrue(try XCTUnwrap(scan.regions.first).boundingBox.contains(CGPoint(x: 100, y: 190)))
+    }
+
+    func testFailedTileCannotHideAWholeImageLineInsideASlantedHeading() throws {
+        let context = try canvas(width: 3456, height: 1750)
+        let address = "harbor@example.org"
+        draw("All trains leave the central platform and stop at every station along the coast",
+             in: context, x: 80, y: 740, size: 48, degrees: 15)
+        draw(address, in: context, x: 130, y: 460, size: 32)
+        let image = try XCTUnwrap(context.makeImage())
+        let reading = try TiledTextRequest.perform(on: image) { input, tile in
+            guard input.width == image.width else { throw URLError(.cannotDecodeContentData) }
+            return try TiledTextRequest.read(input, tile: tile) { $0.recognitionLanguages = ["en-US"] }
+        }
+        XCTAssertTrue(reading.lines.contains { $0.observation.topCandidates(1).first?.string == address })
     }
 
     func testSlantedHeadingLeavesAnUnrelatedAddressReadableInsideItsBounds() async throws {
