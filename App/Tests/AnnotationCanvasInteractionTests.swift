@@ -517,6 +517,40 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
     // MARK: - Option-drag
 
+    func testOptionCopyUsesTheReleasePointAndTheZoomAtPress() {
+        let cases: [(drag: CGFloat?, release: CGFloat, zoom: CGFloat)] = [
+            (153, 153, 1), (153, 154, 1), (160, 190, 1), (160, 190, 2), (nil, 154, 1),
+            (nil, 190, 1), (nil, 190, 0.5), (160, 190, 4),
+        ]
+        for sample in cases {
+            let (canvas, document) = makeCanvas(tool: .select)
+            canvas.zoomScale = sample.zoom
+            let origin = CGPoint(x: 150 / sample.zoom, y: 200 / sample.zoom)
+            document.addObject(CounterObject(center: origin, number: 1))
+            canvas.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 150, y: 400), modifierFlags: .option))
+            if let x = sample.drag {
+                canvas.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: x, y: 400)))
+            }
+            canvas.zoomScale = 4
+            canvas.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: sample.release, y: 400)))
+
+            let centers = { document.objects.compactMap { ($0 as? CounterObject)?.center } }
+            if sample.release == 153 {
+                XCTAssertEqual(centers(), [origin])
+                document.undo()
+                XCTAssertTrue(document.objects.isEmpty)
+            } else {
+                let final = CGPoint(x: sample.release / sample.zoom, y: origin.y)
+                XCTAssertEqual(centers(), [origin, final], "\(sample)")
+                XCTAssertEqual(document.selectedObjectID, document.objects.last?.id)
+                document.undo()
+                XCTAssertEqual(centers(), [origin])
+                document.redo()
+                XCTAssertEqual(centers(), [origin, final])
+            }
+        }
+    }
+
     func testOptionDragDuplicatesOnceWithFullOffsetAndOneUndo() {
         let objects: [any AnnotationObject] = [
             ArrowObject(start: CGPoint(x: 100, y: 200), end: CGPoint(x: 300, y: 200)),

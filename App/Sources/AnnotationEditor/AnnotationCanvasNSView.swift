@@ -191,7 +191,11 @@ final class AnnotationCanvasNSView: NSView {
     var isCenterLockKeyPressed: (SquareCenterLockShortcut) -> Bool = { $0.isHardwareKeyPressed }
     private(set) var isDragging = false
     private var dragObjectID: ObjectID?
-    private enum CopyDrag { case pending, dragging }
+    private struct CopyDrag {
+        let press: CGPoint
+        let zoom: CGFloat
+        var appliedOffset: CGSize?
+    }
     private var copyDrag: CopyDrag?
     private var activeResizeHandle: ResizeHandle?
     private var resizeOriginalBounds: CGRect?
@@ -1048,7 +1052,7 @@ final class AnnotationCanvasNSView: NSView {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
                 if optionOnly(event.modifierFlags) {
-                    copyDrag = .pending
+                    copyDrag = CopyDrag(press: event.locationInWindow, zoom: zoomScale)
                     NSCursor.dragCopy.set()
                 } else {
                     doc.beginDrag()
@@ -1110,19 +1114,13 @@ final class AnnotationCanvasNSView: NSView {
             // Resize handles remain active even while a drawing tool is selected.
             resizeObject(id: objID, handle: handle, originalBounds: origBounds,
                          dragStart: start, dragCurrent: point)
+        } else if let copyDrag {
+            NSCursor.dragCopy.set()
+            updateCopyDrag(copyDrag, at: event.locationInWindow)
         } else if currentTool == .select {
             if let objID = dragObjectID, let start = dragStart {
-                if copyDrag != nil { NSCursor.dragCopy.set() }
                 let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
-                if copyDrag == .pending {
-                    guard hypot(delta.width, delta.height) > 3 / zoomScale,
-                          let document, document.selectedObjectID == objID,
-                          document.duplicateSelected(by: delta) else { return }
-                    dragObjectID = document.selectedObjectID
-                    copyDrag = .dragging
-                } else {
-                    document?.moveObject(id: objID, by: delta)
-                }
+                document?.moveObject(id: objID, by: delta)
                 dragStart = point
             }
         } else if currentTool == .freehand || currentTool == .highlighter {
@@ -1136,6 +1134,24 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         needsDisplay = true
+    }
+
+    /// Window coordinates stay stable if the canvas zooms between press and release.
+    private func updateCopyDrag(_ drag: CopyDrag, at point: CGPoint) {
+        guard currentTool == .select, !isSaving, drag.zoom > 0,
+              let document, let id = dragObjectID, document.selectedObjectID == id else { return }
+        let dx = point.x - drag.press.x, dy = drag.press.y - point.y
+        let offset = CGSize(width: dx / drag.zoom, height: dy / drag.zoom)
+        if let previous = drag.appliedOffset {
+            guard previous != offset else { return }
+            document.moveObject(id: id, by: CGSize(
+                width: offset.width - previous.width, height: offset.height - previous.height
+            ))
+        } else {
+            guard hypot(dx, dy) > 3, document.duplicateSelected(by: offset) else { return }
+            dragObjectID = document.selectedObjectID
+        }
+        copyDrag?.appliedOffset = offset
     }
 
     private func resizeObject(id: ObjectID, handle: ResizeHandle,
@@ -1314,7 +1330,9 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
 
-        if currentTool == .select {
+        // AppKit may coalesce the last drag event, or send only a mouse-up.
+        if let copyDrag { updateCopyDrag(copyDrag, at: event.locationInWindow) }
+        if currentTool == .select || copyDrag != nil {
             dragObjectID = nil
             activeResizeHandle = nil
             resizeOriginalBounds = nil
@@ -1399,7 +1417,7 @@ final class AnnotationCanvasNSView: NSView {
         if let copyDrag {
             self.copyDrag = nil
             updateCursor(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
-            if copyDrag == .pending { return }
+            if copyDrag.appliedOffset == nil { return }
         }
         onDocumentChanged?()
 
