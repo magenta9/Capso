@@ -48,8 +48,52 @@ public final class AnnotationDocument {
         objects.append(contentsOf: newObjects)
     }
 
-    /// Drops the rects an existing redaction already covers almost exactly
-    /// (intersection over union of at least `threshold`).
+    /// Repair incomplete detections in a single undo step. Count findings, not individual patches.
+    public func addRedactions(in rects: [CGRect], mode: RedactionMode, style: StrokeStyle) -> Int {
+        let bounds = CGRect(origin: .zero, size: imageSize)
+        let layers = objects.indices.reversed().compactMap { index -> RedactionCoverage.Layer? in
+            guard let mask = objects[index] as? PixelateObject else { return nil }
+            return RedactionCoverage.Layer(mask, index: index, bounds: bounds)
+        }
+        func makeMask(_ rect: CGRect, mode: RedactionMode) -> PixelateObject {
+            let mask = PixelateObject(rect: rect, blockSize: style.lineWidth, mode: mode)
+            mask.style = style
+            mask.style.opacity = 1
+            return mask
+        }
+        func seal(_ rect: CGRect) -> PixelateObject {
+            let mask = makeMask(rect, mode: .solid)
+            if mode != .solid { mask.style.color = .black }
+            return mask
+        }
+
+        var backings: [(index: Int, mask: PixelateObject)] = []
+        var filters: [PixelateObject] = []
+        var solids: [PixelateObject] = []
+        var count = 0
+        for rect in rects where !rect.isEmpty {
+            let target = rect.integral.intersection(bounds)
+            guard !target.isEmpty else { continue }
+            let pieces = RedactionCoverage.pieces(in: target, layers: layers, solid: mode == .solid)
+            guard !pieces.isEmpty else { continue }
+            count += 1
+            backings += pieces.backings.map { ($0.index, seal($0.rect)) }
+            filters += pieces.filters.map { makeMask($0, mode: mode) }
+            solids += pieces.solids.map(seal)
+        }
+        guard count > 0 else { return 0 }
+        pushUndo()
+        for (index, mask) in backings.sorted(by: { $0.index > $1.index }) {
+            objects.insert(mask, at: index)
+        }
+        // Filters sample the source. Seals must stay on top even when two findings overlap.
+        objects.append(contentsOf: filters)
+        objects.append(contentsOf: solids)
+        return count
+    }
+
+    /// Approximate rectangle matching only. Use `addRedactions` for a scan
+    /// that must cover every detected pixel.
     public func rectsNotYetRedacted(_ rects: [CGRect], threshold: CGFloat = 0.8) -> [CGRect] {
         let redacted = objects.compactMap { ($0 as? PixelateObject)?.rect }
         return rects.filter { rect in

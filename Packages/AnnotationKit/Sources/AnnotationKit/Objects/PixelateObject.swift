@@ -61,6 +61,18 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ctx.restoreGState()
     }
 
+    internal static func normalizedCropRect(_ rect: CGRect, imageBounds: CGRect) -> CGRect {
+        let clipped = rect.standardized.intersection(imageBounds)
+        guard !clipped.isEmpty, imageBounds.width >= 1, imageBounds.height >= 1 else {
+            return .null
+        }
+        let minX = min(max(imageBounds.minX, clipped.minX.rounded()), imageBounds.maxX - 1)
+        let minY = min(max(imageBounds.minY, clipped.minY.rounded()), imageBounds.maxY - 1)
+        let maxX = min(imageBounds.maxX, max(minX + 1, clipped.maxX.rounded()))
+        let maxY = min(imageBounds.maxY, max(minY + 1, clipped.maxY.rounded()))
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     /// Apply the selected redaction filter on the source image region.
     /// `rect` is in image coordinates (top-left origin, matching source image pixel dimensions).
     /// The CGContext is assumed to be in a flipped coordinate system (isFlipped NSView).
@@ -72,24 +84,18 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             return
         }
 
-        // Redaction bounds already use source-image pixel coordinates with a top-left origin.
-        let cropRect = CGRect(
-            x: rect.origin.x,
-            y: rect.origin.y,
-            width: rect.width,
-            height: rect.height
-        ).intersection(CGRect(
-            x: 0,
-            y: 0,
-            width: CGFloat(sourceImage.width),
-            height: CGFloat(sourceImage.height)
-        ))
+        let bounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        let crop = Self.normalizedCropRect(rect, imageBounds: bounds)
+        guard !crop.isEmpty else { return }
 
-        guard !cropRect.isEmpty,
-              let redacted = redactedImage(from: sourceImage, in: cropRect)
-        else { return }
-
-        draw(redacted, in: cropRect, context: ctx)
+        // Flatten transparent pixels and keep the original concealed if filtering fails.
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        ctx.fill(crop)
+        if let redacted = redactedImage(from: sourceImage, in: crop) {
+            draw(redacted, in: crop, context: ctx)
+        }
+        ctx.restoreGState()
     }
 
     private func redactedImage(from source: CGImage, in rect: CGRect) -> CGImage? {

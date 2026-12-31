@@ -183,21 +183,27 @@ public enum SensitiveDataDetector {
             // Language correction would "fix" keys and addresses into words.
             try await TextRecognizer.performRequest(
                 image: image, languages: languages, level: level, usesLanguageCorrection: false
-            ) { lines in
-                lines.flatMap { line -> [SensitiveRegion] in
+            ) { reading in
+                func matches(_ line: RecognizedLine) -> [SensitiveRegion] {
                     guard let candidate = line.observation.topCandidates(1).first else { return [] }
                     let lineBox = line.box
                     return detectMatches(in: candidate.string).map { match in
                         let exactBox = (try? candidate.boundingBox(for: match.range)).map {
                             line.pixelRect($0.boundingBox)
                         }
-                        return region(
+                        let initial = region(
                             for: match,
                             box: exactBox ?? estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox),
                             imageSize: imageSize
                         )
+                        guard match.kind == .email, level == .accurate else { return initial }
+                        let prefix = candidate.string[..<match.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                        return verifyEmailBoundary(initial, prefix: prefix, in: image, languages: languages)
                     }
                 }
+                // A tile can read only a valid suffix of an address. Merge both
+                // passes by area so neither can uncover pixels found by the other.
+                return reading.lines.flatMap(matches) + reading.fallback.flatMap(matches)
             }
         }
         return mergeDuplicates(regions)
@@ -217,9 +223,11 @@ public enum SensitiveDataDetector {
         })
     }
 
+    static let horizontalPadding: CGFloat = 4
+
     /// Adds a margin so glyph edges stay covered, on whole pixels within the image.
-    private static func region(for match: SensitiveMatch, box: CGRect, imageSize: CGSize) -> SensitiveRegion {
-        let padded = box.insetBy(dx: -4, dy: -2).integral
+    static func region(for match: SensitiveMatch, box: CGRect, imageSize: CGSize) -> SensitiveRegion {
+        let padded = box.insetBy(dx: -horizontalPadding, dy: -2).integral
             .intersection(CGRect(origin: .zero, size: imageSize))
         return SensitiveRegion(kind: match.kind, matchedText: match.matchedText, boundingBox: padded)
     }
@@ -264,7 +272,8 @@ public enum SensitiveDataDetector {
                 let existing = merged[duplicate]
                 merged[duplicate] = SensitiveRegion(
                     kind: existing.kind,
-                    matchedText: existing.matchedText,
+                    matchedText: existing.kind == region.kind && region.matchedText.count > existing.matchedText.count
+                        ? region.matchedText : existing.matchedText,
                     boundingBox: existing.boundingBox.union(box)
                 )
             } else {

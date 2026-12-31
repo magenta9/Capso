@@ -20,12 +20,32 @@ struct RecognizedLine {
         TextRecognizer.pixelRect(fromVision: box, imageSize: tile.size)
             .offsetBy(dx: tile.minX, dy: tile.minY)
     }
+
+    /// A slanted line's axis-aligned box can enclose unrelated text.
+    func outline(padding: CGFloat) -> CGPath {
+        func point(_ p: CGPoint, _ dx: CGFloat, _ dy: CGFloat) -> CGPoint {
+            CGPoint(x: tile.minX + p.x * tile.width + dx, y: tile.maxY - p.y * tile.height + dy)
+        }
+        let path = CGMutablePath()
+        path.move(to: point(observation.topLeft, -padding, -padding))
+        path.addLine(to: point(observation.topRight, padding, -padding))
+        path.addLine(to: point(observation.bottomRight, padding, padding))
+        path.addLine(to: point(observation.bottomLeft, -padding, padding))
+        path.closeSubpath()
+        return path
+    }
 }
 
 /// Vision shrinks an image to a fixed size to look for text, so when the text is small
 /// for the image it is misread or missed, sometimes all of it. Such images are read
 /// again in tiles.
 enum TiledTextRequest {
+    struct Reading {
+        var lines: [RecognizedLine] = []
+        // An edge cut can contain a whole field even if it is unsuitable for text layout.
+        var fallback: [RecognizedLine] = []
+    }
+
     /// 13 px text is still found in an image this size, but not in one of 1400 px.
     private static let minimumTileSize = 1200
     /// Larger images may hold smaller text than the lines found so far.
@@ -34,16 +54,26 @@ enum TiledTextRequest {
     private static let readableLineHeights: CGFloat = 60
     /// Taller than a line of text, so a line cut by one tile is whole in the next.
     private static let overlap = 100
+    private static let linePadding: CGFloat = 2
 
-    static func perform(on image: CGImage, configure: (VNRecognizeTextRequest) -> Void) throws -> [RecognizedLine] {
+    static func perform(on image: CGImage, configure: (VNRecognizeTextRequest) -> Void) throws -> Reading {
         let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let wholeImageLines = try read(image, tile: bounds, configure: configure)
-        let smallestLine = wholeImageLines.map(\.box.height).min() ?? 0
+        let smallestLine = wholeImageLines.map(\.textHeight).min() ?? 0
         let tileSize = min(max(minimumTileSize, Int(smallestLine * readableLineHeights)), maximumTileSize)
-        guard max(image.width, image.height) > tileSize else { return wholeImageLines }
+        guard max(image.width, image.height) > tileSize else { return Reading(lines: wholeImageLines) }
 
-        // Tiles would cut these.
-        var lines = wholeImageLines.filter { $0.box.width > CGFloat(tileSize) * 2 / 3 }
+        // Allow small rounding errors at the edge. A far out-of-bounds line
+        // can be a whole column mistaken for a diagonal stroke.
+        let paddedBounds = bounds.insetBy(dx: -linePadding, dy: -linePadding)
+        var reading = Reading()
+        for line in wholeImageLines {
+            if line.box.width > CGFloat(tileSize) * 2 / 3, paddedBounds.contains(line.box) {
+                reading.lines.append(line)
+            } else {
+                reading.fallback.append(line)
+            }
+        }
         var y = 0
         while true {
             var nextY = y + tileSize - overlap
@@ -51,7 +81,7 @@ enum TiledTextRequest {
             while true {
                 var nextX = x + tileSize - overlap
                 let tile = CGRect(x: x, y: y, width: tileSize, height: tileSize).intersection(bounds)
-                if let unread = painting(over: lines.map(\.box), in: image, tile: tile) {
+                if let unread = painting(over: reading.lines, in: image, tile: tile) {
                     for line in try read(unread, tile: tile, configure: configure) {
                         let box = line.box
                         // A line cut between two words ends a space before the edge.
@@ -60,10 +90,12 @@ enum TiledTextRequest {
                         // Start the next tile at a line this one cuts, unless that hardly moves it.
                         if isCutAtRight, box.minX > tile.minX + tile.width / 3 {
                             nextX = min(nextX, Int(box.minX) - 4)
+                            reading.fallback.append(line)
                         } else if isCutAtBottom, box.minY > tile.minY + tile.height / 3 {
                             nextY = min(nextY, Int(box.minY) - 4)
+                            reading.fallback.append(line)
                         } else {
-                            lines.append(line)
+                            reading.lines.append(line)
                         }
                     }
                 }
@@ -73,10 +105,10 @@ enum TiledTextRequest {
             if y + tileSize >= image.height { break }
             y = nextY
         }
-        return lines
+        return reading
     }
 
-    private static func read(
+    static func read(
         _ image: CGImage, tile: CGRect, configure: (VNRecognizeTextRequest) -> Void
     ) throws -> [RecognizedLine] {
         // Vision can report a failure here without `perform` throwing.
@@ -88,8 +120,8 @@ enum TiledTextRequest {
         return (request.results ?? []).map { RecognizedLine(observation: $0, tile: tile) }
     }
 
-    /// The tile with `boxes` filled in, or nil when nothing else is in it.
-    private static func painting(over boxes: [CGRect], in image: CGImage, tile: CGRect) -> CGImage? {
+    /// Erase only the previously read text, leaving unrelated lines in the tile for Vision.
+    private static func painting(over lines: [RecognizedLine], in image: CGImage, tile: CGRect) -> CGImage? {
         let width = Int(tile.width), height = Int(tile.height)
         guard let crop = image.cropping(to: tile),
               let context = CGContext(
@@ -99,17 +131,23 @@ enum TiledTextRequest {
               let data = context.data else { return nil }
         context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        let pixels = data.bindMemory(to: UInt32.self, capacity: width * height)
-        for box in boxes {
-            let area = box.insetBy(dx: -2, dy: -2).integral.intersection(tile)
+        context.translateBy(x: -tile.minX, y: tile.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.setBlendMode(.copy)
+        context.setShouldAntialias(false)
+        context.interpolationQuality = .none
+        for line in lines {
+            let area = line.box.insetBy(dx: -linePadding, dy: -linePadding).integral.intersection(tile)
             guard !area.isEmpty else { continue }
-            let left = Int(area.minX - tile.minX), top = Int(area.minY - tile.minY)
-            let background = pixels[top * width + left]
-            for row in top..<(top + Int(area.height)) {
-                (pixels + row * width + left).update(repeating: background, count: Int(area.width))
-            }
+            let corner = CGRect(x: area.minX - tile.minX, y: area.minY - tile.minY, width: 1, height: 1)
+            guard let background = crop.cropping(to: corner) else { continue }
+            context.saveGState()
+            context.addPath(line.outline(padding: linePadding))
+            context.clip()
+            context.draw(background, in: area)
+            context.restoreGState()
         }
-        let isBlank = memcmp(pixels, pixels + 1, (width * height - 1) * 4) == 0
-        return isBlank ? nil : context.makeImage()
+        if memcmp(data, data + 4, (width * height - 1) * 4) == 0 { return nil }
+        return context.makeImage()
     }
 }

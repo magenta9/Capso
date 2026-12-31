@@ -209,6 +209,43 @@ final class AutoRedactTests: XCTestCase {
 
     // MARK: - Scan lifecycle
 
+    func testRescanRepairsOnlyTheUncoveredStripAndUndoRestoresTheOriginalMask() async throws {
+        let target = CGRect(x: 0, y: 0, width: 960, height: 128)
+        let image = try makeImage(width: 960, height: 128)
+        let document = AnnotationDocument(imageSize: target.size)
+        let existing = PixelateObject(rect: CGRect(x: 46, y: 0, width: 914, height: 128), mode: .solid)
+        existing.style.color = .red
+        document.addObject(existing)
+        let redactor = AutoRedactor(screen: { nil })
+        redactor.detect = { _ in
+            [SensitiveRegion(kind: .email, matchedText: "harbor@example.org", boundingBox: target)]
+        }
+        let outcomes = record(redactor)
+        func scan() async throws {
+            let count = outcomes.values.count
+            redactor.run(image: { image }, document: document, mode: .solid, style: .init(color: .blue), onAdded: {})
+            try await wait { outcomes.values.count > count }
+        }
+        func png() throws -> NSBitmapImageRep {
+            let output = try XCTUnwrap(AnnotationRenderer.render(sourceImage: image, objects: document.objects))
+            return try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(ImageUtilities.pngData(from: output))))
+        }
+
+        let before = try png()
+        try await scan()
+        XCTAssertEqual(outcomes.values, [.redacted(1)])
+        let after = try png()
+        XCTAssertTrue((0..<46).allSatisfy { after.colorAt(x: $0, y: 60)?.alphaComponent == 1 })
+        XCTAssertEqual(after.colorAt(x: 46, y: 60), before.colorAt(x: 46, y: 60))
+        try await scan()
+        XCTAssertEqual(outcomes.values.last, .alreadyRedacted)
+        document.undo()
+        XCTAssertEqual(document.objects.map(\.bounds), [existing.rect])
+        XCTAssertEqual(try png().colorAt(x: 45, y: 60)?.alphaComponent, 0)
+        document.redo()
+        XCTAssertEqual(try png().colorAt(x: 45, y: 60)?.alphaComponent, 1)
+    }
+
     func testFindingNothingOrFailingLeavesTheHistoryAlone() async throws {
         let session = try makeSession()
         let outcomes = record(session.autoRedactor)

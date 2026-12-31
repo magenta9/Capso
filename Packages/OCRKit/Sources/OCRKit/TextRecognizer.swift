@@ -111,14 +111,14 @@ public enum TextRecognizer {
         usesLanguageCorrection: Bool = true
     ) async throws -> [TextRegion] {
         try await performRequest(image: image, languages: languages, level: level,
-                                 usesLanguageCorrection: usesLanguageCorrection) { lines in
+                                 usesLanguageCorrection: usesLanguageCorrection) { reading in
             let urlPattern = try? NSRegularExpression(
                 pattern: #"https?://[^\s]+"#,
                 options: .caseInsensitive
             )
 
             var regions: [TextRegion] = []
-            for line in lines {
+            for line in reading.lines {
                 guard let candidate = line.observation.topCandidates(1).first else { continue }
 
                 let text = candidate.string
@@ -163,7 +163,7 @@ public enum TextRecognizer {
         languages: [String]?,
         level: RecognitionLevel,
         usesLanguageCorrection: Bool = true,
-        transform: @escaping @Sendable ([RecognizedLine]) -> [Region]
+        transform: @escaping @Sendable (TiledTextRequest.Reading) -> [Region]
     ) async throws -> [Region] {
         try await withCheckedThrowingContinuation { continuation in
             // Vision blocks; keep it off the Swift concurrency thread pool.

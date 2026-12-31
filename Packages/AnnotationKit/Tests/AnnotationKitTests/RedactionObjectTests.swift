@@ -5,6 +5,90 @@ import CoreGraphics
 
 @Suite("Redaction object")
 struct RedactionObjectTests {
+    @Test("Filter passes seal fractional edges and flatten transparent source pixels in one edit",
+          arguments: [RedactionMode.blur, .pixelate])
+    @MainActor
+    func rescanTransparentPixels(_ mode: RedactionMode) throws {
+        let target = CGRect(x: 0, y: 0, width: 32, height: 8)
+        let source = try makeTestImage(width: 32, height: 8, color: CGColor(gray: 0, alpha: 0))
+        let document = AnnotationDocument(imageSize: target.size)
+        let old = PixelateObject(rect: CGRect(x: 6.5, y: 0, width: 10, height: 8), mode: .solid)
+        old.style.color = .red
+        document.addObject(old)
+
+        #expect(document.addRedactions(in: [target], mode: mode, style: .init()) == 1)
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        #expect((0..<32).allSatisfy { sampleRGBA(output, x: $0, y: 4).a == 255 })
+        #expect(sampleRGBA(output, x: 8, y: 4).r > 100)
+        #expect(document.addRedactions(in: [target], mode: mode, style: .init()) == 0)
+        document.undo()
+        #expect(document.objects.map(\.bounds) == [old.rect])
+    }
+
+    @Test("Repeated edits cannot cause a fragmented rescan to recolor adjacent opaque masks")
+    @MainActor
+    func rescanFragmentedFilters() throws {
+        let target = CGRect(x: 0, y: 0, width: 160, height: 8)
+        let source = try makeTestImage(width: 160, height: 8, color: CGColor(gray: 1, alpha: 1))
+        let document = AnnotationDocument(imageSize: target.size)
+        let red = PixelateObject(rect: target, mode: .solid)
+        red.style.color = .red
+        document.addObject(red)
+        document.addObjects(stride(from: 0, to: 160, by: 2).map {
+            PixelateObject(rect: CGRect(x: $0, y: 0, width: 1, height: 1))
+        })
+        #expect(document.addRedactions(in: [target], mode: .pixelate, style: .init()) == 1)
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        #expect((0..<160).allSatisfy { x in
+            let red = sampleRGBA(output, x: x, y: 0).r
+            return x.isMultiple(of: 2) ? red == 0 : red > 100
+        })
+        #expect(document.addRedactions(in: [target], mode: .pixelate, style: .init()) == 0)
+    }
+
+    @Test("The visible layer determines where a solid pass must hide filtered source pixels")
+    @MainActor
+    func rescanHonorsLayerOrder() throws {
+        let target = CGRect(x: 0, y: 0, width: 16, height: 8)
+        let source = try makeTestImage(width: 16, height: 8, color: CGColor(gray: 1, alpha: 1))
+        let document = AnnotationDocument(imageSize: target.size)
+        let red = PixelateObject(rect: target, mode: .solid)
+        red.style.color = .red
+        let filter = PixelateObject(rect: CGRect(x: 4, y: 0, width: 12, height: 8))
+        let blue = PixelateObject(rect: CGRect(x: 8, y: 0, width: 8, height: 8), mode: .solid)
+        blue.style.color = .blue
+        document.addObjects([red, filter, blue])
+        func render() throws -> CGImage {
+            try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        }
+        let before = try render()
+        #expect(document.addRedactions(in: [target], mode: .solid, style: .init(color: .black)) == 1)
+        let after = try render()
+        for x in 0..<16 {
+            let expected = (4..<8).contains(x) ? RGBA(r: 0, g: 0, b: 0, a: 255) : sampleRGBA(before, x: x, y: 2)
+            #expect(sampleRGBA(after, x: x, y: 2) == expected)
+        }
+        #expect(document.addRedactions(in: [target], mode: .solid, style: .init()) == 0)
+    }
+
+    @Test("An automatic solid pass repairs translucent masks even with a translucent drawing style")
+    @MainActor
+    func rescanRepairsTranslucentMask() throws {
+        let target = CGRect(x: 0, y: 0, width: 16, height: 8)
+        let source = try makeTestImage(width: 16, height: 8, color: CGColor(gray: 1, alpha: 1))
+        let document = AnnotationDocument(imageSize: target.size)
+        let old = PixelateObject(rect: target, mode: .solid)
+        old.style = StrokeStyle(color: .black, opacity: 0.4)
+        document.addObject(old)
+
+        #expect(document.addRedactions(in: [target], mode: .solid, style: old.style) == 1)
+        let output = try #require(AnnotationRenderer.render(sourceImage: source, objects: document.objects))
+        #expect((0..<16).allSatisfy { sampleRGBA(output, x: $0, y: 4).r == 0 })
+        #expect(document.addRedactions(in: [target], mode: .solid, style: old.style) == 0)
+        document.undo()
+        #expect((document.objects.first as? PixelateObject)?.style.opacity == 0.4)
+    }
+
     @Test("Pixelate object copy preserves redaction mode")
     func copyPreservesRedactionMode() {
         let original = PixelateObject(

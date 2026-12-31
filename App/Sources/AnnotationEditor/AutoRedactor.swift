@@ -83,14 +83,8 @@ final class AutoRedactor {
     ) -> Outcome {
         guard case .success(let regions) = result else { return .failed }
         guard !regions.isEmpty else { return .nothingFound }
-        let rects = document.rectsNotYetRedacted(regions.map(\.boundingBox))
-        guard !rects.isEmpty else { return .alreadyRedacted }
-        document.addObjects(rects.map { rect in
-            let redaction = PixelateObject(rect: rect, blockSize: style.lineWidth, mode: mode)
-            redaction.style = style
-            return redaction
-        })
-        return .redacted(rects.count)
+        let count = document.addRedactions(in: regions.map(\.boundingBox), mode: mode, style: style)
+        return count == 0 ? .alreadyRedacted : .redacted(count)
     }
 
     private static func detectSensitiveRegions(in image: CGImage) async throws -> [SensitiveRegion] {
