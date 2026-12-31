@@ -33,6 +33,47 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testLongScreenshotOpensScrollingAndFullSubtitleNamesStillOpenSubtitles() throws {
+        for language in Bundle.main.localizations {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            func first(_ query: String) -> SettingsSearch.Entry? {
+                SettingsSearch.matches(query, includeUpdates: true) {
+                    bundle.localizedString(forKey: $0, value: nil, table: nil)
+                }.first
+            }
+            for query in ["长截图", "長截圖", "长截屏", "長截屏", "ＳＣＲＯＬＬ"] {
+                let entry = first(query)
+                XCTAssertEqual(entry?.tab, .shortcuts)
+                XCTAssertEqual(entry?.group, "Advanced Shortcuts")
+                XCTAssertEqual(entry?.label, "Scrolling Capture", "\(language) \(query)")
+            }
+            for query in ["字幕长截图", "字幕長截圖", bundle.localizedString(forKey: "Subtitle Capture", value: nil, table: nil)] {
+                XCTAssertEqual(first(query)?.label, "Subtitle Capture", "\(language) \(query)")
+            }
+        }
+    }
+
+    func testOptionNamesLeadToSettingsThatAreAvailable() {
+        func first(_ query: String, timestamp: Bool = false, offline: Bool = false) -> String? {
+            SettingsSearch.matches(
+                query, includeUpdates: true, timestampEnabled: timestamp, offlineMode: offline, localize: { $0 }
+            ).first?.label
+        }
+        for query in ["H.265", "H.264", "HEVC"] {
+            XCTAssertEqual(first(query), "Video Codec", query)
+        }
+        for query in ["DeepL", "DeepSeek", "Google Cloud", "OpenRouter", "Custom Endpoint", "自定义端点", "自訂端點"] {
+            XCTAssertEqual(first(query), "Provider", query)
+            XCTAssertNil(first(query, offline: true), query)
+        }
+        XCTAssertEqual(first("Apple Translation", offline: true), "Provider")
+        for query in ["ISO 8601", "timestamp top right"] {
+            XCTAssertNil(first(query))
+            XCTAssertEqual(first(query, timestamp: true), "Add Timestamp")
+        }
+    }
+
     func testQuickScreenshotAliasesOpenScreenshotSettings() {
         for query in ["快速截图", "快速截圖", "quick screenshot", "quick capture"] {
             let entry = SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).first

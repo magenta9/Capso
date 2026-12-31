@@ -1,4 +1,5 @@
 import Foundation
+import SharedKit
 
 enum SettingsSearch {
     struct Entry: Hashable {
@@ -24,10 +25,12 @@ enum SettingsSearch {
         _ query: String,
         includeUpdates: Bool,
         sharingAvailable: Bool = false,
+        timestampEnabled: Bool = false,
+        offlineMode: Bool = false,
         localize: (String) -> String = { NSLocalizedString($0, comment: "") }
     ) -> [Entry] {
         func fold(_ text: String) -> String {
-            text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         }
 
         let words = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
@@ -35,30 +38,50 @@ enum SettingsSearch {
         let phrase = words.joined(separator: " ")
 
         var prefixes: [Entry] = []
-        var contains: [Entry] = []
         var aliases: [Entry] = []
+        var contains: [Entry] = []
         var others: [Entry] = []
         for entry in index {
             if !includeUpdates && entry.group == "Updates" { continue }
             if !sharingAvailable && entry == cloudShareShortcut { continue }
             let labels = [fold(entry.label), fold(localize(entry.label))]
-            let keys = [entry.group, entry.tab.title, entry.sublabel].compactMap { $0 } + entry.keywords
-            let fields = labels + keys.flatMap { [fold($0), fold(localize($0))] }
+            var keywords = entry.keywords
+            if entry == timestamp, timestampEnabled {
+                keywords += ScreenshotTimestampFormat.allCases.map(\.displayName)
+                keywords += ScreenshotTimestampPosition.allCases.map(\.displayName)
+            }
+            if entry == provider, offlineMode {
+                keywords = [TranslationProviderKind.apple.displayName, "On-device Apple Translation only in Offline Mode"]
+            }
+            let names = keywords.flatMap { [fold($0), fold(localize($0))] }
+            let keys = [entry.group, entry.tab.title, entry.sublabel].compactMap { $0 }
+            let fields = labels + names + keys.flatMap { [fold($0), fold(localize($0))] }
             guard words.allSatisfy({ word in fields.contains { $0.contains(word) } }) else { continue }
             if labels.contains(where: { $0.hasPrefix(phrase) }) {
                 prefixes.append(entry)
+            } else if names.contains(phrase) {
+                aliases.append(entry)
             } else if labels.contains(where: { $0.contains(phrase) }) {
                 contains.append(entry)
-            } else if fields.contains(phrase) {
-                aliases.append(entry)
             } else {
                 others.append(entry)
             }
         }
-        return prefixes + contains + aliases + others
+        return prefixes + aliases + contains + others
     }
 
     private static let cloudShareShortcut = Entry(.shortcuts, "Advanced Shortcuts", "Capture and Share to Cloud")
+    private static let timestamp = Entry(
+        .screenshots, "Timestamp", "Add Timestamp", "Draw the capture time onto screenshots",
+        keywords: ["Position", "Format", "Color", "Font Size"]
+    )
+    private static let provider = Entry(
+        .ocr, "Translation", "Provider",
+        keywords: TranslationProviderKind.allCases.map(\.displayName) + [
+            "Custom Endpoint", "自定义端点", "自訂端點",
+            "API Key", "Stored in Keychain", "Endpoint", "Model", "Connection", "Test Connection",
+        ]
+    )
 
     static let index: [Entry] = [
         .init(.general, "Language", "Interface Language", keywords: ["System Default", "语言", "語言"]),
@@ -117,9 +140,7 @@ enum SettingsSearch {
               keywords: ["Screen & Windows", "Screen, Windows & Content", "snap", "选区吸附", "智能吸附", "對齊"]),
         .init(.screenshots, "Capture", "Capture Window Shadow", "Include shadow in window captures"),
         .init(.screenshots, "Capture", "Show Magnifier", "Show pixel magnifier and color value while selecting"),
-        .init(.screenshots, "Timestamp", "Add Timestamp",
-              "Draw the capture time onto screenshots",
-              keywords: ["Position", "Format", "Color", "Font Size"]),
+        timestamp,
         .init(.screenshots, "Annotate Window Toolbar", "Annotate Window Toolbar",
               keywords: ["reorder", "hidden tools"],
               targetsGroup: true),
@@ -176,7 +197,8 @@ enum SettingsSearch {
         .init(.agents, "Privacy", "Hide Credentials", "Try to hide credentials in images and text. Some may be missed."),
 
         .init(.export, "Quality", "Export Quality", "Applies to video and GIF exports", targetsGroup: true),
-        .init(.export, "Quality", "Video Codec", "HEVC creates smaller files; H.264 is most compatible"),
+        .init(.export, "Quality", "Video Codec", "HEVC creates smaller files; H.264 is most compatible",
+              keywords: ["H.265", "HEVC", "H.264"]),
         .init(.export, "Quality", "Screenshot Format",
               "HEIC produces the smallest files; PNG is lossless",
               keywords: ["JPEG", "Screenshot Quality"]),
@@ -194,11 +216,7 @@ enum SettingsSearch {
         .init(.ocr, "Text Recognition", "Keep Line Breaks", "Preserve original line structure", keywords: ["OCR"]),
         .init(.ocr, "Text Recognition", "Detect Links", "Auto-detect and linkify URLs", keywords: ["OCR"]),
         .init(.ocr, "Translation", "Target Language", "Language to translate text into"),
-        .init(.ocr, "Translation", "Provider",
-              keywords: [
-                  "API Key", "Stored in Keychain", "Endpoint", "Model", "Connection", "Test Connection",
-                  "On-device Apple Translation only in Offline Mode",
-              ]),
+        provider,
         .init(.ocr, "Translation", "Auto-Copy Translation", "Copy result to clipboard automatically"),
         .init(.ocr, "Translation", "Show Original Text", "Display source text alongside translation"),
         .init(.ocr, "Translation", "Auto-Dismiss", "When to close the translation panel"),
@@ -213,7 +231,8 @@ enum SettingsSearch {
         .init(.shortcuts, "Advanced Shortcuts", "Capture Window"),
         .init(.shortcuts, "Advanced Shortcuts", "Capture Text (OCR)"),
         .init(.shortcuts, "Advanced Shortcuts", "Scrolling Capture",
-              keywords: ["滚动", "滚动截图", "长截图", "长图", "長截圖", "長圖", "gundong", "long screenshot", "full page"]),
+              keywords: ["滚动", "滚动截图", "长截图", "长截屏", "长图", "滾動截圖", "長截圖", "長截屏", "長圖",
+                         "gundong", "long screenshot", "full page"]),
         .init(.shortcuts, "Advanced Shortcuts", "Subtitle Capture",
               keywords: ["字幕长截图", "字幕長截圖", "视频字幕", "影片字幕", "zimu", "stitch video subtitles"]),
         .init(.shortcuts, "Advanced Shortcuts", "Append Subtitle", "Available during manual subtitle capture from the screen.",

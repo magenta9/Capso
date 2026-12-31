@@ -155,7 +155,9 @@ struct PreferencesView: View {
         target = nil
         results = SettingsSearch.matches(
             text, includeUpdates: updateManager != nil,
-            sharingAvailable: CloudShareAvailability.shared.isAvailable
+            sharingAvailable: CloudShareAvailability.shared.isAvailable,
+            timestampEnabled: viewModel.screenshotTimestampEnabled,
+            offlineMode: viewModel.isOfflineModeActive
         )
     }
 
