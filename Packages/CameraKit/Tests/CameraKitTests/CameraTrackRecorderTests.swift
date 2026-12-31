@@ -185,6 +185,21 @@ struct CameraTrackRecorderTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
+    @Test("Closing the camera never takes ownership of a replacement", arguments: [true, false], [true, false])
+    func replacedOutput(started: Bool, discard: Bool) async throws {
+        let url = temporaryURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let recorder = CameraTrackRecorder(url: url)
+        if started {
+            recorder.setOrigin(hostTime: 100)
+            try await feed(recorder, 0..<3)
+        }
+        try Data([42]).write(to: url, options: .atomic)
+        if discard { recorder.discard() }
+        else { #expect(await recorder.finish() == nil) }
+        #expect(try Data(contentsOf: url) == Data([42]))
+    }
+
     @Test("The manager returns nothing unless frames arrived, and discarding deletes the file")
     @MainActor
     func manager() async throws {

@@ -3,6 +3,7 @@
 @preconcurrency import Foundation
 import CoreGraphics
 import AppKit
+import struct SharedKit.DeliveryFileSnapshot
 
 /// Records cursor movement and click events during a screen recording session.
 ///
@@ -49,6 +50,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     static let incrementalSaveInterval: TimeInterval = 5
     private let saveQueue = DispatchQueue(label: "com.capso.cursortelemetry.save", qos: .utility)
     private var saveTimer: DispatchSourceTimer?
+    private let onIncrementalSave: (@Sendable (DeliveryFileSnapshot) -> Void)?
+    private var savedFile: DeliveryFileSnapshot?
+    public var recoveryFile: DeliveryFileSnapshot? { lock.withLock { savedFile } }
     /// Counts keystrokes too. -1 forces the next save, even with no events.
     private var lastSavedEventCount = -1
 
@@ -110,7 +114,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     ///   (flipped or un-flipped — must match the coordinate system of the CGEvent location
     ///   values that will be reported by the event tap on the target display).
     /// - Parameter reportsOnly: Accept only explicit reports, without sampling any local input.
-    public init(recordingRect: CGRect, reportsOnly: Bool = false) {
+    public init(recordingRect: CGRect, reportsOnly: Bool = false,
+                onIncrementalSave: (@Sendable (DeliveryFileSnapshot) -> Void)? = nil) {
+        self.onIncrementalSave = onIncrementalSave
         self.reportsOnly = reportsOnly
         self.recordingRect = recordingRect
     }
@@ -600,7 +606,8 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
         guard changed else { return false }
         do {
-            try JSONEncoder().encode(exportData()).write(to: url, options: .atomic)
+            let file = try saveForRecovery(to: url)
+            onIncrementalSave?(file)
             return true
         } catch {
             lock.withLock { lastSavedEventCount = -1 }
@@ -655,6 +662,20 @@ public final class CursorTelemetry: @unchecked Sendable {
             },
             keystrokes: videoKeystrokes.isEmpty ? nil : videoKeystrokes
         )
+    }
+
+    /// Called by the serial save queue, or after stop() has drained it.
+    public func saveForRecovery(to url: URL) throws -> DeliveryFileSnapshot {
+        let data = try JSONEncoder().encode(exportData())
+        if let previous = recoveryFile {
+            guard previous.currentURL == url else { throw CocoaError(.fileWriteFileExists) }
+            try data.write(to: url, options: .atomic)
+        } else {
+            try data.write(to: url, options: .withoutOverwriting)
+        }
+        guard let file = DeliveryFileSnapshot(url) else { throw CocoaError(.fileWriteUnknown) }
+        lock.withLock { savedFile = file }
+        return file
     }
 
     /// Encodes the telemetry data as JSON and writes it to the given URL.

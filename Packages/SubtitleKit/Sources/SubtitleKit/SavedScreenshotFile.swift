@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import struct SharedKit.DeliveryFileIdentity
 
 /// A screenshot and the identity captured by its writer, before another file
 /// can occupy the published name. Check currentURL at the point of use.

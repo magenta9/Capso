@@ -5,6 +5,7 @@ import CoreImage
 import AppKit
 import Observation
 import os
+import struct SharedKit.DeliveryFileSnapshot
 
 public enum CameraClipShape: String, CaseIterable, Sendable {
     case circle
@@ -95,14 +96,19 @@ public final class CameraManager {
     }
 
     public func start() throws {
-        guard !isRunning else { return }
         guard let deviceID = selectedDeviceID,
-              let device = AVCaptureDevice(uniqueID: deviceID) else { return }
+              let device = AVCaptureDevice(uniqueID: deviceID), device.isConnected else {
+            throw AVError(.deviceNotConnected)
+        }
+        if isRunning {
+            guard captureSession?.isRunning == true else { throw AVError(.sessionNotRunning) }
+            return
+        }
 
         let session = AVCaptureSession()
 
         let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else { return }
+        guard session.canAddInput(input) else { throw AVError(.sessionNotRunning) }
         session.addInput(input)
         // Checked after adding the input, since support depends on the camera.
         session.sessionPreset = Self.preferredPreset(isSupported: session.canSetSessionPreset)
@@ -112,18 +118,23 @@ public final class CameraManager {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
         let delegate = CameraFrameDelegate(session: session, trackRecorder: trackRecorder) { [weak self] image in
-            Task { @MainActor in
+            Task { @MainActor [weak session] in
+                guard let session, self?.captureSession === session else { return }
                 self?.currentFrame = image
             }
         }
         output.setSampleBufferDelegate(delegate, queue: DispatchQueue(label: "com.capso.camera"))
-        guard session.canAddOutput(output) else { return }
+        guard session.canAddOutput(output) else { throw AVError(.sessionNotRunning) }
         session.addOutput(output)
 
         captureSession = session
         videoOutput = output
         frameDelegate = delegate
         session.startRunning()
+        guard session.isRunning else {
+            stop()
+            throw AVError(.sessionNotRunning)
+        }
         isRunning = true
     }
 
@@ -145,9 +156,9 @@ public final class CameraManager {
     // MARK: - Recording
 
     /// Records the camera to its own movie. Frames are kept from `setRecordingOrigin(hostTime:)` on.
-    public func startRecording(to url: URL) {
+    public func startRecording(to url: URL, onStart: (@Sendable (DeliveryFileSnapshot) -> Void)? = nil) {
         discardRecording()
-        trackRecorder.withLock { $0 = CameraTrackRecorder(url: url) }
+        trackRecorder.withLock { $0 = CameraTrackRecorder(url: url, onStart: onStart) }
     }
 
     /// Lines the camera movie up with the screen recording's first frame. Host time is in seconds.
@@ -165,7 +176,11 @@ public final class CameraManager {
 
     /// Returns the finished movie, or `nil` if the camera wasn't recorded or delivered no frames.
     public func stopRecording() async -> URL? {
-        await takeTrackRecorder()?.finish()
+        await stopRecordingFile()?.currentURL
+    }
+
+    public func stopRecordingFile() async -> DeliveryFileSnapshot? {
+        await takeTrackRecorder()?.finishFile()
     }
 
     /// Stops recording the camera and deletes its movie.

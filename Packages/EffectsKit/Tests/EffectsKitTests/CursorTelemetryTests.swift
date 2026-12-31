@@ -455,6 +455,18 @@ struct CursorTelemetryClockTests {
         telemetry.stop()
     }
 
+    @Test("An incremental save never overwrites a replacement cursor file")
+    func replacesOnlyOwnedCursorData() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let telemetry = makeTelemetry()
+        #expect(telemetry.saveIfChanged(to: url))
+        try Data([42]).write(to: url, options: .atomic)
+        telemetry.addEvent(timestamp: 11, globalPoint: center, type: .leftClick)
+        #expect(!telemetry.saveIfChanged(to: url))
+        #expect(try Data(contentsOf: url) == Data([42]))
+    }
+
     @Test("Incremental saves start with an empty file, then write only when something changed")
     func saveIfChanged() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")

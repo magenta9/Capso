@@ -1,6 +1,8 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import class SharedKit.RecordingOutputFile
+import struct SharedKit.DeliveryFileSnapshot
 
 /// Maps host clock times to times in the camera video, which starts when the screen
 /// recording does and leaves out the same pauses.
@@ -60,6 +62,7 @@ public final class CameraTrackRecorder: @unchecked Sendable {
     // Guarded by `lock`.
     private var mapper = CameraTimestampMapper()
     private var writer: AVAssetWriter?
+    private var output: RecordingOutputFile?
     private var input: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     /// The newest frame from before the origin was known.
@@ -67,7 +70,10 @@ public final class CameraTrackRecorder: @unchecked Sendable {
     private var hasWrittenFrames = false
     private var isClosed = false
 
-    public init(url: URL) {
+    private let onStart: (@Sendable (DeliveryFileSnapshot) -> Void)?
+
+    public init(url: URL, onStart: (@Sendable (DeliveryFileSnapshot) -> Void)? = nil) {
+        self.onStart = onStart
         self.url = url
     }
 
@@ -158,6 +164,9 @@ public final class CameraTrackRecorder: @unchecked Sendable {
             writer.add(input)
             let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input)
             guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+            guard let output = RecordingOutputFile(url) else { throw CocoaError(.fileWriteUnknown) }
+            self.output = output
+            if let file = DeliveryFileSnapshot(url), file.identity.id == output.id { onStart?(file) }
             writer.startSession(atSourceTime: .zero)
             self.writer = writer
             self.input = input
@@ -173,39 +182,42 @@ public final class CameraTrackRecorder: @unchecked Sendable {
 
     /// Returns the finished movie, or `nil` if there is nothing worth keeping.
     public func finish() async -> URL? {
-        guard let writer = close(keepingFrames: true) else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
+        await finishFile()?.currentURL
+    }
+
+    func finishFile() async -> DeliveryFileSnapshot? {
+        guard let (writer, output) = close(keepingFrames: true) else { return nil }
         if writer.status == .writing { await writer.finishWriting() }
-        if writer.status == .completed { return url }
+        guard let file = DeliveryFileSnapshot(url), file.identity.id == output.id else { return nil }
+        if writer.status == .completed { return file }
 
         NSLog("[Capso] Camera track didn't finish: %@", String(describing: writer.error))
         // What was written before a failure can usually still be played.
-        if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return url }
-        try? FileManager.default.removeItem(at: url)
+        if (try? await AVURLAsset(url: url).load(.isPlayable)) == true, file.currentURL != nil { return file }
+        file.removeIfCurrent()
         return nil
     }
 
     /// Stops recording and deletes the movie.
     public func discard() {
         _ = close(keepingFrames: false)
-        try? FileManager.default.removeItem(at: url)
     }
 
     /// Returns the writer if it still has to be finished.
-    private func close(keepingFrames: Bool) -> AVAssetWriter? {
+    private func close(keepingFrames: Bool) -> (AVAssetWriter, RecordingOutputFile)? {
         lock.withLock {
             isClosed = true
             earlyFrame = nil
-            defer { writer = nil; input = nil; adaptor = nil }
-            guard let writer else { return nil }
+            defer { writer = nil; output = nil; input = nil; adaptor = nil }
+            guard let writer, let output, output.isCurrent else { return nil }
             guard keepingFrames, hasWrittenFrames else {
+                guard hasWrittenFrames || output.identity == output.initialIdentity else { return nil }
                 if writer.status == .writing { writer.cancelWriting() }
+                if let identity = output.identity { _ = try? identity.removeIfCurrent(at: url) }
                 return nil
             }
             if writer.status == .writing { input?.markAsFinished() }
-            return writer
+            return (writer, output)
         }
     }
 }

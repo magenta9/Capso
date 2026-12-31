@@ -5,6 +5,15 @@ import Testing
 
 @Suite("CameraManager")
 struct CameraManagerTests {
+    @MainActor @Test("A disconnected selection reports failure instead of starting an empty preview")
+    func missingCamera() {
+        let manager = CameraManager()
+        manager.selectedDeviceID = "disconnected-camera"
+        #expect(throws: (any Error).self) { try manager.start() }
+        #expect(!manager.isRunning)
+        #expect(manager.currentFrame == nil)
+    }
+
     @Test("CameraClipShape has expected cases")
     func shapes() {
         let shapes: [CameraClipShape] = [.circle, .roundedRect]
