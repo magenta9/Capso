@@ -820,6 +820,44 @@ struct AppSettingsTests {
         #expect(!settings.translationTargetLanguage.isEmpty)
     }
 
+    @Test("An unset translation target follows the system independently of the application interface")
+    func translationTargetFollowsSystemLanguages() throws {
+        final class LanguageDefaults: UserDefaults {
+            var systemPreferences: [String: Any] = [:]
+
+            override func persistentDomain(forName domainName: String) -> [String: Any]? {
+                domainName == UserDefaults.globalDomain ? systemPreferences : super.persistentDomain(forName: domainName)
+            }
+        }
+
+        let domain = "test.translation.systemLanguage.\(UUID().uuidString)"
+        let defaults = try #require(LanguageDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let settings = AppSettings(defaults: defaults)
+        defaults.set(["ja"], forKey: "AppleLanguages")
+        for (identifier, target) in [
+            ("fr-CA", "fr"), ("zh-TW", "zh-Hant"), ("zh-HK", "zh-Hant"), ("zh-MO", "zh-Hant"),
+            ("zh-Hant-CN", "zh-Hant"), ("zh-Hans-TW", "zh-Hans"), ("zh-CN", "zh-Hans"),
+            ("pt-PT", "pt-BR"), ("uk-UA", "uk"), ("xx-YY", "en"),
+        ] {
+            defaults.systemPreferences = ["AppleLanguages": [identifier, "en-US"]]
+            #expect(settings.translationTargetLanguage == target, "\(identifier)")
+            #expect(defaults.persistentDomain(forName: domain)?["translationTargetLanguage"] == nil)
+        }
+
+        for invalid in [[] as [String], [""], [42]] as [Any] {
+            defaults.systemPreferences = ["AppleLanguages": invalid, "AppleLocale": "de_AT"]
+            #expect(settings.translationTargetLanguage == "de")
+        }
+        defaults.systemPreferences = ["AppleLocale": "zh_HK"]
+        #expect(settings.translationTargetLanguage == "zh-Hant")
+
+        settings.translationTargetLanguage = "es"
+        defaults.removeObject(forKey: "AppleLanguages")
+        defaults.systemPreferences = ["AppleLanguages": ["fr-CA"]]
+        #expect(AppSettings(defaults: defaults).translationTargetLanguage == "es")
+    }
+
     @Test("Default translationAutoCopy is true")
     func defaultTranslationAutoCopy() {
         let suite = "test.translationAutoCopy.default"
