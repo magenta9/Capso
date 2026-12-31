@@ -15,7 +15,7 @@ struct LongCaptureLayout {
     init(selection: CGRect, visibleFrame: CGRect, mode: Mode, error: String? = nil) {
         let margin = ScrollCaptureOverlayPlacement.defaultMargin
         let safe = visibleFrame.insetBy(dx: margin, dy: margin)
-        let width = min(mode == .scrolling ? 420 : 680, safe.width)
+        let width = min(mode == .scrolling ? 560 : 680, safe.width)
         let extra = error.map {
             let text = NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 12)])
             let bounds = text.boundingRect(

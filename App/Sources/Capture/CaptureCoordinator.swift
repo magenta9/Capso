@@ -1588,7 +1588,7 @@ final class CaptureCoordinator {
             guard let self, let overlay, self.scrollCaptureOverlay === overlay else { return }
             self.beginScrollingCaptureLoop(request: request)
         }
-        overlay.onDone = { [weak self, weak overlay] in
+        overlay.onStop = { [weak self, weak overlay] in
             guard let self, let overlay, self.scrollCaptureOverlay === overlay else { return }
             self.scrollCaptureController?.stop()
         }
@@ -1617,8 +1617,8 @@ final class CaptureCoordinator {
         scrollCaptureOverlay?.setCapturing(true)
 
         controller.start(
-            onProgress: { [weak self] progress in
-                guard let image = controller.currentMergedImage else { return }
+            onProgress: { [weak self, weak controller] progress in
+                guard let controller, let image = controller.currentMergedImage else { return }
                 Task { @MainActor in
                     guard let self, self.scrollCaptureController === controller else { return }
                     self.scrollCaptureOverlay?.updatePreview(
@@ -1626,9 +1626,11 @@ final class CaptureCoordinator {
                     )
                 }
             },
-            onComplete: { [weak self] image in
+            onComplete: { [weak self, weak controller] image in
+                guard let controller else { return }
                 Task { @MainActor in
                     guard let self, self.scrollCaptureController === controller else { return }
+                    let output = self.scrollCaptureOverlay?.output ?? .done
                     self.scrollCaptureOverlay?.close()
                     self.scrollCaptureOverlay = nil
                     self.scrollCaptureController = nil
@@ -1640,7 +1642,7 @@ final class CaptureCoordinator {
                             captureRect: captureRect,
                             displayID: displayID
                         )
-                        self.handleCaptureResult(result, request: request)
+                        self.finishScrollingCapture(result, request: request, output: output)
                     } else {
                         self.showToast(String(localized: "Scrolling capture failed. Select the area again and retry."),
                                        icon: "exclamationmark.triangle.fill", iconColor: .systemOrange)
@@ -1651,10 +1653,33 @@ final class CaptureCoordinator {
     }
 
     private func cancelScrollingCapture() {
-        scrollCaptureController?.stop()
+        if scrollCaptureOverlay?.output == nil { scrollCaptureController?.stop() }
         scrollCaptureOverlay?.close()
         scrollCaptureOverlay = nil
         scrollCaptureController = nil
+    }
+
+    private func finishScrollingCapture(_ capture: CaptureResult, request: CaptureRequest, output: ScrollCaptureOutput) {
+        guard output != .done else {
+            handleCaptureResult(capture, request: request)
+            return
+        }
+
+        // Direct actions use the final stitch and bypass the default editor, save and upload actions.
+        let result = captureResult(capture, source: request.source)
+        lastCaptureResult = result
+        let entryID = UUID()
+        historyCoordinator?.saveCapture(result: result, entryID: entryID)
+        if output == .savePNG {
+            saveScreenshotAs(result, from: nil, entryID: entryID, pasteboard: capturePasteboard, pngOnly: true)
+        } else if copyScreenshotToClipboard(result, entryID: entryID, pasteboard: capturePasteboard) {
+            showToast(String(localized: "Copied"), screen: screenFor(result: result))
+        } else {
+            let card = showQuickAccess(for: result, entryID: entryID, autoUpload: false, pasteboard: capturePasteboard)
+            card.delivery.fail(String(localized: "Could not copy the screenshot. Try Copy again or use Save As.")) {
+                [weak card] in card?.onCopy?()
+            }
+        }
     }
 
     private func performAreaCapture(rect: CGRect, screen: NSScreen, request: CaptureRequest? = nil) {

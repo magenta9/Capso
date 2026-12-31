@@ -2,6 +2,10 @@
 import AppKit
 import SwiftUI
 
+enum ScrollCaptureOutput {
+    case done, copy, savePNG
+}
+
 /// Persistent overlay shown during scrolling capture.
 @MainActor
 final class ScrollCaptureOverlay {
@@ -14,8 +18,9 @@ final class ScrollCaptureOverlay {
     private var keyEventTapRunLoopSource: CFRunLoopSource?
 
     var onStart: (() -> Void)?
-    var onDone: (() -> Void)?
+    var onStop: (() -> Void)?
     var onCancel: (() -> Void)?
+    var output: ScrollCaptureOutput? { viewModel.output }
 
     func show(selectionRect: CGRect, screen: NSScreen) {
         let rect = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
@@ -30,6 +35,12 @@ final class ScrollCaptureOverlay {
         viewModel.isCapturing = capturing
     }
 
+    func finish(_ output: ScrollCaptureOutput) {
+        guard viewModel.isCapturing, viewModel.output == nil, let onStop else { return }
+        viewModel.output = output
+        onStop()
+    }
+
     func updatePreview(image: CGImage, height: Int, frameCount: Int) {
         viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         viewModel.currentHeight = height
@@ -39,7 +50,7 @@ final class ScrollCaptureOverlay {
     func close() {
         onStart = nil
         onCancel = nil
-        onDone = nil
+        onStop = nil
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -183,7 +194,7 @@ final class ScrollCaptureOverlay {
             viewModel: viewModel,
             onStart: { [weak self] in self?.startCapture() },
             onCancel: { [weak self] in self?.onCancel?() },
-            onDone: { [weak self] in self?.onDone?() }
+            onFinish: { [weak self] in self?.finish($0) }
         ))
         panel.installSubtitleContent(hostingView)
 
@@ -249,6 +260,7 @@ final class ScrollCaptureViewModel {
     var currentHeight: Int = 0
     var frameCount: Int = 0
     var isCapturing: Bool = false
+    var output: ScrollCaptureOutput?
     var previewVisible = false
 
     var statusText: String {
@@ -268,7 +280,7 @@ struct ScrollCaptureControlsView: View {
     let viewModel: ScrollCaptureViewModel
     let onStart: () -> Void
     let onCancel: () -> Void
-    let onDone: () -> Void
+    let onFinish: (ScrollCaptureOutput) -> Void
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -289,16 +301,28 @@ struct ScrollCaptureControlsView: View {
                 viewModel.previewVisible.toggle()
             }
             .accessibilityValue(Text(viewModel.previewVisible ? "On" : "Off"))
-            Text(verbatim: viewModel.statusText)
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .fixedSize(horizontal: !compact, vertical: false)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .help(viewModel.statusText)
+            let status = viewModel.statusText
+            ViewThatFits(in: .horizontal) {
+                Text(verbatim: status)
+                if compact, viewModel.frameCount > 0 {
+                    Text(verbatim: "\(viewModel.currentHeight.formatted()) px")
+                }
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .fixedSize(horizontal: !compact, vertical: false)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(Text(verbatim: status))
+            .help(status)
             if viewModel.isCapturing {
-                LongCaptureButton("Done", "checkmark", compact: compact, color: SubtitlePalette.darkAccent, perform: onDone)
+                Group {
+                    LongCaptureButton("Copy", "doc.on.doc", compact: compact) { onFinish(.copy) }
+                    LongCaptureButton("Save PNG…", "square.and.arrow.down", compact: compact) { onFinish(.savePNG) }
+                    LongCaptureButton("Done", "checkmark", compact: compact, color: SubtitlePalette.darkAccent) { onFinish(.done) }
+                }
+                .disabled(viewModel.output != nil)
             } else {
                 LongCaptureButton("Start Capture", "play.fill", compact: compact, color: SubtitlePalette.startCaptureGreen, perform: onStart)
             }

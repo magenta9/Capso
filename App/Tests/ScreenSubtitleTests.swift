@@ -183,6 +183,7 @@ final class ScreenSubtitleTests: XCTestCase {
         let panel = NSPanel(contentRect: bar, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         defer { panel.orderOut(nil) }
         var actions: [String] = []
+        var outputs: [ScrollCaptureOutput] = []
         panel.installSubtitleContent(NSHostingView(rootView: ScrollCaptureControlsView(
             viewModel: model,
             onStart: {
@@ -190,7 +191,7 @@ final class ScreenSubtitleTests: XCTestCase {
                 model.isCapturing = true
             },
             onCancel: { actions.append("cancel") },
-            onDone: { actions.append("done") }
+            onFinish: { outputs.append($0) }
         )))
         panel.orderFrontRegardless()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -212,9 +213,12 @@ final class ScreenSubtitleTests: XCTestCase {
         XCTAssertTrue(model.previewVisible)
         try click(x: 60)
         XCTAssertFalse(model.previewVisible)
+        try click(x: bar.width - 96)
+        try click(x: bar.width - 60)
         try click(x: bar.width - 24)
         try click(x: 24)
-        XCTAssertEqual(actions, ["start", "done", "cancel"])
+        XCTAssertEqual(actions, ["start", "cancel"])
+        XCTAssertEqual(outputs, [.copy, .savePNG, .done])
     }
 
     func testControlsAndPreviewStayOnTheSelectedDisplay() {

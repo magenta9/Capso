@@ -1,6 +1,8 @@
 import KeyboardShortcuts
 import CaptureKit
+import HistoryKit
 import SharedKit
+import UniformTypeIdentifiers
 import AppKit
 @testable import ShareKit
 import XCTest
@@ -25,7 +27,7 @@ final class CaptureSelectionActionTests: XCTestCase {
         func stop() { stops += 1 }
     }
 
-    private func makeCoordinator() throws -> (CaptureCoordinator, CGImage) {
+    private func makeCoordinator(pasteboard: NSPasteboard = .general) throws -> (CaptureCoordinator, CGImage, AppSettings) {
         let suite = "CaptureSelectionActionTests.\(UUID())"
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -35,14 +37,14 @@ final class CaptureSelectionActionTests: XCTestCase {
         settings.cloudShareAutoUploadEnabled = false
         settings.playShutterSound = false
         settings.openEditorAfterCapture = false
-        let owner = CaptureCoordinator(settings: settings)
+        let owner = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
         let context = try XCTUnwrap(CGContext(
             data: nil, width: 800, height: 600, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         let image = try XCTUnwrap(context.makeImage())
         owner.captureDisplay = { _ in image }
-        return (owner, image)
+        return (owner, image, settings)
     }
 
     private func selection(in owner: CaptureCoordinator) async throws -> CaptureOverlayWindow {
@@ -51,7 +53,7 @@ final class CaptureSelectionActionTests: XCTestCase {
     }
 
     func testCancelShareAndColorPickerNeverUploadTheNextFullscreenOrScrollingCapture() async throws {
-        let (owner, image) = try makeCoordinator()
+        let (owner, image, _) = try makeCoordinator()
         let screen = try XCTUnwrap(NSScreen.main)
         let rect = CGRect(x: 100, y: 100, width: 320, height: 180)
         let cloud = DelayedUploadDestination()
@@ -78,7 +80,7 @@ final class CaptureSelectionActionTests: XCTestCase {
         try await selection(in: owner).onAreaSelected?(rect, screen)
         let overlay = try XCTUnwrap(owner.scrollCaptureOverlay)
         overlay.onStart?()
-        overlay.onDone?()
+        overlay.finish(.done)
         source.finish?(image)
         try await cloud.waitFor("scroll result") { owner.lastCaptureResult?.mode == .scrolling }
         try await Task.sleep(for: .milliseconds(120))
@@ -92,8 +94,141 @@ final class CaptureSelectionActionTests: XCTestCase {
         XCTAssertEqual(owner.pendingAction, .default)
     }
 
+    private func finishScroll(_ owner: CaptureCoordinator, image: CGImage, output: ScrollCaptureOutput) async throws {
+        let source = ScrollSource()
+        owner.makeScrollCapture = { _ in source }
+        let screen = try XCTUnwrap(NSScreen.main)
+        owner.captureScrolling()
+        try await selection(in: owner).onAreaSelected?(CGRect(x: 100, y: 100, width: 320, height: 180), screen)
+        let controls = try XCTUnwrap(owner.scrollCaptureOverlay)
+        controls.onStart?()
+        let preview = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 320, height: 180)))
+        controls.updatePreview(image: preview, height: preview.height, frameCount: 1)
+        controls.finish(output)
+        controls.finish(.done)
+        XCTAssertEqual(source.stops, 1)
+        XCTAssertNil(owner.lastCaptureResult)
+        source.finish?(image)
+        source.finish?(preview)
+        for _ in 0..<100 where owner.scrollCaptureOverlay != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(owner.scrollCaptureOverlay)
+        XCTAssertTrue(owner.lastCaptureResult?.image === image)
+        XCTAssertEqual(owner.lastCaptureResult?.mode, .scrolling)
+    }
+
+    func testScrollCopyUsesFinalImageAndRecordsOnceWithoutAutoUploadOrPreview() async throws {
+        let board = NSPasteboard.withUniqueName()
+        let (owner, image, settings) = try makeCoordinator(pasteboard: board)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("capso-scroll-\(UUID().uuidString)")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let cloud = DelayedUploadDestination()
+        defer {
+            owner.closeAllQuickAccess()
+            owner.historyCoordinator = nil
+            cloud.releaseAll()
+            board.releaseGlobally()
+        }
+        settings.screenshotShowPreview = true
+        settings.screenshotClipboardFormat = .tiff
+        settings.cloudShareAutoUploadEnabled = true
+        settings.historyEnabled = true
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: directory))
+        owner.historyCoordinator = history
+        owner.shareCoordinator = ShareCoordinator(pasteboard: board, destination: cloud)
+        try await finishScroll(owner, image: image, output: .copy)
+        try await cloud.waitFor("scroll history") { !history.entries.isEmpty }
+        history.loadEntries()
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries.first?.imageHeight, image.height)
+        XCTAssertTrue(cloud.keys.isEmpty)
+        XCTAssertFalse(owner.hasQuickAccess)
+        let data = try XCTUnwrap(board.data(forType: .tiff))
+        XCTAssertEqual(NSBitmapImageRep(data: data)?.pixelsHigh, image.height)
+    }
+
+    func testDirectScrollSaveWritesOnePNGWithoutTheDefaultFileOrClipboardActions() async throws {
+        let board = NSPasteboard.withUniqueName()
+        let (owner, image, settings) = try makeCoordinator(pasteboard: board)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer {
+            owner.closeAllQuickAccess()
+            board.releaseGlobally()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        settings.screenshotShowPreview = true
+        settings.screenshotAutoSave = true
+        settings.setExportLocation(folder)
+        settings.screenshotAutoCopy = true
+        settings.screenshotClipboardContent = .filePath
+        settings.screenshotOutputFormat = .jpeg
+        board.setString("existing", forType: .string)
+        let file = folder.appendingPathComponent("Long.png")
+        owner.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            XCTAssertEqual(panel.allowedContentTypes, [.png])
+            XCTAssertFalse(panel.showsContentTypes)
+            return file
+        })
+        try await finishScroll(owner, image: image, output: .savePNG)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["Long.png"])
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        XCTAssertEqual(CGImageSourceCreateImageAtIndex(source, 0, nil)?.height, image.height)
+        XCTAssertEqual(board.string(forType: .string), "existing")
+        XCTAssertFalse(owner.hasQuickAccess)
+    }
+
+    func testScrollSaveOffersOnlyPNGAndProtectsTheResultAfterFailureOrCancel() async throws {
+        for cancel in [false, true] {
+            let board = NSPasteboard.withUniqueName()
+            let (owner, image, settings) = try makeCoordinator(pasteboard: board)
+            let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let file = base.appendingPathExtension("PNG")
+            let other = base.appendingPathExtension("jpg")
+            defer {
+                owner.closeAllQuickAccess()
+                board.releaseGlobally()
+                try? FileManager.default.removeItem(at: file)
+                try? FileManager.default.removeItem(at: other)
+            }
+            settings.screenshotOutputFormat = .jpeg
+            settings.quickAccessAutoClose = false
+            var choices = 0
+            owner.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { panel in
+                choices += 1
+                XCTAssertEqual(panel.allowedContentTypes, [.png])
+                XCTAssertTrue(panel.nameFieldStringValue.lowercased().hasSuffix(".png"))
+                if cancel { return nil }
+                return choices == 1 ? other : file
+            })
+            let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+            try await finishScroll(owner, image: image, output: .savePNG)
+            XCTAssertEqual(choices, 1)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: other.path))
+            XCTAssertTrue(owner.hasQuickAccess)
+            let card = try XCTUnwrap(NSApp.windows.compactMap { $0 as? QuickAccessWindow }.first {
+                !$0.isClosing && !existing.contains(ObjectIdentifier($0))
+            })
+            if cancel {
+                XCTAssertFalse(card.delivery.holdsCard)
+                card.onCopy?()
+                XCTAssertNotNil(board.data(forType: .png))
+            } else {
+                XCTAssertNotNil(card.delivery.failure)
+                card.delivery.retry()
+                XCTAssertEqual(choices, 2)
+                let source = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+                XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+                XCTAssertEqual(CGImageSourceCreateImageAtIndex(source, 0, nil)?.height, image.height)
+                XCTAssertNil(board.data(forType: .png))
+            }
+            XCTAssertFalse(owner.hasQuickAccess)
+            XCTAssertEqual(settings.screenshotOutputFormat, .jpeg)
+        }
+    }
+
     func testScrollControlsOwnOneCaptureUntilCancellationAndIgnoreLateFrames() async throws {
-        let (owner, image) = try makeCoordinator()
+        let (owner, image, _) = try makeCoordinator()
         let screen = try XCTUnwrap(NSScreen.main)
         let rect = CGRect(x: 100, y: 100, width: 320, height: 180)
         let source = ScrollSource()
