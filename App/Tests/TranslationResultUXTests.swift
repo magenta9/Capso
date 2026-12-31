@@ -26,6 +26,36 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertLessThan(TranslationResultWindow.preferredHeight(for: "Hello"), 400)
     }
 
+    func testSelectionStaysOnTriggerDisplayWhenDisplaysAreRearranged() throws {
+        let primary = NSRect(x: 0, y: 0, width: 1500, height: 1000)
+        let secondary = NSRect(x: -1300, y: 150, width: 1300, height: 900)
+        let pointer = NSPoint(x: -900, y: 750)
+        let source = try XCTUnwrap(SelectedTextAnchor(point: pointer, displays: [(1, primary), (2, secondary)]))
+        XCTAssertEqual(source.displayID, 2)
+        XCTAssertEqual(source.rect(in: secondary)?.origin, pointer)
+
+        let moved = NSRect(x: 1500, y: -100, width: 1300, height: 900)
+        let anchor = try XCTUnwrap(source.rect(in: moved))
+        XCTAssertEqual(anchor.origin, NSPoint(x: 1900, y: 500))
+        let card = TranslationResultWindow.positionedFrame(
+            size: NSSize(width: 400, height: 220), anchor: anchor, visibleFrame: moved, position: .belowSelection
+        )
+        XCTAssertTrue(moved.contains(card))
+        XCTAssertEqual(card.maxY, anchor.minY - 12)
+    }
+
+    func testMissingSelectionDisplayDropsStaleCoordinates() throws {
+        let screen = NSRect(x: 0, y: 0, width: 1400, height: 900)
+        let source = try XCTUnwrap(SelectedTextAnchor(point: NSPoint(x: 40, y: 500), displays: [(2, screen)]))
+        let anchor = source.rect(in: nil)
+        XCTAssertNil(anchor)
+        let card = TranslationResultWindow.positionedFrame(
+            size: NSSize(width: 400, height: 220), anchor: anchor, visibleFrame: screen, position: .belowSelection
+        )
+        XCTAssertEqual(card.midX, screen.midX)
+        XCTAssertEqual(card.midY, screen.midY)
+    }
+
     func testLongTranslationCapsAtScrollableCardHeight() {
         let longText = String(repeating: "A sentence that needs translation. ", count: 100)
 

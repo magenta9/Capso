@@ -11,6 +11,22 @@ import TranslationKit
 
 private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "Translation")
 
+struct SelectedTextAnchor {
+    let displayID: CGDirectDisplayID
+    private let offset: NSPoint
+
+    init?(point: NSPoint, displays: [(id: CGDirectDisplayID, frame: NSRect)]) {
+        guard let display = displays.first(where: { NSMouseInRect(point, $0.frame, false) }) else { return nil }
+        displayID = display.id
+        offset = NSPoint(x: point.x - display.frame.minX, y: point.y - display.frame.minY)
+    }
+
+    func rect(in frame: NSRect?) -> NSRect? {
+        guard let frame else { return nil }
+        return NSRect(x: frame.minX + offset.x, y: frame.minY + offset.y, width: 1, height: 1)
+    }
+}
+
 struct TranslationRequestGeneration {
     private var current: UUID?
 
@@ -66,10 +82,14 @@ final class TranslationCoordinator {
     }
 
     func translateSelectedText() {
+        let source = SelectedTextAnchor(
+            point: NSEvent.mouseLocation,
+            displays: NSScreen.screens.map { ($0.displayID, $0.frame) }
+        )
         if !settings.translationOnboardingShown {
-            showOnboarding { [weak self] in self?.beginSelectedTextFlow() }
+            showOnboarding { [weak self] in self?.beginSelectedTextFlow(source: source) }
         } else {
-            beginSelectedTextFlow()
+            beginSelectedTextFlow(source: source)
         }
     }
 
@@ -316,7 +336,7 @@ final class TranslationCoordinator {
         resultWindow = nil
     }
 
-    private func beginSelectedTextFlow() {
+    private func beginSelectedTextFlow(source: SelectedTextAnchor?) {
         let requestID = beginTranslationRequest()
         translationTask = Task { [weak self] in
             guard let self else { return }
@@ -340,11 +360,11 @@ final class TranslationCoordinator {
 
             guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
             let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
-            let (anchor, screen) = Self.mouseAnchor()
+            let screen = NSScreen.screens.first { $0.displayID == source?.displayID }
             showLoadingResult(
                 regions: [region],
                 target: settings.translationTargetLanguage,
-                anchor: anchor,
+                anchor: source?.rect(in: screen?.frame),
                 anchorScreen: screen
             )
             translationTask = nil
@@ -404,12 +424,6 @@ final class TranslationCoordinator {
         guard translationGeneration.isCurrent(requestID) else { return }
         translationTask = nil
         translationGeneration.invalidate()
-    }
-
-    private static func mouseAnchor() -> (NSRect, NSScreen?) {
-        let point = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }
-        return (NSRect(x: point.x, y: point.y, width: 1, height: 1), screen)
     }
 
     /// Fetches the authoritative list of target language BCP-47 codes from
