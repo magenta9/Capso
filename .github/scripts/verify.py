@@ -34,7 +34,8 @@ def run(*args, log=None):
         status = subprocess.run(args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
     if status.returncode:
         lines = log.read_text(errors="replace").splitlines()
-        errors = [line for line in lines if ": error:" in line or line.startswith("error:")]
+        errors = [line for line in lines[:-12]
+                  if ": error:" in line or line.startswith("error:") or " recorded an issue " in line]
         print("\n".join(errors[-25:] + lines[-12:]), file=sys.stderr)
         status.check_returncode()
 
