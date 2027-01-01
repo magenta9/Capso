@@ -228,6 +228,33 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
     }
 
+    func testEscapeCancelsSetupOnlyWhenSentToTheRecordingWindow() async throws {
+        let suiteName = "RecordingSelectionModeTests.\(UUID().uuidString)"
+        let other = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+                            styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
+        defer {
+            other.orderOut(nil)
+            closeRecordingSelectionWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.startFullScreenRecordingFlow()
+        func toolbar() -> RecordingToolbarWindow? {
+            NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible }
+        }
+        for _ in 0..<100 where toolbar() == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let window = try XCTUnwrap(toolbar())
+        other.orderFrontRegardless()
+        NSApp.sendEvent(try makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: other.windowNumber))
+        await Task.yield()
+        XCTAssertTrue(coordinator.isPreparingRecording)
+        NSApp.sendEvent(try makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: window.windowNumber))
+        for _ in 0..<100 where coordinator.isPreparingRecording { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(coordinator.isPreparingRecording)
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testLostMicrophoneDuringCountdownReturnsToSetupAndAllowsReconnection() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

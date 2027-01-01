@@ -119,6 +119,8 @@ final class RecordingToolbarWindow: NSPanel {
     }
 
     override func keyDown(with event: NSEvent) {
+        // AppKit can forward a key from another nonactivating panel to this responder.
+        guard CaptureKeyboard.accepts(event.window, for: self) else { return }
         if event.keyCode == 53 {
             onCancelAction()
             return

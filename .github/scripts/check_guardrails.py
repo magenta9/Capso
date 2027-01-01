@@ -132,7 +132,8 @@ def check(audit=False):
                     line = text.count("\n", 0, match.start()) + 1
                     yield f"{path.relative_to(ROOT)}:{line}: {key!r} missing in {name}.xcstrings"
             if audit:
-                if "CGEvent.tapCreate(" in text and "tapDisabledByTimeout" not in text:
+                if ("CGEvent.tapCreate(" in text and "tapDisabledByTimeout" not in text
+                        and "CaptureKeyboard.isKeyDown(" not in text):
                     print(f"{path.relative_to(ROOT)}: check event tap recovery")
                 if (re.search(r"class\s+\w+\s*:\s*NSPanel\b", text) and "NSHostingView(" in text
                         and "installContent(" not in text and "sizingOptions" not in text):

@@ -643,8 +643,8 @@ final class RecordingCoordinator {
             escEventTapRunLoopSource = nil
         }
         if let tap = escEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
             escEventTap = nil
+            CGEvent.tapEnable(tap: tap, enable: false)
         }
     }
 
@@ -659,13 +659,14 @@ final class RecordingCoordinator {
             options: .defaultTap,
             eventsOfInterest: eventMask,
             callback: { _, type, event, refcon in
-                guard type == .keyDown,
-                      event.getIntegerValueField(.keyboardEventKeycode) == 53,
-                      let refcon else {
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let coordinator = Unmanaged<RecordingCoordinator>.fromOpaque(refcon).takeUnretainedValue()
+                guard CaptureKeyboard.isKeyDown(type, resume: {
+                    if let tap = coordinator.escEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                }), event.getIntegerValueField(.keyboardEventKeycode) == 53 else {
                     return Unmanaged.passUnretained(event)
                 }
 
-                let coordinator = Unmanaged<RecordingCoordinator>.fromOpaque(refcon).takeUnretainedValue()
                 guard MainActor.assumeIsolated({ coordinator.handlesEscape(in: NSApp.keyWindow) }) else {
                     return Unmanaged.passUnretained(event)
                 }

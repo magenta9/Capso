@@ -4,6 +4,14 @@ import AppKit
 /// A key sent to a Capso window belongs to that window alone.
 @MainActor
 enum CaptureKeyboard {
+    // Both taps are attached to the main run loop. Disable notifications carry no key.
+    nonisolated static func isKeyDown(_ type: CGEventType, resume: @MainActor () -> Void) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            MainActor.assumeIsolated { resume() }
+        }
+        return type == .keyDown
+    }
+
     static func accepts(_ target: NSWindow?, for windows: NSWindow?...) -> Bool {
         guard let target else { return true }
         return windows.contains { $0 === target }

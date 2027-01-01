@@ -31,6 +31,19 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         XCTAssertEqual(harness.recordedFormats(), [.gif])
     }
 
+    func testReturnRoutedFromAnotherPanelDoesNotStartRecording() throws {
+        let harness = try makeHarness()
+        defer { harness.cleanUp() }
+        let other = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+                            styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
+        other.orderFrontRegardless()
+        defer { other.orderOut(nil) }
+        let event = try makeReturnEvent(modifierFlags: [], windowNumber: other.windowNumber)
+        XCTAssertTrue(event.window === other)
+        harness.window.keyDown(with: event)
+        XCTAssertTrue(harness.recordedFormats().isEmpty)
+    }
+
     private func makeHarness() throws -> RecordingToolbarHarness {
         let suiteName = "RecordingToolbarShortcutTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

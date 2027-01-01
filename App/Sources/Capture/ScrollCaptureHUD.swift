@@ -64,8 +64,8 @@ final class ScrollCaptureOverlay {
             keyEventTapRunLoopSource = nil
         }
         if let tap = keyEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
             keyEventTap = nil
+            CGEvent.tapEnable(tap: tap, enable: false)
         }
         borderWindow?.orderOut(nil)
         borderWindow = nil
@@ -122,8 +122,11 @@ final class ScrollCaptureOverlay {
             options: .defaultTap,
             eventsOfInterest: eventMask,
             callback: { _, type, event, refcon in
-                guard type == .keyDown,
-                      let refcon else {
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let overlay = Unmanaged<ScrollCaptureOverlay>.fromOpaque(refcon).takeUnretainedValue()
+                guard CaptureKeyboard.isKeyDown(type, resume: {
+                    if let tap = overlay.keyEventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                }) else {
                     return Unmanaged.passUnretained(event)
                 }
 
@@ -132,7 +135,6 @@ final class ScrollCaptureOverlay {
                     return Unmanaged.passUnretained(event)
                 }
 
-                let overlay = Unmanaged<ScrollCaptureOverlay>.fromOpaque(refcon).takeUnretainedValue()
                 // The tap runs on the main run loop and must decide before consuming the key.
                 guard MainActor.assumeIsolated({ overlay.handlesKeys(in: NSApp.keyWindow) }) else {
                     return Unmanaged.passUnretained(event)
