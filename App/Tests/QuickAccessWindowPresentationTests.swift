@@ -217,13 +217,27 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
         }
 
+        // Check focus at presentation. A later capture can legitimately take it during entrance.
         window.show()
-        settleRunLoop(for: 0.4)
-
         XCTAssertTrue(window.isVisible)
         XCTAssertTrue(window.isKeyWindow)
-        settleRunLoop(for: 0.3)
-        XCTAssertTrue(window.isVisible)
+
+        let (next, nextSuite) = try makeWindow(autoClose: false, position: .bottomLeft)
+        defer {
+            next.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: nextSuite)
+        }
+        next.show()
+        XCTAssertTrue(next.isVisible)
+        XCTAssertTrue(next.isKeyWindow)
+        XCTAssertFalse(window.isKeyWindow)
+
+        let deadline = Date().addingTimeInterval(2)
+        while (!window.canFollowPointer || !next.canFollowPointer) && Date() < deadline {
+            settleRunLoop(for: 0.01)
+        }
+        XCTAssertTrue(window.canFollowPointer, "The first card should remain visible and ready after losing focus")
+        XCTAssertTrue(next.canFollowPointer)
     }
 
     func testFollowingWaitsForEntranceAndSavePanel() throws {
