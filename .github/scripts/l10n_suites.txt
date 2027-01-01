@@ -3,3 +3,4 @@ QuickAccessSettingsLayoutTests
 ScreenSubtitleTests
 SettingsSearchTests
 TranslationResultUXTests
+VerificationEnvironmentTests

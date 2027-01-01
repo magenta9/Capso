@@ -7,7 +7,7 @@ options:
   xcodeVersion: "26.0"
   generateEmptyDirectories: true
   groupSortPosition: top
-  defaultLocalization: en
+  developmentLanguage: en
 
 settings:
   base:
@@ -21,6 +21,7 @@ settings:
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     MARKETING_VERSION: "1.6.1"
     CURRENT_PROJECT_VERSION: "85"
+    CAPSO_BUNDLE_ID: com.awesomemacapps.capso
 
 packages:
   SharedKit:
@@ -77,7 +78,7 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso
+        PRODUCT_BUNDLE_IDENTIFIER: $(CAPSO_BUNDLE_ID)
         INFOPLIST_FILE: App/Resources/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Entitlements/Capso.entitlements
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
@@ -145,7 +146,7 @@ targets:
       - package: SubtitleKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(CAPSO_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: "$(TEST_HOST)"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Capso.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Capso"
