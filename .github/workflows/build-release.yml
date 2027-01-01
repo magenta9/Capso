@@ -7,12 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       create_release:
-        description: 'Create draft GitHub Release'
+        description: 'Sign a selected v* tag and create a draft GitHub Release'
+        type: boolean
         required: false
-        default: 'false'
+        default: false
 
 jobs:
   build:
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.create_release)) &&
+      (github.repository == 'lzhgus/Capso' ||
+       (github.repository == 'magenta9/Capso' && vars.CAPSO_RELEASE_REPOSITORY == github.repository))
     runs-on: macos-26
     permissions:
       contents: write
@@ -24,6 +30,15 @@ jobs:
       NOTARIZE_PASSWORD: ${{ secrets.NOTARIZE_PASSWORD }}
 
     steps:
+      - name: Extract version from tag
+        id: version
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/v* ]] || exit 1
+          VERSION="${GITHUB_REF#refs/tags/v}"
+          [[ "$VERSION" =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || exit 1
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -94,17 +109,6 @@ jobs:
 
           # Sanity check
           security find-identity -v -p codesigning "$KEYCHAIN_PATH"
-
-      - name: Extract version from tag
-        id: version
-        run: |
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          else
-            VERSION="dev-$(git rev-parse --short HEAD)"
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Version: $VERSION"
 
       - name: Archive (Release, Developer ID, hardened runtime)
         run: |
@@ -325,7 +329,7 @@ jobs:
           gh release edit "v${VERSION}" --notes-file "$RUNNER_TEMP/release-body.md"
 
       - name: Update Homebrew tap
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'lzhgus/Capso' && startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
@@ -381,7 +385,7 @@ jobs:
           git push
 
       - name: Update Sparkle appcast on gh-pages
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'lzhgus/Capso' && startsWith(github.ref, 'refs/tags/v')
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
           GH_TOKEN: ${{ github.token }}

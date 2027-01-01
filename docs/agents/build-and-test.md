@@ -43,3 +43,9 @@ python3 -B .github/scripts/verify.py --results "build/verification-$(date +%Y%m%
 Provide a new results path **before** the mode to retain logs, package reports, test identifiers and `.xcresult` bundles. Without this option the runner cleans its temporary output on exit. Inspect reports for private data before sharing them.
 
 CI runs the quick checks followed by independent package, App, Release and language jobs. A Markdown-only change can skip the workflow. Swift CodeQL runs on its scheduled or manual workflow. Record the actual checks on the candidate commit. Use `release` above for build verification and keep the signed publishing workflow separate.
+
+## Publishing boundary
+
+The [signed release workflow](../../.github/workflows/build-release.yml) is disabled by default on this fork. Only `magenta9/Capso` can opt in by setting the Actions variable `CAPSO_RELEASE_REPOSITORY` to `magenta9/Capso`. Once enabled, pushing a version tag such as `v1.6.1` or manually selecting that tag with `create_release` checked starts signing, notarization and GitHub draft creation. Branches and pull requests do not qualify.
+
+Only `lzhgus/Capso` can run the Homebrew and Sparkle publication steps. The app's update feed is independent of these workflow gates. Validate changes to the gates with offline event fixtures. Keep signing credentials out of verification runs.
