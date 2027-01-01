@@ -77,7 +77,7 @@ struct SquareCenterLockShortcutTests {
         let shortcut = try #require(SquareCenterLockShortcut(event: event))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_X))
-        #expect(shortcut.displayCharacter == "X")
+        try checkLayoutLabel(shortcut, event: event)
     }
 
     @Test("Recording punctuation uses the unshifted glyph")
@@ -90,7 +90,7 @@ struct SquareCenterLockShortcutTests {
         let shortcut = try #require(SquareCenterLockShortcut(event: event))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Semicolon))
-        #expect(shortcut.displayCharacter == ";")
+        try checkLayoutLabel(shortcut, event: event)
     }
 
     @Test("Recording a symbol key uses the unshifted glyph")
@@ -103,7 +103,7 @@ struct SquareCenterLockShortcutTests {
         let shortcut = try #require(SquareCenterLockShortcut(event: event))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Minus))
-        #expect(shortcut.displayCharacter == "-")
+        try checkLayoutLabel(shortcut, event: event)
     }
 
     @Test("Recording while Shift is held still stores the unshifted punctuation glyph")
@@ -116,7 +116,8 @@ struct SquareCenterLockShortcutTests {
         let shortcut = try #require(SquareCenterLockShortcut(event: event))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Semicolon))
-        #expect(shortcut.displayCharacter == ";")
+        try checkLayoutLabel(shortcut, event: event)
+        #expect(shortcut.matches(event))
     }
 
     @Test("Recording a function key uses its F-number label")
@@ -205,6 +206,12 @@ struct SquareCenterLockShortcutTests {
 
         #expect(restored.keyCode == UInt16(kVK_ANSI_X))
         #expect(restored.displayCharacter == "X")
+    }
+
+    private func checkLayoutLabel(_ shortcut: SquareCenterLockShortcut, event: NSEvent) throws {
+        // A physical ANSI key can produce another glyph, such as ；, in the active layout.
+        let unshifted = try #require(event.characters(byApplyingModifiers: []))
+        #expect(shortcut.displayCharacter == unshifted.uppercased())
     }
 
     private func makeKeyEvent(
