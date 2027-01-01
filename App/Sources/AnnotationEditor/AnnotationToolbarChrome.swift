@@ -158,7 +158,7 @@ struct SteppedSlider: View {
 
     /// Receive the initial press even in a non-key panel, and keep tracking
     /// outside the track without making the slider first responder.
-    private struct MouseInput: NSViewRepresentable {
+    struct MouseInput: NSViewRepresentable {
         let onMove: (CGFloat) -> Void
 
         func makeNSView(context: Context) -> InputView { InputView() }

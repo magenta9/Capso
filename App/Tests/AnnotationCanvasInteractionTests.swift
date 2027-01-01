@@ -796,23 +796,28 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         let window = try makeEditor()
         defer { window.close() }
         window.show()
-        pumpRunLoop()
         let content = try XCTUnwrap(window.contentView)
-        let canvas = try XCTUnwrap(content.firstSubview(of: AnnotationCanvasNSView.self))
+        pumpRunLoop(until: { window.firstResponder is AnnotationCanvasNSView })
+        let canvas = try XCTUnwrap(window.firstResponder as? AnnotationCanvasNSView)
         canvas.annotationClipboard = AnnotationClipboard()
         let object = RectangleObject(rect: CGRect(x: 100, y: 100, width: 50, height: 40))
         window.document.addObject(object)
-        func sliderAnchor(in view: NSView) -> NSView? {
-            if view is FloatingTooltipAnchorView, view.bounds.width == 92 { return view }
-            return view.subviews.lazy.compactMap(sliderAnchor).first
+        func activeSlider() -> NSView? {
+            content.layoutSubtreeIfNeeded()
+            guard let input = content.firstSubview(of: SteppedSlider.MouseInput.InputView.self),
+                  input.onMove != nil, !input.visibleRect.isEmpty else { return nil }
+            let center = NSPoint(x: input.bounds.midX, y: input.bounds.midY)
+            return content.hitTest(input.convert(center, to: content.superview)) === input ? input : nil
         }
-        let slider = try XCTUnwrap(sliderAnchor(in: content))
+        pumpRunLoop(until: { activeSlider() != nil })
+        let slider = try XCTUnwrap(activeSlider())
         let frame = slider.convert(slider.bounds, to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
             let point = NSPoint(x: type == .leftMouseDown ? frame.midX : frame.maxX - 5, y: frame.midY)
             NSApp.sendEvent(mouseEvent(type, at: point, windowNumber: window.windowNumber))
             pumpRunLoop()
         }
+        pumpRunLoop(until: { object.style.lineWidth > 3 })
         XCTAssertGreaterThan(object.style.lineWidth, 3)
         XCTAssertTrue(window.firstResponder === canvas)
 

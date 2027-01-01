@@ -29,7 +29,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             character: "c",
             keyCode: 8,
             modifiers: [.command, .shift],
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber
+            windowNumber: try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow).windowNumber
         )
         NSApp.sendEvent(event)
 
@@ -477,19 +477,19 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
                 canvas.mouseDown(with: down)
                 canvas.mouseDragged(with: drag)
                 let corner = try XCTUnwrap(canvas.previewDragStart)
-                try sendLockKey(.keyDown, shortcut)
-                try sendLockKey(.keyDown, shortcut, isRepeat: true)
+                try sendLockKey(to: canvas, .keyDown, shortcut)
+                try sendLockKey(to: canvas, .keyDown, shortcut, isRepeat: true)
                 let preview = try XCTUnwrap(canvas.previewDrag)
                 XCTAssertEqual((preview.start.x + preview.end.x) / 2, corner.x, accuracy: 0.001)
                 XCTAssertEqual((preview.start.y + preview.end.y) / 2, corner.y, accuracy: 0.001)
                 XCTAssertEqual(toolbar.annotationOverlay?.session?.currentTool, .rectangle)
-                try sendLockKey(.keyUp, shortcut)
+                try sendLockKey(to: canvas, .keyUp, shortcut)
                 XCTAssertEqual(canvas.previewDragStart, corner)
 
-                try sendLockKey(.keyDown, shortcut)
-                try sendLockKey(.flagsChanged, shortcut, modifiers: [])
-                try sendLockKey(.keyUp, shortcut, modifiers: [])
-                try sendLockKey(.flagsChanged, shortcut)
+                try sendLockKey(to: canvas, .keyDown, shortcut)
+                try sendLockKey(to: canvas, .flagsChanged, shortcut, modifiers: [])
+                try sendLockKey(to: canvas, .keyUp, shortcut, modifiers: [])
+                try sendLockKey(to: canvas, .flagsChanged, shortcut)
                 XCTAssertEqual(canvas.previewDragStart, corner)
                 canvas.mouseUp(with: up)
                 canvas.document?.clearSelection()
@@ -525,8 +525,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, in: canvas, modifiers: []))
             let text = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
             XCTAssertEqual(toolbar.annotationOverlay?.isTextViewFocused, true)
-            try sendLockKey(.keyDown, .default)
-            try sendLockKey(.keyUp, .default)
+            try sendLockKey(to: canvas, .keyDown, .default)
+            try sendLockKey(to: canvas, .keyUp, .default)
             XCTAssertEqual(text.string, "C")
             XCTAssertEqual(canvas.currentTool, .text)
         }
@@ -542,9 +542,9 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             selection.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: selection))
             let corner = CGRect(x: 50, y: 50, width: 40, height: 40)
             XCTAssertEqual(preview, corner)
-            try sendLockKey(.keyDown, .default)
+            try sendLockKey(to: selection, .keyDown, .default)
             XCTAssertEqual(preview, CGRect(x: 10, y: 10, width: 80, height: 80))
-            try sendLockKey(.keyUp, .default)
+            try sendLockKey(to: selection, .keyUp, .default)
             XCTAssertEqual(preview, corner)
             selection.mouseUp(with: try mouse(.leftMouseUp, at: end, in: selection))
         }
@@ -575,13 +575,13 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
     }
 
     private func sendLockKey(
-        _ type: NSEvent.EventType, _ shortcut: SquareCenterLockShortcut,
+        to view: NSView, _ type: NSEvent.EventType, _ shortcut: SquareCenterLockShortcut,
         modifiers: NSEvent.ModifierFlags = .shift, isRepeat: Bool = false
     ) throws {
         let character = type == .flagsChanged ? "" : shortcut.displayCharacter
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: type, location: .zero, modifierFlags: modifiers, timestamp: 0,
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber, context: nil, characters: character,
+            windowNumber: try XCTUnwrap(view.window).windowNumber, context: nil, characters: character,
             charactersIgnoringModifiers: character, isARepeat: isRepeat, keyCode: type == .flagsChanged ? 56 : shortcut.keyCode
         )))
     }
@@ -629,7 +629,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             XCTAssertTrue(colorPanel.isVisible)
             XCTAssertTrue(canvasWindow.isKeyWindow)
 
-            try sendEscape()
+            try sendEscape(to: toolbar.annotationOverlay?.canvasWindow)
             XCTAssertFalse(colorPanel.isVisible)
             XCTAssertEqual(cancelCount, 0)
             XCTAssertEqual(document.objects.count, 1)
@@ -648,15 +648,15 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
         document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
 
-        try sendEscape()
+        try sendEscape(to: toolbar.annotationOverlay?.canvasWindow)
         XCTAssertNil(document.selectedObject)
         XCTAssertEqual(document.objects.count, 1)
         XCTAssertEqual(cancelCount, 0)
 
-        try sendEscape(isRepeat: true)
+        try sendEscape(to: toolbar.annotationOverlay?.canvasWindow, isRepeat: true)
         XCTAssertEqual(cancelCount, 0, "Holding Esc must not go on to cancel the capture")
 
-        try sendEscape()
+        try sendEscape(to: toolbar.annotationOverlay?.canvasWindow)
         XCTAssertEqual(cancelCount, 1)
     }
 
@@ -677,7 +677,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         }
         try XCTSkipUnless(colorPanel.isKeyWindow, "The test host could not be activated")
 
-        try sendEscape()
+        try sendEscape(to: colorPanel)
         XCTAssertFalse(cancelled)
         XCTAssertFalse(colorPanel.isVisible, "Esc closes the color panel")
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
@@ -723,15 +723,15 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let panel = try XCTUnwrap(toolbar.toolbarWindow)
         let panelStart = panel.frame
 
-        try sendArrow(124)
+        try sendArrow(to: toolbar, 124)
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
         // Back to back, as when the key is held.
-        for _ in 0..<5 { try sendArrow(126, isRepeat: true) }
+        for _ in 0..<5 { try sendArrow(to: toolbar, 126, isRepeat: true) }
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 5))
         // Only vertically: on a narrow display the wide panel is held at the side margin.
         XCTAssertEqual(panel.frame.minY, panelStart.minY + 5)
-        try sendArrow(125, modifiers: .shift)
-        try sendArrow(123, modifiers: .shift)
+        try sendArrow(to: toolbar, 125, modifiers: .shift)
+        try sendArrow(to: toolbar, 123, modifiers: .shift)
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: -9, dy: -5))
         XCTAssertEqual(panel.frame.minY, panelStart.minY - 5)
     }
@@ -740,7 +740,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let (toolbar, canvasWindow) = try showNudgeToolbar(x: 14)
         defer { toolbar.close() }
         let start = canvasWindow.frame
-        for _ in 0..<3 { try sendArrow(123, modifiers: .shift) }
+        for _ in 0..<3 { try sendArrow(to: toolbar, 123, modifiers: .shift) }
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: -14, dy: 0))
     }
 
@@ -754,9 +754,9 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         session.document.addObject(RectangleObject(rect: origin))
         func rect() -> CGRect? { (session.document.objects.first as? RectangleObject)?.rect }
 
-        try sendArrow(124)
+        try sendArrow(to: toolbar, 124)
         XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
-        try sendArrow(126, modifiers: .shift)
+        try sendArrow(to: toolbar, 126, modifiers: .shift)
         let moved = origin.offsetBy(dx: point, dy: -max(1, 10 / session.displayScale))
         XCTAssertEqual(rect(), moved)
         XCTAssertEqual(canvasWindow.frame, start)
@@ -766,8 +766,8 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         ))
         XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
         session.document.selectObject(id: session.document.objects.first?.id)
-        try sendEscape()
-        try sendArrow(124)
+        try sendEscape(to: toolbar.annotationOverlay?.canvasWindow)
+        try sendArrow(to: toolbar, 124)
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
     }
 
@@ -778,11 +778,11 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
         document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
         XCTAssertNotNil(document.selectedObject)
-        try sendArrow(124)
+        try sendArrow(to: toolbar, 124)
         XCTAssertEqual(canvasWindow.frame, start)
 
         document.clearSelection()
-        try sendArrow(124)
+        try sendArrow(to: toolbar, 124)
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
     }
 
@@ -806,7 +806,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         textView.insertText("Label", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(textView.selectedRange().location, 5)
 
-        try sendArrow(123)
+        try sendArrow(to: toolbar, 123)
         XCTAssertEqual(textView.selectedRange().location, 4)
         XCTAssertEqual(canvasWindow.frame, start)
     }
@@ -818,12 +818,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { fixture.toolbar.close() }
         try assertRedacted(fixture)
 
-        for _ in 0..<4 { try sendArrow(124, modifiers: .shift) }
+        for _ in 0..<4 { try sendArrow(to: fixture.toolbar, 124, modifiers: .shift) }
         try assertRedacted(fixture)
-        for _ in 0..<3 { try sendArrow(126, modifiers: .shift) }
+        for _ in 0..<3 { try sendArrow(to: fixture.toolbar, 126, modifiers: .shift) }
         try assertRedacted(fixture)
-        try sendArrow(123)
-        try sendArrow(125)
+        try sendArrow(to: fixture.toolbar, 123)
+        try sendArrow(to: fixture.toolbar, 125)
         try assertRedacted(fixture)
     }
 
@@ -863,7 +863,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         // Off to the side, so removing it leaves only the redaction.
         document.addObject(RectangleObject(rect: CGRect(x: 10, y: 10, width: 20, height: 20)))
         document.clearSelection()
-        for _ in 0..<4 { try sendArrow(124, modifiers: .shift) }
+        for _ in 0..<4 { try sendArrow(to: fixture.toolbar, 124, modifiers: .shift) }
 
         document.undo()
         XCTAssertEqual(document.objects.count, 1)
@@ -949,29 +949,41 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             frozenImage: try makeImage(size: screen.frame.size)
         )
         toolbar.show()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        return (toolbar, try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow))
+        do {
+            let window = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while !(window.firstResponder is AnnotationCanvasNSView), Date() < deadline {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            let canvas = try XCTUnwrap(window.firstResponder as? AnnotationCanvasNSView)
+            XCTAssertTrue(canvas.window === window)
+            return (toolbar, window)
+        } catch {
+            toolbar.close()
+            throw error
+        }
     }
 
     private func sendArrow(
-        _ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false
+        to toolbar: CaptureAllInOneToolbarWindow, _ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false
     ) throws {
         let key = [123: NSEvent.SpecialKey.leftArrow, 124: .rightArrow, 125: .downArrow, 126: .upArrow][Int(keyCode)]
         let characters = String(try XCTUnwrap(key).unicodeScalar)
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers.union([.numericPad, .function]), timestamp: 0,
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber, context: nil, characters: characters,
+            windowNumber: try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow).windowNumber,
+            context: nil, characters: characters,
             charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: keyCode
         )))
     }
 
-    private func sendEscape(isRepeat: Bool = false) throws {
+    private func sendEscape(to window: NSWindow?, isRepeat: Bool = false) throws {
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
             modifierFlags: [],
             timestamp: 0,
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber,
+            windowNumber: try XCTUnwrap(window).windowNumber,
             context: nil,
             characters: "\u{1B}",
             charactersIgnoringModifiers: "\u{1B}",
