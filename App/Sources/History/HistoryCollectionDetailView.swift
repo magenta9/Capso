@@ -116,7 +116,7 @@ struct HistoryCollectionDetailView: View {
 
     // MARK: - Header Bar
 
-    private var headerBar: some View {
+    var headerBar: some View {
         HStack(spacing: 10) {
             Button {
                 coordinator.closeCollection()
@@ -396,7 +396,7 @@ private struct CollectionPageDropDelegate: DropDelegate {
 
 // MARK: - Add Screenshots Picker Sheet
 
-private struct AddScreenshotsToCollectionSheet: View {
+struct AddScreenshotsToCollectionSheet: View {
     let coordinator: HistoryCoordinator
     let collectionID: UUID
     let defaultInsertIndex: Int?
@@ -406,19 +406,23 @@ private struct AddScreenshotsToCollectionSheet: View {
     @State private var pickedIDs: [UUID] = []
     @State private var insertAfterSelected = true
 
+    var header: some View {
+        HStack {
+            Text("Add Screenshots to PDF")
+                .font(.system(size: 14, weight: .semibold))
+            Spacer()
+            if defaultInsertIndex != nil {
+                Toggle("Insert after selected page", isOn: $insertAfterSelected)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+            }
+        }
+        .padding(16)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Add Screenshots to PDF")
-                    .font(.system(size: 14, weight: .semibold))
-                Spacer()
-                if defaultInsertIndex != nil {
-                    Toggle("Insert after selected page", isOn: $insertAfterSelected)
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 12))
-                }
-            }
-            .padding(16)
+            header
 
             Divider()
 

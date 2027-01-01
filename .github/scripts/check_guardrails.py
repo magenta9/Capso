@@ -84,6 +84,13 @@ def audit_dependencies():
                 print(f"{manifest.relative_to(ROOT)}: verify dependency on {name}")
 
 
+def language_suites():
+    suites = SUITES.read_text().split()
+    if not suites or len(set(suites)) != len(suites):
+        raise ValueError(f"{SUITES.name}: expected a nonempty list of distinct test suites")
+    return suites
+
+
 def check(audit=False):
     if audit:
         audit_dependencies()
@@ -105,10 +112,13 @@ def check(audit=False):
             locales = entry.get("localizations", {})
             if entry.get("shouldTranslate") is False or key in {"CFBundleName", "CFBundleDisplayName"}:
                 continue
-            if audit and (locales or re.search("[A-Za-z]{3}", key)):
+            if locales or re.search("[A-Za-z]{3}", key):
                 missing = sorted(set(LANGUAGES[1:]) - locales.keys())
-                if missing:
-                    print(f"{table}: {key!r} missing {', '.join(missing)}")
+                if entry.get("extractionState") == "stale":
+                    if audit:
+                        print(f"{table}: review stale key {key!r}")
+                elif missing:
+                    yield f"{table}.xcstrings: {key!r} missing {', '.join(missing)}"
             expected = signature(key)
             for lang, unit in locales.items():
                 try:
@@ -128,9 +138,11 @@ def check(audit=False):
                 key = json.loads('"' + key.replace(r"\'", "'") + '"')
                 table = re.search(r'\btable:\s*"([^"]+)"', tail)
                 name = table[1] if table else "Localizable"
-                if key not in catalogs.get(name, {}):
+                entry = catalogs.get(name, {}).get(key)
+                if entry is None or entry.get("extractionState") == "stale":
                     line = text.count("\n", 0, match.start()) + 1
-                    yield f"{path.relative_to(ROOT)}:{line}: {key!r} missing in {name}.xcstrings"
+                    state = "missing" if entry is None else "stale"
+                    yield f"{path.relative_to(ROOT)}:{line}: {key!r} {state} in {name}.xcstrings"
             if audit:
                 if ("CGEvent.tapCreate(" in text and "tapDisabledByTimeout" not in text
                         and "CaptureKeyboard.isKeyDown(" not in text):
@@ -139,9 +151,7 @@ def check(audit=False):
                         and "installContent(" not in text and "sizingOptions" not in text):
                     print(f"{path.relative_to(ROOT)}: verify panel sizing")
 
-    suites = SUITES.read_text().split()
-    if not suites or len(set(suites)) != len(suites):
-        yield f"{SUITES.name}: expected a nonempty list of distinct test suites"
+    suites = language_suites()
     declared = set()
     for path in (ROOT / "App/Tests").rglob("*.swift"):
         declared.update(re.findall(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b", swift_source(path)))

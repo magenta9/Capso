@@ -76,3 +76,33 @@ class GuardrailsTests(unittest.TestCase):
         result = self.run_command("python3", ".github/scripts/check_guardrails.py", success=False)
         self.assertIn("UnknownTests", result)
         self.assertIn("NSCameraUsageDescription", result)
+
+    def test_empty_or_duplicate_suite_list_fails(self):
+        for content in ("\n", "LayoutTests\nLayoutTests\n"):
+            with self.subTest(content=content):
+                self.write(".github/scripts/l10n_suites.txt", content)
+                self.run_command("git", "add", ".github/scripts/l10n_suites.txt")
+                self.assertIn("nonempty list of distinct", self.run_command(".githooks/pre-commit", success=False))
+
+    def test_missing_locale_and_stale_but_referenced_package_string(self):
+        entry = self.catalog["strings"]["File %@ has %lld pages"]
+        del entry["localizations"]["tr"]
+        self.write(CATALOG, json.dumps(self.catalog))
+        self.assertIn("tr", self.run_command("python3", ".github/scripts/check_guardrails.py", success=False))
+        entry["extractionState"] = "stale"
+        self.write(CATALOG, json.dumps(self.catalog))
+        self.assertIn("stale", self.run_command("python3", ".github/scripts/check_guardrails.py", success=False))
+        self.write(SOURCE, "// Unreferenced stale strings remain available for review")
+        self.run_command("python3", ".github/scripts/check_guardrails.py")
+
+    def test_plural_substitutions_retain_the_source_arguments(self):
+        item = self.catalog["strings"]["File %@ has %lld pages"]["localizations"]["ru"]
+        item["stringUnit"]["value"] = "%1$@ %2$#@pages@"
+        item["substitutions"] = {"pages": {
+            "argNum": 2, "formatSpecifier": "lld",
+            "variations": {"plural": {"other": {"stringUnit": {"value": "%arg страниц"}}}}
+        }}
+        self.write(CATALOG, json.dumps(self.catalog))
+        self.run_command("python3", ".github/scripts/check_guardrails.py")
+        self.write(CATALOG, json.dumps(self.catalog).replace("%arg", "%@"))
+        self.assertIn("ru", self.run_command("python3", ".github/scripts/check_guardrails.py", success=False))

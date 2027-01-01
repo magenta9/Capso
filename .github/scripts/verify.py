@@ -16,9 +16,12 @@ import tempfile
 import uuid
 from xml.etree import ElementTree
 
-from check_guardrails import LANGUAGES, ROOT, SUITES
+from check_guardrails import LANGUAGES, ROOT, language_suites
 
-REGIONS = dict(zip(LANGUAGES, "US CN TW DE ES FR IT JP KR BR RU TR".split()))
+REGIONS = {
+    "en": "US", "zh-Hans": "CN", "zh-Hant": "TW", "de": "DE", "es": "ES", "fr": "FR",
+    "it": "IT", "ja": "JP", "ko": "KR", "pt-BR": "BR", "ru": "RU", "tr": "TR",
+}
 DESTINATION = f"platform=macOS,arch={platform.machine()}"
 
 
@@ -31,7 +34,8 @@ def run(*args, log=None):
         status = subprocess.run(args, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
     if status.returncode:
         lines = log.read_text(errors="replace").splitlines()
-        print("\n".join([line for line in lines if "error:" in line][-25:] + lines[-12:]), file=sys.stderr)
+        errors = [line for line in lines if ": error:" in line or line.startswith("error:")]
+        print("\n".join(errors[-25:] + lines[-12:]), file=sys.stderr)
         status.check_returncode()
 
 
@@ -122,6 +126,9 @@ def app_tests(products, identifier, selections, results, language=None):
                CAPSO_VERIFY_HOME=str(home), CAPSO_VERIFY_ID=identifier)
     if language:
         target.update(TestLanguage=language, TestRegion=REGIONS[language])
+        # A hosted macOS app may read its language before XCTest applies TestLanguage.
+        locale = "pt_BR" if language == "pt-BR" else f"{language}_{REGIONS[language]}"
+        target["CommandLineArguments"].extend(["-AppleLanguages", f'("{language}")', "-AppleLocale", locale])
         env["CAPSO_VERIFY_LANGUAGE"] = language
     path = products / f"Verify-{label}.xctestrun"
     path.write_bytes(plistlib.dumps(plan))
@@ -144,6 +151,8 @@ def app_tests(products, identifier, selections, results, language=None):
 
 def verify(args, work, results):
     mode = args.mode
+    if mode in ("l10n", "full"):
+        suites = language_suites()
     if mode in ("quick", "full"):
         run(sys.executable, "-B", ".github/scripts/check_guardrails.py")
         for folder in (".github/scripts", "scripts"):
@@ -171,10 +180,18 @@ def verify(args, work, results):
         if mode in ("app", "full"):
             app_tests(products, identifier, args.names, results)
         if mode in ("l10n", "full"):
-            suites = SUITES.read_text().split()
-            languages = LANGUAGES if mode == "full" or args.all else (args.names or ["en", "zh-Hans", "zh-Hant", "de", "fr", "ru"])
+            languages = args.names or ["en", "zh-Hans", "zh-Hant", "de", "fr", "ru"]
+            if mode == "full" or args.all:
+                languages = LANGUAGES
+            failed = []
             for lang in languages:
-                app_tests(products, identifier, suites, results, lang)
+                try:
+                    app_tests(products, identifier, suites, results, lang)
+                except (ValueError, subprocess.CalledProcessError) as error:
+                    print(f"{lang}: {error}", file=sys.stderr)
+                    failed.append(lang)
+            if failed:
+                raise ValueError("Failed languages: " + ", ".join(failed))
     finally:
         # cfprefsd stores the generated app domain outside the host's temporary home.
         if subprocess.run(["defaults", "read", identifier], capture_output=True).returncode == 0:
