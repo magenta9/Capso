@@ -64,6 +64,8 @@ struct CameraTimestampMapperTests {
 
 @Suite("CameraTrackRecorder", .serialized)
 struct CameraTrackRecorderTests {
+    private let frameInterval: TimeInterval = 1.0 / 30
+
     private func temporaryURL() -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("capso-camera-\(UUID().uuidString).mov")
     }
@@ -78,11 +80,11 @@ struct CameraTrackRecorderTests {
         return frame
     }
 
-    /// Feeds frames at 30 fps, slowly enough for the real-time encoder to accept all of them.
+    /// Match the simulated clock to the real-time encoder's input cadence.
     private func feed(_ recorder: CameraTrackRecorder, _ frames: Range<Int>, width: Int = 320, height: Int = 180) async throws {
         for index in frames {
-            recorder.append(try makeFrame(width: width, height: height), hostTime: 100 + Double(index) / 30)
-            try await Task.sleep(for: .milliseconds(5))
+            recorder.append(try makeFrame(width: width, height: height), hostTime: 100 + Double(index) * frameInterval)
+            try await Task.sleep(for: .seconds(frameInterval))
         }
     }
 
@@ -138,7 +140,7 @@ struct CameraTrackRecorderTests {
 
         #expect(await recorder.finish() == url)
         let times = try await frameTimes(of: url)
-        #expect(times.count == 15)
+        try #require(times.count == 15)
         #expect(times.first == 0)
         #expect(abs(times[1] - 16.0 / 30) < 0.01)
     }
@@ -153,13 +155,13 @@ struct CameraTrackRecorderTests {
         recorder.setOrigin(hostTime: 100.0)
         // Exact same hostTime as origin would compute PTS == 0.
         recorder.append(try makeFrame(), hostTime: 100.0)
-        try await Task.sleep(for: .milliseconds(5))
-        recorder.append(try makeFrame(), hostTime: 100.0 + 1.0 / 30)
-        try await Task.sleep(for: .milliseconds(5))
+        try await Task.sleep(for: .seconds(frameInterval))
+        recorder.append(try makeFrame(), hostTime: 100.0 + frameInterval)
+        try await Task.sleep(for: .seconds(frameInterval))
 
         #expect(await recorder.finish() == url)
         let times = try await frameTimes(of: url)
-        #expect(times.count == 2)
+        try #require(times.count == 2)
         #expect(times.first == 0)
         #expect(abs(times[1] - 1.0 / 30) < 0.01)
     }
@@ -243,7 +245,7 @@ struct CameraTrackRecorderTests {
                 sampleTiming: &timing, sampleBufferOut: &sample
             )
             recorder.append(try #require(sample), clock: index == 1 ? nil : host)
-            try await Task.sleep(for: .milliseconds(5))
+            try await Task.sleep(for: .seconds(frameInterval))
         }
         #expect(await recorder.finish() == url)
         let times = try await frameTimes(of: url)
