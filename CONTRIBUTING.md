@@ -1,108 +1,77 @@
 # Contributing to Capso
 
-Thanks for your interest in contributing to Capso! This document covers the development setup and contribution guidelines.
+This is [magenta9/Capso](https://github.com/magenta9/Capso), a fork of [lzhgus/Capso](https://github.com/lzhgus/Capso). Use this fork’s [issues](https://github.com/magenta9/Capso/issues) and pull requests for its changes.
 
 ## Development Setup
 
 ### Requirements
 
 - macOS 15.0+ (Sequoia)
-- Xcode 16+
+- Full Xcode with the macOS 26 SDK (CI uses Xcode 26.6)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
-- Swift 6.0+
+- Swift 6 and Python 3.9+
 
 ### Getting Started
 
 ```bash
-git clone https://github.com/lzhgus/Capso.git
+git clone https://github.com/magenta9/Capso.git
 cd Capso
+git remote add upstream https://github.com/lzhgus/Capso.git
 xcodegen generate
 open Capso.xcodeproj
 ```
 
-Build and run with `Cmd+R` in Xcode. The app requires screen recording, camera, and microphone permissions.
+The generated project is local. A normal app launch uses the installed app’s bundle identifier and can share its preferences and capture history. Use the isolated runner for tests.
 
 ### Running Tests
 
-Each SPM package has independent tests:
-
-```bash
-swift test --package-path Packages/SharedKit
-swift test --package-path Packages/AnnotationKit
-swift test --package-path Packages/CaptureKit
-swift test --package-path Packages/RecordingKit
-swift test --package-path Packages/CameraKit
-swift test --package-path Packages/OCRKit
-swift test --package-path Packages/ExportKit
-swift test --package-path Packages/EffectsKit
-```
-
-Or run all tests via Xcode:
-
-```bash
-xcodebuild test -project Capso.xcodeproj -scheme Capso
-```
+Start with `python3 -B .github/scripts/verify.py quick`. The [build and test guide](docs/agents/build-and-test.md) covers all packages, App tests, locale checks and retention of results.
 
 ### Project Structure
 
-Capso uses a modular architecture with 8 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
-
-**Key convention:** The `App/` target is a thin shell. Business logic belongs in the appropriate package under `Packages/`.
+Reusable logic lives in the Swift packages under `Packages/`. The `App/` target coordinates the user interface and system integration. See [domain terminology](GLOSSARY.md) and the [review checklist](CODING_STANDARDS.md).
 
 ## Code Style
 
-- **Swift 6.0 strict concurrency** is enforced. All UI coordinators are `@MainActor`.
+- **Swift 6.0 strict concurrency** is enforced. Keep UI coordinators on `@MainActor`.
 - **No linter or formatter** is configured. Follow existing code patterns.
 - Use `@preconcurrency import` for frameworks that haven't adopted Sendable.
 - Types crossing actor boundaries must conform to `Sendable`.
-- Prefer SwiftUI for new UI; use AppKit (`NSPanel`, `NSWindow`) for overlays and system-level UI.
+- Prefer SwiftUI for new UI and use AppKit (`NSPanel`, `NSWindow`) for overlays and system-level UI.
 
 ## Making Changes
 
 ### Before You Start
 
-1. Check [open issues](../../issues) for existing discussion
-2. For large changes, open an issue first to discuss the approach
-3. For small fixes (typos, bugs), feel free to submit a PR directly
+Check for related issues before starting a large change. Small fixes can go directly to a pull request. Keep changes focused and separate upstream syncs from product changes.
 
 ### Pull Request Process
 
-1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature`
-3. Make your changes
-4. Run `xcodegen generate` if you modified `project.yml` or added/removed source files
-5. Build successfully: `xcodebuild -project Capso.xcodeproj -scheme Capso build`
-6. Run relevant package tests
-7. Submit a PR with a clear description of what changed and why
-
-### PR Guidelines
-
-- Keep PRs focused — one feature or fix per PR
-- Include screenshots/GIFs for UI changes
-- Update relevant comments if behavior changes
-- Don't mix refactoring with feature work
+1. Create a feature branch in your fork.
+2. Run the relevant checks from the [verification guide](docs/agents/build-and-test.md). The runner regenerates the Xcode project for app builds.
+3. Open the pull request against `magenta9/Capso:main`. Describe the user-visible result, tests run and remaining limitations. Include UI evidence made from synthetic content when relevant.
 
 ## Good First Issues
 
-Look for issues labeled [`good first issue`](../../labels/good%20first%20issue) — these are designed to be approachable for new contributors.
+Look for issues labeled [`good first issue`](https://github.com/magenta9/Capso/labels/good%20first%20issue).
 
-Some areas that are particularly welcoming:
+New contributors can help with the following areas.
 - Adding new annotation tools (see `Packages/AnnotationKit/`)
-- Improving localization (currently EN + ZH-Hans)
+- Improving localization across the 12 supported languages
 - Writing tests for existing packages
 - UI polish and accessibility improvements
 
 ## Architecture Notes
 
-When adding features, consider which layer it belongs to:
+Place new behavior in the layer that owns it.
 
 | Layer | Location | Purpose |
 |-------|----------|---------|
-| Package | `Packages/[Kit]/` | Core logic, testable, no UI dependencies |
+| Package | `Packages/[Kit]/` | Reusable logic and its own tests |
 | Coordinator | `App/Sources/[Feature]/` | Orchestrates UI flow, owns windows/panels |
 | View | `App/Sources/[Feature]/` | SwiftUI views and AppKit NSViews |
 
-Packages should depend only on `SharedKit` and system frameworks. Never add cross-package dependencies between feature kits.
+Check existing product and target dependencies in each `Package.swift`. Keep dependencies explicit and avoid cycles.
 
 ## License
 
