@@ -278,12 +278,18 @@
       }
     },
     "NSScreenCaptureUsageDescription" : {
-      "extractionState" : "stale",
+      "extractionState" : "extracted_with_value",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Capso benötigt die Berechtigung zur Bildschirmaufnahme, um Bildschirmfotos zu erstellen und den Bildschirm aufzuzeichnen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso needs screen recording permission to capture screenshots and record your screen."
           }
         },
         "es" : {
