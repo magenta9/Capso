@@ -130,7 +130,6 @@ final class RecordingCoordinator {
     private var escLocalMonitor: Any?
     private var escEventTap: CFMachPort?
     private var escEventTapRunLoopSource: CFRunLoopSource?
-    private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
 
     // Selection state
     private var selectedRect: CGRect = .zero
@@ -950,7 +949,10 @@ final class RecordingCoordinator {
                 )
                 let thumbnail = completion == .editor ? nil : await VideoThumbnail.extractThumbnail(from: tempURL)
                 guard movie.currentURL != nil else { throw CocoaError(.fileReadNoSuchFile) }
-                let card = makeRecordingCard(result, thumbnail: thumbnail, pixels: pixels, profile: profile)
+                let card = makeRecordingCard(
+                    result, thumbnail: thumbnail, pixels: pixels, profile: profile,
+                    cursor: completion == .editor ? cursor : nil, camera: cameraFile
+                )
                 let originals = [movie, cursor].compactMap { $0 }
                 card.onDelivered = {
                     Task.detached(priority: .utility) {
@@ -1159,7 +1161,7 @@ final class RecordingCoordinator {
 
     /// Only confirmed empty or malformed movies are disposable. I/O errors leave
     /// the source and its recovery marker intact for a later launch.
-    static func inspectMovie(_ url: URL) async throws -> (Double, CGSize)? {
+    fileprivate static func inspectMovie(_ url: URL) async throws -> (Double, CGSize)? {
         guard let file = DeliveryFileSnapshot(url) else { throw CocoaError(.fileReadNoSuchFile) }
         guard file.identity.fileSize >= 8 else { return nil }
         let asset = AVURLAsset(url: url)
@@ -1443,12 +1445,11 @@ final class RecordingCoordinator {
         }
         switch completion {
         case .editor:
-            automaticClipboardCopyTasks[card.source] = card.automaticCopy
-            startAutomaticUploadIfNeeded(url: card.source, format: card.format, entryID: entryID, profile: profile)
+            startAutomaticUploadIfNeeded(format: card.format, entryID: entryID, profile: profile,
+                                         copy: card.automaticCopy) { try await card.file() }
             if let copy = card.automaticCopy {
                 Task {
                     let copied = await copy.value
-                    automaticClipboardCopyTasks[card.source] = nil
                     if !copied { showRecordingCopyFailureAlert(format: card.format) }
                 }
             }
@@ -1492,16 +1493,29 @@ final class RecordingCoordinator {
     }
 
     func makeRecordingCard(_ result: RecordingResult, thumbnail: CGImage?, pixels: CGSize,
-                           profile: RecordingProfile?) -> RecordingCard {
+                           profile: RecordingProfile?, cursor: DeliveryFileSnapshot? = nil,
+                           camera: DeliveryFileSnapshot? = nil) -> RecordingCard {
         let quality = profile?.exportQuality ?? settings.exportQuality
         let codec = settings.videoExportCodec
+        let tracks = [cursor, camera].compactMap { $0 }
+        let initial = tracks.isEmpty ? nil : InitialRecordingProject(
+            video: result.fileURL, cursor: cursor?.url, camera: camera?.url, showsCursor: result.showsCursorInEditor,
+            area: result.size, profile: profile, settings: settings
+        )
         return RecordingCard(
-            source: result.fileURL, original: result.sourceFile, format: result.format,
+            source: result.fileURL, original: result.sourceFile, tracks: tracks, format: result.format,
             duration: VideoThumbnail.formattedDuration(result.duration),
             size: pixels, thumbnail: thumbnail
         ) { destination, progress in
-            let options = ExportOptions(format: result.format == .gif ? .gif : .mp4,
-                                        quality: quality, codec: codec, destination: destination,
+            let format: ExportFormat = result.format == .gif ? .gif : .mp4
+            if let initial {
+                let project = try await initial.load()
+                return try await RecordingProjectExporter(project: project).export(
+                    format: format, quality: quality, codec: codec, destination: destination,
+                    progress: progress, status: { progress($0.fractionCompleted) }
+                )
+            }
+            let options = ExportOptions(format: format, quality: quality, codec: codec, destination: destination,
                                         gifFrameRate: profile?.gifFrameRate)
             return try await VideoExporter.export(source: result.fileURL, options: options, progress: progress)
         }
@@ -1985,6 +1999,13 @@ final class RecordingCoordinator {
         entryID: UUID,
         profile: RecordingProfile? = nil
     ) {
+        startAutomaticUploadIfNeeded(format: format, entryID: entryID, profile: profile, copy: nil) { url }
+    }
+
+    private func startAutomaticUploadIfNeeded(
+        format: RecordingKit.RecordingFormat, entryID: UUID, profile: RecordingProfile?,
+        copy: Task<Bool, Never>?, source: @escaping @Sendable () async throws -> URL
+    ) {
         guard settings.cloudShareAutoUploadEnabled,
               let historyCoordinator,
               historyCoordinator.shareCoordinator != nil else {
@@ -1994,7 +2015,10 @@ final class RecordingCoordinator {
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
         let handle = historyCoordinator.recordingUploadHandle(for: entryID, version: "raw")
         guard handle.activity == nil else { return }
-        let sourceTask = Task.detached(priority: .utility) { () -> (UploadStaging, URL)? in
+        let sourceTask = Task.detached(priority: .utility) { () throws -> (UploadStaging, URL)? in
+            // The card owns its render until the staging directory has a link or copy.
+            defer { withExtendedLifetime(source) {} }
+            let url = try await source()
             guard let staging = try? UploadStaging() else { return nil }
             let stagedURL = staging.directory.appending(path: "source").appendingPathExtension(url.pathExtension)
             do {
@@ -2005,17 +2029,16 @@ final class RecordingCoordinator {
             }
             return (staging, stagedURL)
         }
-        handle.start { [weak self] activity in
+        handle.start { activity in
             do {
-                guard let (staging, stagedURL) = await sourceTask.value else {
+                guard let (staging, stagedURL) = try await sourceTask.value else {
                     throw ShareError.unknown(String(localized: "Couldn't prepare recording for upload."))
                 }
                 defer { withExtendedLifetime(staging) {} }
                 try Task.checkCancellation()
-                let copyTask = self?.automaticClipboardCopyTasks[url]
                 let link = try await historyCoordinator.uploadRecording(
                     url: stagedURL, mode: mode, entryID: entryID, profile: profile, progress: activity.report,
-                    waitForCopy: { _ = await copyTask?.value }
+                    waitForCopy: { _ = await copy?.value }
                 )
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),
@@ -2052,6 +2075,13 @@ struct InitialRecordingProject: Sendable {
         gifFrameRate = profile?.gifFrameRate
         cameraOverlay = CameraOverlayStyle(cameraShape: settings.cameraShape, mirrored: settings.cameraMirror,
                                            enabled: camera != nil)
+    }
+
+    func load() async throws -> RecordingProject {
+        guard let (duration, pixels) = try await RecordingCoordinator.inspectMovie(video) else {
+            throw RecordingDeliveryError.missing
+        }
+        return makeProject(duration: duration, pixels: pixels)
     }
 
     func makeProject(duration: Double, pixels: CGSize) -> RecordingProject {

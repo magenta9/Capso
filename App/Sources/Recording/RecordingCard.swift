@@ -38,6 +38,7 @@ final class RecordingCard {
     private(set) var fileSize: String?
     @ObservationIgnored private let render: Render
     let original: DeliveryFileSnapshot?
+    private let tracks: [DeliveryFileSnapshot]
     private var rendered: DeliveryFileSnapshot?
     @ObservationIgnored private var task: Task<DeliveryFileSnapshot, Error>?
     @ObservationIgnored private var renderID: UUID?
@@ -53,10 +54,12 @@ final class RecordingCard {
                   size: size, thumbnail: thumbnail, capturedAt: capturedAt, render: render)
     }
 
-    init(source: URL, original: DeliveryFileSnapshot?, format: RecordingKit.RecordingFormat, duration: String,
+    init(source: URL, original: DeliveryFileSnapshot?, tracks: [DeliveryFileSnapshot] = [],
+         format: RecordingKit.RecordingFormat, duration: String,
          size: CGSize, thumbnail: CGImage?, capturedAt: Date = Date(), render: @escaping Render) {
         self.source = source
         self.original = original
+        self.tracks = tracks
         self.format = format
         self.duration = duration
         self.size = size
@@ -73,7 +76,9 @@ final class RecordingCard {
     private func renderFile() async throws -> DeliveryFileSnapshot {
         if let rendered, rendered.currentURL != nil { return rendered }
         if let task { return try await task.value }
-        guard let original, original.currentURL != nil else { throw CocoaError(.fileReadNoSuchFile) }
+        guard let original, original.currentURL != nil, tracks.allSatisfy({ $0.currentURL != nil }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
         let id = UUID()
         let folder = Self.directory.appendingPathComponent(id.uuidString, isDirectory: true)
         let destination = folder.appendingPathComponent(fileName)
@@ -82,7 +87,7 @@ final class RecordingCard {
         fileSize = nil
         renderID = id
         progress = 0
-        let task = Task { [render, weak self] in
+        let task = Task { [render, tracks, weak self] in
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let url = try await render(destination) { [weak self] value in
                 Task { @MainActor in
@@ -93,7 +98,7 @@ final class RecordingCard {
             guard url == destination, let file = DeliveryFileSnapshot(url), file.identity.fileSize > 0 else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            guard original.currentURL != nil else {
+            guard original.currentURL != nil, tracks.allSatisfy({ $0.currentURL != nil }) else {
                 file.removeIfCurrent()
                 throw CocoaError(.fileReadNoSuchFile)
             }
