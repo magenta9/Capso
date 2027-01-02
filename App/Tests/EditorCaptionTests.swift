@@ -186,6 +186,25 @@ final class EditorCaptionTests: XCTestCase {
         XCTAssertNil(coordinator.captionStatusMessage)
     }
 
+    func testClosingTheWindowDiscardsInFlightCaptions() async throws {
+        let coordinator = makeCoordinator()
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        let result = cues
+        coordinator.captionGenerator = { _, _ in
+            try? await Task.sleep(for: .milliseconds(300))
+            return result
+        }
+        let generation = Task { await coordinator.generateCaptions() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !coordinator.isGeneratingCaptions && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(coordinator.isGeneratingCaptions)
+        window.close()
+        await generation.value
+        XCTAssertTrue(coordinator.project.captions.isEmpty)
+        XCTAssertFalse(coordinator.isGeneratingCaptions)
+        XCTAssertNil(coordinator.captionStatusMessage)
+    }
+
     func testMutedRecordingsHaveNothingToGenerateFrom() {
         let coordinator = makeCoordinator()
         XCTAssertTrue(coordinator.canGenerateCaptions)

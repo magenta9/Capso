@@ -147,45 +147,58 @@ struct EditorPlaybackControls: View {
                     // Close the editor window on successful export
                     coordinator.closeEditor()
                 } catch {
-                    await showExportError(error)
+                    showExportError(error)
                 }
             }
         }
     }
 
     private func exportToClipboard() {
-        let outputFormat = coordinator.outputFormat
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempURL = tempDir
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(outputFormat.fileExtension)
-
+        let pasteboard = NSPasteboard.general
+        let version = pasteboard.changeCount
         Task {
             do {
-                let url = try await coordinator.exportVideo(
-                    format: outputFormat.exportFormat,
-                    quality: coordinator.exportQuality,
-                    codec: coordinator.videoCodec,
-                    destination: tempURL
-                )
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.writeObjects([url as NSURL])
-                // Close the editor window on successful export
-                coordinator.closeEditor()
+                try await coordinator.copyExport(to: pasteboard, ifUnchangedSince: version)
             } catch {
-                await showExportError(error)
+                showExportError(error)
             }
         }
     }
 
     @MainActor
     private func showExportError(_ error: Error) {
+        guard !coordinator.isClosed else { return }
         if error is CancellationError { return }
         if case ExportError.cancelled = error { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Export Failed")
-        alert.informativeText = String(describing: error)
+        alert.informativeText = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         alert.alertStyle = .warning
         alert.runModal()
+    }
+}
+
+extension EditorCoordinator {
+    func copyExport(
+        to pasteboard: NSPasteboard, ifUnchangedSince version: Int,
+        directory: URL = FileManager.default.temporaryDirectory
+    ) async throws {
+        guard pasteboard.changeCount == version else { throw CancellationError() }
+        let destination = directory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(outputFormat.fileExtension)
+        let url = try await exportVideo(
+            format: outputFormat.exportFormat, quality: exportQuality, codec: videoCodec,
+            destination: destination
+        )
+        guard let file = DeliveryFileSnapshot(url) else { throw RecordingDeliveryError.copyFailed }
+        guard !isClosed, !Task.isCancelled, pasteboard.changeCount == version else {
+            file.removeIfCurrent()
+            throw CancellationError()
+        }
+        guard RecordingClipboard.copy(fileURL: url, pasteboard: pasteboard) else {
+            file.removeIfCurrent()
+            throw RecordingDeliveryError.copyFailed
+        }
+        closeEditor()
     }
 }

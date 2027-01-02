@@ -1,5 +1,6 @@
 import EditorKit
 import HistoryKit
+import SharedKit
 import XCTest
 @testable import Capso
 
@@ -98,6 +99,46 @@ final class EditorProjectPersistenceTests: XCTestCase {
         coordinator.addCut(at: 5)
         window.close()
         XCTAssertEqual(try loadHistoryManifest().project, coordinator.project)
+    }
+
+    func testClosingAnEarlierEditorKeepsTheNewProjectOpenAndTracked() throws {
+        let suite = UUID().uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let recorder = RecordingCoordinator(settings: AppSettings(defaults: defaults), recoveryDefaults: defaults)
+        func open(_ name: String) throws -> RecordingEditorWindow {
+            let url = dir.appendingPathComponent(name + ".capso")
+            try makeCoordinator().saveProjectBundle(to: url)
+            recorder.openProjectBundle(at: url)
+            return try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+                $0.coordinator.projectBundleURL == url
+            })
+        }
+        let first = try open("First")
+        defer { first.close() }
+        let second = try open("Second")
+        defer { second.close() }
+        let url = try XCTUnwrap(second.coordinator.projectBundleURL)
+        let firstURL = try XCTUnwrap(first.coordinator.projectBundleURL)
+        recorder.openProjectBundle(at: firstURL)
+        XCTAssertEqual(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.filter {
+            $0.coordinator.projectBundleURL == firstURL && $0.isVisible
+        }.count, 1)
+        // A successful export can request closure after another project has opened.
+        first.coordinator.closeEditor()
+        XCTAssertFalse(first.isVisible)
+        XCTAssertTrue(second.isVisible)
+        second.coordinator.addCut(at: 4)
+        XCTAssertTrue(recorder.flushHistoryEdits(at: url))
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: url).project.trimRegions.count, 1)
+        second.close()
+        recorder.openProjectBundle(at: url)
+        let reopened = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+            $0.coordinator.projectBundleURL == url && $0.isVisible
+        })
+        defer { reopened.close() }
+        XCTAssertFalse(reopened === second)
+        XCTAssertEqual(reopened.coordinator.project.trimRegions.count, 1)
     }
 
     func testUnreadableHistoryProjectIsSetAside() throws {

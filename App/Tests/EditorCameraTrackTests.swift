@@ -110,6 +110,32 @@ final class EditorCameraTrackTests: XCTestCase {
 
     // MARK: - Playback
 
+    func testClosingTheEditorStopsBothPlayersAndPendingPlayback() async throws {
+        try await writeMovie(to: video, color: (0, 255, 0))
+        try await writeMovie(to: camera, color: (255, 0, 0))
+        for closeDuringSeek in [false, true] {
+            let editor = makeCoordinator()
+            let window = RecordingEditorWindow(coordinator: editor)
+            let camera = try XCTUnwrap(editor.cameraPlayer)
+            try await waitUntil {
+                camera.currentItem?.status == .readyToPlay && editor.playerItem.status == .readyToPlay
+            }
+            editor.play()
+            if !closeDuringSeek {
+                try await waitUntil { camera.rate > 0 && editor.player.rate > 0 }
+            }
+            window.close()
+            XCTAssertFalse(editor.isPlaying)
+            XCTAssertEqual(editor.player.rate, 0)
+            XCTAssertEqual(camera.rate, 0)
+            // Give the pending seek time to deliver its completion.
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertFalse(editor.isPlaying)
+            XCTAssertEqual(editor.player.rate, 0)
+            XCTAssertEqual(camera.rate, 0)
+        }
+    }
+
     func testCameraFollowsThePlayhead() async throws {
         try await writeMovie(to: video, color: (0, 255, 0))
         try await writeMovie(to: camera, color: (255, 0, 0))

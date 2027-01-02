@@ -116,8 +116,7 @@ final class RecordingCoordinator {
     private var audioWarningPanel: RecordingWarningPanel?
     private var borderWindow: RecordingBorderWindow?
     private var cameraPiPWindow: CameraPiPWindow?
-    private var editorWindow: RecordingEditorWindow?
-    private var editorCoordinator: EditorCoordinator?
+    private var editorWindows: [RecordingEditorWindow] = []
     private var clickMonitor: ClickMonitor?
     private var cursorTelemetry: CursorTelemetry?
     /// Copy of the cursor data kept up to date during a recording, for recovery after a crash.
@@ -1388,6 +1387,7 @@ final class RecordingCoordinator {
         persistenceTarget: EditorCoordinator.ProjectPersistenceTarget?,
         on screen: NSScreen? = nil
     ) {
+        if let persistenceTarget, focusEditor(savingTo: persistenceTarget.url) { return }
         let coordinator = EditorCoordinator(
             project: project,
             outputFormat: outputFormat,
@@ -1395,16 +1395,11 @@ final class RecordingCoordinator {
             initialCodec: codec,
             persistenceTarget: persistenceTarget
         )
-        coordinator.onClose = { [weak self] in
-            self?.editorWindow?.close()
-            self?.editorWindow = nil
-            self?.editorCoordinator = nil
-        }
-        // The replaced editor may go away before its delayed save runs.
-        editorCoordinator?.flushPendingProjectSave()
         let window = RecordingEditorWindow(coordinator: coordinator)
-        editorCoordinator = coordinator
-        editorWindow = window
+        window.onClosed = { [weak self] closed in
+            self?.editorWindows.removeAll { $0 === closed }
+        }
+        editorWindows.append(window)
         window.showCentered(on: screen)
     }
 
@@ -1421,11 +1416,15 @@ final class RecordingCoordinator {
         )
     }
 
+    private func editor(savingTo url: URL) -> RecordingEditorWindow? {
+        editorWindows.first {
+            $0.coordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
+        }
+    }
+
     /// Two editors saving to the same place would overwrite each other's edits.
     private func focusEditor(savingTo url: URL) -> Bool {
-        guard let editorWindow, editorWindow.isVisible || editorWindow.isMiniaturized,
-              editorCoordinator?.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { return false }
+        guard let editorWindow = editor(savingTo: url) else { return false }
         NSApp.activate(ignoringOtherApps: true)
         editorWindow.makeKeyAndOrderFront(nil)
         return true
@@ -1928,9 +1927,7 @@ final class RecordingCoordinator {
     }
 
     func flushHistoryEdits(at url: URL) -> Bool {
-        guard let editorCoordinator,
-              editorCoordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
-        else { return true }
+        guard let editorCoordinator = editor(savingTo: url)?.coordinator else { return true }
         editorCoordinator.endEditTransaction()
         return editorCoordinator.flushPendingProjectSave()
     }
