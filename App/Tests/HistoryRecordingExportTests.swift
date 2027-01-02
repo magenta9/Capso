@@ -4,6 +4,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import AVFoundation
 import EditorKit
+import EffectsKit
 import ExportKit
 import HistoryKit
 import SharedKit
@@ -538,6 +539,65 @@ final class HistoryRecordingExportTests: XCTestCase {
         try await f.history.copyRecording(entry, pasteboard: f.board, directory: f.file("clipboard"))
         XCTAssertEqual(try fileOnBoard(f.board).standardizedFileURL.path, stored.standardizedFileURL.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.file("clipboard").path))
+    }
+
+    func testUntouchedHistoryOutputsMatchTheEditorWithSeparateCursorAndCameraTracks() async throws {
+        let f = try await fixture()
+        let dir = f.manifest.deletingLastPathComponent()
+        let cursor = dir.appendingPathComponent("cursor.json")
+        let camera = dir.appendingPathComponent("camera.mov")
+        let info = HistoryRecordingInfo(showsCursor: true, recordingAreaWidth: 80, recordingAreaHeight: 60)
+        try JSONEncoder().encode(info).write(to: dir.appendingPathComponent("recording.json"))
+        let telemetry = CursorTelemetryData(recordingAreaWidth: 80, recordingAreaHeight: 60, events: [
+            CursorEvent(timestamp: 0, x: 0.1, y: 0.2, type: .move),
+            CursorEvent(timestamp: 1, x: 0.4, y: 0.4, type: .move)
+        ])
+        try JSONEncoder().encode(telemetry).write(to: cursor)
+        let track = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 2,
+                                                    color: { @Sendable _ in (0, 1, 0) })
+        try FileManager.default.moveItem(at: track, to: camera)
+        var project = f.project
+        project.recordingAreaSize = CGSize(width: 80, height: 60)
+        project.showsCursor = true
+        project.cursorTelemetryURL = cursor
+        project.cameraVideoURL = camera
+        project.cameraOverlay = CameraOverlayStyle(cameraShape: .circle, mirrored: true, enabled: true)
+        let editor = EditorCoordinator(project: project, outputFormat: .mp4)
+        let reference = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
+        )
+        let expected = try await frames(reference)
+        try await f.history.copyRecording(f.entry, pasteboard: f.board, directory: f.file("clipboard"))
+        let copied = try fileOnBoard(f.board)
+        try await f.history.saveRecording(f.entry, to: f.file("save.mp4"))
+        _ = try await f.history.uploadEntry(f.entry)
+        for file in [copied, f.file("save.mp4"), f.output] {
+            let actual = try await frames(file)
+            try assertSameVideo(actual, expected)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.manifest.path))
+        XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
+    }
+
+    func testUntouchedMP4OnlyBypassesRenderingWhenNoSeparateOverlayIsVisible() async throws {
+        let f = try await fixture()
+        let dir = f.manifest.deletingLastPathComponent()
+        let video = dir.appendingPathComponent("screen.mp4")
+        try await f.history.saveRecording(f.entry, to: video)
+        let telemetry = CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120, events: [
+            CursorEvent(timestamp: 0, x: 0.25, y: 0.5, type: .move)
+        ])
+        try JSONEncoder().encode(telemetry).write(to: dir.appendingPathComponent("cursor.json"))
+        func canUseSource(showsCursor: Bool) throws -> Bool {
+            let info = HistoryRecordingInfo(showsCursor: showsCursor, recordingAreaWidth: 160, recordingAreaHeight: 120)
+            try JSONEncoder().encode(info).write(to: dir.appendingPathComponent("recording.json"))
+            let source = HistoryRecordingSource(entry: f.entry, videoURL: video)
+            return try HistoryRecordingExport(source: source, settings: f.history.settings, action: .copy).canUseSourceFile
+        }
+        XCTAssertTrue(try canUseSource(showsCursor: false))
+        XCTAssertFalse(try canUseSource(showsCursor: true))
+        try FileManager.default.copyItem(at: f.project.sourceVideoURL, to: dir.appendingPathComponent("camera.mov"))
+        XCTAssertFalse(try canUseSource(showsCursor: false))
     }
 
     func testUntouchedAndAutomaticUploadsUseRawVersion() async throws {

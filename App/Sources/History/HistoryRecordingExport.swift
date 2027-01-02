@@ -16,6 +16,11 @@ extension HistoryEntry {
 }
 
 extension HistoryRecordingSource {
+    var showsCursor: Bool { info?.showsCursor ?? true }
+    var recordingAreaSize: CGSize {
+        info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero
+    }
+
     enum EditState {
         case untouched, edited, unreadable
     }
@@ -72,6 +77,7 @@ enum RecordingDeliveryError: LocalizedError {
 struct HistoryRecordingExport: Sendable {
     let source: URL
     let project: RecordingProject?
+    private let initialProject: InitialRecordingProject?
     let format: ExportFormat
     let gifFrameRate: Int?
     let quality: ExportQuality
@@ -80,7 +86,9 @@ struct HistoryRecordingExport: Sendable {
 
     var contentType: String { format == .gif ? "image/gif" : "video/mp4" }
     var fileFormat: FileFormat { format == .gif ? .gif : .mp4 }
-    var canUseSourceFile: Bool { project == nil && source.pathExtension.lowercased() == format.rawValue }
+    var canUseSourceFile: Bool {
+        project == nil && initialProject == nil && source.pathExtension.lowercased() == format.rawValue
+    }
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -99,7 +107,17 @@ struct HistoryRecordingExport: Sendable {
             gifFrameRate = source.info?.profile?.gifFrameRate
             codec = settings.videoExportCodec
             project = nil
+            if source.cameraVideoURL != nil || (source.showsCursor && source.cursorTelemetryURL != nil) {
+                initialProject = InitialRecordingProject(
+                    video: source.videoURL, cursor: source.cursorTelemetryURL, camera: source.cameraVideoURL,
+                    showsCursor: source.showsCursor, area: source.recordingAreaSize,
+                    profile: source.info?.profile, settings: settings
+                )
+            } else {
+                initialProject = nil
+            }
         case .edited:
+            initialProject = nil
             do {
                 let bytes = try Data(contentsOf: source.projectManifestURL)
                 let manifest = try CapsoProjectBundle.loadManifest(
@@ -119,7 +137,14 @@ struct HistoryRecordingExport: Sendable {
     }
 
     func render(to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        if let project {
+        var outputProject = project
+        if let initialProject {
+            guard let (duration, pixels) = try await RecordingCoordinator.inspectMovie(source) else {
+                throw RecordingDeliveryError.missing
+            }
+            outputProject = initialProject.makeProject(duration: duration, pixels: pixels)
+        }
+        if let project = outputProject {
             _ = try await RecordingProjectExporter(project: project).export(
                 format: format, quality: quality, codec: codec, destination: destination,
                 progress: progress, status: { progress($0.fractionCompleted) }

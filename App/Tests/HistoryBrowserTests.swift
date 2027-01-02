@@ -1074,6 +1074,66 @@ final class HistoryBrowserTests: XCTestCase {
         }
     }
 
+    func testRemovingTheLastReferenceToAPageCancelsItsUploadAndCleansTheRemoteFile() async throws {
+        for deleteCollection in [false, true] {
+            let f = try fixture()
+            let page = try f.add(mode: .pdfPage)
+            let first = HistoryCollection(title: "First")
+            let second = HistoryCollection(title: "Second")
+            for collection in [first, second] {
+                try f.store.createCollection(collection)
+                try f.store.addEntries([page.id], toCollection: collection.id)
+            }
+            let cloud = DelayedUploadDestination()
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let h = f.history
+            h.shareCoordinator = ShareCoordinator(pasteboard: board, destination: cloud)
+            h.loadEntries()
+            h.startUpload(page) { XCTFail("Unexpected failure: \($0)") }
+            let upload = try XCTUnwrap(h.uploadActivity(for: page))
+            try await cloud.waitFor("page upload") { cloud.keys.count == 1 }
+            defer { cloud.finish(0) }
+
+            h.deleteCollection(first.id)
+            XCTAssertEqual(upload.task?.isCancelled, false)
+            XCTAssertNotNil(h.fullImageURL(for: page))
+            if deleteCollection {
+                h.deleteCollection(second.id)
+            } else {
+                h.removeEntries([page], fromCollection: second.id)
+            }
+            XCTAssertEqual(upload.task?.isCancelled, true)
+            XCTAssertNil(h.fullImageURL(for: page))
+            cloud.finish(0)
+            do {
+                _ = try await upload.value()
+                XCTFail("Published a link for a deleted page")
+            } catch is CancellationError {}
+            XCTAssertNil(board.string(forType: .string))
+            try await cloud.waitFor("remote cleanup") { cloud.deleted == cloud.keys }
+        }
+    }
+
+    func testUntrackedUploadCannotPublishALinkAfterItsPageIsDeleted() async throws {
+        let f = try fixture()
+        let page = try f.add(mode: .pdfPage)
+        let cloud = DelayedUploadDestination()
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        f.history.shareCoordinator = ShareCoordinator(pasteboard: board, destination: cloud)
+        let task = Task { try await f.history.uploadEntry(page) }
+        try await cloud.waitFor("page upload") { cloud.keys.count == 1 }
+        try f.store.delete(id: page.id)
+        cloud.finish(0)
+        do {
+            _ = try await task.value
+            XCTFail("Published a link for a deleted page")
+        } catch RecordingDeliveryError.cannotSaveLink {}
+        XCTAssertNil(board.string(forType: .string))
+        try await cloud.waitFor("remote cleanup") { cloud.deleted == cloud.keys }
+    }
+
     func testBatchDeleteCancelsEveryUploadBeforeCloudIOAndUsesCurrentOwnedLinks() async throws {
         let f = try fixture()
         let a = try f.add(linked: true)
