@@ -157,7 +157,10 @@ final class HistoryCoordinator {
     private var dragFiles: [UUID: SavedScreenshotFile] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
-    private var pdfImportTask: Task<Void, Never>?
+    @ObservationIgnored private var pdfImport: (id: UUID, task: Task<Void, Never>?)?
+    @ObservationIgnored var pdfPageRenderer: @Sendable (PDFPage) -> CGImage? = {
+        HistoryCoordinator.renderPDFPage($0)
+    }
     /// Readers wait for queued writes, but only a committed image supersedes a card or its link.
     private struct ImageVersion {
         var committed = 0
@@ -630,53 +633,71 @@ final class HistoryCoordinator {
         }
     }
 
+    @discardableResult
     func importPDFFiles(
         _ urls: [URL],
         openHistoryWindow: Bool = false,
         intoCollectionID: UUID? = nil,
         insertAt index: Int? = nil
-    ) {
+    ) -> Task<Void, Never>? {
         let pdfURLs = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "pdf" }
-        guard !pdfURLs.isEmpty else { return }
+        guard !pdfURLs.isEmpty else { return nil }
         if openHistoryWindow {
             showWindow()
         }
 
-        pdfImportTask?.cancel()
-        pdfImportError = nil
-        pdfImportTask = Task { @MainActor [weak self] in
+        let id = beginPDFImport()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.finishPDFImport(id) }
             var currentInsertIndex = index
             var lastCreatedCollectionID: UUID?
             for url in pdfURLs {
-                if Task.isCancelled { break }
-                if let collectionID = await self.importPDF(
+                guard !Task.isCancelled, self.pdfImport?.id == id else { return }
+                if let result = await self.importPDFPages(
                     from: url,
                     intoCollectionID: intoCollectionID,
-                    insertAt: currentInsertIndex
+                    insertAt: currentInsertIndex,
+                    importID: id
                 ) {
-                    lastCreatedCollectionID = collectionID
-                    if let idx = currentInsertIndex, let count = PDFDocument(url: url)?.pageCount {
-                        currentInsertIndex = idx + count
-                    }
+                    lastCreatedCollectionID = result.collectionID
+                    currentInsertIndex = currentInsertIndex.map { $0 + result.inserted }
                 }
             }
-            self.pdfImportProgress = nil
-            self.pdfImportTask = nil
+            guard !Task.isCancelled, self.pdfImport?.id == id else { return }
             if let lastCreatedCollectionID, intoCollectionID == nil {
                 self.openCollection(lastCreatedCollectionID)
             }
         }
+        pdfImport?.task = task
+        return task
+    }
+
+    private func beginPDFImport() -> UUID {
+        cancelPDFImport()
+        let id = UUID()
+        pdfImport = (id, nil)
+        pdfImportError = nil
+        return id
     }
 
     func cancelPDFImport() {
-        pdfImportTask?.cancel()
-        pdfImportTask = nil
+        guard let pdfImport else { return }
+        pdfImport.task?.cancel()
+        finishPDFImport(pdfImport.id)
+    }
+
+    private func finishPDFImport(_ id: UUID) {
+        guard pdfImport?.id == id else { return }
+        pdfImport = nil
         pdfImportProgress = nil
     }
 
-    /// Imports every page of `url` into a new collection (or into `intoCollectionID` when provided).
-    /// Returns the target collection ID on success.
+    private func reportPDFImportError(_ message: String) {
+        pdfImportError = [pdfImportError, message].compactMap { $0 }.joined(separator: "\n")
+    }
+
+    /// Keeps readable pages and reports any missing pages in the history banner.
     @discardableResult
     func importPDF(
         from url: URL,
@@ -684,9 +705,26 @@ final class HistoryCoordinator {
         insertAt index: Int? = nil,
         password: String? = nil
     ) async -> UUID? {
-        guard let store else { return nil }
+        let id = beginPDFImport()
+        defer { finishPDFImport(id) }
+        return await importPDFPages(
+            from: url, intoCollectionID: intoCollectionID, insertAt: index, password: password, importID: id
+        )?.collectionID
+    }
+
+    private func importPDFPages(
+        from url: URL,
+        intoCollectionID: UUID?,
+        insertAt index: Int?,
+        password: String? = nil,
+        importID: UUID
+    ) async -> (collectionID: UUID, inserted: Int)? {
+        guard let store else {
+            reportPDFImportError(String(localized: "History is unavailable."))
+            return nil
+        }
         guard let document = PDFDocument(url: url) else {
-            pdfImportError = String(localized: "Could not open PDF file \"\(url.lastPathComponent)\".")
+            reportPDFImportError(String(localized: "Could not open PDF file \"\(url.lastPathComponent)\"."))
             return nil
         }
 
@@ -699,8 +737,9 @@ final class HistoryCoordinator {
             } else {
                 return nil
             }
+            guard !Task.isCancelled, pdfImport?.id == importID else { return nil }
             guard let resolvedPassword, document.unlock(withPassword: resolvedPassword) else {
-                pdfImportError = String(localized: "Incorrect password for \"\(url.lastPathComponent)\".")
+                reportPDFImportError(String(localized: "Incorrect password for \"\(url.lastPathComponent)\"."))
                 return nil
             }
         } else {
@@ -709,48 +748,32 @@ final class HistoryCoordinator {
 
         let pageCount = document.pageCount
         guard pageCount > 0 else {
-            pdfImportError = String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages.")
+            reportPDFImportError(String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages."))
             return nil
         }
 
         let title = url.deletingPathExtension().lastPathComponent
-        let collectionID: UUID
-        let createdNewCollection: Bool
-        if let intoCollectionID {
-            collectionID = intoCollectionID
-            createdNewCollection = false
-        } else {
-            let collection = HistoryCollection(title: title)
-            do {
-                try store.createCollection(collection)
-                collectionID = collection.id
-                createdNewCollection = true
-            } catch {
-                pdfImportError = error.localizedDescription
-                return nil
-            }
-        }
-
+        let collectionID = intoCollectionID ?? UUID()
         let fileName = url.lastPathComponent
         pdfImportProgress = PDFImportProgress(fileName: fileName, completedPages: 0, totalPages: pageCount)
-        loadEntries()
 
         let entriesDirectory = store.entriesDirectory
-        var importedAnyPage = false
+        let renderPage = pdfPageRenderer
+        var inserted = 0
+        var failedPages: [Int] = []
 
         for pageIndex in 0..<pageCount {
-            if Task.isCancelled { break }
-            let targetInsertIndex = index.map { $0 + pageIndex }
-            let renderedSuccess: Bool = await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled, pdfImport?.id == importID else { return nil }
+            let entry: HistoryEntry? = await Task.detached(priority: .userInitiated) {
                 autoreleasepool {
-                    guard let doc = PDFDocument(url: url) else { return false }
-                    if doc.isLocked, let resolvedPassword {
-                        guard doc.unlock(withPassword: resolvedPassword) else { return false }
+                    guard let doc = PDFDocument(url: url) else { return nil }
+                    if doc.isLocked {
+                        guard let resolvedPassword, doc.unlock(withPassword: resolvedPassword) else { return nil }
                     }
                     guard let page = doc.page(at: pageIndex),
-                          let image = Self.renderPDFPage(page),
+                          let image = renderPage(page),
                           let pngData = ImageUtilities.pngData(from: image) else {
-                        return false
+                        return nil
                     }
 
                     let entryID = UUID()
@@ -765,7 +788,7 @@ final class HistoryCoordinator {
                             try thumbData.write(to: entryDir.appendingPathComponent(thumbName), options: [.atomic])
                         }
 
-                        let entry = HistoryEntry(
+                        return HistoryEntry(
                             id: entryID,
                             captureMode: .pdfPage,
                             imageWidth: image.width,
@@ -776,40 +799,50 @@ final class HistoryCoordinator {
                             fullImageFileName: fullImageName,
                             fileSize: Int64(pngData.count)
                         )
-                        try store.insertEntryAndAddToCollection(
-                            entry,
-                            collectionID: collectionID,
-                            insertAt: targetInsertIndex
-                        )
-                        return true
                     } catch {
                         try? FileManager.default.removeItem(at: entryDir)
-                        return false
+                        return nil
                     }
                 }
             }.value
 
-            if renderedSuccess {
-                importedAnyPage = true
+            // The detached renderer can finish after cancellation. Only the owning import may commit a page.
+            guard !Task.isCancelled, pdfImport?.id == importID else {
+                if let entry { removeEntryDirectories(for: [entry], in: store) }
+                return nil
             }
+            guard let entry else {
+                failedPages.append(pageIndex + 1)
+                continue
+            }
+            do {
+                try store.insertEntryAndAddToCollection(
+                    entry, collectionID: collectionID, insertAt: index.map { $0 + inserted },
+                    newCollectionTitle: intoCollectionID == nil && inserted == 0 ? title : nil
+                )
+            } catch {
+                removeEntryDirectories(for: [entry], in: store)
+                failedPages.append(pageIndex + 1)
+                continue
+            }
+            inserted += 1
             pdfImportProgress = PDFImportProgress(
                 fileName: fileName,
-                completedPages: pageIndex + 1,
+                completedPages: inserted,
                 totalPages: pageCount
             )
-            if pageIndex == 0 || (pageIndex + 1) % 5 == 0 || pageIndex + 1 == pageCount {
+            if inserted == 1 || inserted % 5 == 0 {
                 loadEntries()
             }
         }
 
-        if !importedAnyPage, createdNewCollection {
-            _ = try? store.deleteCollection(id: collectionID)
-            loadEntries()
-            return nil
+        if !failedPages.isEmpty {
+            let numbers = ListFormatter.localizedString(byJoining: failedPages.map(String.init))
+            reportPDFImportError(String(localized: "PDF import incomplete. Missing pages in \"\(fileName)\" (\(numbers))."))
         }
 
         loadEntries()
-        return collectionID
+        return inserted > 0 ? (collectionID, inserted) : nil
     }
 
     /// Renders a PDF page onto an opaque white sRGB bitmap suitable for annotation.

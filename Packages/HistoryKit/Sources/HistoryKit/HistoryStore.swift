@@ -334,13 +334,17 @@ public final class HistoryStore: Sendable {
         }
     }
 
-    /// Inserts `entry` and adds it to `collectionID` in a single atomic transaction.
+    /// A new collection and its first page must commit together.
     public func insertEntryAndAddToCollection(
         _ entry: HistoryEntry,
         collectionID: UUID,
-        insertAt index: Int? = nil
+        insertAt index: Int? = nil,
+        newCollectionTitle: String? = nil
     ) throws {
         try dbQueue.write { db in
+            if let newCollectionTitle {
+                try HistoryCollection(id: collectionID, title: newCollectionTitle).insert(db)
+            }
             try entry.insert(db)
             try Self.addEntryIDs([entry.id], toCollection: collectionID, insertAt: index, in: db)
         }

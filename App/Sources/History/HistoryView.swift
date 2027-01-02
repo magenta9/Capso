@@ -468,6 +468,7 @@ struct HistoryView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+                .help(message)
             Spacer()
             Button {
                 if coordinator.pdfImportError != nil { coordinator.dismissPDFImportError() } else { coordinator.notice = nil }
