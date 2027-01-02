@@ -80,6 +80,7 @@ struct HistoryRecordingExport: Sendable {
 
     var contentType: String { format == .gif ? "image/gif" : "video/mp4" }
     var fileFormat: FileFormat { format == .gif ? .gif : .mp4 }
+    var canUseSourceFile: Bool { project == nil && source.pathExtension.lowercased() == format.rawValue }
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -371,15 +372,18 @@ extension HistoryCoordinator {
             .appendingPathComponent("capso-clipboard-exports", isDirectory: true)
     ) async throws {
         let snapshot = try recordingSnapshot(entry, action: .copy)
-        guard snapshot.project != nil else {
-            pasteboard.clearContents()
-            pasteboard.writeObjects([snapshot.source as NSURL])
+        if snapshot.canUseSourceFile {
+            guard RecordingClipboard.copy(fileURL: snapshot.source, pasteboard: pasteboard) else {
+                throw RecordingDeliveryError.copyFailed
+            }
             return
         }
+        let clipboardVersion = pasteboard.changeCount
         defer { recordingExports.finish(entry.id) }
         let file = try await recordingExports.render(snapshot, id: entry.id)
         defer { try? FileManager.default.removeItem(at: file) }
         try recordingExports.checkCancellation(entry.id)
+        guard pasteboard.changeCount == clipboardVersion else { throw RecordingDeliveryError.copyFailed }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let clipboardFile = directory.appendingPathComponent(file.lastPathComponent)
         try FileManager.default.moveItem(at: file, to: clipboardFile)
@@ -397,7 +401,7 @@ extension HistoryCoordinator {
         }
         defer { recordingExports.finish(entry.id) }
         let file: URL
-        if snapshot.project == nil && snapshot.source.pathExtension.lowercased() == snapshot.format.rawValue {
+        if snapshot.canUseSourceFile {
             file = snapshot.source
         } else {
             file = try await recordingExports.render(snapshot, id: entry.id)
