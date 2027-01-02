@@ -2,6 +2,8 @@ import Foundation
 import Testing
 @testable import HistoryKit
 
+// The counter tests also run full filter passes and can skew the wall-clock budget.
+@Suite(.serialized)
 struct HistoryFilteringTests {
     typealias State = HistoryFilterState
     typealias Day = State.Day
