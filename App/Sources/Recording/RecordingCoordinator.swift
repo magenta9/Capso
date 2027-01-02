@@ -1159,7 +1159,7 @@ final class RecordingCoordinator {
 
     /// Only confirmed empty or malformed movies are disposable. I/O errors leave
     /// the source and its recovery marker intact for a later launch.
-    private static func inspectMovie(_ url: URL) async throws -> (Double, CGSize)? {
+    static func inspectMovie(_ url: URL) async throws -> (Double, CGSize)? {
         guard let file = DeliveryFileSnapshot(url) else { throw CocoaError(.fileReadNoSuchFile) }
         guard file.identity.fileSize >= 8 else { return nil }
         let asset = AVURLAsset(url: url)
@@ -1306,10 +1306,11 @@ final class RecordingCoordinator {
     /// A flat MP4 or GIF cannot keep separate camera and pointer tracks when History is off.
     private func saveRecoveredProject(_ recording: InterruptedRecording, media: RecoveredMedia,
                                       alongside movie: URL) async throws {
-        let project = makeProject(video: recording.videoURL, cursor: media.cursor,
-                                  camera: media.camera, showsCursor: recording.showsCursor ?? true,
-                                  duration: media.duration, pixels: media.pixels, area: recording.recordingAreaSize ?? .zero,
-                                  profile: recording.profile)
+        let project = InitialRecordingProject(
+            video: recording.videoURL, cursor: media.cursor, camera: media.camera,
+            showsCursor: recording.showsCursor ?? true, area: recording.recordingAreaSize ?? .zero,
+            profile: recording.profile, settings: settings
+        ).makeProject(duration: media.duration, pixels: media.pixels)
         let manifest = CapsoProjectManifest(
             outputFormat: movie.pathExtension,
             exportQualityRawValue: (recording.profile?.exportQuality ?? settings.exportQuality).rawValue,
@@ -1341,19 +1342,6 @@ final class RecordingCoordinator {
         alert.runModal()
     }
 
-    private func makeProject(video: URL, cursor: URL?, camera: URL?, showsCursor: Bool, duration: Double,
-                             pixels: CGSize, area: CGSize, profile: RecordingProfile?) -> RecordingProject {
-        var project = RecordingProject(
-            sourceVideoURL: video, cursorTelemetryURL: cursor, cameraVideoURL: camera,
-            showsCursor: showsCursor, videoDuration: duration, videoSize: pixels,
-            recordingAreaSize: area == .zero ? pixels : area,
-            cameraOverlay: CameraOverlayStyle(cameraShape: settings.cameraShape, mirrored: settings.cameraMirror,
-                                              enabled: camera != nil)
-        )
-        project.gifFrameRate = profile?.gifFrameRate
-        return project
-    }
-
     func openEditor(
         tempURL: URL,
         cursorTelemetryURL: URL?,
@@ -1375,9 +1363,10 @@ final class RecordingCoordinator {
             let naturalSize = (try? await tracks?.first?.load(.naturalSize)) ?? .zero
 
             guard movie.currentURL != nil else { return }
-            let project = makeProject(video: tempURL, cursor: cursor?.currentURL, camera: camera?.currentURL,
-                                      showsCursor: showsCursor, duration: duration, pixels: naturalSize,
-                                      area: recordingAreaSize, profile: profile)
+            let project = InitialRecordingProject(
+                video: tempURL, cursor: cursor?.currentURL, camera: camera?.currentURL, showsCursor: showsCursor,
+                area: recordingAreaSize, profile: profile, settings: settings
+            ).makeProject(duration: duration, pixels: naturalSize)
             presentEditor(
                 project: project,
                 outputFormat: outputFormat,
@@ -1958,8 +1947,8 @@ final class RecordingCoordinator {
             tempURL: source.videoURL,
             cursorTelemetryURL: source.cursorTelemetryURL,
             cameraVideoURL: source.cameraVideoURL,
-            showsCursor: source.info?.showsCursor ?? true,
-            recordingAreaSize: source.info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero,
+            showsCursor: source.showsCursor,
+            recordingAreaSize: source.recordingAreaSize,
             outputFormat: source.mode == .gif ? .gif : .mp4,
             profile: source.info?.profile,
             persistenceTarget: persistenceTarget
@@ -2040,6 +2029,39 @@ final class RecordingCoordinator {
                 throw error
             }
         }
+    }
+}
+
+/// The editor and history must start with the same tracks even before the first edit is saved.
+struct InitialRecordingProject: Sendable {
+    let video: URL
+    let cursor: URL?
+    let camera: URL?
+    let showsCursor: Bool
+    let area: CGSize
+    let gifFrameRate: Int?
+    let cameraOverlay: CameraOverlayStyle
+
+    init(video: URL, cursor: URL?, camera: URL?, showsCursor: Bool, area: CGSize,
+         profile: RecordingProfile?, settings: AppSettings) {
+        self.video = video
+        self.cursor = cursor
+        self.camera = camera
+        self.showsCursor = showsCursor
+        self.area = area
+        gifFrameRate = profile?.gifFrameRate
+        cameraOverlay = CameraOverlayStyle(cameraShape: settings.cameraShape, mirrored: settings.cameraMirror,
+                                           enabled: camera != nil)
+    }
+
+    func makeProject(duration: Double, pixels: CGSize) -> RecordingProject {
+        var project = RecordingProject(
+            sourceVideoURL: video, cursorTelemetryURL: cursor, cameraVideoURL: camera,
+            showsCursor: showsCursor, videoDuration: duration, videoSize: pixels,
+            recordingAreaSize: area == .zero ? pixels : area, cameraOverlay: cameraOverlay
+        )
+        project.gifFrameRate = gifFrameRate
+        return project
     }
 }
 
