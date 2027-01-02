@@ -312,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let urls = pdfFileOpenBuffer.takeIfReady(coordinatorIsReady: historyCoordinator != nil) else {
             return
         }
-        historyCoordinator?.importPDFFiles(urls, openHistoryWindow: true)
+        historyCoordinator?.importCollectionFiles(urls, openHistoryWindow: true)
     }
 
     private func performPendingProjectFileOpen() {

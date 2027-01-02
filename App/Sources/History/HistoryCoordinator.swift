@@ -562,60 +562,58 @@ final class HistoryCoordinator {
     @discardableResult
     func pasteImageIntoCollection(_ collectionID: UUID, insertAt index: Int? = nil) -> Bool {
         guard let cgImage = ClipboardImageReader.image(from: .general) else { return false }
-        addImage(cgImage, displayName: String(localized: "Pasted Image"), toCollection: collectionID, insertAt: index)
+        Task {
+            await addImage(cgImage, displayName: String(localized: "Pasted Image"), toCollection: collectionID, insertAt: index)
+        }
         return true
     }
 
-    func addImageFiles(_ urls: [URL], toCollection collectionID: UUID, insertAt index: Int? = nil) {
-        let supported = urls.filter { ImageFileReader.isSupported($0) }
-        guard !supported.isEmpty else { return }
-        var currentIndex = index
-        for url in supported {
-            guard let cgImage = ImageFileReader.image(at: url) else { continue }
-            let title = url.deletingPathExtension().lastPathComponent
-            addImage(cgImage, displayName: title, toCollection: collectionID, insertAt: currentIndex)
-            if let idx = currentIndex {
-                currentIndex = idx + 1
-            }
+    private func addImage(
+        _ image: CGImage, displayName: String, toCollection collectionID: UUID, insertAt index: Int?
+    ) async -> Bool {
+        guard let store else { return false }
+        let generation = store.insertGeneration
+        let entry = await Task.detached(priority: .userInitiated) {
+            Self.stagePage(image, title: displayName, in: store.entriesDirectory)
+        }.value
+        guard let entry else { return false }
+        do {
+            guard !Task.isCancelled, store.insertGeneration == generation else { throw CancellationError() }
+            try store.insertEntryAndAddToCollection(entry, collectionID: collectionID, insertAt: index)
+            loadEntries()
+            return true
+        } catch {
+            removeEntryDirectories(for: [entry], in: store)
+            return false
         }
     }
 
-    func addImage(_ image: CGImage, displayName: String, toCollection collectionID: UUID, insertAt index: Int? = nil) {
-        guard let store else { return }
-        let entryID = UUID()
-        let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
-        Task.detached(priority: .userInitiated) {
-            do {
-                try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
-                let fullImageName = "capture.png"
-                let fullImageURL = entryDir.appendingPathComponent(fullImageName)
-                guard let pngData = ImageUtilities.pngData(from: image) else {
-                    throw HistorySaveError.pngEncodingFailed
-                }
-                try pngData.write(to: fullImageURL, options: [.atomic])
-
-                let thumbName = "thumbnail.jpg"
-                let thumbURL = entryDir.appendingPathComponent(thumbName)
-                if let thumbData = ThumbnailGenerator.generateThumbnail(from: image) {
-                    try thumbData.write(to: thumbURL, options: [.atomic])
-                }
-
-                let entry = HistoryEntry(
-                    id: entryID,
-                    captureMode: .pdfPage,
-                    imageWidth: image.width,
-                    imageHeight: image.height,
-                    sourceAppName: displayName,
-                    thumbnailFileName: thumbName,
-                    fullImageFileName: fullImageName,
-                    fileSize: Int64(pngData.count)
-                )
-                try store.insertEntryAndAddToCollection(entry, collectionID: collectionID, insertAt: index)
-                await MainActor.run { self.loadEntries() }
-            } catch {
-                try? FileManager.default.removeItem(at: entryDir)
-                print("Failed to add image to collection: \(error)")
+    private nonisolated static func stagePage(
+        _ image: CGImage, title: String, page: Int? = nil, in directory: URL
+    ) -> HistoryEntry? {
+        guard let png = ImageUtilities.pngData(from: image) else { return nil }
+        let id = UUID()
+        let folder = directory.appendingPathComponent(id.uuidString, isDirectory: true)
+        let fullImageName = "capture.png"
+        let thumbName = "thumbnail.jpg"
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        } catch {
+            return nil
+        }
+        do {
+            try png.write(to: folder.appendingPathComponent(fullImageName), options: .atomic)
+            if let thumbnail = ThumbnailGenerator.generateThumbnail(from: image) {
+                try thumbnail.write(to: folder.appendingPathComponent(thumbName), options: .atomic)
             }
+            return HistoryEntry(
+                id: id, captureMode: .pdfPage, imageWidth: image.width, imageHeight: image.height,
+                sourceAppName: title, sourceWindowTitle: page.map { String(localized: "Page \($0)") },
+                thumbnailFileName: thumbName, fullImageFileName: fullImageName, fileSize: Int64(png.count)
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
         }
     }
 
@@ -629,47 +627,92 @@ final class HistoryCoordinator {
         panel.prompt = String(localized: "Import")
         SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
-            self.importPDFFiles(urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+            self.importCollectionFiles(urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+        }
+    }
+
+    func importDroppedFiles(
+        _ providers: [NSItemProvider], intoCollectionID: UUID? = nil, insertAt index: Int? = nil
+    ) -> Task<Void, Never>? {
+        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !matching.isEmpty else { return nil }
+        let generation = store?.insertGeneration
+        return Task {
+            var urls: [URL] = []
+            for provider in matching {
+                guard !Task.isCancelled, store?.insertGeneration == generation else { return }
+                if let url = await Self.loadFileURL(from: provider) { urls.append(url) }
+            }
+            guard !Task.isCancelled, store?.insertGeneration == generation else { return }
+            await importCollectionFiles(urls, intoCollectionID: intoCollectionID, insertAt: index)?.value
+        }
+    }
+
+    private static func loadFileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                if let data = item as? Data,
+                   let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    continuation.resume(returning: url)
+                } else if let url = item as? URL {
+                    continuation.resume(returning: url)
+                } else {
+                    continuation.resume(returning: nil)
+                }
+            }
         }
     }
 
     @discardableResult
-    func importPDFFiles(
+    func importCollectionFiles(
         _ urls: [URL],
         openHistoryWindow: Bool = false,
         intoCollectionID: UUID? = nil,
         insertAt index: Int? = nil
     ) -> Task<Void, Never>? {
-        let pdfURLs = urls.filter { $0.isFileURL && $0.pathExtension.lowercased() == "pdf" }
-        guard !pdfURLs.isEmpty else { return nil }
-        if openHistoryWindow {
-            showWindow()
+        let files = urls.compactMap { url -> (url: URL, isPDF: Bool)? in
+            guard url.isFileURL else { return nil }
+            let isPDF = url.pathExtension.lowercased() == "pdf"
+            guard isPDF || (intoCollectionID != nil && ImageFileReader.isSupported(url)) else { return nil }
+            return (url, isPDF)
         }
+        guard !files.isEmpty else { return nil }
+        if openHistoryWindow { showWindow() }
 
-        let id = beginPDFImport()
+        // A drop containing only images must not cancel an unrelated PDF import.
+        let id = files.contains(where: \.isPDF) ? beginPDFImport() : nil
+        if pdfImport == nil { pdfImportError = nil }
+        let generation = store?.insertGeneration
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.finishPDFImport(id) }
-            var currentInsertIndex = index
+            defer { if let id { self.finishPDFImport(id) } }
+            var currentIndex = index
             var lastCreatedCollectionID: UUID?
-            for url in pdfURLs {
-                guard !Task.isCancelled, self.pdfImport?.id == id else { return }
-                if let result = await self.importPDFPages(
-                    from: url,
-                    intoCollectionID: intoCollectionID,
-                    insertAt: currentInsertIndex,
-                    importID: id
-                ) {
-                    lastCreatedCollectionID = result.collectionID
-                    currentInsertIndex = currentInsertIndex.map { $0 + result.inserted }
+            for (url, isPDF) in files {
+                guard !Task.isCancelled, self.store?.insertGeneration == generation else { return }
+                if isPDF, let id {
+                    guard self.pdfImport?.id == id else { return }
+                    if let result = await self.importPDFPages(
+                        from: url, intoCollectionID: intoCollectionID, insertAt: currentIndex, importID: id
+                    ) {
+                        lastCreatedCollectionID = result.collectionID
+                        currentIndex = currentIndex.map { $0 + result.inserted }
+                    }
+                } else if let intoCollectionID {
+                    let title = url.deletingPathExtension().lastPathComponent
+                    if let image = ImageFileReader.image(at: url),
+                       await self.addImage(image, displayName: title, toCollection: intoCollectionID, insertAt: currentIndex) {
+                        currentIndex = currentIndex.map { $0 + 1 }
+                    } else if !Task.isCancelled, self.store?.insertGeneration == generation {
+                        self.reportImportError(String(localized: "Could not import image \"\(url.lastPathComponent)\"."))
+                    }
                 }
             }
-            guard !Task.isCancelled, self.pdfImport?.id == id else { return }
-            if let lastCreatedCollectionID, intoCollectionID == nil {
+            if let lastCreatedCollectionID, intoCollectionID == nil, !Task.isCancelled, self.pdfImport?.id == id {
                 self.openCollection(lastCreatedCollectionID)
             }
         }
-        pdfImport?.task = task
+        if id != nil { pdfImport?.task = task }
         return task
     }
 
@@ -693,7 +736,7 @@ final class HistoryCoordinator {
         pdfImportProgress = nil
     }
 
-    private func reportPDFImportError(_ message: String) {
+    private func reportImportError(_ message: String) {
         pdfImportError = [pdfImportError, message].compactMap { $0 }.joined(separator: "\n")
     }
 
@@ -720,11 +763,11 @@ final class HistoryCoordinator {
         importID: UUID
     ) async -> (collectionID: UUID, inserted: Int)? {
         guard let store else {
-            reportPDFImportError(String(localized: "History is unavailable."))
+            reportImportError(String(localized: "History is unavailable."))
             return nil
         }
         guard let document = PDFDocument(url: url) else {
-            reportPDFImportError(String(localized: "Could not open PDF file \"\(url.lastPathComponent)\"."))
+            reportImportError(String(localized: "Could not open PDF file \"\(url.lastPathComponent)\"."))
             return nil
         }
 
@@ -739,7 +782,7 @@ final class HistoryCoordinator {
             }
             guard !Task.isCancelled, pdfImport?.id == importID else { return nil }
             guard let resolvedPassword, document.unlock(withPassword: resolvedPassword) else {
-                reportPDFImportError(String(localized: "Incorrect password for \"\(url.lastPathComponent)\"."))
+                reportImportError(String(localized: "Incorrect password for \"\(url.lastPathComponent)\"."))
                 return nil
             }
         } else {
@@ -748,7 +791,7 @@ final class HistoryCoordinator {
 
         let pageCount = document.pageCount
         guard pageCount > 0 else {
-            reportPDFImportError(String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages."))
+            reportImportError(String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages."))
             return nil
         }
 
@@ -770,39 +813,8 @@ final class HistoryCoordinator {
                     if doc.isLocked {
                         guard let resolvedPassword, doc.unlock(withPassword: resolvedPassword) else { return nil }
                     }
-                    guard let page = doc.page(at: pageIndex),
-                          let image = renderPage(page),
-                          let pngData = ImageUtilities.pngData(from: image) else {
-                        return nil
-                    }
-
-                    let entryID = UUID()
-                    let entryDir = entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
-                    do {
-                        try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
-                        let fullImageName = "capture.png"
-                        try pngData.write(to: entryDir.appendingPathComponent(fullImageName), options: [.atomic])
-
-                        let thumbName = "thumbnail.jpg"
-                        if let thumbData = ThumbnailGenerator.generateThumbnail(from: image) {
-                            try thumbData.write(to: entryDir.appendingPathComponent(thumbName), options: [.atomic])
-                        }
-
-                        return HistoryEntry(
-                            id: entryID,
-                            captureMode: .pdfPage,
-                            imageWidth: image.width,
-                            imageHeight: image.height,
-                            sourceAppName: title,
-                            sourceWindowTitle: String(localized: "Page \(pageIndex + 1)"),
-                            thumbnailFileName: thumbName,
-                            fullImageFileName: fullImageName,
-                            fileSize: Int64(pngData.count)
-                        )
-                    } catch {
-                        try? FileManager.default.removeItem(at: entryDir)
-                        return nil
-                    }
+                    guard let page = doc.page(at: pageIndex), let image = renderPage(page) else { return nil }
+                    return Self.stagePage(image, title: title, page: pageIndex + 1, in: entriesDirectory)
                 }
             }.value
 
@@ -838,7 +850,7 @@ final class HistoryCoordinator {
 
         if !failedPages.isEmpty {
             let numbers = ListFormatter.localizedString(byJoining: failedPages.map(String.init))
-            reportPDFImportError(String(localized: "PDF import incomplete. Missing pages in \"\(fileName)\" (\(numbers))."))
+            reportImportError(String(localized: "PDF import incomplete. Missing pages in \"\(fileName)\" (\(numbers))."))
         }
 
         loadEntries()

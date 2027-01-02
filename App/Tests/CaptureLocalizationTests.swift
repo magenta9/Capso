@@ -23,6 +23,7 @@ final class CaptureLocalizationTests: XCTestCase {
             "No text to translate.", "Cloud API · Streaming", "TRANSLATION", "Follow", "Report",
             "Add Screenshots", "Add Screenshots to PDF", "Insert (%lld)", "Page %lld",
             "PDF import incomplete. Missing pages in \"%@\" (%@).",
+            "Could not import image \"%@\".",
             "Incorrect password for \"%@\".", "Click Start, then scroll", "Start Capture",
         ] {
             let value = resources.localizedString(forKey: key, value: language == "en" ? key : "<missing>", table: nil)
