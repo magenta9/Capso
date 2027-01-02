@@ -20,7 +20,9 @@ final class EditorSilenceCutTests: XCTestCase {
         try? FileManager.default.removeItem(at: video)
     }
 
-    private func makeCoordinator(trims: [TrimRegion] = [], isMuted: Bool = false) -> EditorCoordinator {
+    private func makeCoordinator(
+        trims: [TrimRegion] = [], isMuted: Bool = false, manifestURL: URL? = nil
+    ) -> EditorCoordinator {
         EditorCoordinator(
             project: RecordingProject(
                 sourceVideoURL: video,
@@ -32,7 +34,8 @@ final class EditorSilenceCutTests: XCTestCase {
                 backgroundStyle: BackgroundStyle(enabled: false),
                 audioTracks: [AudioTrackMix(id: 0, label: "Audio", isMuted: isMuted)]
             ),
-            outputFormat: .mp4
+            outputFormat: .mp4,
+            persistenceTarget: manifestURL.map { .historyManifest($0) }
         )
     }
 
@@ -66,6 +69,38 @@ final class EditorSilenceCutTests: XCTestCase {
         XCTAssertFalse(coordinator.canUndo)
         coordinator.redo()
         XCTAssertEqual(coordinator.project, cut)
+    }
+
+    func testClosingDuringDetectionPreservesEditsInTheReopenedProject() async throws {
+        let manifestURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: manifestURL) }
+        let original = makeCoordinator(manifestURL: manifestURL)
+        let window = RecordingEditorWindow(coordinator: original)
+        let detection = Task { await original.cutSilences() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !original.isDetectingSilences && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(original.isDetectingSilences)
+        window.close()
+
+        let reopened = makeCoordinator(manifestURL: manifestURL)
+        reopened.addCut(at: 1)
+        reopened.closeEditor()
+        let saved = try Data(contentsOf: manifestURL)
+        let count = await detection.value
+        XCTAssertEqual(count, 0)
+        XCTAssertFalse(original.isDetectingSilences)
+        XCTAssertFalse(original.canUndo)
+        XCTAssertTrue(original.project.trimRegions.isEmpty)
+        XCTAssertTrue(original.flushPendingProjectSave())
+        XCTAssertEqual(try Data(contentsOf: manifestURL), saved)
+    }
+
+    func testClosedEditorDoesNotStartSilenceDetection() async {
+        let coordinator = makeCoordinator()
+        coordinator.closeEditor()
+        let count = await coordinator.cutSilences()
+        XCTAssertEqual(count, 0)
+        XCTAssertFalse(coordinator.canUndo)
     }
 
     func testCuttingAgainChangesNothing() async {

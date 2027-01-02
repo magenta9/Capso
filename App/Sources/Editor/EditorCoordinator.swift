@@ -113,6 +113,7 @@ final class EditorCoordinator {
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
+        silenceDetectionTask?.cancel()
         captionGenerationTask?.cancel()
         cancelExport()
         saveStatusTask?.cancel()
@@ -739,27 +740,33 @@ final class EditorCoordinator {
 
     // MARK: - Silences
 
-    private(set) var isDetectingSilences = false
+    private var silenceDetectionTask: Task<[TrimRegion], Error>?
+    var isDetectingSilences: Bool { silenceDetectionTask != nil }
 
     /// Cuts out every long silence as one undo step.
     /// Returns how many were cut, not counting those already trimmed.
     @discardableResult
     func cutSilences() async -> Int {
-        guard !isDetectingSilences, !isExporting else { return 0 }
-        isDetectingSilences = true
-        defer { isDetectingSilences = false }
+        guard !isClosed, !isDetectingSilences, !isExporting, !Task.isCancelled else { return 0 }
+        let task = Task { [url = project.sourceVideoURL, tracks = project.audioTracks] in
+            try await SilenceDetector.detectSilences(in: url, audioTracks: tracks)
+        }
+        silenceDetectionTask = task
+        defer { silenceDetectionTask = nil }
 
         let silences: [TrimRegion]
         do {
-            silences = try await SilenceDetector.detectSilences(
-                in: project.sourceVideoURL, audioTracks: project.audioTracks
-            )
+            silences = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
         } catch {
+            guard !task.isCancelled else { return 0 }
             NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
             return 0
         }
-        // The project may have been edited or an export started in the meantime.
-        guard !isExporting else { return 0 }
+        guard !isClosed, !isExporting, !Task.isCancelled else { return 0 }
 
         let kept = TrimRegion.keptRanges(duration: duration, removing: project.trimRegions)
         let added = silences.filter { silence in
