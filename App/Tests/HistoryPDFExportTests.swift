@@ -161,9 +161,9 @@ final class HistoryPDFExportTests: XCTestCase {
             return HistoryCoordinator.renderPDFPage(page)
         }
 
-        let oldTask = try XCTUnwrap(coordinator.importPDFFiles([first]))
+        let oldTask = try XCTUnwrap(coordinator.importCollectionFiles([first]))
         await fulfillment(of: [firstWaiting], timeout: 5)
-        let newTask = try XCTUnwrap(coordinator.importPDFFiles([next]))
+        let newTask = try XCTUnwrap(coordinator.importCollectionFiles([next]))
         await fulfillment(of: [nextWaiting], timeout: 5)
         releaseFirst.signal()
         await oldTask.value
@@ -198,7 +198,7 @@ final class HistoryPDFExportTests: XCTestCase {
             return HistoryCoordinator.renderPDFPage(page)
         }
 
-        let task = try XCTUnwrap(coordinator.importPDFFiles([url]))
+        let task = try XCTUnwrap(coordinator.importCollectionFiles([url]))
         await fulfillment(of: [rendering], timeout: 5)
         coordinator.clearAll()
         XCTAssertNil(coordinator.pdfImportProgress)
@@ -226,7 +226,7 @@ final class HistoryPDFExportTests: XCTestCase {
         coordinator.pdfPageRenderer = { page in
             page.bounds(for: .mediaBox).width == 50 ? nil : HistoryCoordinator.renderPDFPage(page)
         }
-        let task = try XCTUnwrap(coordinator.importPDFFiles([first, next], intoCollectionID: target, insertAt: 1))
+        let task = try XCTUnwrap(coordinator.importCollectionFiles([first, next], intoCollectionID: target, insertAt: 1))
         await task.value
 
         XCTAssertNil(coordinator.pdfImportProgress)
@@ -235,6 +235,106 @@ final class HistoryPDFExportTests: XCTestCase {
         let message = try XCTUnwrap(coordinator.pdfImportError)
         XCTAssertTrue(message.contains("Partial.pdf"))
         XCTAssertTrue(message.contains("2"))
+    }
+
+    @MainActor
+    func testDroppedImagesKeepTheirOrderAtAnInsertionPointAndAtTheEnd() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let original = try makePDF("Original", widths: [10, 20], in: dir)
+        let imported = await coordinator.importPDF(from: original)
+        let target = try XCTUnwrap(imported)
+        coordinator.openCollection(target)
+        let first = try writePNG(width: 960, height: 540, to: dir.appendingPathComponent("First.png"))
+        let second = try writePNG(width: 55, height: 20, to: dir.appendingPathComponent("Second.png"))
+        let invalid = dir.appendingPathComponent("Unreadable.png")
+        try Data("Unreadable".utf8).write(to: invalid)
+        let drops: [(Int?, [Int])] = [(1, [20, 960, 55, 40]), (nil, [20, 960, 55, 40, 960, 55])]
+        for (index, expected) in drops {
+            let task = try XCTUnwrap(coordinator.importCollectionFiles(
+                [first, invalid, second], intoCollectionID: target, insertAt: index
+            ))
+            await task.value
+            XCTAssertEqual(coordinator.activeCollectionEntries.map(\.imageWidth), expected)
+            XCTAssertTrue(coordinator.pdfImportError?.contains("Unreadable.png") == true)
+        }
+    }
+
+    @MainActor
+    func testMixedImageAndPDFDropKeepsTheInputOrderInTheExport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let original = try makePDF("Original", widths: [10, 20], in: dir)
+        let imported = await coordinator.importPDF(from: original)
+        let target = try XCTUnwrap(imported)
+        coordinator.openCollection(target)
+        let first = try writePNG(width: 50, height: 32, to: dir.appendingPathComponent("First.png"))
+        let middle = try makePDF("Middle", widths: [30, 40], in: dir)
+        let last = try writePNG(width: 90, height: 32, to: dir.appendingPathComponent("Last.png"))
+        let providers = [first, middle, last].map { NSItemProvider(object: $0 as NSURL) }
+        let task = try XCTUnwrap(coordinator.importDroppedFiles(providers, intoCollectionID: target, insertAt: 1))
+        await task.value
+
+        XCTAssertNil(coordinator.pdfImportError)
+        let output = dir.appendingPathComponent("Merged.pdf")
+        let pages = coordinator.activeCollectionEntries.map { coordinator.fullImageURL(for: $0) }
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: pages, to: output))
+        let pdf = try XCTUnwrap(PDFDocument(url: output))
+        let widths = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.bounds(for: .mediaBox).width }
+        XCTAssertEqual(widths, [20, 50, 60, 80, 90, 40])
+    }
+
+    @MainActor
+    func testClearingHistoryBeforeDropProvidersResolveCannotStartAnotherImport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let url = try makePDF("Dropped", widths: [10, 20], in: dir)
+        let task = try XCTUnwrap(coordinator.importDroppedFiles([NSItemProvider(object: url as NSURL)]))
+        coordinator.clearAll()
+        await task.value
+        XCTAssertTrue(try store.fetchCollectionSummaries().isEmpty)
+        XCTAssertTrue(try store.fetchAllIncludingCollectionPages().isEmpty)
+        XCTAssertNil(coordinator.pdfImportError)
+    }
+
+    @MainActor
+    func testCancellingAMixedDropSkipsLaterImagesAndKeepsIndependentImageDrops() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let target = HistoryCollection(title: "Imported")
+        try store.createCollection(target)
+        let first = try writePNG(width: 50, height: 32, to: dir.appendingPathComponent("First.png"))
+        let middle = try makePDF("Middle", widths: [30], in: dir)
+        let last = try writePNG(width: 90, height: 32, to: dir.appendingPathComponent("Last.png"))
+        let other = try writePNG(width: 75, height: 32, to: dir.appendingPathComponent("Other.png"))
+        let rendering = expectation(description: "Image committed and PDF rendering")
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        coordinator.pdfPageRenderer = { page in
+            rendering.fulfill()
+            guard resume.wait(timeout: .now() + 10) == .success else { return nil }
+            return HistoryCoordinator.renderPDFPage(page)
+        }
+        let mixed = try XCTUnwrap(coordinator.importCollectionFiles([first, middle, last], intoCollectionID: target.id))
+        await fulfillment(of: [rendering], timeout: 5)
+        let images = try XCTUnwrap(coordinator.importCollectionFiles([other], intoCollectionID: target.id))
+        await images.value
+        XCTAssertEqual(coordinator.pdfImportProgress?.fileName, "Middle.pdf")
+        coordinator.cancelPDFImport()
+        resume.signal()
+        await mixed.value
+        XCTAssertNil(coordinator.pdfImportProgress)
+        XCTAssertNil(coordinator.pdfImportError)
+        XCTAssertEqual(try store.fetchCollectionEntries(collectionID: target.id).map(\.imageWidth), [50, 75])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.entriesDirectory.path).count, 2)
     }
 
     @MainActor
@@ -254,7 +354,7 @@ final class HistoryPDFExportTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.entriesDirectory.path).isEmpty)
 
         coordinator.pdfPageRenderer = { _ in nil }
-        let task = try XCTUnwrap(coordinator.importPDFFiles([source, invalid]))
+        let task = try XCTUnwrap(coordinator.importCollectionFiles([source, invalid]))
         await task.value
         let message = try XCTUnwrap(coordinator.pdfImportError)
         for part in ["Pages.pdf", "1", "2", "Invalid.pdf"] {

@@ -484,39 +484,8 @@ struct HistoryView: View {
     }
 
     private func handlePDFDrop(providers: [NSItemProvider]) -> Bool {
-        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !matching.isEmpty else { return false }
-
-        Task { @MainActor in
-            var urls: [URL] = []
-            for provider in matching {
-                if let url = await Self.loadFileURL(from: provider) {
-                    urls.append(url)
-                }
-            }
-            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
-            if !pdfs.isEmpty {
-                coordinator.importPDFFiles(pdfs)
-            }
-        }
-        return true
+        coordinator.importDroppedFiles(providers) != nil
     }
-
-    static func loadFileURL(from provider: NSItemProvider) async -> URL? {
-        await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let data = item as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    continuation.resume(returning: url)
-                } else if let url = item as? URL {
-                    continuation.resume(returning: url)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-        }
-    }
-
 
     // MARK: - Destructive actions
 

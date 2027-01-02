@@ -334,28 +334,9 @@ struct HistoryCollectionDetailView: View {
     }
 
     private func handleExternalFileDrop(providers: [NSItemProvider]) -> Bool {
-        let matching = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
-        guard !matching.isEmpty else { return false }
-
-        let targetCollectionID = collection.id
-        let targetInsertIndex = insertIndexAfterSelection
-        Task { @MainActor in
-            var urls: [URL] = []
-            for provider in matching {
-                if let url = await HistoryView.loadFileURL(from: provider) {
-                    urls.append(url)
-                }
-            }
-            let pdfs = urls.filter { $0.pathExtension.lowercased() == "pdf" }
-            let images = urls.filter { $0.pathExtension.lowercased() != "pdf" }
-            if !images.isEmpty {
-                coordinator.addImageFiles(images, toCollection: targetCollectionID, insertAt: targetInsertIndex)
-            }
-            if !pdfs.isEmpty {
-                coordinator.importPDFFiles(pdfs, intoCollectionID: targetCollectionID, insertAt: targetInsertIndex)
-            }
-        }
-        return true
+        coordinator.importDroppedFiles(
+            providers, intoCollectionID: collection.id, insertAt: insertIndexAfterSelection
+        ) != nil
     }
 }
 
