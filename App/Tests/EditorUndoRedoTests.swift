@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
@@ -129,6 +130,46 @@ final class EditorUndoRedoTests: XCTestCase {
         coordinator.undo()
         XCTAssertEqual(coordinator.project, before)
         coordinator.undo()
+        XCTAssertFalse(coordinator.canUndo)
+    }
+
+    func testDraggingOffsetTrimHandlesMovesByThePointerDistance() throws {
+        let coordinator = makeCoordinator(trimRegions: [
+            TrimRegion(startTime: 0, endTime: 10), TrimRegion(startTime: 50, endTime: 60)
+        ])
+        let timeline = NSHostingView(rootView: EditorTimelineView(coordinator: coordinator).frame(width: 600))
+        let window = NSPanel(contentRect: NSRect(origin: NSPoint(x: 80, y: 80), size: timeline.fittingSize),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = timeline
+        window.orderFrontRegardless()
+        defer { window.close() }
+        timeline.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        func drag(from start: CGFloat, by delta: CGFloat) throws {
+            let y = timeline.bounds.height - 38
+            for (type, fraction) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseDragged, 0.5),
+                                     (.leftMouseDragged, 1.0), (.leftMouseUp, 1.0)] {
+                let point = NSPoint(x: start + delta * fraction, y: y)
+                NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+                RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+            }
+        }
+
+        // Grab each bar at its center, five points inside the trimmed boundary.
+        try drag(from: 495, by: -100)
+        XCTAssertEqual(coordinator.effectiveEndTime, 40, accuracy: 0.05)
+        try drag(from: 105, by: 100)
+        XCTAssertEqual(coordinator.effectiveStartTime, 20, accuracy: 0.05)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.effectiveStartTime, 10)
+        XCTAssertEqual(coordinator.effectiveEndTime, 40, accuracy: 0.05)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.effectiveEndTime, 50)
         XCTAssertFalse(coordinator.canUndo)
     }
 

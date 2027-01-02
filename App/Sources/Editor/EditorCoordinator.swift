@@ -1337,7 +1337,7 @@ final class EditorCoordinator {
             }
         }
 
-        return try await RecordingProjectExporter(project: project).export(
+        return try await RecordingProjectExporter(project: currentManifest().project).export(
             format: format, quality: quality, codec: codec, destination: destination,
             progress: progress, status: status
         )
