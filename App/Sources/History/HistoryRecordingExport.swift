@@ -139,13 +139,7 @@ struct HistoryRecordingExport: Sendable {
     }
 
     func render(to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        var outputProject = project
-        if let initialProject {
-            guard let (duration, pixels) = try await RecordingCoordinator.inspectMovie(source) else {
-                throw RecordingDeliveryError.missing
-            }
-            outputProject = initialProject.makeProject(duration: duration, pixels: pixels)
-        }
+        let outputProject = try await initialProject?.load() ?? project
         if let project = outputProject {
             let exporter = RecordingProjectExporter(project: project, copyUneditedFileIfNoOverlays: canReuseUneditedFile)
             _ = try await exporter.export(

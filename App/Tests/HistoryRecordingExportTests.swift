@@ -7,6 +7,7 @@ import EditorKit
 import EffectsKit
 import ExportKit
 import HistoryKit
+import RecordingKit
 import SharedKit
 @testable import ShareKit
 import Synchronization
@@ -302,13 +303,26 @@ final class HistoryRecordingExportTests: XCTestCase {
         return Data(bytes: try XCTUnwrap(context.data), count: image.height * context.bytesPerRow)
     }
 
-    private func assertSameVideo(_ actual: [Data], _ expected: [Data]) throws {
+    private func assertSameVideo(_ actual: [Data], _ expected: [Data]) {
         XCTAssertEqual(actual.count, expected.count)
-        for (a, b) in zip(actual, expected) {
-            XCTAssertEqual(a.count, b.count)
-            // Separate H.264 encodes can round the same pixel differently.
-            let differences = zip(a, b).lazy.map { abs(Int($0) - Int($1)) }
-            XCTAssertLessThanOrEqual(try XCTUnwrap(differences.max()), 8)
+        for (frame, pair) in zip(actual, expected).enumerated() {
+            let (a, b) = pair
+            guard a.count == b.count, !a.isEmpty else { return XCTFail("Frame \(frame) size mismatch") }
+            // H.264 can round a single channel differently. Check RGB error at every
+            // pixel for missing overlays and across the frame for color shifts.
+            var peak = 0
+            var total = 0
+            for offset in stride(from: 0, to: a.count, by: 4) {
+                var squared = 0
+                for channel in offset..<(offset + 3) {
+                    let delta = Int(a[channel]) - Int(b[channel])
+                    squared += delta * delta
+                }
+                peak = max(peak, squared)
+                total += squared
+            }
+            XCTAssertLessThanOrEqual(sqrt(Double(peak) / 3), 8, "Peak RGB error at frame \(frame)")
+            XCTAssertLessThanOrEqual(sqrt(Double(total) / Double(a.count / 4 * 3)), 1, "RGB RMS at frame \(frame)")
         }
     }
 
@@ -354,7 +368,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             let audio = try await asset.loadTracks(withMediaType: .audio)
             XCTAssertEqual(length.seconds, duration.seconds, accuracy: 0.001)
             XCTAssertTrue(audio.isEmpty)
-            try assertSameVideo(actual, expected)
+            assertSameVideo(actual, expected)
         }
         try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard"))
         XCTAssertNotEqual(try fileOnBoard(board), copy)
@@ -541,8 +555,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.file("clipboard").path))
     }
 
-    func testUntouchedHistoryOutputsMatchTheEditorWithSeparateCursorAndCameraTracks() async throws {
-        let f = try await fixture()
+    private func recordedProject(_ f: Fixture) async throws -> RecordingProject {
         let dir = f.manifest.deletingLastPathComponent()
         let cursor = dir.appendingPathComponent("cursor.json")
         let camera = dir.appendingPathComponent("camera.mov")
@@ -562,13 +575,83 @@ final class HistoryRecordingExportTests: XCTestCase {
         project.cursorTelemetryURL = cursor
         project.cameraVideoURL = camera
         project.cameraOverlay = CameraOverlayStyle(cameraShape: .circle, mirrored: true, enabled: true)
+        return project
+    }
+
+    func testUntouchedHistoryOutputsMatchTheEditorWithSeparateCursorAndCameraTracks() async throws {
+        let f = try await fixture()
+        let project = try await recordedProject(f)
         try await assertUntouchedOutputs(f, entry: f.entry, project: project)
     }
 
-    func testHistoryRendersRecordedKeysWithoutShowingTheHiddenPointer() async throws {
+    private func startEditorDelivery(
+        _ f: Fixture, project: RecordingProject, profile: RecordingProfile,
+        copy: Bool = false, edit: @escaping () throws -> Void = {}
+    ) async throws -> (RecordingCard, UploadActivity) {
+        let settings = f.history.settings
+        settings.cloudShareAutoUploadEnabled = true
+        let recorder = RecordingCoordinator(settings: settings)
+        let capture = CaptureCoordinator(settings: settings)
+        defer { withExtendedLifetime(capture) {} }
+        recorder.captureCoordinator = capture
+        recorder.historyCoordinator = f.history
+        let result = RecordingResult(fileURL: project.sourceVideoURL, duration: 2,
+                                     format: profile.format == .gif ? .gif : .video,
+                                     size: project.recordingAreaSize, showsCursorInEditor: project.showsCursor)
+        let card = recorder.makeRecordingCard(result, thumbnail: nil, pixels: project.videoSize, profile: profile,
+                                              cursor: project.cursorTelemetryURL.flatMap(DeliveryFileSnapshot.init),
+                                              camera: project.cameraVideoURL.flatMap(DeliveryFileSnapshot.init))
+        if copy {
+            card.automaticCopy = Task {
+                do { try await card.copy(to: f.board); return true }
+                catch { return false }
+            }
+        }
+        await recorder.finishRecording(card, completion: .editor, profile: profile, entryID: f.entry.id, screen: nil) { _ in
+            do { try edit() } catch { XCTFail("Could not update the recording: \(error)") }
+        }
+        return (card, try XCTUnwrap(f.history.uploads[f.entry.id]))
+    }
+
+    func testAutomaticEditorUploadUsesRecordedTracksAndIgnoresLaterEdits() async throws {
+        var f = try await fixture()
+        let project = try await recordedProject(f)
+        let profile = RecordingProfile(format: .mp4, resolution: .hd720, fps: 24, completion: .editor)
+        let (_, upload) = try await startEditorDelivery(f, project: project, profile: profile) {
+            f.project.trimRegions = [.init(startTime: 0, endTime: 1)]
+            try f.save()
+        }
+        _ = try await upload.value()
+        let editor = EditorCoordinator(project: project, outputFormat: .mp4)
+        let reference = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
+        )
+        let expected = try await frames(reference)
+        let actual = try await frames(f.output)
+        assertSameVideo(actual, expected)
+        XCTAssertEqual(f.history.entry(id: f.entry.id)?.cloudVersion, "raw")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.manifest.path))
+    }
+
+    func testAutomaticUploadRejectsAReplacedCameraTrack() async throws {
         let f = try await fixture()
-        let video = f.file("screen.mp4")
-        try await f.history.saveRecording(f.entry, to: video)
+        let project = try await recordedProject(f)
+        let camera = try XCTUnwrap(project.cameraVideoURL)
+        let profile = RecordingProfile(format: .mp4, resolution: .hd720, fps: 24, completion: .editor)
+        let (_, upload) = try await startEditorDelivery(f, project: project, profile: profile) {
+            try Data("replacement".utf8).write(to: camera, options: .atomic)
+        }
+        do {
+            _ = try await upload.value()
+            XCTFail("Uploaded a replacement camera track")
+        } catch CocoaError.fileReadNoSuchFile {}
+        let calls = await f.stub.uploads
+        XCTAssertEqual(calls, 0)
+        XCTAssertNil(f.history.entry(id: f.entry.id)?.cloudURL)
+        XCTAssertNil(f.board.string(forType: .string))
+    }
+
+    private func recordedKeys(_ f: Fixture) throws -> URL {
         let telemetry = CursorTelemetryData(
             recordingAreaWidth: 160, recordingAreaHeight: 120,
             events: [CursorEvent(timestamp: 0, x: 0.12, y: 0.2, type: .move)],
@@ -576,6 +659,41 @@ final class HistoryRecordingExportTests: XCTestCase {
         )
         let cursor = f.file("cursor.json")
         try JSONEncoder().encode(telemetry).write(to: cursor)
+        return cursor
+    }
+
+    func testAutomaticGIFCopyAndUploadShareRecordedKeysWithThePointerHidden() async throws {
+        let f = try await fixture(mode: .gif)
+        let profile = RecordingProfile(format: .gif, resolution: .gif720, fps: 10, completion: .editor)
+        var project = f.project
+        project.cursorTelemetryURL = try recordedKeys(f)
+        project.gifFrameRate = profile.gifFrameRate
+        let (card, upload) = try await startEditorDelivery(f, project: project, profile: profile, copy: true)
+        defer {
+            if let url = card.renderedURL {
+                try? FileManager.default.removeItem(at: url)
+                rmdir(url.deletingLastPathComponent().path)
+            }
+        }
+        let link = try await upload.value()
+        let copied = await card.automaticCopy?.value
+        XCTAssertEqual(copied, true)
+        XCTAssertEqual(f.board.string(forType: .string), link.absoluteString)
+        let type = await f.stub.type
+        XCTAssertEqual(type, "image/gif")
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(card.renderedURL)), try Data(contentsOf: f.output))
+        let editor = EditorCoordinator(project: project, outputFormat: .gif)
+        let reference = try await editor.exportVideo(
+            format: .gif, quality: profile.exportQuality, destination: f.file("reference.gif")
+        )
+        try assertSameGIF(f.output, reference)
+    }
+
+    func testHistoryRendersRecordedKeysWithoutShowingTheHiddenPointer() async throws {
+        let f = try await fixture()
+        let video = f.file("screen.mp4")
+        try await f.history.saveRecording(f.entry, to: video)
+        let cursor = try recordedKeys(f)
         let id = UUID()
         let info = HistoryRecordingInfo(showsCursor: false, recordingAreaWidth: 160, recordingAreaHeight: 120)
         let insertion = try XCTUnwrap(f.history.enqueueRecording(
@@ -605,7 +723,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         _ = try await f.history.uploadEntry(entry)
         for file in [copied, f.file("save.mp4"), f.output] {
             let actual = try await frames(file)
-            try assertSameVideo(actual, expected)
+            assertSameVideo(actual, expected)
         }
         let source = HistoryRecordingSource(entry: entry, videoURL: project.sourceVideoURL)
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.projectManifestURL.path))
@@ -692,8 +810,12 @@ final class HistoryRecordingExportTests: XCTestCase {
             format: .gif, quality: .maximum, destination: f.file("reference.gif")
         )
         _ = try await f.history.uploadEntry(f.entry)
+        try assertSameGIF(f.output, reference)
+    }
+
+    private func assertSameGIF(_ output: URL, _ reference: URL) throws {
         let expected = try XCTUnwrap(CGImageSourceCreateWithURL(reference as CFURL, nil))
-        let actual = try XCTUnwrap(CGImageSourceCreateWithURL(f.output as CFURL, nil))
+        let actual = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
         let count = CGImageSourceGetCount(expected)
         XCTAssertGreaterThanOrEqual(count, 5)
         XCTAssertEqual(CGImageSourceGetCount(actual), count)
