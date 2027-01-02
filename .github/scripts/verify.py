@@ -162,9 +162,11 @@ def swift_codeql(work, results):
     """Run the standard Swift suite locally with the CodeQL CLI bundle."""
     database = work / "swift-database"
     report = results / "swift.sarif"
+    # Each compiler process also runs an extractor. Limit both targets and Swift workers.
     command = shlex.join([
         "xcodebuild", "-project", "Capso.xcodeproj", "-scheme", "Capso", "-destination", DESTINATION,
         "-derivedDataPath", str(work / "DerivedData"), "-configuration", "Debug",
+        "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -j2",
         "CODE_SIGNING_REQUIRED=NO", "CODE_SIGNING_ALLOWED=NO", "DEVELOPMENT_TEAM=",
         "COMPILATION_CACHE_ENABLE_CACHING=NO", "SWIFT_ENABLE_COMPILE_CACHE=NO",
         "SWIFT_USE_INTEGRATED_DRIVER=NO", "build",
