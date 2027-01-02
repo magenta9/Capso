@@ -4,33 +4,9 @@ import AnnotationKit
 import SharedKit
 
 final class CropAreaNSView: NSView {
-    var cropRect: CGRect = .zero {
-        didSet {
-            guard cropRect != oldValue else { return }
-            needsDisplay = true
-        }
-    }
+    var cropRect: CGRect = .zero { didSet { needsDisplay = true } }
     var imageSize: CGSize = .zero
-    var zoomScale: CGFloat = 1.0 {
-        didSet {
-            guard zoomScale != oldValue else { return }
-            needsDisplay = true
-        }
-    }
-    /// When true (e.g. while a background rotate/flip transform is running),
-    /// freezes pointer drag/resize/create gestures and Return commit while
-    /// leaving Escape cancellation active.
-    var isInteractionDisabled: Bool = false {
-        didSet {
-            guard isInteractionDisabled != oldValue else { return }
-            if isInteractionDisabled {
-                activeHandle = nil
-                dragStartImagePoint = nil
-                dragStartRect = nil
-                needsDisplay = true
-            }
-        }
-    }
+    var zoomScale: CGFloat = 1.0 { didSet { needsDisplay = true } }
     /// Aspect ratio (width/height) to enforce during resize; nil for freeform.
     var aspectRatio: CGFloat?
     /// When true, snap to image edges unless ⌘ is held during the event.
@@ -59,21 +35,8 @@ final class CropAreaNSView: NSView {
     private var dragStartImagePoint: CGPoint?
     private var dragStartRect: CGRect?
 
-    /// True while a mouse drag/resize/create gesture is actively in progress.
-    /// Used by `CropAreaView.updateNSView` to avoid overwriting live drag state
-    /// with stale asynchronous SwiftUI binding updates.
-    var isDragging: Bool { activeHandle != nil }
-
-    private var isDiscardConfirmationActive: Bool {
-        (window as? AnnotationEditorWindow)?.closePromptState.isShowingDiscardConfirmation == true
-    }
-
-    private var isCropGuardActive: Bool {
-        (window as? AnnotationEditorWindow)?.studioState.isShowingCropGuard == true
-    }
-
     override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { !isDiscardConfirmationActive && !isCropGuardActive }
+    override var acceptsFirstResponder: Bool { true }
 
     // MARK: - Drawing
 
@@ -90,19 +53,13 @@ final class CropAreaNSView: NSView {
         }
     }
 
-    private static let badgeAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .semibold),
-        .foregroundColor: NSColor.white,
-    ]
-    private static let badgeFillColor = CGColor(gray: 0, alpha: 0.78)
-    private static let dimMaskColor = CGColor(gray: 0, alpha: 0.45)
-    private static let ruleOfThirdsColor = CGColor(gray: 1, alpha: 0.35)
-    private static let borderColor = CGColor(gray: 1, alpha: 0.9)
-    private static let handleColor = CGColor(gray: 1, alpha: 1.0)
-
     private func drawDimensionBadge(ctx: CGContext, cropViewRect: CGRect) {
-        let text = "\(Int(cropRect.width)) × \(Int(cropRect.height)) px"
-        let attrs = Self.badgeAttributes
+        let text = "\(Int(cropRect.width)) × \(Int(cropRect.height))"
+        let font = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white
+        ]
         let textSize = (text as NSString).size(withAttributes: attrs)
         let hPad: CGFloat = 7
         let vPad: CGFloat = 3
@@ -121,7 +78,7 @@ final class CropAreaNSView: NSView {
         let badgeRect = CGRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
 
         ctx.saveGState()
-        ctx.setFillColor(Self.badgeFillColor)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 0.78))
         let path = CGPath(roundedRect: badgeRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
         ctx.addPath(path)
         ctx.fillPath()
@@ -133,7 +90,7 @@ final class CropAreaNSView: NSView {
 
     private func drawDimMask(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setFillColor(Self.dimMaskColor)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 0.45))
         ctx.fill(bounds)
         ctx.setBlendMode(.clear)
         ctx.fill(cropViewRect)
@@ -142,7 +99,7 @@ final class CropAreaNSView: NSView {
 
     private func drawRuleOfThirds(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setStrokeColor(Self.ruleOfThirdsColor)
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.35))
         ctx.setLineWidth(0.5)
         let third = cropViewRect.width / 3
         let thirdY = cropViewRect.height / 3
@@ -160,7 +117,7 @@ final class CropAreaNSView: NSView {
 
     private func drawBorder(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setStrokeColor(Self.borderColor)
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9))
         ctx.setLineWidth(1.0)
         ctx.stroke(cropViewRect)
         ctx.restoreGState()
@@ -170,7 +127,7 @@ final class CropAreaNSView: NSView {
         let bracket: CGFloat = 18
         let thickness: CGFloat = 3
         ctx.saveGState()
-        ctx.setStrokeColor(Self.handleColor)
+        ctx.setStrokeColor(CGColor(gray: 1, alpha: 1.0))
         ctx.setLineWidth(thickness)
         ctx.setLineCap(.square)
 
@@ -267,7 +224,6 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !isInteractionDisabled, !isDiscardConfirmationActive, !isCropGuardActive else { return }
         window?.makeFirstResponder(self)
         let viewPoint = convert(event.locationInWindow, from: nil)
         let hit = handle(at: viewPoint)
@@ -283,27 +239,10 @@ final class CropAreaNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if StudioTextInputFocus.isInspectorTextInputFocused(in: window)
-            || StudioTextInputFocus.hasActiveMarkedText(in: window) {
-            super.keyDown(with: event)
-            return
-        }
         switch event.keyCode {
         case 36, 76: // Return, keypad Enter
-            guard !event.isARepeat, !isInteractionDisabled, !isDiscardConfirmationActive, !isCropGuardActive else { return }
             onCommitRequested?()
         case 53: // Escape
-            guard !event.isARepeat else { return }
-            if let editorWindow = window as? AnnotationEditorWindow {
-                if editorWindow.closePromptState.isShowingDiscardConfirmation {
-                    editorWindow.closePromptState.isShowingDiscardConfirmation = false
-                    return
-                }
-                if editorWindow.studioState.isShowingCropGuard {
-                    editorWindow.studioState.cancelPendingCropGuard()
-                    return
-                }
-            }
             onCancelRequested?()
         default:
             super.keyDown(with: event)
@@ -311,8 +250,7 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !isInteractionDisabled,
-              let handle = activeHandle,
+        guard let handle = activeHandle,
               let startPoint = dragStartImagePoint,
               let startRect = dragStartRect else { return }
 
@@ -341,18 +279,11 @@ final class CropAreaNSView: NSView {
         let clamped = clampToImage(snapped)
         let minX = clamped.minX.rounded(), minY = clamped.minY.rounded()
         let pixelRect = CGRect(x: minX, y: minY, width: clamped.maxX.rounded() - minX, height: clamped.maxY.rounded() - minY)
-        guard pixelRect != cropRect else { return }
         cropRect = pixelRect
         onCropRectChanged?(pixelRect)
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !isInteractionDisabled else {
-            activeHandle = nil
-            dragStartImagePoint = nil
-            dragStartRect = nil
-            return
-        }
         // Emit the starting rect so the controller can record an undo entry
         // that reverses this gesture (not the per-tick intermediate states).
         if let startRect = dragStartRect, activeHandle != nil, startRect != cropRect {
@@ -361,7 +292,6 @@ final class CropAreaNSView: NSView {
         activeHandle = nil
         dragStartImagePoint = nil
         dragStartRect = nil
-        needsDisplay = true
     }
 
     // MARK: - Rect math

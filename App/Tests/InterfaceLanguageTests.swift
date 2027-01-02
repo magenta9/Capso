@@ -1,6 +1,4 @@
-import AppKit
-import SharedKit
-import SwiftUI
+import Foundation
 import XCTest
 @testable import Capso
 
@@ -13,9 +11,11 @@ final class InterfaceLanguageTests: XCTestCase {
         addTeardownBlock { [domain] in
             UserDefaults(suiteName: domain)?.removePersistentDomain(forName: domain)
         }
-        return InterfaceLanguage(
+        let language = InterfaceLanguage(
             defaults: defaults, domain: domain, globalLanguages: { global }, launchLanguage: launch
         )
+        language.refresh()
+        return language
     }
 
     private var stored: [String]? {
@@ -77,53 +77,6 @@ final class InterfaceLanguageTests: XCTestCase {
         XCTAssertFalse(language.requiresRelaunch)
         language.select(nil)
         XCTAssertTrue(language.requiresRelaunch)
-    }
-
-    func testRegionalLaunchAndExternalChangesCompareTheBundledLanguage() {
-        let language = makeLanguage(["nl-NL", "fr-CA", "en-US"], launch: "fr-CA")
-        XCTAssertFalse(language.requiresRelaunch)
-        defaults.set(["fr-FR"], forKey: "AppleLanguages")
-        language.refresh()
-        XCTAssertEqual(language.selection, "fr")
-        XCTAssertFalse(language.requiresRelaunch)
-        defaults.set(["zh-HK"], forKey: "AppleLanguages")
-        language.refresh()
-        XCTAssertEqual(language.selection, "zh-Hant")
-        XCTAssertTrue(language.requiresRelaunch)
-        language.select(nil)
-        XCTAssertNil(language.selection)
-        XCTAssertFalse(language.requiresRelaunch)
-    }
-
-    func testSelectionOnlyChangesTheApplicationsLanguageList() throws {
-        let language = makeLanguage(["zh-CN", "zh-HK", "en-US"])
-        let settings = AppSettings(defaults: defaults)
-        settings.translationTargetLanguage = "it"
-        settings.ocrKeepLineBreaks = false
-        settings.ocrDetectLinks = false
-        let before = try XCTUnwrap(defaults.persistentDomain(forName: domain))
-        language.select("zh-Hant")
-        XCTAssertEqual(stored, ["zh-HK", "zh-CN", "en-US"])
-        XCTAssertEqual(settings.translationTargetLanguage, "it")
-        XCTAssertFalse(settings.ocrKeepLineBreaks)
-        XCTAssertFalse(settings.ocrDetectLinks)
-        language.select(nil)
-        XCTAssertTrue(NSDictionary(dictionary: before).isEqual(to: try XCTUnwrap(defaults.persistentDomain(forName: domain))))
-    }
-
-    func testGeneralOffersSystemDefaultAndAllShippedInterfaceLanguages() throws {
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let model = PreferencesViewModel(settings: AppSettings(defaults: defaults), permissionManager: PermissionManager())
-        let host = NSHostingView(rootView: GeneralSettingsView(viewModel: model, updateManager: nil))
-        host.frame = NSRect(x: 0, y: 0, width: 443, height: 2_000)
-        host.layoutSubtreeIfNeeded()
-        func menus(in view: NSView) -> [NSPopUpButton] {
-            if let button = view as? NSPopUpButton { return [button] }
-            return view.subviews.flatMap { menus(in: $0) }
-        }
-        let languages = try XCTUnwrap(menus(in: host).first { $0.numberOfItems == 13 })
-        XCTAssertEqual(languages.itemTitles.first, String(localized: "System Default"))
-        XCTAssertEqual(languages.itemTitles.last, "繁體中文")
     }
 
     func testInterfaceLanguageTranslations() throws {

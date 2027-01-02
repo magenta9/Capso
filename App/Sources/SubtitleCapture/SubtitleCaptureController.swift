@@ -1,11 +1,11 @@
 import AppKit
 import AVFoundation
-import CaptureKit
+import SubtitleKit
 import Observation
 import SharedKit
 
 /// Pure state & media controller for subtitle capture (used directly by live
-/// screen `LongCaptureOverlay` and hosted inside `SubtitleCaptureWindow` for
+/// screen `ScreenSubtitleOverlay` and hosted inside `SubtitleCaptureWindow` for
 /// local video files).
 @MainActor
 @Observable
@@ -16,8 +16,8 @@ final class SubtitleCaptureController {
 
     let session: SubtitleSession
     let player: AVPlayer?
-    @ObservationIgnored var onBeginExport: ((Output) -> SubtitleSession.PNGPublication?)?
-    @ObservationIgnored var onOutput: (@MainActor (SubtitleSession.Export, Output) async throws -> Void)?
+    typealias Delivery = @MainActor (SubtitleSession.Export) async throws -> Void
+    @ObservationIgnored var prepareOutput: ((Output) -> Delivery)?
     var onClose: (() -> Void)?
     @ObservationIgnored var onRequestCloseWindow: (() -> Void)?
     var mode: Mode = .manual {
@@ -25,9 +25,10 @@ final class SubtitleCaptureController {
             if mode != oldValue, activity == .scanning { stopCapture() }
         }
     }
-    private(set) var activity: Activity = .idle
-    /// Monotonically increasing revision counter incremented whenever frames or strips mutate.
-    private(set) var stackRevision: UInt64 = 0
+    @ObservationIgnored var onActivityChange: (() -> Void)?
+    private(set) var activity: Activity = .idle {
+        didSet { if oldValue != activity { onActivityChange?() } }
+    }
     private(set) var message: String?
     /// Discrete playback state separated from 10Hz `playhead` updates so root
     /// `SubtitleCaptureView` only re-evaluates on play/pause/end transitions.
@@ -40,12 +41,10 @@ final class SubtitleCaptureController {
     @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
     @ObservationIgnored var pngEncoder: any ImageEncoding = ImageEncoders.default
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
-    @ObservationIgnored private var observedStackRevisionID: UUID
     @ObservationIgnored private var timeObserver: Any?
 
     init(session: SubtitleSession) {
         self.session = session
-        self.observedStackRevisionID = session.stack.revisionID
         let source = session.source
         if let asset = source.videoAsset, let duration = source.duration {
             let item = AVPlayerItem(asset: asset)
@@ -54,20 +53,6 @@ final class SubtitleCaptureController {
         } else {
             self.player = nil
         }
-    }
-
-    var currentStackRevision: UInt64 {
-        session.stack.revisionID == observedStackRevisionID ? stackRevision : stackRevision &+ 1
-    }
-
-    @discardableResult
-    func syncStackRevision() -> UInt64 {
-        let latestID = session.stack.revisionID
-        if latestID != observedStackRevisionID {
-            observedStackRevisionID = latestID
-            stackRevision &+= 1
-        }
-        return stackRevision
     }
 
     var canCapture: Bool {
@@ -108,19 +93,16 @@ final class SubtitleCaptureController {
         operation?.cancel()
         operation = nil
         activity = .idle
-        syncStackRevision()
     }
 
     func moveStrip(id: UUID, by offset: Int) {
-        guard activity == .idle else { return }
+        guard activity == .idle, !isConfirmingDiscard else { return }
         session.stack.move(id: id, by: offset)
-        syncStackRevision()
     }
 
     func removeStrip(id: UUID) {
-        guard activity == .idle else { return }
+        guard activity == .idle, !isConfirmingDiscard else { return }
         session.stack.remove(id: id)
-        syncStackRevision()
     }
 
     func replaceFirstFrame() {
@@ -193,22 +175,18 @@ final class SubtitleCaptureController {
         return time
     }
 
-    func savePNG(onPanelChange: @escaping () -> Void = {}) {
-        guard activity == .idle, !SavePanelPresentation.isPresenting else { return }
-        isConfirmingDiscard = false
+    func savePNG() {
+        guard activity == .idle, !isConfirmingDiscard, !SavePanelPresentation.isPresenting else { return }
         let pausedAt = stopPlayer()
         activity = .choosingFile
-        onPanelChange()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = FileNaming.generateFileName(for: .screenshot, format: .png)
         savePanelPresentation.present(panel) { [weak self] url in
             guard let self, activity == .choosingFile else { return }
-            // Restoring activity can notify observers before onPanelChange runs.
             let destination = url.map(ScreenshotFileDestination.init(chosen:))
             activity = .idle
-            onPanelChange()
             if let url {
                 finish(.png(url), confirmedPNG: destination)
             } else if let pausedAt {
@@ -222,33 +200,31 @@ final class SubtitleCaptureController {
     }
 
     private func finish(_ output: Output, confirmedPNG: ScreenshotFileDestination?) {
-        guard activity == .idle else { return }
-        isConfirmingDiscard = false
+        guard activity == .idle, !isConfirmingDiscard else { return }
         stopPlayer()
         let destination: ScreenshotFileDestination? = if case .png(let url) = output {
             confirmedPNG ?? .init(chosen: url)
         } else { nil }
         let revision = session.stack.revisionID
         let encoder = pngEncoder
-        let onPNGPublished = onBeginExport?(output)
+        let deliver = prepareOutput?(output)
         perform(.exporting) { [weak self] in
             guard let self, !Task.isCancelled, session.stack.revisionID == revision else { return }
             let export = try await session.export(
-                savingPNGTo: destination, encoder: encoder, onPNGPublished: onPNGPublished
+                savingPNGTo: destination, encoder: encoder
             )
             guard !Task.isCancelled, session.stack.revisionID == revision else { return }
-            try await onOutput?(export, output)
+            try await deliver?(export)
             guard !Task.isCancelled, session.stack.revisionID == revision else { return }
             closeSessionOrWindow()
         }
     }
 
     private func perform(_ action: Activity, work: @escaping @MainActor () async throws -> Void) {
-        guard activity == .idle else { return }
+        guard activity == .idle, !isConfirmingDiscard else { return }
         message = nil
         activity = action
         operation = Task { [weak self] in
-            defer { self?.syncStackRevision() }
             do {
                 try await work()
             } catch {
@@ -285,7 +261,7 @@ final class SubtitleCaptureController {
             keepEditing()
             return
         }
-        if activity == .scanning { stopCapture() }
+        stopCapture()
         if session.stack.strips.isEmpty {
             closeSessionOrWindow()
         } else {
@@ -304,7 +280,7 @@ final class SubtitleCaptureController {
         closeSessionOrWindow()
     }
 
-    /// Direct programmatic cancel (e.g. after inline confirmation in `LongCaptureModel`).
+    /// Direct programmatic cancel (e.g. after inline confirmation in `ScreenSubtitleOverlay`).
     func cancel() {
         isConfirmingDiscard = false
         closeSessionOrWindow()
@@ -324,8 +300,9 @@ final class SubtitleCaptureController {
         isConfirmingDiscard = false
         operation?.cancel()
         operation = nil
-        onBeginExport = nil
-        onOutput = nil
+        prepareOutput = nil
+        onActivityChange = nil
+        onRequestCloseWindow = nil
         stopPlayer()
         onClose?()
         onClose = nil

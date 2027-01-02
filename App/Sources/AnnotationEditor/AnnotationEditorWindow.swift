@@ -1,93 +1,39 @@
 // App/Sources/AnnotationEditor/AnnotationEditorWindow.swift
 import AppKit
-import Observation
+import Combine
 import SwiftUI
 import AnnotationKit
 import SharedKit
-
-extension NSWindow {
-    /// Shared shortcut routing for annotation editor windows.
-    /// Returns `true` when the event was handled.
-    func handleAnnotationKeyEquivalent(_ event: NSEvent) -> Bool {
-        if (self as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true {
-            return false
-        }
-        if event.isInjectedCopyShortcut {
-            return true
-        }
-        return routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event)
-    }
-
-    /// Shared `sendEvent` pre-filter for annotation editor windows. Returns `true`
-    /// when the event was consumed and should not be forwarded to `super.sendEvent`.
-    func handleAnnotationSendEvent(_ event: NSEvent) -> Bool {
-        if (self as? AnnotationEditorWindow)?.exportController.isInteractionLocked == true {
-            return false
-        }
-        if event.isInjectedCopyShortcut {
-            return true
-        }
-        return event.type == .keyDown && routeAnnotationClipboardShortcutToCanvas(event)
-    }
-}
-
-/// Non-modal in-window close confirmation state for `AnnotationEditorWindow`.
-@MainActor
-@Observable
-final class AnnotationEditorClosePromptState {
-    var isShowingDiscardConfirmation = false
-}
 
 @MainActor
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// Internal (not private) so tests can assert on document state.
     let document: AnnotationDocument
-    let outputState: AnnotationEditorOutputState
-    /// Shared Container 3 (`3B`) studio session state owned jointly with `AnnotationEditorView`.
-    let studioState: StudioSessionState
     private(set) lazy var autoRedactor = AutoRedactor(screen: { [weak self] in self?.screen })
-    /// Centered frame for this capture, resolved deterministically from `StudioLayoutMetrics`.
-    /// Re-applied on first `show()` because AppKit can still nudge `.titled` panels between
-    /// init and presentation.
+    /// Centered frame for this capture, resolved once the SwiftUI tree's own
+    /// minimum size is known. Re-applied on first `show()` because AppKit can
+    /// still nudge `.titled` panels between init and presentation.
     private var preferredFrame: NSRect
     /// `visibleFrame` of the screen the editor was sized against.
     private let anchorVisibleFrame: NSRect
     private var hasAppliedPreferredFrame = false
     private var alphaValueBeforeDrag: CGFloat?
-    private var onCloseCallback: (() -> Void)?
-    /// Non-modal in-window discard confirmation banner state.
-    let closePromptState = AnnotationEditorClosePromptState()
-    /// Injectable IME composition hook for deterministic unit tests.
-    var hasActiveMarkedTextProvider: (() -> Bool)?
+    private let onCloseCallback: () -> Void
+    private let onCloseUnchanged: () -> Void
+    private var didExport = false
+    private var hasPendingImageEdits = false
+    private let saveCommands = PassthroughSubject<AnnotationEditorView.SaveCommand, Never>()
+    private(set) var isSaving = false
+    /// Injectable so tests never present a real modal alert.
+    var savePanelPresentation = SavePanelPresentation.live
+    var confirmDiscard: () -> Bool = { false }
 
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
-
-    /// Shared export/save lock controller passed to `AnnotationEditorView` so
-    /// asynchronous post-render saves (e.g. Overwrite Original) can keep
-    /// editing disabled until disk persistence completes.
-    let exportController = AnnotationExportController()
-    var savePanelPresentation = SavePanelPresentation.live
-
-    private var canDeliver: Bool {
-        onCloseCallback != nil && !exportController.isClosed && !exportController.isInteractionLocked
-            && !autoRedactor.isRunning && !studioState.isTransformingImage
-            && !closePromptState.isShowingDiscardConfirmation && !studioState.isShowingCropGuard
-    }
-
-    func beginExternalSave() {
-        exportController.beginExternalSave()
-        contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isInteractionDisabled = exportController.isInteractionLocked
-    }
-
-    func endExternalSave() {
-        exportController.endExternalSave()
-        contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isInteractionDisabled = exportController.isInteractionLocked
-    }
+    /// Measured content outside the canvas: 108 pt toolbar and 24 pt zoom bar.
+    static let chromeHeight: CGFloat = 132
 
     init(
         image: CGImage,
-        initialDocument: AnnotationDocument? = nil,
-        history: ScreenshotHistoryEditing? = nil,
         anchorScreen: NSScreen? = nil,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
@@ -95,20 +41,22 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
-        onSave: @escaping (_ image: CGImage, _ didSave: @escaping @MainActor (SavedScreenshotFile?) -> Void) -> Void,
-        onCopy: @escaping (CGImage) -> Void,
-        onPin: @escaping (CGImage, CGRect?) -> Void,
-        beginOCR: ((NSScreen?) -> (CGImage) -> Void)? = nil,
+        includeAnnotations: Bool = false,
+        transfers: EditorUploads = .init(),
+        onExternalExport: @escaping (AnnotationExport) -> Void = { _ in },
+        onCloseUnchanged: @escaping () -> Void = {},
+        onSave: @escaping @MainActor (AnnotationExport) async -> Bool,
+        onCopy: @escaping (AnnotationExport) -> Void,
+        onPin: @escaping (AnnotationExport, CGRect?) -> Void,
+        onUpload: @escaping (AnnotationExport) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
-        self.outputState = AnnotationEditorOutputState(original: history?.original)
-        let initialEdits = history?.original?.edits
-        let image = initialEdits?.sourceImage ?? image
         let imgW = CGFloat(image.width)
         let imgH = CGFloat(image.height)
-        self.document = initialEdits?.makeDocument() ?? initialDocument
-            ?? AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        self.document = AnnotationDocument(imageSize: CGSize(width: imgW, height: imgH))
+        let document = self.document
         self.onCloseCallback = onClose
+        self.onCloseUnchanged = onCloseUnchanged
 
         // Prefer the screen where the capture originated (the one the user was
         // focused on). Falling back to NSScreen.main unconditionally would
@@ -116,24 +64,20 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // came from a secondary one.
         let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first!
         let visibleFrame = screen.visibleFrame
-        let initialInspectorVisible = visibleFrame.width >= StudioLayoutMetrics.inspectorAutoCollapseThreshold
-        let metrics = StudioLayoutMetrics(isInspectorVisible: initialInspectorVisible)
-        let resolvedContentSize = AnnotationEditorWindowGeometry.studioContentSize(
+        let imageContentSize = AnnotationEditorWindowGeometry.contentSize(
             imagePixelSize: CGSize(width: imgW, height: imgH),
             backingScaleFactor: screen.backingScaleFactor,
             visibleSize: visibleFrame.size,
-            metrics: metrics
+            chromeHeight: Self.chromeHeight
         )
+        // Provisional frame. The final one is resolved after the SwiftUI tree is
+        // installed, once it can report how much width the toolbar needs.
         let initialFrame = Self.centeredFrame(
-            contentSize: resolvedContentSize,
+            contentSize: imageContentSize,
             in: visibleFrame
         )
         self.anchorVisibleFrame = visibleFrame
         self.preferredFrame = initialFrame
-        self.studioState = StudioSessionState(
-            initialWindowWidth: resolvedContentSize.width,
-            isInspectorVisible: resolvedContentSize.width >= StudioLayoutMetrics.inspectorAutoCollapseThreshold
-        )
 
         super.init(
             contentRect: Self.contentRect(forFrameRect: initialFrame, styleMask: Self.style),
@@ -143,11 +87,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         )
         identifier = DockPresenceController.windowIdentifier
 
-        // Lock Tier 2 Unified Dark Studio appearance (`.darkAqua` + flat `#26272B`).
-        applyCapsoTier(.darkStudio)
-        backgroundColor = CapsoPalette.nsStudioChrome
-
-        self.title = String(localized: "Annotate")
+        self.title = "Annotate"
         self.isReleasedWhenClosed = false
         // Use .normal level so the window stays visible when app loses focus
         self.level = .normal
@@ -163,34 +103,15 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         // compute is the one that sticks.
         self.isRestorable = false
 
+        self.confirmDiscard = { [weak self] in
+            AnnotationEditorCloseGuard.presentDiscardAlert(above: self)
+        }
         self.delegate = self
 
-        let initialBeautify = outputState.beautify
-        let previewContentPixelSize = initialBeautify.isEnabled
-            ? CGSize(width: imgW + initialBeautify.outerInset * 2, height: imgH + initialBeautify.outerInset * 2)
-            : CGSize(width: imgW, height: imgH)
-        let effectiveInspectorW = studioState.isInspectorVisible ? StudioLayoutMetrics.inspectorWidth : 0
-        let initialCanvasViewport = CGSize(
-            width: max(resolvedContentSize.width - effectiveInspectorW, 1),
-            height: max(resolvedContentSize.height - metrics.chromeHeight, 1)
-        )
-        let initialZoomScale = AnnotationEditorWindowGeometry.fitZoomScale(
-            contentPixelSize: previewContentPixelSize,
-            availableViewportSize: initialCanvasViewport
-        )
-
-        let returnToCard: ((AnnotationEditorOutput) -> Void)?
-        if let history, history.original != nil {
-            returnToCard = { [weak self] output in
-                guard let self, self.canDeliver else { return }
-                history.commit(output, .quickAccess)
-                self.close()
-            }
-        } else {
-            returnToCard = nil
-        }
         let view = AnnotationEditorView(
             sourceImage: image,
+            saveCommands: saveCommands,
+            transfers: transfers,
             document: document,
             autoRedactor: autoRedactor,
             sourceAppName: sourceAppName,
@@ -199,56 +120,59 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             pixelScale: pixelScale,
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
-            exportController: exportController,
-            closePromptState: closePromptState,
-            studioState: studioState,
-            initialZoomScale: initialZoomScale,
-            outputState: outputState,
-            onSave: { [weak self] rendered, isCurrent in
-                guard let self, self.canDeliver else { return }
-                onSave(rendered.image) { [weak self] file in
-                    guard let self, self.canDeliver, isCurrent() else { return }
-                    history?.commit(rendered, .delivered(file))
-                    self.close()
-                }
+            onPendingImageEdits: { [weak self] in self?.hasPendingImageEdits = $0 },
+            onSave: { [weak self] rendered in
+                guard let self, !self.isSaving,
+                      self.contentView?.firstSubview(of: AnnotationCanvasNSView.self)?.isDragging != true else { return }
+                self.isSaving = true
+                defer { self.isSaving = false }
+                if await onSave(rendered) { self.closeAfterExport() }
             },
-            onSaveAs: { [weak self] rendered, isCurrent in
-                guard let self, self.canDeliver, !SavePanelPresentation.isPresenting else { return }
-                self.beginExternalSave()
-                ScreenshotSavePanel.save(
-                    rendered.image,
-                    output: screenshotOutput,
-                    pixelScale: pixelScale,
-                    date: captureDate,
-                    sourceAppName: sourceAppName,
-                    sourceWindowTitle: sourceWindowTitle,
-                    template: screenshotFilenameTemplate,
-                    presentation: self.savePanelPresentation
-                ) { [weak self] file in
-                    guard let self, self.exportController.isExternalSaveInProgress,
-                          !self.exportController.isClosed else { return }
-                    self.endExternalSave()
-                    guard let file, self.canDeliver, isCurrent() else { return }
-                    history?.commit(rendered, .delivered(file))
-                    self.close()
+            onSaveAs: { [weak self] rendered in
+                MainActor.assumeIsolated {
+                    ScreenshotSavePanel.save(
+                        rendered.renderedImage,
+                        output: screenshotOutput,
+                        pixelScale: pixelScale,
+                        date: captureDate,
+                        sourceAppName: sourceAppName,
+                        sourceWindowTitle: sourceWindowTitle,
+                        template: screenshotFilenameTemplate,
+                        presentation: self?.savePanelPresentation ?? .live
+                    ) { url in
+                        guard url != nil else { return }
+                        onExternalExport(rendered)
+                        self?.closeAfterExport()
+                    }
                 }
             },
             onCopy: { [weak self] rendered in
-                guard let self, self.canDeliver else { return }
-                onCopy(rendered.image)
-                history?.commit(rendered, .delivered(nil))
-                self.close()
+                onCopy(rendered)
+                MainActor.assumeIsolated {
+                    self?.closeAfterExport()
+                }
             },
             onPin: { [weak self] rendered in
-                guard let self, self.canDeliver else { return }
-                onPin(rendered.image, self.frame)
-                history?.commit(rendered, .delivered(nil))
+                MainActor.assumeIsolated {
+                    onPin(rendered, self?.frame)
+                    self?.closeAfterExport()
+                }
+            },
+            onUpload: { [weak self] export in
+                guard await onUpload(export) else { return false }
+                self?.didExport = true
+                return true
+            },
+            onUploadFinished: { [weak self] in
+                // The user may have closed the editor while the upload was running.
+                guard let self, self.isVisible || self.isMiniaturized else { return }
                 self.close()
             },
-            onReturnToQuickAccess: returnToCard,
-            beginOCR: beginOCR,
-            onDragStarted: { [weak self] in
+            includeAnnotations: includeAnnotations,
+            onDragStarted: { [weak self] export in
+                onExternalExport(export)
                 MainActor.assumeIsolated {
+                    self?.didExport = true
                     self?.hideDuringExternalDrag()
                 }
             },
@@ -259,38 +183,28 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             },
             onCancel: { [weak self] in
                 self?.requestClose()
-            },
-            onConfirmDiscard: { [weak self] in
-                self?.discardAndClose()
             }
         )
 
         let hostingView = NSHostingView(rootView: view)
-        // AppKit owns this panel's frame and minSize; disabling hostingView
-        // sizingOptions prevents SwiftUI from overriding window bounds or
-        // dragging the panel off-center on a subsequent layout pass.
-        hostingView.sizingOptions = []
         self.contentView = hostingView
-        resizeAndCenter(
-            contentSize: resolvedContentSize,
-            hostingView: hostingView
-        )
+        resizeAndCenter(preferredContentSize: imageContentSize, hostingView: hostingView)
     }
 
-    /// Sizes and centers the window using deterministic `StudioLayoutMetrics`
-    /// without constructing a throwaway toolbar view.
+    /// Measure both toolbar rows before centering. Otherwise AppKit can widen
+    /// the window from its original origin on a later runloop pass (issue #236).
     private func resizeAndCenter(
-        contentSize: CGSize,
+        preferredContentSize: CGSize,
         hostingView: NSHostingView<AnnotationEditorView>
     ) {
-        contentMinSize = NSSize(
-            width: min(StudioLayoutMetrics.minimumWindowWidth, contentSize.width),
-            height: min(StudioLayoutMetrics.minimumWindowHeight, contentSize.height)
-        )
-        preferredFrame = Self.centeredFrame(contentSize: contentSize, in: anchorVisibleFrame)
-        setFrame(preferredFrame, display: false)
-        studioState.updateForWindowWidth(contentSize.width)
         hostingView.layoutSubtreeIfNeeded()
+        let resolvedContentSize = AnnotationEditorWindowGeometry.resolvedContentSize(
+            preferred: preferredContentSize,
+            fitting: hostingView.fittingSize,
+            visibleSize: anchorVisibleFrame.size
+        )
+        preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
+        setFrame(preferredFrame, display: false)
     }
 
     /// Converts a content-area size into a full window frame (titlebar chrome
@@ -304,82 +218,36 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         return AnnotationEditorWindowGeometry.centeredFrame(size: frameSize, in: visibleFrame)
     }
 
-    /// Closes if there's nothing to lose, otherwise gates through `StudioSessionState`
-    /// dirty-crop guard or shows the non-modal in-window discard confirmation banner.
-    /// Used by the Close action and the red titlebar button — never by Save/Copy/Pin,
-    /// which call `close()` directly and should never prompt.
-    func requestClose() {
-        guard canCloseOrPromptDiscard() else { return }
+    /// Closes if there's nothing to lose, otherwise confirms with the user
+    /// first. Used by the toolbar's Close button and the red titlebar button
+    /// — never by Save/Copy/Pin, which call `close()` directly and should
+    /// never prompt. Esc never reaches this; see `AnnotationEscapePolicy`.
+    @discardableResult
+    func requestClose() -> Bool {
+        guard windowShouldClose(self) else { return false }
         close()
-    }
-
-    func discardAndClose() {
-        guard !exportController.isInteractionLocked else { return }
-        close()
-    }
-
-    override func close() {
-        // A direct close can cancel a render, but must not abandon a submitted write.
-        guard onCloseCallback != nil, !exportController.isExternalSaveInProgress else { return }
-        super.close()
-    }
-
-    private func canCloseOrPromptDiscard() -> Bool {
-        guard onCloseCallback != nil, !exportController.isInteractionLocked else { return false }
-        switch studioState.requestAction(.close) {
-        case .blockedTransforming:
-            return false
-        case .promptDirtyCrop:
-            makeFirstResponder(nil)
-            return false
-        case .proceedNow:
-            break
-        }
-        if let canvas = contentView?.firstSubview(of: AnnotationCanvasNSView.self), canvas.isEditingText {
-            guard !hasActiveMarkedText() else { return false }
-            canvas.commitTextEditingIfNeeded()
-        }
-        guard outputState.hasUnsavedChanges(in: document) else {
-            closePromptState.isShowingDiscardConfirmation = false
-            return true
-        }
-        closePromptState.isShowingDiscardConfirmation = true
-        makeFirstResponder(nil)
-        return false
+        return true
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        canCloseOrPromptDiscard()
+        !isSaving && AnnotationEditorCloseGuard.shouldClose(
+            hasUnsavedChanges: document.hasUnsavedChanges || hasPendingImageEdits || hasPendingAnnotationText,
+            confirmDiscard: confirmDiscard
+        )
+    }
+
+    private func closeAfterExport() {
+        didExport = true
+        close()
     }
 
     func windowWillClose(_ notification: Notification) {
-        guard let onCloseCallback else { return }
-        self.onCloseCallback = nil
-        exportController.invalidate()
-        closePromptState.isShowingDiscardConfirmation = false
-        studioState.clearCropDraftFlags()
         autoRedactor.cancel()
+        // An export while history is off must leave the editing marker intact.
+        if !didExport && !document.objects.contains(where: { $0 is PixelateObject }) {
+            onCloseUnchanged()
+        }
         onCloseCallback()
-    }
-
-    func windowDidResize(_ notification: Notification) {
-        let width = contentLayoutRect.width
-        if width > 0 {
-            studioState.updateForWindowWidth(width)
-        }
-    }
-
-    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
-        let result = super.makeFirstResponder(responder)
-        syncInspectorTextInputFocus()
-        return result
-    }
-
-    func syncInspectorTextInputFocus() {
-        let focused = StudioTextInputFocus.isInspectorTextInputFocused(in: self)
-        if studioState.isInspectorTextInputFocused != focused {
-            studioState.isInspectorTextInputFocused = focused
-        }
     }
 
     private func hideDuringExternalDrag() {
@@ -408,102 +276,27 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func hasActiveMarkedText() -> Bool {
-        if let provider = hasActiveMarkedTextProvider {
-            return provider()
+    private func handleEditorShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if isSaving || event.isInjectedCopyShortcut { return true }
+        // Resolve both chords here so a hidden Save As action cannot take Command-S.
+        if event.charactersIgnoringModifiers?.lowercased() == "s" {
+            switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+            case .command: saveCommands.send(.save); return true
+            case [.command, .shift]: saveCommands.send(.saveAs); return true
+            default: break
+            }
         }
-        return StudioTextInputFocus.hasActiveMarkedText(in: self)
-    }
-
-    /// Handles Escape at window priority so IME composition is respected, held
-    /// key repeats never bleed across state transitions, and open confirmation /
-    /// dirty-crop guard banners always dismiss before Crop or Annotation escape
-    /// handlers run.
-    private func handleEscapeKeyEventIfNeeded(_ event: NSEvent) -> Bool {
-        guard event.type == .keyDown,
-              event.keyCode == 53,
-              event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
-              attachedSheet == nil else {
-            return false
-        }
-        if hasActiveMarkedText() {
-            return false
-        }
-        if event.isARepeat {
-            return true
-        }
-        if closePromptState.isShowingDiscardConfirmation {
-            closePromptState.isShowingDiscardConfirmation = false
-            return true
-        }
-        if studioState.isShowingCropGuard {
-            studioState.cancelPendingCropGuard()
-            return true
-        }
-        if StudioTextInputFocus.isInspectorTextInputFocused(in: self) {
-            makeFirstResponder(nil)
-            return true
-        }
-        // Settle a copy or cancel a ruler draft before SwiftUI can clear its selection.
-        return (firstResponder as? AnnotationCanvasNSView)?.handleEscapeDuringDrag() == true
-    }
-
-    private func isAppNavigationKeyEquivalent(_ event: NSEvent) -> Bool {
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard modifiers == .command else { return false }
-        // Keep system app-level chords (⌘H hide, ⌘M minimize, ⌘Q quit) reachable while locked.
-        return event.keyCode == 4 || event.keyCode == 46 || event.keyCode == 12
+        return routeAnnotationClipboardShortcutToCanvas(event) || routeUndoShortcutToTextEditing(event)
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        studioState.activeKeyEquivalentModifiers = event.modifierFlags
-        defer { studioState.activeKeyEquivalentModifiers = nil }
-        syncInspectorTextInputFocus()
-        if handleEscapeKeyEventIfNeeded(event) {
-            return true
-        }
-        if exportController.isInteractionLocked {
-            return !isAppNavigationKeyEquivalent(event)
-        }
-        if closePromptState.isShowingDiscardConfirmation || studioState.isShowingCropGuard {
-            return super.performKeyEquivalent(with: event)
-        }
-        if StudioTextInputFocus.isInspectorTextInputFocused(in: self) {
-            let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            // Never let Copy-and-Close hidden Return / ⌘C hijack an active inspector TextField.
-            if mods.isEmpty && (event.keyCode == 36 || event.keyCode == 76) {
-                return false
-            }
-            if mods == .command && event.keyCode == 8 {
-                _ = NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-                return true
-            }
-        }
-        return handleAnnotationKeyEquivalent(event) || super.performKeyEquivalent(with: event)
+        if handleEditorShortcut(event) { return true }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown || event.type == .leftMouseDown {
-            syncInspectorTextInputFocus()
-        }
-        if handleEscapeKeyEventIfNeeded(event) {
-            return
-        }
-        if exportController.isInteractionLocked {
-            if event.type == .keyDown || event.type == .keyUp {
-                if isAppNavigationKeyEquivalent(event) {
-                    super.sendEvent(event)
-                }
-                return
-            }
-            super.sendEvent(event)
-            return
-        }
-        if !closePromptState.isShowingDiscardConfirmation,
-           !studioState.isShowingCropGuard,
-           handleAnnotationSendEvent(event) {
-            return
-        }
+        if handleEditorShortcut(event) { return }
         super.sendEvent(event)
     }
 }

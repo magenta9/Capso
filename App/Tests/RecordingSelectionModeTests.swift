@@ -1,4 +1,5 @@
 import AppKit
+import enum RecordingKit.RecordingError
 import XCTest
 @testable import Capso
 import SharedKit
@@ -93,54 +94,6 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertEqual(requestedModes, [.window])
     }
 
-    func testEscapeArmsPhaseTransitionSwallowerAndIgnoresHeldRepeats() throws {
-        let screen = try XCTUnwrap(NSScreen.main)
-        var cancelCount = 0
-        let window = RecordingSelectionModeWindow(
-            screen: screen,
-            selectedMode: .area,
-            canUseLastArea: false,
-            onSelect: { _ in },
-            onCancel: { cancelCount += 1 }
-        )
-        defer { window.close() }
-
-        let escDown = try makeKeyEvent("\u{1B}", keyCode: 53, windowNumber: window.windowNumber)
-        let escRepeat = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: true,
-            keyCode: 53
-        ))
-        let escUp = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyUp,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-
-        window.keyDown(with: escDown)
-        XCTAssertEqual(cancelCount, 1)
-        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escRepeat))
-        window.keyDown(with: escRepeat)
-        XCTAssertEqual(cancelCount, 1)
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escUp))
-        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
-    }
-
     func testRepeatedSpaceCancelsPendingWindowModeRequest() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         var requestedModes: [RecordingSelectionMode] = []
@@ -228,21 +181,14 @@ final class RecordingSelectionModeTests: XCTestCase {
 
         coordinator.startRecordingFlow()
         try await Task.sleep(for: .milliseconds(250))
-        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
+        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
         let modeWindow = try XCTUnwrap(
             NSApp.windows.first { $0 is RecordingSelectionModeWindow && $0.isVisible }
                 as? RecordingSelectionModeWindow
         )
-        let modeMinY = modeWindow.frame.minY
-        let modeMaxY = modeWindow.frame.maxY
         modeWindow.keyDown(with: try makeKeyEvent("r", keyCode: 15, windowNumber: modeWindow.windowNumber))
 
-        let cockpit = try XCTUnwrap(
-            NSApp.windows.first { $0 is RecordingCockpitPanel && $0.isVisible }
-                as? RecordingCockpitPanel
-        )
-        XCTAssertEqual(cockpit.frame.minY, modeMinY, accuracy: 0.5)
-        XCTAssertEqual(cockpit.frame.maxY, modeMaxY, accuracy: 0.5)
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
     }
 
     func testFullScreenShortcutShowsRecordingToolbar() async throws {
@@ -262,7 +208,7 @@ final class RecordingSelectionModeTests: XCTestCase {
         )
         modeWindow.keyDown(with: try makeKeyEvent("f", keyCode: 3, windowNumber: modeWindow.windowNumber))
 
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
     }
 
     func testDirectFullScreenRecordingSkipsSelectionAndShowsToolbar() async throws {
@@ -279,153 +225,130 @@ final class RecordingSelectionModeTests: XCTestCase {
 
         XCTAssertFalse(NSApp.windows.contains { $0 is RecordingSelectionModeWindow && $0.isVisible })
         XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
     }
 
-    func testRepeatedRecordingShortcutKeepsTheCurrentSetup() async throws {
-        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
+    func testEscapeCancelsSetupOnlyWhenSentToTheRecordingWindow() async throws {
+        let suiteName = "RecordingSelectionModeTests.\(UUID().uuidString)"
+        let other = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+                            styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
         defer {
+            other.orderOut(nil)
             closeRecordingSelectionWindows()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
         }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.startRecordingFlow(
-            withSelectedArea: CGRect(x: 50, y: 50, width: 460, height: 280), screen: try XCTUnwrap(NSScreen.main)
-        )
-        let setup = try XCTUnwrap(NSApp.windows.first { $0 is RecordingCockpitPanel && $0.isVisible })
-        coordinator.startRecordingFlow()
         coordinator.startFullScreenRecordingFlow()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertTrue(setup.isVisible)
-        XCTAssertEqual(NSApp.windows.filter { $0 is RecordingCockpitPanel && $0.isVisible }.count, 1)
-        XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
+        func toolbar() -> RecordingToolbarWindow? {
+            NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible }
+        }
+        for _ in 0..<100 where toolbar() == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let window = try XCTUnwrap(toolbar())
+        other.orderFrontRegardless()
+        NSApp.sendEvent(try makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: other.windowNumber))
+        await Task.yield()
+        XCTAssertTrue(coordinator.isPreparingRecording)
+        NSApp.sendEvent(try makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: window.windowNumber))
+        for _ in 0..<100 where coordinator.isPreparingRecording { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(coordinator.isPreparingRecording)
+        XCTAssertFalse(window.isVisible)
     }
 
-    func testSelectionModeWindowShowDoesNotStealKeyFocusFromCaptureOverlay() throws {
-        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let screen = try XCTUnwrap(NSScreen.main)
-
-        let overlay = CaptureOverlayWindow(
-            screen: screen,
-            settings: settings,
-            handlesGlobalKeyEvents: true,
-            presetsDisabled: true,
-            allowsMultiWindowSelection: false,
-            smartSelection: .recording
-        )
-        let modeWindow = RecordingSelectionModeWindow(
-            screen: screen,
-            selectedMode: .area,
-            canUseLastArea: false,
-            onSelect: { _ in },
-            onCancel: {}
-        )
-        defer {
-            modeWindow.close()
-            overlay.deactivate()
-        }
-
-        overlay.activate(mode: .area)
-        let overlayWasKey = overlay.isKeyWindow
-        modeWindow.show()
-
-        XCTAssertTrue(modeWindow.isVisible)
-        XCTAssertTrue(modeWindow.canBecomeKey)
-        XCTAssertFalse(modeWindow.isKeyWindow)
-        XCTAssertEqual(overlay.isKeyWindow, overlayWasKey)
-        XCTAssertTrue(overlay.firstResponder === overlay.contentView)
-    }
-
-    func testRecordingSelectionFlowKeepsPointerOverlayFocusedForCenterLockAndShortcuts() async throws {
-        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
-        defer {
-            closeRecordingSelectionWindows()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+    func testLostMicrophoneDuringCountdownReturnsToSetupAndAllowsReconnection() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = true
+        settings.showKeyPressesWhileRecording = false
+        settings.warnAboutLowDiskSpace = false
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "usb"
         let coordinator = RecordingCoordinator(settings: settings)
+        let screen = try XCTUnwrap(NSScreen.main)
+        var devices: Set<String> = ["usb", "built-in"]
+        coordinator.microphoneAvailable = { id in devices.contains(id ?? "built-in") }
+        var starts: [String?] = []
+        coordinator.startStream = { config, _ in
+            starts.append(config.microphoneDeviceID)
+            throw RecordingError.cancelled
+        }
 
-        coordinator.startRecordingFlow()
-        try await Task.sleep(for: .milliseconds(250))
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 640, height: 480), screen: screen)
+        let target = try XCTUnwrap(coordinator.selectedTarget)
+        let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+        defer {
+            coordinator.countdownWindow?.cancel()
+            if let esc = try? makeKeyEvent("\u{1b}", keyCode: 53, windowNumber: toolbar.windowNumber) {
+                toolbar.keyDown(with: esc)
+            }
+        }
+        toolbar.toolbarState.micEnabled = true
+        toolbar.toolbarState.selectedMicID = "usb"
+        toolbar.toolbarState.profile.fps = 24
+        let start = try makeKeyEvent("\r", keyCode: 36, windowNumber: toolbar.windowNumber)
+        toolbar.keyDown(with: start)
+        XCTAssertNotNil(coordinator.countdownWindow)
+        devices.remove("usb")
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !toolbar.isVisible && starts.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(starts.isEmpty)
+        XCTAssertTrue(toolbar.isVisible)
+        XCTAssertTrue(coordinator.isPreparingRecording)
+        XCTAssertFalse(coordinator.isRecording)
+        XCTAssertEqual(coordinator.selectedTarget, target)
+        XCTAssertEqual(settings.recordingMicDeviceID, "usb")
+        XCTAssertEqual(toolbar.toolbarState.selectedMicID, "usb")
+        XCTAssertEqual(toolbar.toolbarState.profile.fps, 24)
 
-        let modeWindow = try XCTUnwrap(
-            NSApp.windows.first { $0 is RecordingSelectionModeWindow && $0.isVisible }
-                as? RecordingSelectionModeWindow
-        )
-        let visibleOverlays = NSApp.windows.compactMap { $0 as? CaptureOverlayWindow }.filter(\.isVisible)
-        let pointerOverlay = try XCTUnwrap(
-            CaptureOverlayWindow.overlayToFocus(
-                in: visibleOverlays,
-                preferredDisplayID: CaptureOverlayWindow.screenUnderPointer?.displayID
-            )
-        )
+        guard toolbar.isVisible else { return }
+        settings.showCountdown = false
+        devices.insert("usb")
+        toolbar.keyDown(with: start)
+        let retryDeadline = ContinuousClock.now + .seconds(2)
+        while starts.isEmpty && ContinuousClock.now < retryDeadline { await Task.yield() }
+        XCTAssertEqual(starts, ["usb"])
+    }
 
-        XCTAssertFalse(modeWindow.isKeyWindow)
-        XCTAssertTrue(pointerOverlay.firstResponder === pointerOverlay.contentView)
+    func testMissingMicRequiresReselectionOrTurningItOffEvenWithoutCountdown() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        for replacement in ["built-in", nil] {
+            let suite = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = AppSettings(defaults: defaults)
+            settings.showCountdown = false
+            settings.showKeyPressesWhileRecording = false
+            settings.warnAboutLowDiskSpace = false
+            let coordinator = RecordingCoordinator(settings: settings)
+            coordinator.microphoneAvailable = { $0 == "built-in" }
+            var starts: [String?] = []
+            coordinator.startStream = { config, _ in
+                XCTAssertEqual(config.captureMicrophone, replacement != nil)
+                starts.append(config.microphoneDeviceID)
+                throw RecordingError.cancelled
+            }
+            coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 640, height: 480), screen: screen)
+            let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+            let start = try makeKeyEvent("\r", keyCode: 36, windowNumber: toolbar.windowNumber)
+            let state = toolbar.toolbarState
+            state.micEnabled = true
+            state.selectedMicID = "usb"
+            toolbar.keyDown(with: start)
+            XCTAssertTrue(toolbar.isVisible)
+            XCTAssertTrue(starts.isEmpty)
 
-        // Center-lock (Shift+C) routes through the active overlay's local key monitor.
-        let overlayView = try XCTUnwrap(pointerOverlay.contentView as? CaptureOverlayView)
-        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: NSPoint(x: 180, y: 140),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: pointerOverlay.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
-        let mouseDrag = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDragged,
-            location: NSPoint(x: 300, y: 200),
-            modifierFlags: .shift,
-            timestamp: 0,
-            windowNumber: pointerOverlay.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
-        let shiftFlags = try XCTUnwrap(NSEvent.keyEvent(
-            with: .flagsChanged,
-            location: .zero,
-            modifierFlags: .shift,
-            timestamp: 0,
-            windowNumber: pointerOverlay.windowNumber,
-            context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
-            isARepeat: false,
-            keyCode: 56
-        ))
-        let centerLockKey = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: .shift,
-            timestamp: 0,
-            windowNumber: pointerOverlay.windowNumber,
-            context: nil,
-            characters: "c",
-            charactersIgnoringModifiers: "c",
-            isARepeat: false,
-            keyCode: 8
-        ))
-
-        overlayView.mouseDown(with: mouseDown)
-        overlayView.mouseDragged(with: mouseDrag)
-        overlayView.handleFlagsChanged(shiftFlags)
-        XCTAssertNil(pointerOverlay.handleLocalKeyEvent(centerLockKey))
-        XCTAssertEqual(overlayView.selectionRect, CGRect(x: 60, y: 20, width: 240, height: 240))
-
-        // Fullscreen shortcut ('f') also works through the key overlay.
-        XCTAssertNil(pointerOverlay.handleLocalKeyEvent(
-            try makeKeyEvent("f", keyCode: 3, windowNumber: pointerOverlay.windowNumber)
-        ))
-        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingCockpitPanel && $0.isVisible })
+            state.micEnabled = replacement != nil
+            state.selectedMicID = replacement
+            toolbar.keyDown(with: start)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while starts.isEmpty && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertEqual(starts, [replacement])
+            XCTAssertFalse(coordinator.isPreparingRecording)
+        }
     }
 
     private func makeKeyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) throws -> NSEvent {
@@ -446,7 +369,7 @@ final class RecordingSelectionModeTests: XCTestCase {
     private func closeRecordingSelectionWindows() {
         for window in NSApp.windows where window is CaptureOverlayWindow
             || window is RecordingSelectionModeWindow
-            || window is RecordingCockpitPanel {
+            || window is RecordingToolbarWindow {
             window.close()
         }
     }

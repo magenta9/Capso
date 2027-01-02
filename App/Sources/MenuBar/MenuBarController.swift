@@ -13,15 +13,6 @@ extension Notification.Name {
 
 @MainActor
 final class MenuBarController: NSObject {
-    private static let statusBarIcon: NSImage? = {
-        guard let image = NSImage(named: "MenuBarIcon")?.copy() as? NSImage else {
-            return nil
-        }
-        image.size = NSSize(width: 18, height: 18)
-        image.isTemplate = true
-        return image
-    }()
-
     private var statusItem: NSStatusItem?
     /// The status item's menu. While both clicks show the menu it stays
     /// attached to the status item, exactly as before click actions existed.
@@ -33,15 +24,17 @@ final class MenuBarController: NSObject {
     private let recordingCoordinator: RecordingCoordinator
     private let ocrCoordinator: OCRCoordinator
     private let translationCoordinator: TranslationCoordinator
+    private let historyCoordinator: HistoryCoordinator
     private let desktopIconsCover: DesktopIconsCover
     private let onShowPreferences: () -> Void
 
-    init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
+    init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, historyCoordinator: HistoryCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
         self.captureCoordinator = captureCoordinator
         self.recordingCoordinator = recordingCoordinator
         self.ocrCoordinator = ocrCoordinator
         self.translationCoordinator = translationCoordinator
+        self.historyCoordinator = historyCoordinator
         self.desktopIconsCover = desktopIconsCover
         self.onShowPreferences = onShowPreferences
         super.init()
@@ -82,24 +75,17 @@ final class MenuBarController: NSObject {
     }
 
     private func setupStatusItem() {
-        PerformanceSignpost.withInterval(.coldStart, name: "MenuBar.SetupStatusItem") {
-            statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-            if let button = statusItem?.button {
-                button.image = Self.statusBarIcon
-            }
-            // Populated lazily in `menuNeedsUpdate(_:)` on first open so cold
-            // launch avoids eager UserDefaults + Carbon shortcut lookups.
-            let menu = NSMenu()
-            menu.delegate = self
-            self.menu = menu
-            applyClickHandling()
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = statusItem?.button {
+            button.image = NSImage(named: "MenuBarIcon")
+            button.image?.size = NSSize(width: 18, height: 18)
+            button.image?.isTemplate = true
         }
-    }
-
-    /// Legacy `.screenshotHistory` is retired; coerce stored values to `.showMenu`
-    /// while keeping decoding compatibility in `AppSettings`.
-    static func normalizedClickAction(_ action: MenuBarClickAction) -> MenuBarClickAction {
-        action == .screenshotHistory ? .showMenu : action
+        let menu = NSMenu()
+        menu.delegate = self
+        menuNeedsUpdate(menu)
+        self.menu = menu
+        applyClickHandling()
     }
 
     /// Keeps the menu attached to the status item while both clicks show it,
@@ -107,11 +93,9 @@ final class MenuBarController: NSObject {
     /// when a click runs another action does the button handle clicks itself.
     @objc private func applyClickHandling() {
         guard let statusItem, let button = statusItem.button else { return }
-        let left = Self.normalizedClickAction(settings.menuBarLeftClickAction)
-        let right = Self.normalizedClickAction(settings.menuBarRightClickAction)
         let usesCustomClicks = MenuBarClickAction.needsCustomClickHandling(
-            left: left,
-            right: right
+            left: settings.menuBarLeftClickAction,
+            right: settings.menuBarRightClickAction
         )
         if usesCustomClicks {
             statusItem.menu = nil
@@ -130,8 +114,8 @@ final class MenuBarController: NSObject {
     @objc private func statusItemClicked() {
         let action = MenuBarClickAction.resolve(
             click: currentClick(),
-            left: Self.normalizedClickAction(settings.menuBarLeftClickAction),
-            right: Self.normalizedClickAction(settings.menuBarRightClickAction)
+            left: settings.menuBarLeftClickAction,
+            right: settings.menuBarRightClickAction
         )
         guard let action else { return }
         if action == .showMenu {
@@ -176,45 +160,45 @@ final class MenuBarController: NSObject {
     }
 
     private func perform(_ action: MenuBarClickAction) {
-        switch Self.normalizedClickAction(action) {
-        case .showMenu, .screenshotHistory: showMenu()
+        switch action {
+        case .showMenu: showMenu()
         case .allInOne: captureAllInOne()
-        case .captureArea: captureCoordinator.captureArea()
-        case .captureFullscreen: captureCoordinator.captureFullscreen()
-        case .captureWindow: captureCoordinator.captureWindow()
+        case .captureArea: captureArea()
+        case .captureFullscreen: captureFullscreen()
+        case .captureWindow: captureWindow()
         case .scrollingCapture: captureScrolling()
         case .selfTimer: captureSelfTimer()
+        case .screenshotHistory: openHistory()
         case .preferences: openPreferences()
         }
     }
 
-    func buildMenu(defaults: UserDefaults = .standard) -> NSMenu {
-        let menu = NSMenu()
-        menu.delegate = self
-        makeMenuContent().update(menu, defaults: defaults)
-        return menu
+    @objc private func toggleCameraPiPFadeOnHover() {
+        settings.cameraPiPFadeOnHover.toggle()
     }
 
-    private func makeMenuContent() -> MenuContent {
-        MenuContent(
-            target: self,
-            settings: settings,
-            hasPins: captureCoordinator.hasPins,
-            pinsHidden: captureCoordinator.arePinsHidden,
-            hasQuickAccess: captureCoordinator.hasQuickAccess,
-            canReopen: captureCoordinator.canReopenQuickAccess,
-            hasScreenshotHistory: captureCoordinator.hasScreenshotHistory,
-            desktopIconsHidden: desktopIconsCover.isHiddenManually,
-            cameraOverlayVisible: recordingCoordinator.isStandaloneCameraOverlayVisible
-        )
+    @objc private func toggleCameraPiPClickThrough() {
+        settings.cameraPiPClickThrough.toggle()
     }
 
-    @objc private func toggleCameraOverlay() {
-        recordingCoordinator.toggleStandaloneCameraOverlay()
+    @objc private func captureArea() {
+        captureCoordinator.captureArea()
     }
 
     @objc private func captureAllInOne() {
         captureCoordinator.captureAllInOne()
+    }
+
+    @objc private func captureFullscreen() {
+        captureCoordinator.captureFullscreen()
+    }
+
+    @objc private func captureWindow() {
+        captureCoordinator.captureWindow()
+    }
+
+    @objc private func pinFromClipboard() {
+        captureCoordinator.pinFromClipboard()
     }
 
     @objc private func editClipboardImage() {
@@ -225,16 +209,32 @@ final class MenuBarController: NSObject {
         captureCoordinator.openImageFilesWithPanel()
     }
 
-    @objc private func translateText() {
-        translationCoordinator.translateTypedText()
+    @objc private func openProject() {
+        recordingCoordinator.openProjectBundleWithPanel()
     }
 
-    @objc private func captureOCR() {
+    @objc private func captureText() {
         ocrCoordinator.startAreaOCR()
+    }
+
+    @objc private func captureAndTranslate() {
+        translationCoordinator.startCaptureAndTranslate()
+    }
+
+    @objc private func translateSelectedText() {
+        translationCoordinator.translateSelectedText()
+    }
+
+    @objc private func translateTypedText() {
+        translationCoordinator.translateTypedText()
     }
 
     @objc private func captureScrolling() {
         captureCoordinator.captureScrolling()
+    }
+
+    @objc private func captureSubtitles() {
+        captureCoordinator.captureSubtitles()
     }
 
     @objc private func openSubtitleVideo() {
@@ -249,8 +249,21 @@ final class MenuBarController: NSObject {
         recordingCoordinator.startRecordingFlow()
     }
 
+    @objc private func recordFullscreen() {
+        recordingCoordinator.startFullScreenRecordingFlow()
+    }
+
+    @objc private func openHistory() {
+        historyCoordinator.showWindow()
+    }
+
     @objc private func openPreferences() {
         onShowPreferences()
+    }
+
+    @objc private func openAbout() {
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(nil)
     }
 
     @objc private func quitApp() {
@@ -273,55 +286,66 @@ final class MenuBarController: NSObject {
         captureCoordinator.reopenQuickAccess()
     }
 
-    @objc private func showScreenshotHistory() {
-        captureCoordinator.showScreenshotHistory()
-    }
-
     @objc private func toggleDesktopIcons() {
         desktopIconsCover.setHiddenManually(!desktopIconsCover.isHiddenManually)
     }
 }
 
-// MARK: - Rebuild flat 1-level menu from saved layout when it opens
-
 extension MenuBarController: NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
-        guard self.menu == nil || menu === self.menu else { return }
-        makeMenuContent().update(menu)
+        MenuContent(
+            target: self,
+            settings: settings,
+            hasPins: captureCoordinator.hasPins,
+            pinsHidden: captureCoordinator.arePinsHidden,
+            hasQuickAccess: captureCoordinator.hasQuickAccess,
+            canReopen: captureCoordinator.canReopenQuickAccess,
+            desktopIconsHidden: desktopIconsCover.isHiddenManually
+        ).update(menu, defaults: .standard)
     }
 
     @MainActor
     struct MenuContent {
-        weak var target: AnyObject?
+        let target: AnyObject
         let settings: AppSettings
         var hasPins = false
         var pinsHidden = false
         var hasQuickAccess = false
         var canReopen = false
-        var hasScreenshotHistory = false
         var desktopIconsHidden = false
-        var cameraOverlayVisible = false
 
-        func update(_ menu: NSMenu, defaults: UserDefaults = .standard) {
-            MenuBarGroup.migrateOptionalItemsIfNeeded(in: defaults)
+        func update(_ menu: NSMenu, defaults: UserDefaults) {
             menu.removeAllItems()
-
+            let more = NSMenu(title: String(localized: "More"))
             for group in MenuBarGroup.allCases {
                 let order = group.order(from: defaults.string(forKey: group.orderKey) ?? "")
                 let hidden = group.layout.hidden(from: defaults.string(forKey: group.hiddenKey) ?? "")
-                let items = order.filter { !hidden.contains($0) }.compactMap { makeItem($0) }
-                guard !items.isEmpty else { continue }
-                for item in items {
-                    menu.addItem(item)
-                }
-                // Keep `.other` (Hide Desktop Icons) in the same Workspace section as Settings & Quit.
-                if group != .other {
-                    menu.addItem(.separator())
-                }
+                let visible = order.filter { !hidden.contains($0) }
+                let secondary = group.itemsInMore(for: order)
+                addSection(visible.filter { !secondary.contains($0) }, to: menu)
+                addSection(visible.filter { secondary.contains($0) }, to: more)
             }
+            if more.numberOfItems > 0 {
+                let item = NSMenuItem(title: more.title, action: nil, keyEquivalent: "")
+                item.submenu = more
+                if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+                menu.addItem(item)
+            }
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
 
-            menu.addItem(menuItem(String(localized: "Settings…"), action: #selector(MenuBarController.openPreferences), key: ","))
+            menu.addItem(menuItem(String(localized: "Preferences..."), action: #selector(MenuBarController.openPreferences), key: ","))
+            menu.addItem(menuItem(String(localized: "About Capso"), action: #selector(MenuBarController.openAbout)))
+            menu.addItem(.separator())
             menu.addItem(menuItem(String(localized: "Quit Capso"), action: #selector(MenuBarController.quitApp), key: "q"))
+        }
+
+        private func addSection(_ commands: [MenuBarItem], to menu: NSMenu) {
+            let items = commands.compactMap { makeItem($0) }
+            guard !items.isEmpty else { return }
+            if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+            for item in items {
+                menu.addItem(item)
+            }
         }
 
         private func menuItem(_ title: String, action: Selector, key: String = "") -> NSMenuItem {
@@ -342,21 +366,16 @@ extension MenuBarController: NSMenuDelegate {
             switch command {
             case .allInOne:
                 return item(#selector(MenuBarController.captureAllInOne), shortcut: .captureAllInOne)
-            case .translateText:
-                return item(#selector(MenuBarController.translateText), shortcut: .translateTypedText)
-            case .captureText:
-                return item(#selector(MenuBarController.captureOCR), shortcut: .captureText)
-            case .scrollingCapture:
-                return item(#selector(MenuBarController.captureScrolling), shortcut: .captureScrolling)
-            case .selfTimer:
-                return item(#selector(MenuBarController.captureSelfTimer), shortcut: .selfTimerCapture)
-            case .recordArea:
-                return item(#selector(MenuBarController.recordArea), shortcut: .recordScreen)
-            case .cameraPiP:
-                let toggle = item(#selector(MenuBarController.toggleCameraOverlay))
-                toggle.state = cameraOverlayVisible ? .on : .off
-                toggle.toolTip = String(localized: "Show or hide the floating camera overlay")
-                return toggle
+            case .captureArea:
+                return item(#selector(MenuBarController.captureArea), shortcut: .captureArea)
+            case .captureFullscreen:
+                return item(#selector(MenuBarController.captureFullscreen), shortcut: .captureFullscreen)
+            case .captureWindow:
+                return item(#selector(MenuBarController.captureWindow), shortcut: .captureWindow)
+            case .pinFromClipboard:
+                let pin = item(#selector(MenuBarController.pinFromClipboard), shortcut: .pinFromClipboard)
+                pin.toolTip = String(localized: "Float copied images, text, colors, or files above other windows")
+                return pin
             case .togglePins:
                 guard hasPins else { return nil }
                 let toggle = item(#selector(MenuBarController.togglePins), shortcut: .togglePins)
@@ -368,8 +387,6 @@ extension MenuBarController: NSMenuDelegate {
                 return hasQuickAccess ? item(#selector(MenuBarController.closeAllQuickAccess)) : nil
             case .reopenQuickAccess:
                 return canReopen ? item(#selector(MenuBarController.reopenQuickAccess)) : nil
-            case .screenshotHistory:
-                return hasScreenshotHistory ? item(#selector(MenuBarController.showScreenshotHistory)) : nil
             case .editClipboardImage:
                 let edit = item(#selector(MenuBarController.editClipboardImage), shortcut: .editClipboardImage)
                 edit.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")
@@ -378,13 +395,84 @@ extension MenuBarController: NSMenuDelegate {
                 let open = menuItem(command.localizedTitle, action: #selector(MenuBarController.openImageFile), key: "o")
                 open.toolTip = String(localized: "Open an image file in Annotate")
                 return open
+            case .openProject:
+                return item(#selector(MenuBarController.openProject))
+            case .captureText:
+                return item(#selector(MenuBarController.captureText), shortcut: .captureText)
+            case .captureAndTranslate:
+                return item(#selector(MenuBarController.captureAndTranslate), shortcut: .captureAndTranslate)
+            case .translateSelectedText:
+                return item(#selector(MenuBarController.translateSelectedText), shortcut: .translateSelectedText)
+            case .translateTypedText:
+                return item(#selector(MenuBarController.translateTypedText), shortcut: .translateTypedText)
+            case .scrollingCapture:
+                return item(#selector(MenuBarController.captureScrolling), shortcut: .captureScrolling)
+            case .captureSubtitles:
+                return item(#selector(MenuBarController.captureSubtitles), shortcut: .captureSubtitles)
             case .stitchVideoSubtitles:
                 return item(#selector(MenuBarController.openSubtitleVideo))
+            case .selfTimer:
+                let timer = item(#selector(MenuBarController.captureSelfTimer), shortcut: .selfTimerCapture)
+                timer.attributedTitle = selfTimerTitle(command.localizedTitle)
+                return timer
+            case .recordArea:
+                return item(#selector(MenuBarController.recordArea), shortcut: .recordScreen)
+            case .recordFullscreen:
+                return item(#selector(MenuBarController.recordFullscreen), shortcut: .recordFullscreen)
+            case .cameraPiP:
+                return cameraPiPMenuItem()
+            case .screenshotHistory:
+                return item(#selector(MenuBarController.openHistory), shortcut: .screenshotHistory)
             case .hideDesktopIcons:
                 let icons = item(#selector(MenuBarController.toggleDesktopIcons))
                 icons.state = desktopIconsHidden ? .on : .off
                 return icons
             }
+        }
+
+        /// Submenu for camera PiP interaction options (fade / click-through).
+        /// Kept in the status-item menu so users can disable click-through without opening Preferences
+        /// (click-through blocks dragging the PiP while active).
+        private func cameraPiPMenuItem() -> NSMenuItem {
+            let item = NSMenuItem(title: MenuBarItem.cameraPiP.localizedTitle, action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+
+            let fadeItem = NSMenuItem(
+                title: String(localized: "Fade on Hover"),
+                action: #selector(MenuBarController.toggleCameraPiPFadeOnHover),
+                keyEquivalent: ""
+            )
+            fadeItem.target = target
+            fadeItem.state = settings.cameraPiPFadeOnHover ? .on : .off
+            submenu.addItem(fadeItem)
+
+            let clickThroughItem = NSMenuItem(
+                title: String(localized: "Click Through PiP"),
+                action: #selector(MenuBarController.toggleCameraPiPClickThrough),
+                keyEquivalent: ""
+            )
+            clickThroughItem.target = target
+            clickThroughItem.state = settings.cameraPiPClickThrough ? .on : .off
+            submenu.addItem(clickThroughItem)
+
+            item.submenu = submenu
+            return item
+        }
+
+        private func selfTimerTitle(_ label: String) -> NSAttributedString {
+            let duration = "\(settings.selfTimerDurationSeconds)s"
+            let attributed = NSMutableAttributedString(
+                string: label,
+                attributes: [.font: NSFont.safeMenuFont(ofSize: 0)]
+            )
+            attributed.append(NSAttributedString(
+                string: "   \(duration)",
+                attributes: [
+                    .font: NSFont.safeMenuFont(ofSize: 0),
+                    .foregroundColor: NSColor.tertiaryLabelColor,
+                ]
+            ))
+            return attributed
         }
     }
 }
@@ -395,13 +483,14 @@ extension MenuBarClickAction {
     /// Title shown in the Settings pickers; matches the menu item where there is one.
     var localizedTitle: String {
         switch self {
-        case .showMenu, .screenshotHistory: return String(localized: "Show Menu")
-        case .allInOne: return String(localized: "All-in-One")
+        case .showMenu: return String(localized: "Show Menu")
+        case .allInOne: return String(localized: "Smart Screenshot")
         case .captureArea: return String(localized: "Capture Area")
         case .captureFullscreen: return String(localized: "Capture Fullscreen")
         case .captureWindow: return String(localized: "Capture Window")
         case .scrollingCapture: return String(localized: "Scrolling Capture")
         case .selfTimer: return String(localized: "Self-Timer")
+        case .screenshotHistory: return String(localized: "Screenshot History")
         case .preferences: return String(localized: "Preferences")
         }
     }

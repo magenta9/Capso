@@ -1,7 +1,6 @@
 // App/Sources/Capture/CaptureOverlayView.swift
 import AppKit
 import CaptureKit
-import QuartzCore
 import SharedKit
 
 // MARK: - Notification extensions
@@ -13,8 +12,10 @@ extension Notification.Name {
     /// Syncs multi-window selection across per-screen capture overlays.
     /// `userInfo["windowIDs"]` is `[NSNumber]` of `CGWindowID` values.
     static let multiWindowSelectionChanged = Notification.Name("multiWindowSelectionChanged")
-    /// Compatibility entry point for switching tabs in an existing PreferencesView.
-    /// PreferencesWindow.show(tab:) now updates navigation directly.
+    /// Posted by PreferencesWindow when the window is already open and the
+    /// caller wants the visible Preferences UI to switch to a specific tab.
+    /// Only PreferencesView observes this — NOT AppDelegate (which would cause
+    /// infinite recursion through show(tab:) → post → observer → show(tab:)).
     static let preferencesSwitchTab = Notification.Name("preferencesSwitchTab")
 }
 
@@ -26,6 +27,7 @@ enum CaptureOverlayMode {
 @MainActor
 final class CaptureOverlayView: NSView {
     var onSelectionComplete: ((CGRect) -> Void)?
+    private(set) var selectionModifiers: NSEvent.ModifierFlags = []
     var onWindowSelected: ((CGWindowID) -> Void)?
     /// Fired when Shift is released with two or more windows selected.
     var onWindowsSelected: (([CGWindowID]) -> Void)?
@@ -35,6 +37,12 @@ final class CaptureOverlayView: NSView {
     var onColorPicked: ((String, NSColor) -> Void)?
     var pasteboard: NSPasteboard = .general
 
+    let smartSelection: SmartSelection?
+    private let launchModifiers: SelectionDragModifiers?
+    var snapSource: SelectionSnapSource?
+    private(set) var snapGuides = SelectionSnapGuides()
+    private var snapDrag: SelectionSnapDrag?
+    private var optionHeld = false
     private let settings: AppSettings
     private let safeAreaTopInset: CGFloat
     /// When true, preset features (badge, R-key, right-click menu, ratio lock) are disabled.
@@ -43,34 +51,25 @@ final class CaptureOverlayView: NSView {
     /// Screenshot window capture supports Shift multi-select; recording keeps
     /// its existing single-window behavior even though it shares this view.
     private let allowsMultiWindowSelection: Bool
-    let smartSelection: SmartSelection?
-    var snapSource: SelectionSnapSource?
-    var launchModifiers: SelectionDragModifiers?
-    let snapGuides = SelectionSnapGuides()
-    private var snapDrag: SelectionSnapDrag?
-    private var optionHeld = false
 
     private(set) var mode: CaptureOverlayMode = .area
     private(set) var isDragging = false
     private var dragStart: NSPoint = .zero
-    private(set) var selectionRect: CGRect = .zero
+    private var dragEnd: NSPoint = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
     private var squareLock = false
-    /// Tracks whether the configurable extra key (default C) is held. Center lock is
-    /// `squareLock && centerLockTracker.isHeld`.
-    private var centerLockTracker = CenterLockKeyTracker()
+    /// Whether the configurable extra key (default C) is held. Center lock is
+    /// `squareLock && centerLockKeyHeld`.
+    private var centerLockKeyHeld = false
     /// Last raw (unconstrained) pointer location during an area drag, so a live
     /// Shift toggle can recompute the constrained corner.
     private var lastRawEnd: NSPoint = .zero
-    private var currentMouseLocation: NSPoint?
+    private(set) var currentMouseLocation: NSPoint?
     private var isPointerOverPanel = false
-    var isPointerOverPanelForTesting: Bool { isPointerOverPanel }
-    var isCursorHiddenForTesting: Bool { cursorHidden }
 
     /// The currently active capture preset. Starts from settings and can be
     /// changed at runtime via R-key cycling or the right-click context menu.
-    private var activeChoice: CapturePreset.Choice
-    private var activePreset: CapturePreset { activeChoice.preset }
+    private var activePreset: CapturePreset
 
     // Window selection state
     private var hoveredWindowID: CGWindowID?
@@ -81,294 +80,41 @@ final class CaptureOverlayView: NSView {
     private var selectedWindowIDs: [CGWindowID] = []
     private var isShiftHeld = false
 
-    // In smart selection, hovering a window highlights
-    // it and a plain click snaps the selection to its frame. Only an area
-    // overlay that explicitly receives candidates uses this; every other area
-    // capture gets an empty list and behaves exactly as before.
+    // Smart selection highlights the frontmost window. Regular area capture has no candidates.
     private var windowSnapCandidates: [WindowInfo] = []
-    var windowSnapCandidatesForTesting: [WindowInfo] { windowSnapCandidates }
     private var snapPressWindow: WindowInfo?
     private var snapPressPoint: NSPoint = .zero
     private var snapDragExceeded = false
     private static let snapDragThreshold: CGFloat = 3
-    /// Keeps the committed selection cutout & border frozen while an async
-    /// handoff (e.g. Timestamp/Beautify transform before inline annotation or
-    /// pin) defers overlay dismissal, preventing a dark+crosshair idle flash.
-    private(set) var committedSelectionRect: CGRect?
 
     private var cursorHidden = false
 
     /// Pre-captured screenshot of this display. The freeze window below draws
     /// it; here it is the pixel source for the magnifier.
-    var frozenBackground: CGImage? {
-        didSet {
-            // Invalidate lazily — CaptureMagnifierSampler is only constructed on
-            // first magnifier pixel sample for this display (avoids eager
-            // CGDataProviderCopyData on non-hovered displays or when disabled).
-            magnifierPixelSampler = nil
-            cachedMagnifierSample = nil
-            cachedMagnifierPixelKey = nil
-            if layersConfigured && window?.isVisible == true {
-                syncLayers()
-            } else if frozenBackground == nil && layersConfigured {
-                hideMagnifier()
-            }
-        }
-    }
+    var frozenBackground: CGImage?
 
     // Overlay appearance
-    var dimAreaSelection = true {
-        didSet {
-            guard dimAreaSelection != oldValue, layersConfigured else { return }
-            syncLayers()
-        }
-    }
-    private let areaBackdropAlpha: CGFloat = 0.38
-    private var effectiveAreaBackdropAlpha: CGFloat {
-        dimAreaSelection ? areaBackdropAlpha : 0
-    }
-    private let windowSelectionBackdropAlpha: CGFloat = 0.30
+    var dimAreaSelection = true
+    private let overlayColor = NSColor.black.withAlphaComponent(0.3)
+    private let selectionBorderColor = NSColor.white
+    // Use a neutral gray glass tint instead of pure white so the selected
+    // region still reads against bright backgrounds while remaining soft on
+    // dark ones.
+    private let selectionFillColor = NSColor(white: 0.78, alpha: 0.20)
     private let selectionInnerStrokeColor = NSColor.white.withAlphaComponent(0.30)
-    private let selectionOuterStrokeColor = NSColor.white.withAlphaComponent(0.90)
     private let windowHighlightColor = NSColor.systemBlue.withAlphaComponent(0.3)
     private let windowBorderColor = NSColor.systemBlue
+    private let dimensionFont = NSFont.safeMonospacedSystemFont(ofSize: 12, weight: .medium)
     private let dimensionBgColor = NSColor.black.withAlphaComponent(0.7)
-
-    private static let dimensionFont = NSFont.safeMonospacedSystemFont(ofSize: 12, weight: .medium)
-    private static let dimensionBadgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
-    private static let coordinateFont = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .regular)
-    private static let magnifierValueFont = NSFont.safeMonospacedSystemFont(ofSize: 10.5, weight: .medium)
-    private static let magnifierHintFont = NSFont.safeSystemFont(ofSize: 9.5, weight: .regular)
-    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
-    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-    private static let presetBadgeNameAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.safeSystemFont(ofSize: 12, weight: .semibold),
-        .foregroundColor: NSColor.white
-    ]
-    private static let bottomHintAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.safeSystemFont(ofSize: 13, weight: .medium),
-        .foregroundColor: NSColor.white
-    ]
-    private static let windowLabelAttributes: [NSAttributedString.Key: Any] = [
-        .font: NSFont.safeSystemFont(ofSize: 13, weight: .medium),
-        .foregroundColor: NSColor.white
-    ]
-    private static let dimensionTextAttributes: [NSAttributedString.Key: Any] = [
-        .font: dimensionFont,
-        .foregroundColor: NSColor.white
-    ]
-    private static let dimensionBadgeAttributes: [NSAttributedString.Key: Any] = [
-        .font: dimensionBadgeFont,
-        .foregroundColor: NSColor.white
-    ]
-    private static let coordinateTextAttributes: [NSAttributedString.Key: Any] = [
-        .font: coordinateFont,
-        .foregroundColor: NSColor.white.withAlphaComponent(0.8)
-    ]
-
-    /// Disables CoreAnimation's 0.25s implicit animations on sublayer geometry/style updates.
-    private static let disabledLayerActions: [String: CAAction] = [
-        "position": NSNull(),
-        "bounds": NSNull(),
-        "frame": NSNull(),
-        "path": NSNull(),
-        "shadowPath": NSNull(),
-        "hidden": NSNull(),
-        "opacity": NSNull(),
-        "contents": NSNull(),
-        "contentsScale": NSNull(),
-        "cornerRadius": NSNull(),
-        "fillColor": NSNull(),
-        "strokeColor": NSNull(),
-        "borderColor": NSNull(),
-        "borderWidth": NSNull(),
-        "backgroundColor": NSNull(),
-        "foregroundColor": NSNull(),
-        "string": NSNull(),
-        "mask": NSNull(),
-        "sublayers": NSNull()
-    ]
-
-    // MARK: - GPU Layer Tree (internal for test inspection)
-
-    let backdropLayer = CALayer()
-    let windowHighlightsContainerLayer = CALayer()
-    let selectionInnerBorderLayer = CALayer()
-    let selectionFrameLayer = CALayer()
-    let reticleLayer = CALayer()
-    let dimensionLabelLayer = CALayer()
-    let coordinateLabelLayer = CALayer()
-    let windowLabelLayer = CALayer()
-    let presetBadgeLayer = CALayer()
-    let bottomHintBadgeLayer = CALayer()
-
-    // Backdrop GPU sublayers: 4 solid strips, 4 cached corner wedges and a multi-window fill.
-    private let backdropTopStrip = CALayer()
-    private let backdropBottomStrip = CALayer()
-    private let backdropLeftStrip = CALayer()
-    private let backdropRightStrip = CALayer()
-    private let backdropTopLeftCorner = CAShapeLayer()
-    private let backdropTopRightCorner = CAShapeLayer()
-    private let backdropBottomLeftCorner = CAShapeLayer()
-    private let backdropBottomRightCorner = CAShapeLayer()
-    private let multiWindowBackdropLayer = CAShapeLayer()
-
-    // Static pill + CATextLayer sublayers for 60-120Hz HUDs (zero per-frame CGContext allocation).
-    private let coordinateTextLayer = CATextLayer()
-    private let dimensionPillLayer = CALayer()
-    private let dimensionTextLayer = CATextLayer()
-    private let dimensionBadgePillLayer = CALayer()
-    private let dimensionBadgeTextLayer = CATextLayer()
-    private let magnifierLayer = CALayer()
-    private let magnifierGridContainerLayer = CALayer()
-    private let magnifierPixelsLayer = CALayer()
-    private let magnifierGridLinesLayer = CALayer()
-    private let magnifierCenterOuterLayer = CALayer()
-    private let magnifierCenterInnerLayer = CALayer()
-    private let magnifierCoordsTextLayer = CATextLayer()
-    private let magnifierSwatchLayer = CALayer()
-    private let magnifierColorTextLayer = CATextLayer()
-    private let magnifierHintTextLayer = CATextLayer()
-
-    private var windowHighlightLayers: [CALayer] = []
-    private var reticleArmLayers: [CALayer] = []
-    private var layersConfigured = false
-    private var lastAppliedBackingScale: CGFloat = 0
-
-    internal var backdropStripLayers: [CALayer] {
-        [backdropTopStrip, backdropBottomStrip, backdropLeftStrip, backdropRightStrip]
-    }
-    internal var backdropCornerLayers: [CAShapeLayer] {
-        [backdropTopLeftCorner, backdropTopRightCorner, backdropBottomLeftCorner, backdropBottomRightCorner]
-    }
-    internal var windowHighlightSublayers: [CALayer] { windowHighlightLayers }
-
-    // MARK: - Layer Content & Geometry Caches
-
-    private enum BackdropCutout: Equatable {
-        case none
-        case rect(CGRect)
-        case roundedRects([CGRect], cornerRadius: CGFloat)
-    }
-
-    private struct BackdropCacheKey: Equatable {
-        let bounds: CGRect
-        let alpha: CGFloat
-        let cutout: BackdropCutout
-    }
-
-    private struct PresetBadgeCacheKey: Equatable {
-        let preset: CapturePreset.Choice
-        let scale: CGFloat
-    }
-
-    private enum BottomHintKind: Equatable {
-        case smartQuickScreenshot
-        case smartStandard
-        case windowSelectionHint
-        case multiWindowCount(Int)
-    }
-
-    private struct BottomHintCacheKey: Equatable {
-        let kind: BottomHintKind
-        let scale: CGFloat
-    }
-
-    private struct WindowLabelCacheKey: Hashable {
-        let name: String
-        let scale: CGFloat
-    }
-
-    private struct DimensionLabelCacheKey: Equatable {
-        let width: Int
-        let height: Int
-        let badgeText: String?
-        let isFixedSize: Bool
-        let scale: CGFloat
-    }
-
-    private struct CoordinateLabelCacheKey: Equatable {
-        let x: Int
-        let y: Int
-        let scale: CGFloat
-    }
-
-    private struct CornerWedgePaths {
-        let topLeft: CGPath
-        let topRight: CGPath
-        let bottomLeft: CGPath
-        let bottomRight: CGPath
-    }
-
-    private static var cornerWedgePathCache: [CGFloat: CornerWedgePaths] = [:]
-    private static let maxWindowLabelCacheEntries = 24
-
-    private var cachedBackdropKey: BackdropCacheKey?
-    private var cachedCornerWedgeRadius: CGFloat = -1
-    private var cachedWindowHighlightRects: [CGRect] = []
-    private var cachedWindowHighlightBounds: CGRect = .zero
-    private var cachedSelectionRect: CGRect?
-    private var cachedSelectionShadowSize: CGSize?
-
-    private var cachedPresetBadgeKey: PresetBadgeCacheKey?
-    private var cachedPresetBadgeSize: CGSize = .zero
-    private var cachedBottomHintKey: BottomHintCacheKey?
-    private var cachedBottomHintSize: CGSize = .zero
-    private var cachedWindowLabelKey: WindowLabelCacheKey?
-    private var cachedWindowLabelSize: CGSize = .zero
-    private var windowLabelCache: [WindowLabelCacheKey: (image: CGImage?, size: CGSize)] = [:]
-    private var windowLabelCacheOrder: [WindowLabelCacheKey] = []
-    private var cachedDimensionLabelKey: DimensionLabelCacheKey?
-    private var cachedDimensionLabelSize: CGSize = .zero
-    private var dimensionTextSizeByLength: [Int: CGSize] = [:]
-    private var dimensionBadgeSizeByText: [String: CGSize] = [:]
-    private var cachedCoordinateLabelKey: CoordinateLabelCacheKey?
-    private var cachedCoordinateLabelSize: CGSize = .zero
-    private var coordinateTextSizeByLength: [Int: CGSize] = [:]
-
-    // Magnifier GPU layer & O(1) pixel sampler caches
-    private struct MagnifierPixelCacheKey: Equatable {
-        let imageID: ObjectIdentifier
-        let x: Int
-        let y: Int
-    }
-    private struct MagnifierColorCacheKey: Equatable {
-        let sample: MagnifierPixelSample
-        let format: MagnifierColorFormat
-    }
-    private static var magnifierCheckerboardCache: [CGFloat: CGImage] = [:]
-    private static var magnifierGridLinesCache: [CGFloat: CGImage] = [:]
-    private var magnifierPixelSampler: CaptureMagnifierSampler?
-    private var cachedMagnifierSample: (x: Int, y: Int, sample: MagnifierPixelSample)?
-    private var cachedMagnifierPixelKey: MagnifierPixelCacheKey?
-    private var cachedMagnifierCardSize: CGSize?
-    private var cachedMagnifierIsDragging: Bool?
-    private var cachedMagnifierCoordText: (x: Int, y: Int)?
-    private var cachedMagnifierColorKey: MagnifierColorCacheKey?
-    private var cachedMagnifierIsDark: Bool?
-    private var cachedMagnifierBackdropScale: CGFloat = 0
-    private var magnifierTextWidthByLength: [Int: CGFloat] = [:]
-
-    private(set) var presetBadgeRenderCount = 0
-    private(set) var bottomHintBadgeRenderCount = 0
-    private(set) var dimensionLabelRenderCount = 0
-    private(set) var windowLabelRenderCount = 0
-
-    private var cachedScreenObjectID: ObjectIdentifier?
-    private var cachedDisplayID: CGDirectDisplayID?
-    private var cachedDisplayBounds: CGRect = .zero
-    private var cachedVisibleScreenRect: CGRect?
-    private var cachedVisibleScreenRectBounds: CGRect = .zero
+    private let dimensionTextColor = NSColor.white
 
     // MARK: - Context menu
 
     /// Maps NSMenuItem tag values to presets for the right-click menu.
-    private var presetMenuMap: [Int: CapturePreset.Choice] = [:]
+    private var presetMenuMap: [Int: CapturePreset] = [:]
 
     nonisolated(unsafe) private var presetObserver: Any?
     nonisolated(unsafe) private var multiWindowSelectionObserver: Any?
-    nonisolated(unsafe) private var screenParametersObserver: Any?
 
     init(
         frame: NSRect,
@@ -376,20 +122,19 @@ final class CaptureOverlayView: NSView {
         safeAreaTopInset: CGFloat,
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
-        smartSelection: SmartSelection? = nil
+        smartSelection: SmartSelection? = nil,
+        launchModifiers: SelectionDragModifiers? = nil
     ) {
-        self.settings = settings
         self.smartSelection = smartSelection
+        self.launchModifiers = launchModifiers
+        self.settings = settings
         self.safeAreaTopInset = safeAreaTopInset
         // Presets are disabled when explicitly requested (OCR/Recording) or when
         // the user has turned off the feature in Settings.
         self.presetsDisabled = presetsDisabled || !settings.capturePresetsEnabled
         self.allowsMultiWindowSelection = allowsMultiWindowSelection
-        self.activeChoice = self.presetsDisabled ? .freeform : settings.capturePresetChoice
+        self.activePreset = self.presetsDisabled ? .freeform : settings.capturePreset
         super.init(frame: frame)
-        wantsLayer = true
-        layerContentsRedrawPolicy = .never
-        setupLayerTree()
         addTrackingArea(NSTrackingArea(
             rect: bounds,
             options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -409,48 +154,35 @@ final class CaptureOverlayView: NSView {
                 MainActor.assumeIsolated {
                     guard let self, !isFromSelf else { return }
                     self.selectedWindowIDs = ids
-                    self.syncLayers()
+                    self.needsDisplay = true
                 }
             }
         }
 
         // Listen for preset changes from other overlay views (multi-screen sync)
-        if !self.presetsDisabled {
-            presetObserver = NotificationCenter.default.addObserver(
-                forName: .capturePresetChanged,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    let newChoice = self.settings.capturePresetChoice
-                    guard newChoice != self.activeChoice else { return }
-                    self.activeChoice = newChoice
-                    guard self.window?.isVisible == true else { return }
-
-                    if self.activePreset.isFixedSize {
-                        self.restoreCursorIfNeeded()
-                    } else if !self.cursorHidden, case .area = self.mode {
-                        NSCursor.hide()
-                        self.cursorHidden = true
-                    }
-
-                    self.syncLayers(flush: true)
-                }
-            }
-        }
-
-        screenParametersObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
+        guard !self.presetsDisabled else { return }
+        presetObserver = NotificationCenter.default.addObserver(
+            forName: .capturePresetChanged,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.invalidateScreenGeometryCaches()
+                guard let self else { return }
+                let newPreset = self.settings.capturePreset
+                guard newPreset != self.activePreset else { return }
+                self.activePreset = newPreset
+
+                if self.activePreset.isFixedSize {
+                    self.restoreCursorIfNeeded()
+                } else if !self.cursorHidden, case .area = self.mode {
+                    NSCursor.hide()
+                    self.cursorHidden = true
+                }
+
+                self.setNeedsDisplay(self.bounds)
+                self.display()
             }
         }
-
-        syncLayers()
     }
 
     deinit {
@@ -460,90 +192,52 @@ final class CaptureOverlayView: NSView {
         if let multiWindowSelectionObserver {
             NotificationCenter.default.removeObserver(multiWindowSelectionObserver)
         }
-        if let screenParametersObserver {
-            NotificationCenter.default.removeObserver(screenParametersObserver)
-        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func invalidateScreenGeometryCaches() {
-        cachedScreenObjectID = nil
-        cachedDisplayID = nil
-        cachedVisibleScreenRect = nil
-    }
-
     private func finishSnapDrag() {
         snapDrag = nil
-        snapGuides.clear()
+        snapGuides.sides = []
     }
 
     func resetSelection() {
         finishSnapDrag()
         isDragging = false
         dragStart = .zero
-        selectionRect = .zero
+        dragEnd = .zero
         hoveredWindowID = nil
         currentMouseLocation = nil
         selectedWindowIDs = []
         isShiftHeld = false
-        centerLockTracker.reset()
+        centerLockKeyHeld = false
         snapPressWindow = nil
         snapDragExceeded = false
-        committedSelectionRect = nil
-        windowLabelCache.removeAll(keepingCapacity: true)
-        windowLabelCacheOrder.removeAll(keepingCapacity: true)
-        cachedWindowLabelKey = nil
-        syncLayers()
+        needsDisplay = true
     }
 
-    /// Windows the area overlay can snap to. Both Smart Screenshot (All-in-One)
-    /// and Smart Recording attach candidates so a window can be picked with one
-    /// click without leaving the selection overlay.
-    func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
-        let previousHoveredID = hoveredWindowID
+    /// Share one front-to-back window list across the smart selection overlays.
+    func setWindowSnapCandidates(_ windows: [WindowInfo]) {
         windowSnapCandidates = windows
-        // The list can arrive asynchronously with the pointer already resting
-        // somewhere: resolve the hover immediately so the highlight shows up
-        // without requiring a mouse move.
         refreshWindowSnapHover()
-        syncLayers()
-        if animated, previousHoveredID == nil, hoveredWindowID != nil {
-            animateWindowSnapHighlightFadeIn()
-        }
+        needsDisplay = true
     }
 
-    private func animateWindowSnapHighlightFadeIn() {
-        let animation = CABasicAnimation(keyPath: "opacity")
-        animation.fromValue = 0.0
-        animation.toValue = 1.0
-        animation.duration = 0.06
-        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        if !windowHighlightsContainerLayer.isHidden {
-            windowHighlightsContainerLayer.add(animation, forKey: "windowSnapFadeIn")
-        }
-        if !windowLabelLayer.isHidden {
-            windowLabelLayer.add(animation, forKey: "windowSnapLabelFadeIn")
-        }
-    }
-
-    /// Prepare the overlay so the cursor/reticle, fixed-size preview, and
-    /// initial window hover are initialized from the current mouse position
-    /// before the window orders front instead of waiting for the first
-    /// mouse-moved event.
-    func prepareForPresentation(flush: Bool = true) {
+    /// Prepare the overlay after the window is on-screen and key so the
+    /// cursor/reticle are initialized from the current mouse position instead
+    /// of waiting for the first mouse-moved event.
+    func prepareForPresentation() {
         syncCurrentMouseLocation()
         if currentMouseLocation != nil { snapSource?.prepareForDrag() }
-        refreshHoveredWindowForCurrentMode()
+        refreshWindowSnapHover()
 
         // Only hide cursor in area mode — we draw our own crosshair reticle.
         // In window selection mode, keep the normal cursor visible so
         // the user can see where they're pointing.
         if case .area = mode {
-            if isPointerOverPanel || activePreset.isFixedSize {
-                // Keep system cursor visible when pointer rests on a floating mode rail
-                // or fixed-size preview (avoiding reticle bleed behind the panel).
+            if activePreset.isFixedSize {
+                // Fixed-size mode: keep system cursor visible (the rectangle replaces the reticle)
                 restoreCursorIfNeeded()
             } else if !cursorHidden {
                 NSCursor.hide()
@@ -555,7 +249,8 @@ final class CaptureOverlayView: NSView {
         }
 
         window?.invalidateCursorRects(for: self)
-        syncLayers(flush: flush)
+        needsDisplay = true
+        displayIfNeeded()
     }
 
     /// Restore cursor if hidden — safe to call multiple times
@@ -574,11 +269,15 @@ final class CaptureOverlayView: NSView {
         if isOver {
             restoreCursorIfNeeded()
             currentMouseLocation = nil
-            syncLayers()
-        } else if !activePreset.isFixedSize, !cursorHidden {
-            NSCursor.hide()
-            cursorHidden = true
+        } else {
+            syncCurrentMouseLocation()
+            if !activePreset.isFixedSize, !cursorHidden {
+                NSCursor.hide()
+                cursorHidden = true
+            }
         }
+        refreshWindowSnapHover()
+        needsDisplay = true
     }
 
     private func restoreCursor() {
@@ -589,14 +288,14 @@ final class CaptureOverlayView: NSView {
     /// starts with the crosshair under the cursor even before the first
     /// mouse-moved event arrives.
     private func syncCurrentMouseLocation() {
-        guard !isPointerOverPanel, let window else {
+        guard let window else {
             currentMouseLocation = nil
             return
         }
 
         let screenLocation = NSEvent.mouseLocation
-        let screenFrame = window.screen?.frame ?? window.frame
-        guard screenFrame.contains(screenLocation) else {
+        guard let screenFrame = window.screen?.frame,
+              screenFrame.contains(screenLocation) else {
             currentMouseLocation = nil
             return
         }
@@ -608,22 +307,30 @@ final class CaptureOverlayView: NSView {
     func setMode(_ mode: CaptureOverlayMode) {
         finishSnapDrag()
         self.mode = mode
-        committedSelectionRect = nil
         switch mode {
         case .windowSelection(let windows):
             self.availableWindows = windows
         case .area:
             self.availableWindows = []
         }
-        syncLayers()
+        needsDisplay = true
     }
 
-    // MARK: - Preset Selection
+    // MARK: - Preset Cycling
 
-    func applyPresetChoice(_ choice: CapturePreset.Choice) {
-        finishSnapDrag()
-        activeChoice = choice
-        settings.capturePresetChoice = choice
+    /// Cycle through visible presets. `forward == true` means +1, `false` means -1.
+    private func cyclePreset(forward: Bool) {
+        let presets = settings.visiblePresets
+        guard !presets.isEmpty else { return }
+
+        let currentIndex = presets.firstIndex(of: activePreset) ?? 0
+        let count = presets.count
+        let newIndex = forward
+            ? (currentIndex + 1) % count
+            : (currentIndex - 1 + count) % count
+
+        activePreset = presets[newIndex]
+        settings.capturePreset = activePreset
 
         // Update cursor visibility: fixed-size shows system cursor, others hide it
         if activePreset.isFixedSize {
@@ -633,1176 +340,279 @@ final class CaptureOverlayView: NSView {
             cursorHidden = true
         }
 
-        // Flush synchronously — at .screenSaver window level CA commits may
-        // otherwise wait for the next mouse event to drive the run loop.
-        syncLayers(flush: true)
+        // Force synchronous redraw — needsDisplay alone may not flush
+        // at .screenSaver window level without a mouse event to drive the run loop
+        setNeedsDisplay(bounds)
+        display()
 
         // Notify other overlay views (multi-screen) to sync their preset
         NotificationCenter.default.post(name: .capturePresetChanged, object: self)
     }
 
-    // MARK: - Layer Lifecycle
+    // MARK: - Drawing
 
-    override var wantsUpdateLayer: Bool { true }
-
-    override func makeBackingLayer() -> CALayer {
-        let rootLayer = CALayer()
-        rootLayer.actions = Self.disabledLayerActions
-        rootLayer.masksToBounds = true
-        return rootLayer
-    }
-
-    override func viewWillDraw() {
-        super.viewWillDraw()
-        if layersConfigured && !isMagnifierEnabled && !magnifierLayer.isHidden {
-            hideMagnifier()
-        }
-    }
-
-    override func updateLayer() {
-        syncLayers()
-    }
-
-    override func layout() {
-        super.layout()
-        syncLayers()
-    }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        cachedVisibleScreenRect = nil
-        syncLayers()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        invalidateScreenGeometryCaches()
-        syncLayers()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        invalidateScreenGeometryCaches()
-        syncLayers()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshAppearanceColors()
-        syncLayers()
-    }
-
-    private var currentBackingScale: CGFloat {
-        let scale = window?.backingScaleFactor
-            ?? window?.screen?.backingScaleFactor
-            ?? NSScreen.main?.backingScaleFactor
-            ?? 2.0
-        return max(scale, 1.0)
-    }
-
-    private func setupLayerTree() {
-        guard !layersConfigured, let rootLayer = self.layer else { return }
-        layersConfigured = true
-
-        rootLayer.actions = Self.disabledLayerActions
-        rootLayer.masksToBounds = true
-
-        // 1. Backdrop dimming container
-        backdropLayer.actions = Self.disabledLayerActions
-        backdropLayer.masksToBounds = true
-        for strip in backdropStripLayers {
-            strip.actions = Self.disabledLayerActions
-            strip.isHidden = true
-            backdropLayer.addSublayer(strip)
-        }
-        for corner in backdropCornerLayers {
-            corner.actions = Self.disabledLayerActions
-            corner.strokeColor = nil
-            corner.isHidden = true
-            backdropLayer.addSublayer(corner)
-        }
-        multiWindowBackdropLayer.actions = Self.disabledLayerActions
-        multiWindowBackdropLayer.isHidden = true
-        backdropLayer.addSublayer(multiWindowBackdropLayer)
-
-        // 2. Window highlight container (plain GPU CALayers sized to each window rect)
-        windowHighlightsContainerLayer.actions = Self.disabledLayerActions
-        windowHighlightsContainerLayer.masksToBounds = true
-
-        // 3. Selection inner subtle white border
-        selectionInnerBorderLayer.actions = Self.disabledLayerActions
-        selectionInnerBorderLayer.backgroundColor = nil
-        selectionInnerBorderLayer.borderWidth = 1.0
-        selectionInnerBorderLayer.borderColor = selectionInnerStrokeColor.cgColor
-        selectionInnerBorderLayer.isHidden = true
-
-        // 4. Selection outer border + hardware GPU shadowPath (cached by size)
-        selectionFrameLayer.actions = Self.disabledLayerActions
-        selectionFrameLayer.backgroundColor = nil
-        selectionFrameLayer.borderWidth = 1.5
-        selectionFrameLayer.borderColor = selectionOuterStrokeColor.cgColor
-        selectionFrameLayer.shadowColor = NSColor.black.cgColor
-        selectionFrameLayer.shadowOpacity = 0.5
-        selectionFrameLayer.shadowOffset = .zero
-        selectionFrameLayer.shadowRadius = 5.0
-        selectionFrameLayer.isHidden = true
-
-        // 5. Static GPU pill + CATextLayer HUDs (dimension & coordinate) and cached badge layers
-        dimensionLabelLayer.actions = Self.disabledLayerActions
-        dimensionLabelLayer.isHidden = true
-        dimensionPillLayer.actions = Self.disabledLayerActions
-        dimensionPillLayer.backgroundColor = dimensionBgColor.cgColor
-        dimensionPillLayer.cornerRadius = 4
-        dimensionPillLayer.cornerCurve = .circular
-        dimensionTextLayer.actions = Self.disabledLayerActions
-        dimensionTextLayer.font = Self.dimensionFont
-        dimensionTextLayer.fontSize = Self.dimensionFont.pointSize
-        dimensionTextLayer.foregroundColor = NSColor.white.cgColor
-        dimensionTextLayer.alignmentMode = .center
-        dimensionTextLayer.isWrapped = false
-        dimensionPillLayer.addSublayer(dimensionTextLayer)
-        dimensionLabelLayer.addSublayer(dimensionPillLayer)
-
-        dimensionBadgePillLayer.actions = Self.disabledLayerActions
-        dimensionBadgePillLayer.cornerRadius = 4
-        dimensionBadgePillLayer.cornerCurve = .circular
-        dimensionBadgePillLayer.isHidden = true
-        dimensionBadgeTextLayer.actions = Self.disabledLayerActions
-        dimensionBadgeTextLayer.font = Self.dimensionBadgeFont
-        dimensionBadgeTextLayer.fontSize = Self.dimensionBadgeFont.pointSize
-        dimensionBadgeTextLayer.foregroundColor = NSColor.white.cgColor
-        dimensionBadgeTextLayer.alignmentMode = .center
-        dimensionBadgeTextLayer.isWrapped = false
-        dimensionBadgePillLayer.addSublayer(dimensionBadgeTextLayer)
-        dimensionLabelLayer.addSublayer(dimensionBadgePillLayer)
-
-        coordinateLabelLayer.actions = Self.disabledLayerActions
-        coordinateLabelLayer.backgroundColor = dimensionBgColor.cgColor
-        coordinateLabelLayer.cornerRadius = 4
-        coordinateLabelLayer.cornerCurve = .circular
-        coordinateLabelLayer.masksToBounds = true
-        coordinateLabelLayer.isHidden = true
-        coordinateTextLayer.actions = Self.disabledLayerActions
-        coordinateTextLayer.font = Self.coordinateFont
-        coordinateTextLayer.fontSize = Self.coordinateFont.pointSize
-        coordinateTextLayer.foregroundColor = NSColor.white.withAlphaComponent(0.8).cgColor
-        coordinateTextLayer.alignmentMode = .center
-        coordinateTextLayer.isWrapped = false
-        coordinateLabelLayer.addSublayer(coordinateTextLayer)
-
-        for layer in [
-            windowLabelLayer,
-            presetBadgeLayer,
-            bottomHintBadgeLayer
-        ] {
-            layer.actions = Self.disabledLayerActions
-            layer.contentsGravity = .resize
-            layer.isHidden = true
-        }
-
-        // 6. Vector crosshair reticle built from thin CALayer arms
-        configureReticleLayer()
-
-        // Add in exact visual z-order (bottom to top)
-        rootLayer.addSublayer(backdropLayer)
-        rootLayer.addSublayer(windowHighlightsContainerLayer)
-        rootLayer.addSublayer(selectionInnerBorderLayer)
-        rootLayer.addSublayer(selectionFrameLayer)
-        snapGuides.attach(to: rootLayer)
-        rootLayer.addSublayer(dimensionLabelLayer)
-        rootLayer.addSublayer(windowLabelLayer)
-        rootLayer.addSublayer(reticleLayer)
-        rootLayer.addSublayer(coordinateLabelLayer)
-        rootLayer.addSublayer(presetBadgeLayer)
-        rootLayer.addSublayer(bottomHintBadgeLayer)
-        configureMagnifierLayerTree()
-        rootLayer.addSublayer(magnifierLayer)
-
-        applyBackingScaleIfNeeded(currentBackingScale)
-    }
-
-    private func configureMagnifierLayerTree() {
-        let cell = Self.magnifierCell
-        let gridLength = Self.magnifierGridLength
-
-        magnifierLayer.actions = Self.disabledLayerActions
-        magnifierLayer.isHidden = true
-        magnifierLayer.cornerRadius = 10
-        magnifierLayer.cornerCurve = .circular
-        magnifierLayer.backgroundColor = NSColor(srgbRed: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 0.92).cgColor
-        magnifierLayer.borderWidth = 0.5
-        magnifierLayer.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
-        magnifierLayer.shadowColor = NSColor.black.cgColor
-        magnifierLayer.shadowOpacity = 0.4
-        magnifierLayer.shadowOffset = CGSize(width: 0, height: -3)
-        magnifierLayer.shadowRadius = 12
-
-        magnifierGridContainerLayer.actions = Self.disabledLayerActions
-        magnifierGridContainerLayer.cornerRadius = 5
-        magnifierGridContainerLayer.cornerCurve = .circular
-        magnifierGridContainerLayer.masksToBounds = true
-        magnifierGridContainerLayer.contentsGravity = .resize
-
-        magnifierPixelsLayer.actions = Self.disabledLayerActions
-        magnifierPixelsLayer.magnificationFilter = .nearest
-        magnifierPixelsLayer.minificationFilter = .nearest
-        magnifierPixelsLayer.contentsGravity = .resize
-
-        magnifierGridLinesLayer.actions = Self.disabledLayerActions
-        magnifierGridLinesLayer.frame = CGRect(x: 0, y: 0, width: gridLength, height: gridLength)
-        magnifierGridLinesLayer.contentsGravity = .resize
-
-        let centerCell = CGRect(
-            x: gridLength / 2 - cell / 2,
-            y: gridLength / 2 - cell / 2,
-            width: cell,
-            height: cell
-        )
-        magnifierCenterOuterLayer.actions = Self.disabledLayerActions
-        magnifierCenterOuterLayer.backgroundColor = nil
-        magnifierCenterOuterLayer.borderWidth = 1.0
-        magnifierCenterOuterLayer.frame = centerCell.insetBy(dx: -2.0, dy: -2.0)
-
-        magnifierCenterInnerLayer.actions = Self.disabledLayerActions
-        magnifierCenterInnerLayer.backgroundColor = nil
-        magnifierCenterInnerLayer.borderWidth = 1.0
-        magnifierCenterInnerLayer.frame = centerCell.insetBy(dx: -1.0, dy: -1.0)
-
-        magnifierGridContainerLayer.addSublayer(magnifierPixelsLayer)
-        magnifierGridContainerLayer.addSublayer(magnifierGridLinesLayer)
-        magnifierGridContainerLayer.addSublayer(magnifierCenterOuterLayer)
-        magnifierGridContainerLayer.addSublayer(magnifierCenterInnerLayer)
-
-        magnifierCoordsTextLayer.actions = Self.disabledLayerActions
-        magnifierCoordsTextLayer.font = Self.magnifierValueFont
-        magnifierCoordsTextLayer.fontSize = Self.magnifierValueFont.pointSize
-        magnifierCoordsTextLayer.foregroundColor = NSColor.white.withAlphaComponent(0.7).cgColor
-        magnifierCoordsTextLayer.alignmentMode = .left
-        magnifierCoordsTextLayer.isWrapped = false
-
-        magnifierSwatchLayer.actions = Self.disabledLayerActions
-        magnifierSwatchLayer.cornerRadius = 5
-        magnifierSwatchLayer.cornerCurve = .circular
-        magnifierSwatchLayer.borderWidth = 1.0
-        magnifierSwatchLayer.borderColor = NSColor.white.withAlphaComponent(0.7).cgColor
-
-        magnifierColorTextLayer.actions = Self.disabledLayerActions
-        magnifierColorTextLayer.font = Self.magnifierValueFont
-        magnifierColorTextLayer.fontSize = Self.magnifierValueFont.pointSize
-        magnifierColorTextLayer.foregroundColor = NSColor.white.cgColor
-        magnifierColorTextLayer.alignmentMode = .left
-        magnifierColorTextLayer.isWrapped = false
-
-        magnifierHintTextLayer.actions = Self.disabledLayerActions
-        magnifierHintTextLayer.font = Self.magnifierHintFont
-        magnifierHintTextLayer.fontSize = Self.magnifierHintFont.pointSize
-        magnifierHintTextLayer.foregroundColor = NSColor.white.withAlphaComponent(0.55).cgColor
-        magnifierHintTextLayer.alignmentMode = .left
-        magnifierHintTextLayer.isWrapped = false
-        let hintString = String(localized: "⌘C Copy · ⇥ Format")
-        let hintAttrs: [NSAttributedString.Key: Any] = [.font: Self.magnifierHintFont]
-        let hintWidth = (hintString as NSString).size(withAttributes: hintAttrs).width
-        if hintWidth > gridLength && hintWidth > 0 {
-            magnifierHintTextLayer.fontSize = Self.magnifierHintFont.pointSize * gridLength / hintWidth
-        }
-        magnifierHintTextLayer.string = hintString
-
-        magnifierLayer.addSublayer(magnifierGridContainerLayer)
-        magnifierLayer.addSublayer(magnifierCoordsTextLayer)
-        magnifierLayer.addSublayer(magnifierSwatchLayer)
-        magnifierLayer.addSublayer(magnifierColorTextLayer)
-        magnifierLayer.addSublayer(magnifierHintTextLayer)
-    }
-
-    private func configureReticleLayer() {
-        let armLength: CGFloat = 12
-        let gap: CGFloat = 2.5
-        let halfExtent: CGFloat = 16
-        let outlineWidth: CGFloat = 2.5
-        let fillWidth: CGFloat = 1.25
-
-        reticleLayer.actions = Self.disabledLayerActions
-        reticleLayer.bounds = CGRect(x: 0, y: 0, width: halfExtent * 2, height: halfExtent * 2)
-        reticleLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        reticleLayer.isHidden = true
-
-        let outlineColor = NSColor.black.withAlphaComponent(0.5).cgColor
-        let fillColor = NSColor.white.cgColor
-
-        let outlineRects: [CGRect] = [
-            CGRect(x: halfExtent - outlineWidth / 2, y: halfExtent + gap, width: outlineWidth, height: armLength),
-            CGRect(x: halfExtent - outlineWidth / 2, y: halfExtent - gap - armLength, width: outlineWidth, height: armLength),
-            CGRect(x: halfExtent + gap, y: halfExtent - outlineWidth / 2, width: armLength, height: outlineWidth),
-            CGRect(x: halfExtent - gap - armLength, y: halfExtent - outlineWidth / 2, width: armLength, height: outlineWidth)
-        ]
-        let fillRects: [CGRect] = [
-            CGRect(x: halfExtent - fillWidth / 2, y: halfExtent + gap, width: fillWidth, height: armLength),
-            CGRect(x: halfExtent - fillWidth / 2, y: halfExtent - gap - armLength, width: fillWidth, height: armLength),
-            CGRect(x: halfExtent + gap, y: halfExtent - fillWidth / 2, width: armLength, height: fillWidth),
-            CGRect(x: halfExtent - gap - armLength, y: halfExtent - fillWidth / 2, width: armLength, height: fillWidth)
-        ]
-
-        reticleArmLayers.removeAll(keepingCapacity: true)
-        for rect in outlineRects {
-            let arm = CALayer()
-            arm.actions = Self.disabledLayerActions
-            arm.backgroundColor = outlineColor
-            arm.frame = rect
-            reticleLayer.addSublayer(arm)
-            reticleArmLayers.append(arm)
-        }
-        for rect in fillRects {
-            let arm = CALayer()
-            arm.actions = Self.disabledLayerActions
-            arm.backgroundColor = fillColor
-            arm.frame = rect
-            reticleLayer.addSublayer(arm)
-            reticleArmLayers.append(arm)
-        }
-    }
-
-    private func applyBackingScaleIfNeeded(_ scale: CGFloat) {
-        guard scale != lastAppliedBackingScale else { return }
-        lastAppliedBackingScale = scale
-        cachedSelectionRect = nil
-        cachedSelectionShadowSize = nil
-
-        layer?.contentsScale = scale
-        backdropLayer.contentsScale = scale
-        for strip in backdropStripLayers {
-            strip.contentsScale = scale
-        }
-        for corner in backdropCornerLayers {
-            corner.contentsScale = scale
-        }
-        multiWindowBackdropLayer.contentsScale = scale
-        windowHighlightsContainerLayer.contentsScale = scale
-        selectionInnerBorderLayer.contentsScale = scale
-        selectionFrameLayer.contentsScale = scale
-        reticleLayer.contentsScale = scale
-        for arm in reticleArmLayers {
-            arm.contentsScale = scale
-        }
-        for highlight in windowHighlightLayers {
-            highlight.contentsScale = scale
-        }
-        dimensionLabelLayer.contentsScale = scale
-        dimensionPillLayer.contentsScale = scale
-        dimensionTextLayer.contentsScale = scale
-        dimensionBadgePillLayer.contentsScale = scale
-        dimensionBadgeTextLayer.contentsScale = scale
-        coordinateLabelLayer.contentsScale = scale
-        coordinateTextLayer.contentsScale = scale
-        windowLabelLayer.contentsScale = scale
-        presetBadgeLayer.contentsScale = scale
-        bottomHintBadgeLayer.contentsScale = scale
-        magnifierLayer.contentsScale = scale
-        magnifierGridContainerLayer.contentsScale = scale
-        magnifierPixelsLayer.contentsScale = scale
-        magnifierGridLinesLayer.contentsScale = scale
-        magnifierCenterOuterLayer.contentsScale = scale
-        magnifierCenterInnerLayer.contentsScale = scale
-        magnifierCoordsTextLayer.contentsScale = scale
-        magnifierSwatchLayer.contentsScale = scale
-        magnifierColorTextLayer.contentsScale = scale
-        magnifierHintTextLayer.contentsScale = scale
-    }
-
-    private func refreshAppearanceColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let highlightCG = windowHighlightColor.cgColor
-            let borderCG = windowBorderColor.cgColor
-            for layer in windowHighlightLayers {
-                layer.backgroundColor = highlightCG
-                layer.borderColor = borderCG
-            }
-            // Preset badge pill inside dimension label uses systemBlue / systemGreen.
-            cachedDimensionLabelKey = nil
-        }
-    }
-
-    // MARK: - GPU Layer Synchronization
-
-    private func syncLayers(flush: Bool = false) {
-        if !layersConfigured {
-            setupLayerTree()
-        }
-        guard layersConfigured else { return }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-
-        let scale = currentBackingScale
-        applyBackingScaleIfNeeded(scale)
-
-        if windowHighlightsContainerLayer.frame != bounds {
-            windowHighlightsContainerLayer.frame = bounds
-        }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
 
         switch mode {
         case .area:
-            syncAreaModeLayers(scale: scale)
+            drawAreaMode(in: context)
         case .windowSelection:
-            syncWindowSelectionModeLayers(scale: scale)
-        }
-
-        CATransaction.commit()
-        if flush {
-            CATransaction.flush()
+            drawWindowSelectionMode(in: context)
         }
     }
 
-    private var isPendingWindowSnap: Bool {
-        snapPressWindow != nil && !snapDragExceeded
-    }
+    private func drawAreaMode(in context: CGContext) {
+        if isDragging {
+            let selectionRect = self.selectionRect
 
-    private func syncAreaModeLayers(scale: CGFloat) {
-        if let committed = committedSelectionRect {
-            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(committed))
-            updateSelectionBox(for: committed)
-            updateWindowHighlights(rects: [], scale: scale)
-            hideWindowLabel()
-            hideCoordinateLabel()
-            hidePresetBadge()
-            hideBottomHintBadge()
-            hideReticle()
-            hideMagnifier()
-            updateDimensionLabel(for: committed, scale: scale)
-            return
-        }
+            drawDimmedBackdrop(clearing: selectionRect, in: context)
 
-        if isDragging && !isPendingWindowSnap {
-            let rect = self.selectionRect
-            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(rect))
-            updateSelectionBox(for: rect)
-            updateWindowHighlights(rects: [], scale: scale)
-            hideWindowLabel()
-            hideCoordinateLabel()
-            hidePresetBadge()
-            hideBottomHintBadge()
+            // Inner edge to help the fill read on bright backgrounds.
+            context.saveGState()
+            context.setStrokeColor(selectionInnerStrokeColor.cgColor)
+            context.setLineWidth(1.0)
+            context.stroke(selectionRect.insetBy(dx: 1, dy: 1))
+            context.restoreGState()
 
-            updateDimensionLabel(for: rect, scale: scale)
+            // Selection border with shadow glow — visible on any background.
+            // Dark shadow makes it clear on light backgrounds,
+            // white border makes it clear on dark backgrounds.
+            context.saveGState()
+            context.setShadow(
+                offset: .zero,
+                blur: 10,
+                color: NSColor.black.withAlphaComponent(0.5).cgColor
+            )
+            context.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+            context.setLineWidth(1.5)
+            context.stroke(selectionRect)
+            context.restoreGState()
+
+            snapGuides.draw(in: context, on: selectionRect)
+            drawDimensionLabel(for: selectionRect, in: context)
             if let currentMouseLocation {
-                updateReticle(at: currentMouseLocation)
-                updateMagnifier(at: currentMouseLocation, scale: scale)
-            } else {
-                hideReticle()
-                hideMagnifier()
+                drawReticle(at: currentMouseLocation, in: context)
+                drawMagnifier(at: currentMouseLocation, in: context)
             }
-            return
-        }
+        } else {
+            // Before dragging: either fixed-size rectangle preview or crosshair
 
-        // Before dragging: fixed-size rectangle preview or crosshair / window snap hover
-        if let fixedSize = activePreset.fixedPointSize {
-            updateWindowHighlights(rects: [], scale: scale)
-            hideWindowLabel()
-            hideReticle()
-            hideCoordinateLabel()
-            hideBottomHintBadge()
+            if let fixedSize = activePreset.fixedPixelSize {
+                // Fixed-size mode: draw a centered rectangle at cursor position
+                if let loc = currentMouseLocation {
+                    let fixedRect = CGRect(
+                        x: loc.x - CGFloat(fixedSize.width) / 2,
+                        y: loc.y - CGFloat(fixedSize.height) / 2,
+                        width: CGFloat(fixedSize.width),
+                        height: CGFloat(fixedSize.height)
+                    )
 
-            if let loc = currentMouseLocation {
-                let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: scale)
-                updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(fixedRect))
-                updateSelectionBox(for: fixedRect)
-                updateDimensionLabel(for: fixedRect, scale: scale)
-                updateMagnifier(at: loc, scale: scale)
+                    drawDimmedBackdrop(clearing: fixedRect, in: context)
+
+                    context.saveGState()
+                    context.setStrokeColor(selectionInnerStrokeColor.cgColor)
+                    context.setLineWidth(1.0)
+                    context.stroke(fixedRect.insetBy(dx: 1, dy: 1))
+                    context.restoreGState()
+
+                    context.saveGState()
+                    context.setShadow(
+                        offset: .zero,
+                        blur: 10,
+                        color: NSColor.black.withAlphaComponent(0.5).cgColor
+                    )
+                    context.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+                    context.setLineWidth(1.5)
+                    context.stroke(fixedRect)
+                    context.restoreGState()
+
+                    drawDimensionLabel(for: fixedRect, in: context)
+                }
+                // Still draw badge even without a mouse location
+                drawPresetBadge(in: context)
+                if let currentMouseLocation {
+                    drawMagnifier(at: currentMouseLocation, in: context)
+                }
             } else {
-                updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .none)
-                hideSelectionBox()
-                hideDimensionLabel()
-                hideMagnifier()
+                drawDimmedBackdrop(clearing: nil, in: context)
+                // Hovering a window punches it out of the dim and outlines it,
+                // using the same visual language as the dedicated Window mode.
+                if hoveredWindowID != nil {
+                    context.saveGState()
+                    context.clip(to: bounds)
+                    highlightWindow(
+                        frame: hoveredWindowFrame,
+                        name: hoveredWindowName,
+                        showLabel: true,
+                        in: context
+                    )
+                    context.restoreGState()
+                }
+                if smartSelection != nil {
+                    let hint = smartSelection == .screenshot && settings.quickScreenshot
+                        ? String(localized: "Click or drag to copy · Hold ⌘ for tools · F for full screen")
+                        : String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel")
+                    drawBottomHintBadge(text: hint, in: context)
+                }
+                // Freeform or aspect-ratio mode: standard crosshair
+                if let currentMouseLocation {
+                    drawReticle(at: currentMouseLocation, in: context)
+                    if hoveredWindowID == nil, !isMagnifierEnabled {
+                        drawCoordinateLabel(at: currentMouseLocation, in: context)
+                    }
+                }
+                drawPresetBadge(in: context)
+                if let currentMouseLocation {
+                    drawMagnifier(at: currentMouseLocation, in: context)
+                }
             }
-
-            updatePresetBadge(scale: scale)
-            return
-        }
-
-        // Freeform or aspect-ratio idle mode
-        hideSelectionBox()
-        hideDimensionLabel()
-
-        if hoveredWindowID != nil {
-            let viewRect = screenRectToViewRect(hoveredWindowFrame)
-            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .roundedRects([viewRect], cornerRadius: 10))
-            updateWindowHighlights(rects: [viewRect], scale: scale)
-            updateWindowLabel(name: hoveredWindowName, for: viewRect, scale: scale)
-        } else {
-            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .none)
-            updateWindowHighlights(rects: [], scale: scale)
-            hideWindowLabel()
-        }
-
-        if let currentMouseLocation {
-            updateReticle(at: currentMouseLocation)
-            if hoveredWindowID == nil, !isMagnifierEnabled {
-                updateCoordinateLabel(at: currentMouseLocation, scale: scale)
-            } else {
-                hideCoordinateLabel()
-            }
-            updateMagnifier(at: currentMouseLocation, scale: scale)
-        } else {
-            hideReticle()
-            hideCoordinateLabel()
-            hideMagnifier()
-        }
-
-        updatePresetBadge(scale: scale)
-
-        if let smartSelection {
-            let hintKind: BottomHintKind = (smartSelection == .screenshot && settings.quickScreenshot)
-                ? .smartQuickScreenshot
-                : .smartStandard
-            updateBottomHintBadge(kind: hintKind, scale: scale)
-        } else {
-            hideBottomHintBadge()
         }
     }
 
-    private func syncWindowSelectionModeLayers(scale: CGFloat) {
-        hideSelectionBox()
-        hideDimensionLabel()
-        hideReticle()
-        hideCoordinateLabel()
-        hidePresetBadge()
-        hideMagnifier()
+    private func drawDimmedBackdrop(clearing clearRect: CGRect?, in context: CGContext) {
+        context.saveGState()
+        // Keep a hit-testable surface on the transparent selection panel.
+        let alpha: CGFloat = dimAreaSelection ? 0.38 : 1.0 / 255
+        context.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+        context.fill(bounds)
+        if let clearRect {
+            context.setBlendMode(.clear)
+            context.fill(clearRect)
+        }
+        context.restoreGState()
+    }
+
+    // MARK: - Preset Badge
+
+    /// Draw a centered badge at the top of the screen showing the active
+    /// preset and a hint to press R to change it.
+    private func drawPresetBadge(in context: CGContext) {
+        guard !presetsDisabled else { return }
+
+        let presetName = activePreset.displayName
+        let hintText = "   " + String(localized: "R to change")
+
+        let presetFont = NSFont.safeSystemFont(ofSize: 12, weight: .semibold)
+        let hintFont = NSFont.safeSystemFont(ofSize: 12, weight: .regular)
+
+        let presetAttrs: [NSAttributedString.Key: Any] = [
+            .font: presetFont,
+            .foregroundColor: NSColor.white
+        ]
+        let hintAttrs: [NSAttributedString.Key: Any] = [
+            .font: hintFont,
+            .foregroundColor: NSColor.white.withAlphaComponent(0.6)
+        ]
+
+        let presetStr = NSAttributedString(string: presetName, attributes: presetAttrs)
+        let hintStr = NSAttributedString(string: hintText, attributes: hintAttrs)
+        let combined = NSMutableAttributedString(attributedString: presetStr)
+        combined.append(hintStr)
+
+        let textSize = combined.size()
+        let hPadding: CGFloat = 14
+        let vPadding: CGFloat = 7
+        let badgeWidth = textSize.width + hPadding * 2
+        let badgeHeight = textSize.height + vPadding * 2
+
+        let badgeX = (bounds.width - badgeWidth) / 2
+        let badgeY = CaptureDisplayGeometry.presetBadgeY(
+            viewHeight: bounds.height,
+            badgeHeight: badgeHeight,
+            safeAreaTopInset: safeAreaTopInset
+        )
+
+        let bgRect = CGRect(x: badgeX, y: badgeY, width: badgeWidth, height: badgeHeight)
+        let pillRadius = badgeHeight / 2
+
+        // Dark pill background
+        context.saveGState()
+        context.setFillColor(NSColor.black.withAlphaComponent(0.75).cgColor)
+        let pillPath = CGPath(roundedRect: bgRect, cornerWidth: pillRadius, cornerHeight: pillRadius, transform: nil)
+        context.addPath(pillPath)
+        context.fillPath()
+        context.restoreGState()
+
+        // Draw text
+        let textX = badgeX + hPadding
+        let textY = badgeY + (badgeHeight - textSize.height) / 2
+        combined.draw(at: NSPoint(x: textX, y: textY))
+    }
+
+    private func drawWindowSelectionMode(in context: CGContext) {
+        // Fill entire screen with dim overlay
+        context.setFillColor(overlayColor.cgColor)
+        context.fill(bounds)
 
         let selectedSet = Set(selectedWindowIDs)
-        var highlightRects: [CGRect] = []
-        highlightRects.reserveCapacity(selectedWindowIDs.count + 1)
 
+        // Keep multi-selected windows punched out and highlighted.
         for window in availableWindows where selectedSet.contains(window.id) {
-            highlightRects.append(screenRectToViewRect(window.frame))
+            highlightWindow(
+                frame: window.frame,
+                name: displayName(for: window),
+                showLabel: false,
+                in: context
+            )
         }
 
+        // Hover highlight (and label) for the window under the cursor.
         if let hoveredID = hoveredWindowID {
-            let hoveredViewRect = screenRectToViewRect(hoveredWindowFrame)
-            if !selectedSet.contains(hoveredID) {
-                highlightRects.append(hoveredViewRect)
+            if selectedSet.contains(hoveredID) {
+                let viewRect = screenRectToViewRect(hoveredWindowFrame)
+                drawWindowLabel(name: hoveredWindowName, for: viewRect, in: context)
+            } else {
+                highlightWindow(
+                    frame: hoveredWindowFrame,
+                    name: hoveredWindowName,
+                    showLabel: true,
+                    in: context
+                )
             }
-            updateWindowLabel(name: hoveredWindowName, for: hoveredViewRect, scale: scale)
-        } else {
-            hideWindowLabel()
         }
-
-        let cutout: BackdropCutout = highlightRects.isEmpty
-            ? .none
-            : .roundedRects(highlightRects, cornerRadius: 10)
-        updateBackdrop(alpha: windowSelectionBackdropAlpha, cutout: cutout)
-        updateWindowHighlights(rects: highlightRects, scale: scale)
 
         if allowsMultiWindowSelection {
-            let kind: BottomHintKind = selectedWindowIDs.count >= 1
-                ? .multiWindowCount(selectedWindowIDs.count)
-                : .windowSelectionHint
-            updateBottomHintBadge(kind: kind, scale: scale)
-        } else {
-            hideBottomHintBadge()
-        }
-    }
-
-    // MARK: - Backdrop, Selection Frame, Window Highlights & Reticle Helpers
-
-    /// Returns whether `point` (in view coordinates) is covered by the dimmed
-    /// backdrop under the current cutout geometry. Used by tests to verify
-    /// visual cutout behavior independently of internal GPU strip layout.
-    internal func isBackdropDimmed(at point: CGPoint) -> Bool {
-        guard !backdropLayer.isHidden, bounds.contains(point) else { return false }
-        guard let key = cachedBackdropKey else { return false }
-        switch key.cutout {
-        case .none:
-            return true
-        case .rect(let hole):
-            guard !hole.isNull, hole.width > 0, hole.height > 0 else { return true }
-            return !hole.contains(point)
-        case .roundedRects(let rects, let cornerRadius):
-            for rect in rects where !rect.isNull && rect.width > 0 && rect.height > 0 {
-                if Self.roundedRect(rect, cornerRadius: cornerRadius, contains: point) {
-                    return false
-                }
-            }
-            return true
-        }
-    }
-
-    private static func roundedRect(_ rect: CGRect, cornerRadius: CGFloat, contains point: CGPoint) -> Bool {
-        guard rect.contains(point) else { return false }
-        let radius = min(cornerRadius, rect.width / 2, rect.height / 2)
-        guard radius > 0 else { return true }
-        let innerMinX = rect.minX + radius
-        let innerMaxX = rect.maxX - radius
-        let innerMinY = rect.minY + radius
-        let innerMaxY = rect.maxY - radius
-        if point.x >= innerMinX && point.x <= innerMaxX { return true }
-        if point.y >= innerMinY && point.y <= innerMaxY { return true }
-        let cornerCenterX = point.x < innerMinX ? innerMinX : innerMaxX
-        let cornerCenterY = point.y < innerMinY ? innerMinY : innerMaxY
-        let dx = point.x - cornerCenterX
-        let dy = point.y - cornerCenterY
-        return (dx * dx + dy * dy) <= radius * radius
-    }
-
-    private static func cornerWedgePaths(for radius: CGFloat) -> CornerWedgePaths {
-        if let cached = cornerWedgePathCache[radius] {
-            return cached
-        }
-        let r = radius
-
-        let tl = CGMutablePath()
-        tl.move(to: CGPoint(x: 0, y: 0))
-        tl.addLine(to: CGPoint(x: 0, y: r))
-        tl.addLine(to: CGPoint(x: r, y: r))
-        tl.addArc(center: CGPoint(x: r, y: 0), radius: r, startAngle: .pi / 2, endAngle: .pi, clockwise: false)
-        tl.closeSubpath()
-
-        let tr = CGMutablePath()
-        tr.move(to: CGPoint(x: 0, y: r))
-        tr.addLine(to: CGPoint(x: r, y: r))
-        tr.addLine(to: CGPoint(x: r, y: 0))
-        tr.addArc(center: CGPoint(x: 0, y: 0), radius: r, startAngle: 0, endAngle: .pi / 2, clockwise: false)
-        tr.closeSubpath()
-
-        let bl = CGMutablePath()
-        bl.move(to: CGPoint(x: r, y: 0))
-        bl.addLine(to: CGPoint(x: 0, y: 0))
-        bl.addLine(to: CGPoint(x: 0, y: r))
-        bl.addArc(center: CGPoint(x: r, y: r), radius: r, startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: false)
-        bl.closeSubpath()
-
-        let br = CGMutablePath()
-        br.move(to: CGPoint(x: r, y: r))
-        br.addLine(to: CGPoint(x: r, y: 0))
-        br.addLine(to: CGPoint(x: 0, y: 0))
-        br.addArc(center: CGPoint(x: 0, y: r), radius: r, startAngle: 3 * .pi / 2, endAngle: 2 * .pi, clockwise: false)
-        br.closeSubpath()
-
-        let paths = CornerWedgePaths(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br)
-        if cornerWedgePathCache.count >= 8 {
-            cornerWedgePathCache.removeAll(keepingCapacity: true)
-        }
-        cornerWedgePathCache[radius] = paths
-        return paths
-    }
-
-    private func layoutBackdropStrips(around hole: CGRect, dimColor: CGColor) {
-        let clamped = hole.standardized.intersection(bounds)
-        guard !clamped.isNull, clamped.width > 0, clamped.height > 0 else {
-            layoutFullBackdropStrip(dimColor: dimColor)
-            return
-        }
-
-        let topRect = CGRect(
-            x: bounds.minX,
-            y: clamped.maxY,
-            width: bounds.width,
-            height: max(0, bounds.maxY - clamped.maxY)
-        )
-        let bottomRect = CGRect(
-            x: bounds.minX,
-            y: bounds.minY,
-            width: bounds.width,
-            height: max(0, clamped.minY - bounds.minY)
-        )
-        let leftRect = CGRect(
-            x: bounds.minX,
-            y: clamped.minY,
-            width: max(0, clamped.minX - bounds.minX),
-            height: clamped.height
-        )
-        let rightRect = CGRect(
-            x: clamped.maxX,
-            y: clamped.minY,
-            width: max(0, bounds.maxX - clamped.maxX),
-            height: clamped.height
-        )
-
-        let pairs: [(CALayer, CGRect)] = [
-            (backdropTopStrip, topRect),
-            (backdropBottomStrip, bottomRect),
-            (backdropLeftStrip, leftRect),
-            (backdropRightStrip, rightRect)
-        ]
-        for (strip, rect) in pairs {
-            if rect.width > 0 && rect.height > 0 {
-                strip.isHidden = false
-                strip.backgroundColor = dimColor
-                if strip.frame != rect {
-                    strip.frame = rect
-                }
+            if selectedWindowIDs.count >= 1 {
+                drawMultiWindowCountBadge(count: selectedWindowIDs.count, in: context)
             } else {
-                strip.isHidden = true
+                drawWindowSelectionHintBadge(in: context)
             }
         }
     }
 
-    private func layoutFullBackdropStrip(dimColor: CGColor) {
-        backdropTopStrip.isHidden = false
-        backdropTopStrip.backgroundColor = dimColor
-        if backdropTopStrip.frame != bounds {
-            backdropTopStrip.frame = bounds
-        }
-        backdropBottomStrip.isHidden = true
-        backdropLeftStrip.isHidden = true
-        backdropRightStrip.isHidden = true
-    }
-
-    private func hideBackdropCorners() {
-        for corner in backdropCornerLayers {
-            corner.isHidden = true
-        }
-    }
-
-    private func hideMultiWindowBackdrop() {
-        multiWindowBackdropLayer.isHidden = true
-        multiWindowBackdropLayer.path = nil
-    }
-
-    private static func multiWindowBackdropPath(
-        unionBox: CGRect,
-        rects: [CGRect],
-        cornerRadius: CGFloat
-    ) -> CGPath {
-        func cutouts(_ group: ArraySlice<CGRect>) -> CGPath {
-            // Limit pairwise intersections in dense stacks before combining their outlines.
-            if group.count > 8 {
-                let half = group.count / 2
-                return cutouts(group.prefix(half)).union(cutouts(group.dropFirst(half)), using: .winding)
-            }
-            let windows = CGMutablePath()
-            for rect in group {
-                let localRect = rect.offsetBy(dx: -unionBox.minX, dy: -unionBox.minY)
-                let radius = min(cornerRadius, localRect.width / 2, localRect.height / 2)
-                windows.addRoundedRect(in: localRect, cornerWidth: radius, cornerHeight: radius)
-            }
-            return windows
-        }
-
-        // Nonzero winding keeps overlaps clear even for nested windows.
-        let backdrop = CGPath(rect: CGRect(origin: .zero, size: unionBox.size), transform: nil)
-        return backdrop.subtracting(cutouts(rects[...]), using: .winding)
-    }
-
-    private func updateBackdrop(alpha: CGFloat, cutout: BackdropCutout) {
-        // Keep a nearly-transparent hit-testable surface when dimming is off so
-        // the borderless selection panel continues receiving mouse clicks.
-        let effectiveAlpha = alpha > 0 ? alpha : (1.0 / 255.0)
-        backdropLayer.isHidden = false
-        let key = BackdropCacheKey(bounds: bounds, alpha: effectiveAlpha, cutout: cutout)
-        guard key != cachedBackdropKey else { return }
-        cachedBackdropKey = key
-
-        if backdropLayer.frame != bounds {
-            backdropLayer.frame = bounds
-        }
-        let dimColor = NSColor.black.withAlphaComponent(effectiveAlpha).cgColor
-
-        switch cutout {
-        case .none:
-            hideBackdropCorners()
-            hideMultiWindowBackdrop()
-            layoutFullBackdropStrip(dimColor: dimColor)
-
-        case .rect(let hole):
-            hideBackdropCorners()
-            hideMultiWindowBackdrop()
-            if hole.isNull || hole.width <= 0 || hole.height <= 0 {
-                layoutFullBackdropStrip(dimColor: dimColor)
-            } else {
-                layoutBackdropStrips(around: hole, dimColor: dimColor)
-            }
-
-        case .roundedRects(let rects, let cornerRadius):
-            let validRects = rects.filter { !$0.isEmpty && $0.intersects(bounds) }
-            if validRects.isEmpty {
-                hideBackdropCorners()
-                hideMultiWindowBackdrop()
-                layoutFullBackdropStrip(dimColor: dimColor)
-            } else if validRects.count == 1 {
-                hideMultiWindowBackdrop()
-                let rect = validRects[0]
-                let clamped = rect.intersection(bounds)
-                guard !clamped.isNull, clamped.width > 0, clamped.height > 0 else {
-                    hideBackdropCorners()
-                    layoutFullBackdropStrip(dimColor: dimColor)
-                    return
-                }
-                layoutBackdropStrips(around: clamped, dimColor: dimColor)
-
-                let radius = min(cornerRadius, rect.width / 2, rect.height / 2)
-                if radius > 0 {
-                    if cachedCornerWedgeRadius != radius {
-                        let paths = Self.cornerWedgePaths(for: radius)
-                        backdropTopLeftCorner.path = paths.topLeft
-                        backdropTopRightCorner.path = paths.topRight
-                        backdropBottomLeftCorner.path = paths.bottomLeft
-                        backdropBottomRightCorner.path = paths.bottomRight
-                        cachedCornerWedgeRadius = radius
-                    }
-                    let cornerSize = CGSize(width: radius, height: radius)
-                    let cornerFrames: [(CAShapeLayer, CGRect)] = [
-                        (backdropTopLeftCorner, CGRect(x: rect.minX, y: rect.maxY - radius, width: cornerSize.width, height: cornerSize.height)),
-                        (backdropTopRightCorner, CGRect(x: rect.maxX - radius, y: rect.maxY - radius, width: cornerSize.width, height: cornerSize.height)),
-                        (backdropBottomLeftCorner, CGRect(x: rect.minX, y: rect.minY, width: cornerSize.width, height: cornerSize.height)),
-                        (backdropBottomRightCorner, CGRect(x: rect.maxX - radius, y: rect.minY, width: cornerSize.width, height: cornerSize.height))
-                    ]
-                    for (corner, cornerFrame) in cornerFrames {
-                        if cornerFrame.intersects(clamped) {
-                            corner.isHidden = false
-                            corner.fillColor = dimColor
-                            if corner.frame != cornerFrame {
-                                corner.frame = cornerFrame
-                            }
-                        } else {
-                            corner.isHidden = true
-                        }
-                    }
-                } else {
-                    hideBackdropCorners()
-                }
-            } else {
-                hideBackdropCorners()
-                var unionBox = validRects[0]
-                for rect in validRects.dropFirst() {
-                    unionBox = unionBox.union(rect)
-                }
-                let clampedUnion = unionBox.intersection(bounds)
-                guard !clampedUnion.isNull, clampedUnion.width > 0, clampedUnion.height > 0 else {
-                    hideMultiWindowBackdrop()
-                    layoutFullBackdropStrip(dimColor: dimColor)
-                    return
-                }
-                layoutBackdropStrips(around: clampedUnion, dimColor: dimColor)
-                multiWindowBackdropLayer.fillColor = dimColor
-                multiWindowBackdropLayer.frame = clampedUnion
-                multiWindowBackdropLayer.path = Self.multiWindowBackdropPath(
-                    unionBox: clampedUnion,
-                    rects: validRects,
-                    cornerRadius: cornerRadius
-                )
-                multiWindowBackdropLayer.isHidden = false
-            }
-        }
-    }
-
-    private func hideSelectionBox() {
-        selectionInnerBorderLayer.isHidden = true
-        selectionFrameLayer.isHidden = true
-        cachedSelectionRect = nil
-        cachedSelectionShadowSize = nil
-    }
-
-    private func updateSelectionBox(for alignedRect: CGRect) {
-        if alignedRect.isNull || alignedRect.width <= 0 || alignedRect.height <= 0 {
-            hideSelectionBox()
-            return
-        }
-
-        let scale = currentBackingScale
-        if cachedSelectionRect == alignedRect, !selectionFrameLayer.isHidden {
-            return
-        }
-        cachedSelectionRect = alignedRect
-
-        // Inner edge to help the border read on bright backgrounds.
-        if alignedRect.width > 2 && alignedRect.height > 2 {
-            let innerInset = max(1.0 / scale, Self.pixelAlign(0.5, scale: scale))
-            selectionInnerBorderLayer.isHidden = false
-            selectionInnerBorderLayer.frame = alignedRect.insetBy(dx: innerInset, dy: innerInset)
-        } else {
-            selectionInnerBorderLayer.isHidden = true
-        }
-
-        // Outer border + hardware shadow glow along the 1.5pt stroke strip.
-        // Snap the outward expansion to backing pixels so the 1.5pt border
-        // never shimmers across fractional sub-pixel positions during drag.
-        // Cache shadowPath by size so fixed-size hovers and translations never
-        // rebuild the blur path.
-        let borderWidth: CGFloat = 1.5
-        let outerOutset = Self.pixelAlign(borderWidth / 2, scale: scale)
-        let outerFrame = alignedRect.insetBy(dx: -outerOutset, dy: -outerOutset)
-        selectionFrameLayer.isHidden = false
-        selectionFrameLayer.frame = outerFrame
-        if cachedSelectionShadowSize != outerFrame.size {
-            cachedSelectionShadowSize = outerFrame.size
-            selectionFrameLayer.shadowPath = Self.hollowFrameShadowPath(
-                for: CGRect(origin: .zero, size: outerFrame.size),
-                borderWidth: borderWidth
-            )
-        }
-    }
-
-    internal static func hollowFrameShadowPath(for localBounds: CGRect, borderWidth: CGFloat) -> CGPath {
-        let inner = localBounds.insetBy(dx: borderWidth, dy: borderWidth)
-        if inner.width <= 0 || inner.height <= 0 {
-            return CGPath(rect: localBounds, transform: nil)
-        }
-
-        let path = CGMutablePath()
-        // Outer rect (CCW)
-        path.move(to: CGPoint(x: localBounds.minX, y: localBounds.minY))
-        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.minY))
-        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.maxY))
-        path.addLine(to: CGPoint(x: localBounds.minX, y: localBounds.maxY))
-        path.closeSubpath()
-
-        // Inner rect (CW) — cancels non-zero winding inside the selection box
-        path.move(to: CGPoint(x: inner.minX, y: inner.minY))
-        path.addLine(to: CGPoint(x: inner.minX, y: inner.maxY))
-        path.addLine(to: CGPoint(x: inner.maxX, y: inner.maxY))
-        path.addLine(to: CGPoint(x: inner.maxX, y: inner.minY))
-        path.closeSubpath()
-
-        return path
-    }
-
-    private func updateWindowHighlights(rects: [CGRect], scale: CGFloat) {
-        if rects.isEmpty {
-            if !cachedWindowHighlightRects.isEmpty {
-                for layer in windowHighlightLayers {
-                    layer.isHidden = true
-                }
-                cachedWindowHighlightRects = []
-                cachedWindowHighlightBounds = bounds
-            }
-            windowHighlightsContainerLayer.isHidden = true
-            return
-        }
-
-        windowHighlightsContainerLayer.isHidden = false
-        guard rects != cachedWindowHighlightRects || bounds != cachedWindowHighlightBounds else {
-            return
-        }
-        cachedWindowHighlightRects = rects
-        cachedWindowHighlightBounds = bounds
-
-        var highlightCG: CGColor = windowHighlightColor.cgColor
-        var borderCG: CGColor = windowBorderColor.cgColor
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            highlightCG = windowHighlightColor.cgColor
-            borderCG = windowBorderColor.cgColor
-        }
-
-        while windowHighlightLayers.count < rects.count {
-            let highlight = CALayer()
-            highlight.actions = Self.disabledLayerActions
-            highlight.backgroundColor = highlightCG
-            highlight.borderColor = borderCG
-            highlight.borderWidth = 3.0
-            highlight.cornerCurve = .circular
-            highlight.contentsScale = scale
-            windowHighlightsContainerLayer.addSublayer(highlight)
-            windowHighlightLayers.append(highlight)
-        }
-
-        for (index, rect) in rects.enumerated() {
-            let layer = windowHighlightLayers[index]
-            let valid = !rect.isNull && rect.width > 0 && rect.height > 0
-            layer.isHidden = !valid
-            guard valid else { continue }
-            let radius = min(10, rect.width / 2, rect.height / 2)
-            layer.frame = rect
-            layer.cornerRadius = radius
-            layer.backgroundColor = highlightCG
-            layer.borderColor = borderCG
-        }
-
-        if windowHighlightLayers.count > rects.count {
-            for index in rects.count..<windowHighlightLayers.count {
-                windowHighlightLayers[index].isHidden = true
-            }
-        }
-    }
-
-    private func hideReticle() {
-        reticleLayer.isHidden = true
-    }
-
-    private func updateReticle(at point: NSPoint) {
-        reticleLayer.isHidden = false
-        reticleLayer.position = point
-    }
-
-    // MARK: - Cached Small Pill / Badge Layers
-
-    private static func renderLayerImage(
-        pointSize: CGSize,
-        scale: CGFloat,
-        draw: (CGContext, CGRect) -> Void
-    ) -> (image: CGImage?, snappedSize: CGSize) {
-        let pixelWidth = max(1, Int(ceil(pointSize.width * scale)))
-        let pixelHeight = max(1, Int(ceil(pointSize.height * scale)))
-        let snappedSize = CGSize(
-            width: CGFloat(pixelWidth) / scale,
-            height: CGFloat(pixelHeight) / scale
+    private func highlightWindow(
+        frame: CGRect,
+        name: String,
+        showLabel: Bool,
+        in context: CGContext
+    ) {
+        let viewRect = screenRectToViewRect(frame)
+        let cornerRadius: CGFloat = 10
+        let roundedPath = CGPath(
+            roundedRect: viewRect,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
         )
-        guard let context = CGContext(
-            data: nil,
-            width: pixelWidth,
-            height: pixelHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: Self.deviceRGBColorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            return (nil, snappedSize)
+
+        context.setBlendMode(.clear)
+        context.addPath(roundedPath)
+        context.fillPath()
+        context.setBlendMode(.normal)
+
+        context.setStrokeColor(windowBorderColor.cgColor)
+        context.setLineWidth(3.0)
+        context.addPath(roundedPath)
+        context.strokePath()
+
+        context.setFillColor(windowHighlightColor.cgColor)
+        context.addPath(roundedPath)
+        context.fillPath()
+
+        if showLabel {
+            drawWindowLabel(name: name, for: viewRect, in: context)
         }
-        context.scaleBy(x: scale, y: scale)
-        let nsContext = NSGraphicsContext(cgContext: context, flipped: false)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsContext
-        draw(context, CGRect(origin: .zero, size: pointSize))
-        NSGraphicsContext.restoreGraphicsState()
-        return (context.makeImage(), snappedSize)
-    }
-
-    private static func pixelAlign(_ value: CGFloat, scale: CGFloat) -> CGFloat {
-        guard scale > 0 else { return value }
-        return (value * scale).rounded() / scale
-    }
-
-    static func pixelAlignedRect(
-        _ rect: CGRect,
-        scale: CGFloat,
-        clampedTo bounds: CGRect? = nil
-    ) -> CGRect {
-        guard !rect.isNull else { return rect }
-        let standardized = rect.standardized
-        guard scale > 0 else { return standardized }
-        let minX = pixelAlign(standardized.minX, scale: scale)
-        let minY = pixelAlign(standardized.minY, scale: scale)
-        let maxX = pixelAlign(standardized.maxX, scale: scale)
-        let maxY = pixelAlign(standardized.maxY, scale: scale)
-        var aligned = CGRect(
-            x: minX,
-            y: minY,
-            width: max(0, maxX - minX),
-            height: max(0, maxY - minY)
-        )
-        if let bounds, !bounds.isEmpty {
-            let clampedMinX = max(bounds.minX, min(aligned.minX, bounds.maxX))
-            let clampedMinY = max(bounds.minY, min(aligned.minY, bounds.maxY))
-            let clampedMaxX = max(clampedMinX, min(aligned.maxX, bounds.maxX))
-            let clampedMaxY = max(clampedMinY, min(aligned.maxY, bounds.maxY))
-            aligned = CGRect(
-                x: clampedMinX,
-                y: clampedMinY,
-                width: clampedMaxX - clampedMinX,
-                height: clampedMaxY - clampedMinY
-            )
-        }
-        return aligned
-    }
-
-    private func fixedSizeSelectionRect(
-        _ fixedSize: (width: Int, height: Int),
-        centeredAt center: NSPoint,
-        scale: CGFloat
-    ) -> CGRect {
-        let clamped = CaptureSelectionGeometry.fixedSize(
-            CGSize(width: CGFloat(fixedSize.width), height: CGFloat(fixedSize.height)),
-            centeredAt: center,
-            in: bounds
-        )
-        let alignedOrigin = CGPoint(
-            x: Self.pixelAlign(clamped.origin.x, scale: scale),
-            y: Self.pixelAlign(clamped.origin.y, scale: scale)
-        )
-        return CaptureSelectionGeometry.move(
-            CGRect(origin: alignedOrigin, size: clamped.size),
-            by: .zero,
-            in: bounds
-        )
-    }
-
-    // MARK: - Preset Badge (Static Cached Layer)
-
-    private func hidePresetBadge() {
-        presetBadgeLayer.isHidden = true
-    }
-
-    /// Update the centered top inline preset chip showing the active preset (`Freeform ▾` / `16:9 ▾`).
-    /// Cached as an offscreen CGImage; only re-rendered when preset or DPI scale changes.
-    private func updatePresetBadge(scale: CGFloat) {
-        guard !presetsDisabled else {
-            hidePresetBadge()
-            return
-        }
-
-        let key = PresetBadgeCacheKey(preset: activeChoice, scale: scale)
-        if cachedPresetBadgeKey != key {
-            let presetName = activeChoice.preset == .freeform
-                ? String(localized: "Freeform")
-                : activeChoice.localizedDisplayName
-            let chipTitle = "\(presetName) ▾"
-
-            let attributed = NSAttributedString(
-                string: chipTitle,
-                attributes: Self.presetBadgeNameAttributes
-            )
-
-            let textSize = attributed.size()
-            let hPadding: CGFloat = 12
-            let vPadding: CGFloat = 6
-            let badgeWidth = ceil(textSize.width + hPadding * 2)
-            let badgeHeight = max(26, ceil(textSize.height + vPadding * 2))
-            let bgColor = CapsoPalette.nsDarkHUDControlFill.cgColor
-            let rimColor = CapsoPalette.nsDarkHUDRim.cgColor
-
-            let rendered = Self.renderLayerImage(
-                pointSize: CGSize(width: badgeWidth, height: badgeHeight),
-                scale: scale
-            ) { context, localRect in
-                let cornerRadius: CGFloat = 6
-                let pillPath = CGPath(
-                    roundedRect: localRect,
-                    cornerWidth: cornerRadius,
-                    cornerHeight: cornerRadius,
-                    transform: nil
-                )
-                context.setFillColor(bgColor)
-                context.addPath(pillPath)
-                context.fillPath()
-
-                let strokeRect = localRect.insetBy(dx: 0.25, dy: 0.25)
-                let strokePath = CGPath(
-                    roundedRect: strokeRect,
-                    cornerWidth: cornerRadius,
-                    cornerHeight: cornerRadius,
-                    transform: nil
-                )
-                context.setStrokeColor(rimColor)
-                context.setLineWidth(0.5)
-                context.addPath(strokePath)
-                context.strokePath()
-
-                let textPoint = NSPoint(
-                    x: hPadding,
-                    y: (localRect.height - textSize.height) / 2
-                )
-                attributed.draw(at: textPoint)
-            }
-
-            presetBadgeLayer.contents = rendered.image
-            presetBadgeLayer.contentsScale = scale
-            cachedPresetBadgeSize = rendered.snappedSize
-            cachedPresetBadgeKey = key
-            presetBadgeRenderCount += 1
-        }
-
-        let badgeSize = cachedPresetBadgeSize
-        let badgeX = Self.pixelAlign((bounds.width - badgeSize.width) / 2, scale: scale)
-        let badgeY = Self.pixelAlign(
-            CaptureDisplayGeometry.presetBadgeY(
-                viewHeight: bounds.height,
-                badgeHeight: badgeSize.height,
-                safeAreaTopInset: safeAreaTopInset
-            ),
-            scale: scale
-        )
-        let targetFrame = CGRect(origin: CGPoint(x: badgeX, y: badgeY), size: badgeSize)
-        if presetBadgeLayer.frame != targetFrame {
-            presetBadgeLayer.frame = targetFrame
-        }
-        presetBadgeLayer.isHidden = false
     }
 
     private func displayName(for window: WindowInfo) -> String {
@@ -1812,203 +622,109 @@ final class CaptureOverlayView: NSView {
         return "\(window.appName) — \(window.title)"
     }
 
-    // MARK: - Bottom Hint Badge (Static Cached Layer)
-
-    private func hideBottomHintBadge() {
-        bottomHintBadgeLayer.isHidden = true
+    private func drawWindowSelectionHintBadge(in context: CGContext) {
+        drawBottomHintBadge(
+            text: String(localized: "Hold ⇧ and click to select multiple windows"),
+            in: context
+        )
     }
 
-    private func localizedBottomHintText(for kind: BottomHintKind) -> String {
-        switch kind {
-        case .smartQuickScreenshot:
-            return String(localized: "Click or drag to copy · Hold ⌘ for tools · F for full screen")
-        case .smartStandard:
-            return String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel")
-        case .windowSelectionHint:
-            return String(localized: "Hold ⇧ and click to select multiple windows")
-        case .multiWindowCount(let count):
-            return String(localized: "\(count) windows selected — release ⇧ to capture")
-        }
+    private func drawMultiWindowCountBadge(count: Int, in context: CGContext) {
+        drawBottomHintBadge(
+            text: String(localized: "\(count) windows selected — release ⇧ to capture"),
+            in: context
+        )
     }
 
-    private func updateBottomHintBadge(kind: BottomHintKind, scale: CGFloat) {
-        let key = BottomHintCacheKey(kind: kind, scale: scale)
-        if cachedBottomHintKey != key {
-            let text = localizedBottomHintText(for: kind)
-            let nsText = text as NSString
-            let size = nsText.size(withAttributes: Self.bottomHintAttributes)
-            let paddingH: CGFloat = 12
-            let paddingV: CGFloat = 8
-            let badgeWidth = size.width + paddingH * 2
-            let badgeHeight = size.height + paddingV * 2
-            let bgColor = dimensionBgColor.cgColor
+    private func drawBottomHintBadge(text: String, in context: CGContext) {
+        let font = NSFont.safeSystemFont(ofSize: 13, weight: .medium)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: dimensionTextColor
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let paddingH: CGFloat = 12
+        let paddingV: CGFloat = 8
+        let badgeWidth = size.width + paddingH * 2
+        let badgeHeight = size.height + paddingV * 2
 
-            let rendered = Self.renderLayerImage(
-                pointSize: CGSize(width: badgeWidth, height: badgeHeight),
-                scale: scale
-            ) { context, localRect in
-                context.setFillColor(bgColor)
-                let path = CGPath(roundedRect: localRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
-                context.addPath(path)
-                context.fillPath()
-
-                let textPoint = NSPoint(
-                    x: paddingH,
-                    y: (localRect.height - size.height) / 2
-                )
-                nsText.draw(at: textPoint, withAttributes: Self.bottomHintAttributes)
-            }
-
-            bottomHintBadgeLayer.contents = rendered.image
-            bottomHintBadgeLayer.contentsScale = scale
-            cachedBottomHintSize = rendered.snappedSize
-            cachedBottomHintKey = key
-            bottomHintBadgeRenderCount += 1
-        }
-
-        let badgeSize = cachedBottomHintSize
         let visibleRect = visibleScreenRectInViewCoordinates()
-        let badgeX = Self.pixelAlign(visibleRect.midX - badgeSize.width / 2, scale: scale)
-        let badgeY = Self.pixelAlign(visibleRect.minY + 24, scale: scale)
-        let targetFrame = CGRect(origin: CGPoint(x: badgeX, y: badgeY), size: badgeSize)
-        if bottomHintBadgeLayer.frame != targetFrame {
-            bottomHintBadgeLayer.frame = targetFrame
-        }
-        bottomHintBadgeLayer.isHidden = false
+        let badgeX = visibleRect.midX - badgeWidth / 2
+        let badgeY = visibleRect.minY + 24
+        let bgRect = CGRect(x: badgeX, y: badgeY, width: badgeWidth, height: badgeHeight)
+
+        context.setFillColor(dimensionBgColor.cgColor)
+        let path = CGPath(roundedRect: bgRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+        context.addPath(path)
+        context.fillPath()
+
+        let textPoint = NSPoint(
+            x: badgeX + paddingH,
+            y: badgeY + (badgeHeight - size.height) / 2
+        )
+        (text as NSString).draw(at: textPoint, withAttributes: attributes)
     }
 
-    // MARK: - Window Label (Cached per Window Name)
+    private func drawWindowLabel(name: String, for rect: CGRect, in context: CGContext) {
+        let font = NSFont.safeSystemFont(ofSize: 13, weight: .medium)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: dimensionTextColor
+        ]
+        let size = (name as NSString).size(withAttributes: attributes)
+        let padding: CGFloat = 8
+        let labelWidth = size.width + padding * 2
+        let labelHeight = size.height + padding
 
-    private func hideWindowLabel() {
-        windowLabelLayer.isHidden = true
-    }
-
-    private func updateWindowLabel(name: String, for rect: CGRect, scale: CGFloat) {
-        let key = WindowLabelCacheKey(name: name, scale: scale)
-        if cachedWindowLabelKey != key {
-            if let cached = windowLabelCache[key] {
-                windowLabelLayer.contents = cached.image
-                windowLabelLayer.contentsScale = scale
-                cachedWindowLabelSize = cached.size
-                cachedWindowLabelKey = key
-            } else {
-                let nsName = name as NSString
-                let size = nsName.size(withAttributes: Self.windowLabelAttributes)
-                let padding: CGFloat = 8
-                let labelWidth = size.width + padding * 2
-                let labelHeight = size.height + padding
-                let bgColor = dimensionBgColor.cgColor
-
-                let rendered = Self.renderLayerImage(
-                    pointSize: CGSize(width: labelWidth, height: labelHeight),
-                    scale: scale
-                ) { context, localRect in
-                    context.setFillColor(bgColor)
-                    let path = CGPath(roundedRect: localRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
-                    context.addPath(path)
-                    context.fillPath()
-
-                    let textPoint = NSPoint(
-                        x: padding,
-                        y: (localRect.height - size.height) / 2
-                    )
-                    nsName.draw(at: textPoint, withAttributes: Self.windowLabelAttributes)
-                }
-
-                if windowLabelCache.count >= Self.maxWindowLabelCacheEntries,
-                   let evicted = windowLabelCacheOrder.first {
-                    windowLabelCacheOrder.removeFirst()
-                    windowLabelCache.removeValue(forKey: evicted)
-                }
-                windowLabelCache[key] = (rendered.image, rendered.snappedSize)
-                windowLabelCacheOrder.append(key)
-
-                windowLabelLayer.contents = rendered.image
-                windowLabelLayer.contentsScale = scale
-                cachedWindowLabelSize = rendered.snappedSize
-                cachedWindowLabelKey = key
-                windowLabelRenderCount += 1
-            }
-        }
-
-        let labelSize = cachedWindowLabelSize
         let visibleRect = visibleScreenRectInViewCoordinates()
         let minLabelX = visibleRect.minX + 8
-        let maxLabelX = max(minLabelX, visibleRect.maxX - labelSize.width - 8)
-        let labelX = Self.pixelAlign(
-            min(max(rect.midX - labelSize.width / 2, minLabelX), maxLabelX),
-            scale: scale
-        )
+        let maxLabelX = max(minLabelX, visibleRect.maxX - labelWidth - 8)
+        let labelX = min(max(rect.midX - labelWidth / 2, minLabelX), maxLabelX)
 
         let minLabelY = visibleRect.minY + 8
-        let maxLabelY = max(minLabelY, visibleRect.maxY - labelSize.height - 8)
+        let maxLabelY = max(minLabelY, visibleRect.maxY - labelHeight - 8)
         let preferredAboveY = rect.maxY + 8
-        let preferredBelowY = rect.minY - labelSize.height - 8
-        let rawLabelY: CGFloat
+        let preferredBelowY = rect.minY - labelHeight - 8
+        let labelY: CGFloat
         if preferredAboveY <= maxLabelY {
-            rawLabelY = preferredAboveY
+            labelY = preferredAboveY
         } else if preferredBelowY >= minLabelY {
-            rawLabelY = preferredBelowY
+            labelY = preferredBelowY
         } else {
-            rawLabelY = min(max(preferredAboveY, minLabelY), maxLabelY)
+            labelY = min(max(preferredAboveY, minLabelY), maxLabelY)
         }
-        let labelY = Self.pixelAlign(rawLabelY, scale: scale)
 
-        let targetFrame = CGRect(origin: CGPoint(x: labelX, y: labelY), size: labelSize)
-        if windowLabelLayer.frame != targetFrame {
-            windowLabelLayer.frame = targetFrame
-        }
-        windowLabelLayer.isHidden = false
+        let bgRect = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelHeight)
+        context.setFillColor(dimensionBgColor.cgColor)
+        let path = CGPath(roundedRect: bgRect, cornerWidth: 6, cornerHeight: 6, transform: nil)
+        context.addPath(path)
+        context.fillPath()
+
+        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
+        (name as NSString).draw(at: textPoint, withAttributes: attributes)
     }
 
     private func visibleScreenRectInViewCoordinates() -> CGRect {
         guard let screen = window?.screen else { return bounds }
-        let screenObjectID = ObjectIdentifier(screen)
-        if cachedScreenObjectID == screenObjectID,
-           cachedVisibleScreenRectBounds == bounds,
-           let cachedVisibleScreenRect {
-            return cachedVisibleScreenRect
-        }
         let screenFrame = screen.frame
         let visibleFrame = screen.visibleFrame
-        let rect = CGRect(
+        return CGRect(
             x: visibleFrame.minX - screenFrame.minX,
             y: visibleFrame.minY - screenFrame.minY,
             width: visibleFrame.width,
             height: visibleFrame.height
         )
-        if cachedScreenObjectID != screenObjectID {
-            cachedScreenObjectID = screenObjectID
-            let displayID = screen.displayID
-            cachedDisplayID = displayID
-            cachedDisplayBounds = CGDisplayBounds(displayID)
-        }
-        cachedVisibleScreenRect = rect
-        cachedVisibleScreenRectBounds = bounds
-        return rect
     }
 
-    private var windowCandidateDisplayBounds: CGRect? {
+    private var selectionDisplayBounds: CGRect? {
         if case .area = mode, let snapSource { return snapSource.bounds }
-        guard let screen = window?.screen else { return nil }
-        let screenObjectID = ObjectIdentifier(screen)
-        if cachedScreenObjectID == screenObjectID, cachedDisplayID != nil {
-            return cachedDisplayBounds
-        }
-        cachedScreenObjectID = screenObjectID
-        let displayID = screen.displayID
-        if cachedDisplayID != displayID {
-            cachedDisplayID = displayID
-            cachedDisplayBounds = CGDisplayBounds(displayID)
-        }
-        cachedVisibleScreenRect = nil
-        return cachedDisplayBounds
+        return window?.screen.map { CGDisplayBounds($0.displayID) }
     }
 
     /// Convert ScreenCaptureKit global top-left coordinates to view-local
     /// bottom-left coordinates for the overlay's display.
     private func screenRectToViewRect(_ screenRect: CGRect) -> CGRect {
-        guard let displayBounds = windowCandidateDisplayBounds else { return screenRect }
+        guard let displayBounds = selectionDisplayBounds else { return screenRect }
         let localTopLeftY = screenRect.origin.y - displayBounds.origin.y
         let viewY = displayBounds.height - localTopLeftY - screenRect.height
         return CGRect(
@@ -2019,10 +735,11 @@ final class CaptureOverlayView: NSView {
         )
     }
 
-    private func constrainedSelectionRect(to dragEnd: NSPoint) -> CGRect {
-        let rawRect: CGRect
+    /// The live selection built from the drag anchors. Internal so interaction
+    /// tests can assert mid-drag state.
+    var selectionRect: CGRect {
         if isCenterLocked {
-            rawRect = CaptureSelectionGeometry.rect(
+            return CaptureSelectionGeometry.rect(
                 from: dragStart,
                 to: lastRawEnd,
                 in: bounds,
@@ -2030,181 +747,155 @@ final class CaptureOverlayView: NSView {
                 aspectRatio: 1,
                 centered: true
             )
-        } else {
-            let x = min(dragStart.x, dragEnd.x)
-            let y = min(dragStart.y, dragEnd.y)
-            let w = abs(dragEnd.x - dragStart.x)
-            let h = abs(dragEnd.y - dragStart.y)
-            rawRect = CGRect(x: x, y: y, width: w, height: h)
         }
-        return Self.pixelAlignedRect(rawRect, scale: currentBackingScale, clampedTo: bounds)
+        let x = min(dragStart.x, dragEnd.x)
+        let y = min(dragStart.y, dragEnd.y)
+        let w = abs(dragEnd.x - dragStart.x)
+        let h = abs(dragEnd.y - dragStart.y)
+        return CGRect(x: x, y: y, width: w, height: h)
     }
 
     private var isCenterLocked: Bool {
-        squareLock && centerLockTracker.isHeld
+        squareLock && centerLockKeyHeld
     }
-
-    // MARK: - Dimension & Coordinate HUD Layers
 
     /// Frame of the size label, including the preset badge, below `rect`.
     func dimensionLabelFrame(for rect: CGRect) -> CGRect {
-        let text = CaptureDimensions.selectionWithPixels(rect.size, scale: currentBackingScale)
-        let size = measuredDimensionTextSize(for: text)
-        var width = ceil(size.width + 12)
-        if let badge = activePreset.isFixedSize ? String(localized: "Fixed") : activePreset.badgeText {
-            width += 6 + ceil(measuredDimensionBadgeSize(for: badge).width + 8)
+        let text = "\(Int(rect.width)) x \(Int(rect.height))"
+        let size = (text as NSString).size(withAttributes: [.font: dimensionFont])
+        var width = size.width + 12
+        if let badge = activePreset.badgeText {
+            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
+            width += 6 + (badge as NSString).size(withAttributes: [.font: badgeFont]).width + 8
         }
-        let height = ceil(size.height + 6)
+        let height = size.height + 6
         return CGRect(x: rect.midX - width / 2, y: rect.minY - height - 8, width: width, height: height)
     }
 
-    private func hideDimensionLabel() {
-        dimensionLabelLayer.isHidden = true
-    }
+    private func drawDimensionLabel(for rect: CGRect, in context: CGContext) {
+        let text = "\(Int(rect.width)) x \(Int(rect.height))"
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: dimensionFont,
+            .foregroundColor: dimensionTextColor
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let padding: CGFloat = 6
+        let textLabelWidth = size.width + padding * 2
+        let labelHeight = size.height + padding
 
-    private func measuredDimensionTextSize(for text: String) -> CGSize {
-        let length = text.count
-        if let cached = dimensionTextSizeByLength[length] {
-            return cached
+        // Calculate badge dimensions if needed
+        var badgeWidth: CGFloat = 0
+        var badgeText: String? = nil
+        var badgeColor: NSColor = .systemBlue
+
+        if let badge = activePreset.badgeText {
+            badgeText = badge
+            badgeColor = activePreset.isFixedSize ? .systemGreen : .systemBlue
+            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
+            let badgeAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont]
+            let badgeSize = (badge as NSString).size(withAttributes: badgeAttrs)
+            badgeWidth = badgeSize.width + 8
         }
-        let size = (text as NSString).size(withAttributes: Self.dimensionTextAttributes)
-        dimensionTextSizeByLength[length] = size
-        return size
-    }
 
-    private func measuredDimensionBadgeSize(for badge: String) -> CGSize {
-        if let cached = dimensionBadgeSizeByText[badge] {
-            return cached
-        }
-        let size = (badge as NSString).size(withAttributes: Self.dimensionBadgeAttributes)
-        dimensionBadgeSizeByText[badge] = size
-        return size
-    }
+        let gap: CGFloat = badgeText != nil ? 6 : 0
+        let labelX = dimensionLabelFrame(for: rect).minX
+        let labelY = dimensionLabelFrame(for: rect).minY
 
-    private func measuredCoordinateTextSize(for text: String) -> CGSize {
-        let length = text.count
-        if let cached = coordinateTextSizeByLength[length] {
-            return cached
-        }
-        let size = (text as NSString).size(withAttributes: Self.coordinateTextAttributes)
-        coordinateTextSizeByLength[length] = size
-        return size
-    }
+        // Draw main dimension pill
+        let bgRect = CGRect(x: labelX, y: labelY, width: textLabelWidth, height: labelHeight)
+        context.setFillColor(dimensionBgColor.cgColor)
+        let path = CGPath(roundedRect: bgRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        context.addPath(path)
+        context.fillPath()
 
-    private func updateDimensionLabel(for rect: CGRect, scale: CGFloat) {
-        let widthInt = Int(rect.width.rounded())
-        let heightInt = Int(rect.height.rounded())
-        let badgeText = activePreset.isFixedSize ? String(localized: "Fixed") : activePreset.badgeText
-        let isFixedSize = activePreset.isFixedSize
+        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
+        (text as NSString).draw(at: textPoint, withAttributes: attributes)
 
-        let key = DimensionLabelCacheKey(
-            width: widthInt,
-            height: heightInt,
-            badgeText: badgeText,
-            isFixedSize: isFixedSize,
-            scale: scale
-        )
+        // Draw preset badge pill
+        if let badge = badgeText {
+            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
+            let badgeTextAttrs: [NSAttributedString.Key: Any] = [
+                .font: badgeFont,
+                .foregroundColor: NSColor.white
+            ]
+            let badgeX = labelX + textLabelWidth + gap
+            let bRect = CGRect(x: badgeX, y: labelY, width: badgeWidth, height: labelHeight)
+            context.setFillColor(badgeColor.cgColor)
+            let bPath = CGPath(roundedRect: bRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+            context.addPath(bPath)
+            context.fillPath()
 
-        if cachedDimensionLabelKey != key {
-            let text = CaptureDimensions.selectionWithPixels(rect.size, scale: scale)
-            let textSize = measuredDimensionTextSize(for: text)
-            let padding: CGFloat = 6
-            let textLabelWidth = ceil(textSize.width + padding * 2)
-            let labelHeight = ceil(textSize.height + padding)
-
-            var badgeWidth: CGFloat = 0
-            var badgeTextSize: CGSize = .zero
-            if let badge = badgeText {
-                badgeTextSize = measuredDimensionBadgeSize(for: badge)
-                badgeWidth = ceil(badgeTextSize.width + 8)
-            }
-
-            let gap: CGFloat = badgeText != nil ? 6 : 0
-            let totalWidth = textLabelWidth + gap + badgeWidth
-
-            dimensionPillLayer.frame = CGRect(x: 0, y: 0, width: textLabelWidth, height: labelHeight)
-            dimensionTextLayer.string = text
-            dimensionTextLayer.contentsScale = scale
-            dimensionTextLayer.frame = CGRect(
-                x: padding,
-                y: floor((labelHeight - textSize.height) / 2),
-                width: ceil(textSize.width),
-                height: ceil(textSize.height)
+            let badgeTextSize = (badge as NSString).size(withAttributes: badgeTextAttrs)
+            let btPoint = NSPoint(
+                x: badgeX + (badgeWidth - badgeTextSize.width) / 2,
+                y: labelY + (labelHeight - badgeTextSize.height) / 2
             )
-
-            if let badge = badgeText {
-                var resolvedBadgeColor: CGColor = (isFixedSize ? NSColor.systemGreen : NSColor.systemBlue).cgColor
-                effectiveAppearance.performAsCurrentDrawingAppearance {
-                    resolvedBadgeColor = (isFixedSize ? NSColor.systemGreen : NSColor.systemBlue).cgColor
-                }
-                let badgeX = textLabelWidth + gap
-                dimensionBadgePillLayer.isHidden = false
-                dimensionBadgePillLayer.backgroundColor = resolvedBadgeColor
-                dimensionBadgePillLayer.frame = CGRect(x: badgeX, y: 0, width: badgeWidth, height: labelHeight)
-                dimensionBadgeTextLayer.string = badge
-                dimensionBadgeTextLayer.contentsScale = scale
-                dimensionBadgeTextLayer.frame = CGRect(
-                    x: floor((badgeWidth - badgeTextSize.width) / 2),
-                    y: floor((labelHeight - badgeTextSize.height) / 2),
-                    width: ceil(badgeTextSize.width),
-                    height: ceil(badgeTextSize.height)
-                )
-            } else {
-                dimensionBadgePillLayer.isHidden = true
-            }
-
-            cachedDimensionLabelSize = CGSize(width: totalWidth, height: labelHeight)
-            cachedDimensionLabelKey = key
-            dimensionLabelRenderCount += 1
+            (badge as NSString).draw(at: btPoint, withAttributes: badgeTextAttrs)
         }
-
-        let labelSize = cachedDimensionLabelSize
-        let labelX = Self.pixelAlign(rect.midX - labelSize.width / 2, scale: scale)
-        let labelY = Self.pixelAlign(rect.minY - labelSize.height - 8, scale: scale)
-        let targetFrame = CGRect(origin: CGPoint(x: labelX, y: labelY), size: labelSize)
-        if dimensionLabelLayer.frame != targetFrame {
-            dimensionLabelLayer.frame = targetFrame
-        }
-        dimensionLabelLayer.isHidden = false
     }
 
-    private func hideCoordinateLabel() {
-        coordinateLabelLayer.isHidden = true
+    /// Draw a small crosshair reticle at the cursor position.
+    /// Short arms (~12px) with a gap in the center — no full-screen lines.
+    private func drawReticle(at point: NSPoint, in context: CGContext) {
+        let armLength: CGFloat = 12
+        let gap: CGFloat = 2.5
+
+        // Draw each arm with dark outline + white fill for visibility on any background
+        let arms: [(CGPoint, CGPoint)] = [
+            (CGPoint(x: point.x, y: point.y + gap), CGPoint(x: point.x, y: point.y + gap + armLength)),
+            (CGPoint(x: point.x, y: point.y - gap), CGPoint(x: point.x, y: point.y - gap - armLength)),
+            (CGPoint(x: point.x + gap, y: point.y), CGPoint(x: point.x + gap + armLength, y: point.y)),
+            (CGPoint(x: point.x - gap, y: point.y), CGPoint(x: point.x - gap - armLength, y: point.y)),
+        ]
+
+        // Dark outline (draw first, thicker)
+        context.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
+        context.setLineWidth(2.5)
+        for (start, end) in arms {
+            context.move(to: start)
+            context.addLine(to: end)
+            context.strokePath()
+        }
+
+        // White fill (draw on top, thinner)
+        context.setStrokeColor(NSColor.white.cgColor)
+        context.setLineWidth(1.25)
+        for (start, end) in arms {
+            context.move(to: start)
+            context.addLine(to: end)
+            context.strokePath()
+        }
     }
 
-    /// Update coordinate HUD near the cursor (before dragging starts).
-    private func updateCoordinateLabel(at point: NSPoint, scale: CGFloat) {
+    /// Draw coordinate label near the cursor (before dragging starts).
+    private func drawCoordinateLabel(at point: NSPoint, in context: CGContext) {
         let x = Int(point.x)
         let y = Int(bounds.height - point.y) // flip to screen coordinates
-        let key = CoordinateLabelCacheKey(x: x, y: y, scale: scale)
+        let text = "\(x), \(y)"
+        let font = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .regular)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.white.withAlphaComponent(0.8)
+        ]
+        let size = (text as NSString).size(withAttributes: attributes)
+        let padding: CGFloat = 4
+        let labelWidth = size.width + padding * 2
+        let labelHeight = size.height + padding
 
-        if cachedCoordinateLabelKey != key {
-            let text = "\(x), \(y)"
-            let textSize = measuredCoordinateTextSize(for: text)
-            let padding: CGFloat = 4
-            let labelWidth = ceil(textSize.width + padding * 2)
-            let labelHeight = ceil(textSize.height + padding)
+        // Position to the bottom-right of the cursor
+        let labelX = point.x + 24
+        let labelY = point.y - labelHeight - 8
 
-            coordinateTextLayer.string = text
-            coordinateTextLayer.contentsScale = scale
-            coordinateTextLayer.frame = CGRect(
-                x: padding,
-                y: floor((labelHeight - textSize.height) / 2),
-                width: ceil(textSize.width),
-                height: ceil(textSize.height)
-            )
-            cachedCoordinateLabelSize = CGSize(width: labelWidth, height: labelHeight)
-            cachedCoordinateLabelKey = key
-        }
+        // Background pill
+        let bgRect = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelHeight)
+        context.setFillColor(dimensionBgColor.cgColor)
+        let path = CGPath(roundedRect: bgRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        context.addPath(path)
+        context.fillPath()
 
-        let labelSize = cachedCoordinateLabelSize
-        let labelX = Self.pixelAlign(point.x + 24, scale: scale)
-        let labelY = Self.pixelAlign(point.y - labelSize.height - 8, scale: scale)
-        let targetFrame = CGRect(origin: CGPoint(x: labelX, y: labelY), size: labelSize)
-        if coordinateLabelLayer.frame != targetFrame {
-            coordinateLabelLayer.frame = targetFrame
-        }
-        coordinateLabelLayer.isHidden = false
+        // Text
+        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
+        (text as NSString).draw(at: textPoint, withAttributes: attributes)
     }
 
     // MARK: - Magnifier
@@ -2224,25 +915,9 @@ final class CaptureOverlayView: NSView {
                   viewPoint: point,
                   viewBounds: bounds,
                   imageSize: CGSize(width: image.width, height: image.height)
-              ) else { return nil }
-        if let cached = cachedMagnifierSample, cached.x == pixel.x, cached.y == pixel.y {
-            return cached
-        }
-        let sampler: CaptureMagnifierSampler
-        if let existing = magnifierPixelSampler {
-            sampler = existing
-        } else {
-            let created = CaptureMagnifierSampler(image: image)
-            magnifierPixelSampler = created
-            sampler = created
-        }
-        guard let sample = sampler.samplePixel(x: pixel.x, y: pixel.y)
-                ?? CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else {
-            return nil
-        }
-        let result = (pixel.x, pixel.y, sample)
-        cachedMagnifierSample = result
-        return result
+              ),
+              let sample = CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else { return nil }
+        return (pixel.x, pixel.y, sample)
     }
 
     /// Tab switches the color format and ⌘C (or ⇧⌘C) copies the color under
@@ -2254,7 +929,7 @@ final class CaptureOverlayView: NSView {
         if event.keyCode == 48, modifiers.isEmpty {
             if !event.isARepeat {
                 settings.magnifierColorFormat = magnifierColorFormat.toggled.rawValue
-                syncLayers()
+                needsDisplay = true
             }
             return true
         }
@@ -2304,84 +979,8 @@ final class CaptureOverlayView: NSView {
         return frame
     }
 
-    private func hideMagnifier() {
-        magnifierLayer.isHidden = true
-        magnifierPixelsLayer.contents = nil
-        cachedMagnifierPixelKey = nil
-    }
-
-    private static func magnifierCheckerboardImage(scale: CGFloat) -> CGImage? {
-        if let cached = magnifierCheckerboardCache[scale] {
-            return cached
-        }
-        let gridSize = CaptureMagnifier.defaultGridSize
-        let cell = Self.magnifierCell
-        let gridLength = Self.magnifierGridLength
-        let rendered = renderLayerImage(
-            pointSize: CGSize(width: gridLength, height: gridLength),
-            scale: scale
-        ) { context, localRect in
-            context.setFillColor(NSColor(white: 0.10, alpha: 1).cgColor)
-            context.fill(localRect)
-            context.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
-            for row in 0..<gridSize {
-                for column in 0..<gridSize where (row + column).isMultiple(of: 2) {
-                    context.fill(CGRect(
-                        x: CGFloat(column) * cell,
-                        y: CGFloat(row) * cell,
-                        width: cell,
-                        height: cell
-                    ))
-                }
-            }
-        }
-        if let img = rendered.image {
-            if magnifierCheckerboardCache.count >= 4 {
-                magnifierCheckerboardCache.removeAll(keepingCapacity: true)
-            }
-            magnifierCheckerboardCache[scale] = img
-        }
-        return rendered.image
-    }
-
-    private static func magnifierGridLinesImage(scale: CGFloat) -> CGImage? {
-        if let cached = magnifierGridLinesCache[scale] {
-            return cached
-        }
-        let gridSize = CaptureMagnifier.defaultGridSize
-        let cell = Self.magnifierCell
-        let gridLength = Self.magnifierGridLength
-        let rendered = renderLayerImage(
-            pointSize: CGSize(width: gridLength, height: gridLength),
-            scale: scale
-        ) { context, localRect in
-            context.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
-            context.setLineWidth(0.5)
-            for index in 1..<gridSize {
-                let position = CGFloat(index) * cell
-                context.move(to: CGPoint(x: position, y: localRect.minY))
-                context.addLine(to: CGPoint(x: position, y: localRect.maxY))
-                context.move(to: CGPoint(x: localRect.minX, y: position))
-                context.addLine(to: CGPoint(x: localRect.maxX, y: position))
-            }
-            context.strokePath()
-        }
-        if let img = rendered.image {
-            if magnifierGridLinesCache.count >= 4 {
-                magnifierGridLinesCache.removeAll(keepingCapacity: true)
-            }
-            magnifierGridLinesCache[scale] = img
-        }
-        return rendered.image
-    }
-
-    private func updateMagnifier(at point: NSPoint, scale: CGFloat) {
-        guard isMagnifierEnabled,
-              let image = frozenBackground,
-              let pixel = magnifierPixel(at: point) else {
-            hideMagnifier()
-            return
-        }
+    private func drawMagnifier(at point: NSPoint, in context: CGContext) {
+        guard isMagnifierEnabled, let image = frozenBackground, let pixel = magnifierPixel(at: point) else { return }
 
         let cell = Self.magnifierCell
         let gridLength = Self.magnifierGridLength
@@ -2389,144 +988,142 @@ final class CaptureOverlayView: NSView {
         let rowHeight = Self.magnifierRowHeight
         let card = magnifierFrame(at: point)
 
-        if cachedMagnifierBackdropScale != scale {
-            cachedMagnifierBackdropScale = scale
-            magnifierGridContainerLayer.contents = Self.magnifierCheckerboardImage(scale: scale)
-            magnifierGridLinesLayer.contents = Self.magnifierGridLinesImage(scale: scale)
-        }
+        context.saveGState()
+        defer { context.restoreGState() }
 
-        if cachedMagnifierCardSize != card.size || cachedMagnifierIsDragging != isDragging {
-            cachedMagnifierCardSize = card.size
-            cachedMagnifierIsDragging = isDragging
-            let localCardBounds = CGRect(origin: .zero, size: card.size)
-            magnifierLayer.shadowPath = CGPath(
-                roundedRect: localCardBounds,
-                cornerWidth: 10,
-                cornerHeight: 10,
-                transform: nil
-            )
-            let gridFrame = CGRect(
-                x: padding,
-                y: card.height - padding - gridLength,
-                width: gridLength,
-                height: gridLength
-            )
-            magnifierGridContainerLayer.frame = gridFrame
+        let cardPath = CGPath(roundedRect: card, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -3), blur: 12, color: NSColor.black.withAlphaComponent(0.4).cgColor)
+        context.setFillColor(NSColor(srgbRed: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 0.92).cgColor)
+        context.addPath(cardPath)
+        context.fillPath()
+        context.restoreGState()
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+        context.setLineWidth(0.5)
+        context.addPath(cardPath)
+        context.strokePath()
 
-            var rowY = gridFrame.minY - 5 - rowHeight
-            let textHeight = ceil(Self.magnifierValueFont.ascender - Self.magnifierValueFont.descender + 2)
-            let textYOffset = floor((rowHeight - textHeight) / 2)
-            magnifierCoordsTextLayer.frame = CGRect(
-                x: gridFrame.minX,
-                y: rowY + textYOffset,
-                width: gridLength,
-                height: textHeight
-            )
+        let grid = CGRect(
+            x: card.minX + padding,
+            y: card.maxY - padding - gridLength,
+            width: gridLength,
+            height: gridLength
+        )
+        drawMagnifierGrid(image: image, pixel: pixel, in: grid, cell: cell, context: context)
 
+        var rowY = grid.minY - 5 - rowHeight
+        let valueFont = NSFont.safeMonospacedSystemFont(ofSize: 10.5, weight: .medium)
+        let coordinates = "\(Int(point.x)), \(Int(bounds.height - point.y))"
+        drawMagnifierText(
+            coordinates, font: valueFont, color: .white.withAlphaComponent(0.7),
+            in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
+        )
+
+        rowY -= rowHeight
+        let swatch = CGRect(x: grid.minX + 0.5, y: rowY + (rowHeight - 10) / 2, width: 10, height: 10)
+        context.setFillColor(pixel.sample.color.cgColor)
+        context.fillEllipse(in: swatch)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.7).cgColor)
+        context.setLineWidth(1)
+        context.strokeEllipse(in: swatch)
+        drawMagnifierText(
+            pixel.sample.formatted(as: magnifierColorFormat), font: valueFont, color: .white,
+            in: CGRect(x: swatch.maxX + 5, y: rowY, width: grid.maxX - swatch.maxX - 5, height: rowHeight)
+        )
+
+        if !isDragging {
             rowY -= rowHeight
-            magnifierSwatchLayer.frame = CGRect(
-                x: gridFrame.minX + 0.5,
-                y: rowY + (rowHeight - 10) / 2,
-                width: 10,
-                height: 10
-            )
-            let colorTextX = gridFrame.minX + 15.5
-            magnifierColorTextLayer.frame = CGRect(
-                x: colorTextX,
-                y: rowY + textYOffset,
-                width: gridFrame.maxX - colorTextX,
-                height: textHeight
-            )
-
-            if !isDragging {
-                rowY -= rowHeight
-                let hintHeight = ceil(Self.magnifierHintFont.ascender - Self.magnifierHintFont.descender + 2)
-                magnifierHintTextLayer.frame = CGRect(
-                    x: gridFrame.minX,
-                    y: rowY + floor((rowHeight - hintHeight) / 2),
-                    width: gridLength,
-                    height: hintHeight
-                )
-                magnifierHintTextLayer.isHidden = false
-            } else {
-                magnifierHintTextLayer.isHidden = true
-            }
-        }
-
-        if magnifierLayer.frame != card {
-            magnifierLayer.frame = card
-        }
-
-        let pixelKey = MagnifierPixelCacheKey(imageID: ObjectIdentifier(image), x: pixel.x, y: pixel.y)
-        if cachedMagnifierPixelKey != pixelKey {
-            cachedMagnifierPixelKey = pixelKey
-            let imageSize = CGSize(width: image.width, height: image.height)
-            let region = CaptureMagnifier.cropRegion(
-                centerX: pixel.x,
-                centerY: pixel.y,
-                imageSize: imageSize
-            )
-            let offset = CaptureMagnifier.cropOffset(of: region, centerX: pixel.x, centerY: pixel.y)
-            magnifierPixelsLayer.contents = image.cropping(to: region)
-            magnifierPixelsLayer.frame = CGRect(
-                x: offset.x * cell,
-                y: gridLength - (offset.y + region.height) * cell,
-                width: region.width * cell,
-                height: region.height * cell
+            drawMagnifierText(
+                String(localized: "⌘C Copy · ⇥ Format"),
+                font: NSFont.safeSystemFont(ofSize: 9.5, weight: .regular), color: .white.withAlphaComponent(0.55),
+                in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
             )
         }
-
-        let isDark = pixel.sample.isDark
-        if cachedMagnifierIsDark != isDark {
-            cachedMagnifierIsDark = isDark
-            let inner: NSColor = isDark ? .white : .black
-            let outer: NSColor = isDark ? .black : .white
-            magnifierCenterOuterLayer.borderColor = outer.withAlphaComponent(0.8).cgColor
-            magnifierCenterInnerLayer.borderColor = inner.cgColor
-        }
-
-        let coordX = Int(point.x)
-        let coordY = Int(bounds.height - point.y)
-        if cachedMagnifierCoordText?.x != coordX || cachedMagnifierCoordText?.y != coordY {
-            cachedMagnifierCoordText = (coordX, coordY)
-            magnifierCoordsTextLayer.string = "\(coordX), \(coordY)"
-        }
-
-        let format = magnifierColorFormat
-        let colorKey = MagnifierColorCacheKey(sample: pixel.sample, format: format)
-        if cachedMagnifierColorKey != colorKey {
-            cachedMagnifierColorKey = colorKey
-            magnifierSwatchLayer.backgroundColor = pixel.sample.color.cgColor
-            let formatted = pixel.sample.formatted(as: format)
-            let availableWidth = gridLength - 15.5
-            let measuredWidth = measuredMagnifierValueWidth(for: formatted)
-            let targetFontSize = (measuredWidth > availableWidth && measuredWidth > 0)
-                ? Self.magnifierValueFont.pointSize * availableWidth / measuredWidth
-                : Self.magnifierValueFont.pointSize
-            if magnifierColorTextLayer.fontSize != targetFontSize {
-                magnifierColorTextLayer.fontSize = targetFontSize
-            }
-            magnifierColorTextLayer.string = formatted
-        }
-
-        magnifierLayer.isHidden = false
     }
 
-    private func measuredMagnifierValueWidth(for text: String) -> CGFloat {
-        let len = text.count
-        if let cached = magnifierTextWidthByLength[len] {
-            return cached
+    private func drawMagnifierGrid(
+        image: CGImage,
+        pixel: (x: Int, y: Int, sample: MagnifierPixelSample),
+        in grid: CGRect,
+        cell: CGFloat,
+        context: CGContext
+    ) {
+        let gridSize = CaptureMagnifier.defaultGridSize
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: grid, cornerWidth: 5, cornerHeight: 5, transform: nil))
+        context.clip()
+
+        // Checkerboard for cells past the edge of the display.
+        context.setFillColor(NSColor(white: 0.10, alpha: 1).cgColor)
+        context.fill(grid)
+        context.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+        for row in 0..<gridSize {
+            for column in 0..<gridSize where (row + column).isMultiple(of: 2) {
+                context.fill(CGRect(
+                    x: grid.minX + CGFloat(column) * cell, y: grid.minY + CGFloat(row) * cell,
+                    width: cell, height: cell
+                ))
+            }
         }
-        let width = (text as NSString).size(withAttributes: [.font: Self.magnifierValueFont]).width
-        magnifierTextWidthByLength[len] = width
-        return width
+
+        let region = CaptureMagnifier.cropRegion(
+            centerX: pixel.x, centerY: pixel.y, imageSize: CGSize(width: image.width, height: image.height)
+        )
+        let offset = CaptureMagnifier.cropOffset(of: region, centerX: pixel.x, centerY: pixel.y)
+        if let pixels = image.cropping(to: region) {
+            context.interpolationQuality = .none
+            context.draw(pixels, in: CGRect(
+                x: grid.minX + offset.x * cell,
+                y: grid.maxY - (offset.y + region.height) * cell,
+                width: region.width * cell,
+                height: region.height * cell
+            ))
+        }
+
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
+        context.setLineWidth(0.5)
+        for index in 1..<gridSize {
+            let position = CGFloat(index) * cell
+            context.move(to: CGPoint(x: grid.minX + position, y: grid.minY))
+            context.addLine(to: CGPoint(x: grid.minX + position, y: grid.maxY))
+            context.move(to: CGPoint(x: grid.minX, y: grid.minY + position))
+            context.addLine(to: CGPoint(x: grid.maxX, y: grid.minY + position))
+        }
+        context.strokePath()
+
+        let center = CGRect(x: grid.midX - cell / 2, y: grid.midY - cell / 2, width: cell, height: cell)
+        let inner: NSColor = pixel.sample.isDark ? .white : .black
+        let outer: NSColor = pixel.sample.isDark ? .black : .white
+        context.setLineWidth(1)
+        context.setStrokeColor(outer.withAlphaComponent(0.8).cgColor)
+        context.stroke(center.insetBy(dx: -1.5, dy: -1.5))
+        context.setStrokeColor(inner.cgColor)
+        context.stroke(center.insetBy(dx: -0.5, dy: -0.5))
+        context.restoreGState()
+    }
+
+    /// Draws one line, shrinking text that is wider than its row.
+    private func drawMagnifierText(_ text: String, font: NSFont, color: NSColor, in rect: CGRect) {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        var size = (text as NSString).size(withAttributes: attributes)
+        if size.width > rect.width {
+            attributes[.font] = font.withSize(font.pointSize * rect.width / size.width)
+            size = (text as NSString).size(withAttributes: attributes)
+        }
+        (text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     // MARK: - Window Hit Testing
 
-    /// Find the topmost window in front-to-back z-order containing `screenPoint`.
+    /// Find which window contains the given screen-coordinate point.
     private func windowUnderCursor(at screenPoint: CGPoint) -> WindowInfo? {
-        hitTestWindows.first { $0.frame.contains(screenPoint) }
+        // Windows are in z-order from front to back; return the first (topmost) match
+        for window in hitTestWindows {
+            if window.frame.contains(screenPoint) {
+                return window
+            }
+        }
+        return nil
     }
 
     /// Windows that participate in hit testing for the current mode: the
@@ -2551,54 +1148,29 @@ final class CaptureOverlayView: NSView {
         guard case .area = mode else { return }
         guard !windowSnapCandidates.isEmpty,
               !isDragging,
-              activePreset.fixedPointSize == nil,
+              activePreset.fixedPixelSize == nil,
               let currentMouseLocation,
               let window = windowAtViewPoint(currentMouseLocation) else {
             hoveredWindowID = nil
             return
         }
-        if hoveredWindowID != window.id {
-            hoveredWindowID = window.id
-            hoveredWindowFrame = window.frame
-            hoveredWindowName = displayName(for: window)
-        } else if hoveredWindowFrame != window.frame {
-            hoveredWindowFrame = window.frame
-        }
-    }
-
-    private func refreshHoveredWindowForCurrentMode() {
-        switch mode {
-        case .area:
-            refreshWindowSnapHover()
-        case .windowSelection:
-            guard let currentMouseLocation,
-                  let window = windowUnderCursor(at: viewPointToScreenPoint(currentMouseLocation)) else {
-                hoveredWindowID = nil
-                return
-            }
-            if hoveredWindowID != window.id {
-                hoveredWindowID = window.id
-                hoveredWindowFrame = window.frame
-                hoveredWindowName = displayName(for: window)
-            } else if hoveredWindowFrame != window.frame {
-                hoveredWindowFrame = window.frame
-            }
-        }
+        hoveredWindowID = window.id
+        hoveredWindowFrame = window.frame
+        hoveredWindowName = displayName(for: window)
     }
 
     /// The view-local selection rect for a snapped window, clipped to this
     /// display so the resulting capture rect is always on-screen.
     private func snappedSelectionRect(for window: WindowInfo) -> CGRect? {
         let clipped = screenRectToViewRect(window.frame).intersection(bounds)
-        let aligned = Self.pixelAlignedRect(clipped, scale: currentBackingScale, clampedTo: bounds)
-        guard !aligned.isNull, aligned.width >= 2, aligned.height >= 2 else { return nil }
-        return aligned
+        guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else { return nil }
+        return clipped
     }
 
     /// Convert view-local bottom-left coordinates to ScreenCaptureKit global
     /// top-left coordinates.
     private func viewPointToScreenPoint(_ viewPoint: NSPoint) -> CGPoint {
-        guard let displayBounds = windowCandidateDisplayBounds else { return viewPoint }
+        guard let displayBounds = selectionDisplayBounds else { return viewPoint }
         let screenX = viewPoint.x + displayBounds.origin.x
         let screenY = displayBounds.origin.y + displayBounds.height - viewPoint.y
         return CGPoint(x: screenX, y: screenY)
@@ -2609,13 +1181,7 @@ final class CaptureOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         switch mode {
         case .area:
-            committedSelectionRect = nil
             let loc = convert(event.locationInWindow, from: nil)
-            if !presetsDisabled, !presetBadgeLayer.isHidden, presetBadgeLayer.frame.contains(loc) {
-                restoreCursorIfNeeded()
-                showPresetMenu(at: CGPoint(x: presetBadgeLayer.frame.minX, y: presetBadgeLayer.frame.minY - 4))
-                return
-            }
             // Seed the pointer and Shift state before any early return so a
             // Shift press that lands before the first mouseDragged recomputes
             // from this press point instead of `.zero` or the previous drag's
@@ -2625,10 +1191,8 @@ final class CaptureOverlayView: NSView {
             let flags = dragModifiers(event)
             squareLock = flags.contains(.shift)
             optionHeld = flags.contains(.option)
-            centerLockTracker.syncOnMouseDown(
-                modifiers: flags,
-                shortcut: settings.squareCenterLockShortcut
-            )
+            centerLockKeyHeld = flags.intersection([.command, .option, .control]).isEmpty
+                && settings.squareCenterLockShortcut.isHardwareKeyPressed
 
             // Remember what the press landed on. A drag past the threshold
             // cancels the snap so freeform selection still wins when the user
@@ -2636,34 +1200,29 @@ final class CaptureOverlayView: NSView {
             snapPressPoint = loc
             snapDragExceeded = false
             snapPressWindow = windowAtViewPoint(loc)
-            if let snapPressWindow {
-                hoveredWindowID = snapPressWindow.id
-                hoveredWindowFrame = snapPressWindow.frame
-                hoveredWindowName = displayName(for: snapPressWindow)
-            }
 
-            // Fixed-size: no drag — capture immediately centered on cursor (clamped to bounds)
-            if let fixedSize = activePreset.fixedPointSize {
-                let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: currentBackingScale)
-                restoreCursorIfNeeded()
-                if let onSelectionComplete {
-                    committedSelectionRect = fixedRect
-                    syncLayers()
-                    onSelectionComplete(fixedRect)
-                }
+            // Fixed-size: no drag — capture immediately centered on cursor
+            if let fixedSize = activePreset.fixedPixelSize {
+                let fixedRect = CGRect(
+                    x: loc.x - CGFloat(fixedSize.width) / 2,
+                    y: loc.y - CGFloat(fixedSize.height) / 2,
+                    width: CGFloat(fixedSize.width),
+                    height: CGFloat(fixedSize.height)
+                )
+                completeAreaSelection(fixedRect, with: event)
                 return
             }
 
             isDragging = true
             dragStart = loc
-            selectionRect = constrainedSelectionRect(to: loc)
+            dragEnd = dragStart
             if smartSelection == .screenshot, let field = snapSource?.field {
                 snapDrag = SelectionSnapDrag(
                     field: field, operation: .create, start: loc,
                     timestamp: event.timestamp, minimumSize: CGFloat(5).nextUp
                 )
             }
-            syncLayers()
+            needsDisplay = true
 
         case .windowSelection:
             if let windowID = hoveredWindowID {
@@ -2691,7 +1250,11 @@ final class CaptureOverlayView: NSView {
             squareLock: squareLock
         )
         guard let ratio = resolvedRatio else {
-            return rawEnd
+            guard snapDrag != nil else { return rawEnd }
+            return CGPoint(
+                x: min(max(rawEnd.x, bounds.minX), bounds.maxX),
+                y: min(max(rawEnd.y, bounds.minY), bounds.maxY)
+            )
         }
 
         let dx = rawEnd.x - dragStart.x
@@ -2778,7 +1341,7 @@ final class CaptureOverlayView: NSView {
             cursorHidden = true
         }
 
-        syncLayers()
+        needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -2791,101 +1354,64 @@ final class CaptureOverlayView: NSView {
         isDragging = false
         finishSnapDrag()
 
-        let pendingSnapWindow = snapDragExceeded ? nil : snapPressWindow
-        snapPressWindow = nil
-        snapDragExceeded = false
-
         let rect = selectionRect
+        let pendingWindow = snapPressWindow
+        snapPressWindow = nil
         // A click (no meaningful drag) on a window snaps the selection to that
         // window instead of starting a zero-size area capture.
         if rect.width <= 5 || rect.height <= 5 {
-            if let window = pendingSnapWindow,
-               let snapped = snappedSelectionRect(for: window) {
-                restoreCursorIfNeeded()
+            if !snapDragExceeded,
+               hypot(lastRawEnd.x - snapPressPoint.x, lastRawEnd.y - snapPressPoint.y) <= Self.snapDragThreshold,
+               let window = pendingWindow, let snapped = snappedSelectionRect(for: window) {
                 if smartSelection == .recording {
+                    restoreCursorIfNeeded()
                     onWindowSelected?(window.id)
-                } else if let onSelectionComplete {
-                    committedSelectionRect = snapped
-                    syncLayers()
-                    onSelectionComplete(snapped)
+                } else {
+                    completeAreaSelection(snapped, with: event)
                 }
-                syncLayers()
+                needsDisplay = true
                 return
             }
         }
         if validRawSize && rect.width > 5 && rect.height > 5 {
-            restoreCursorIfNeeded()
-            if let onSelectionComplete {
-                committedSelectionRect = rect
-                syncLayers()
-                onSelectionComplete(rect)
-            }
+            completeAreaSelection(rect, with: event)
         }
-        syncLayers()
+        needsDisplay = true
+    }
+
+    private func completeAreaSelection(_ rect: CGRect, with event: NSEvent) {
+        restoreCursorIfNeeded()
+        // A stationary mouse-up can change ⌘ without changing the snapped rectangle.
+        selectionModifiers = event.modifierFlags
+        defer { selectionModifiers = [] }
+        onSelectionComplete?(rect)
     }
 
     override func mouseMoved(with event: NSEvent) {
         if !isDragging, !isPointerOverPanel { snapSource?.prepareForDrag() }
-        if committedSelectionRect != nil, window?.ignoresMouseEvents == true {
-            return
-        }
-        let hadCommittedSelection = committedSelectionRect != nil
-        committedSelectionRect = nil
         // The panel's transparent margin still passes moves through to us.
         currentMouseLocation = isPointerOverPanel ? nil : convert(event.locationInWindow, from: nil)
 
         switch mode {
         case .area:
-            let previousID = hoveredWindowID
-            let previousFrame = hoveredWindowFrame
-            // Hover-to-select window for Smart Screenshot and Smart Recording so
-            // picking a window needs one click instead of a separate mode pass.
+            // Hover-to-select window, so All-in-One needs one click instead of
+            // a trip through the separate Window mode.
             refreshWindowSnapHover()
-            let scale = currentBackingScale
-            if !isDragging,
-               !hadCommittedSelection,
-               activePreset.fixedPointSize == nil,
-               layersConfigured,
-               scale == lastAppliedBackingScale,
-               hoveredWindowID == previousID,
-               hoveredWindowFrame == previousFrame {
-                CATransaction.begin()
-                CATransaction.setDisableActions(true)
-                if let currentMouseLocation {
-                    updateReticle(at: currentMouseLocation)
-                    if hoveredWindowID == nil, !isMagnifierEnabled {
-                        updateCoordinateLabel(at: currentMouseLocation, scale: scale)
-                    } else {
-                        hideCoordinateLabel()
-                    }
-                    updateMagnifier(at: currentMouseLocation, scale: scale)
-                } else {
-                    hideReticle()
-                    hideCoordinateLabel()
-                    hideMagnifier()
-                }
-                CATransaction.commit()
-            } else {
-                syncLayers()
-            }
         case .windowSelection:
-            let previousID = hoveredWindowID
-            let previousFrame = hoveredWindowFrame
             refreshWindowHover()
-            if hoveredWindowID != previousID || hoveredWindowFrame != previousFrame {
-                syncLayers()
-            }
         }
+
+        needsDisplay = true
     }
 
     override func mouseExited(with event: NSEvent) {
         // Without this the magnifier would stay behind when the pointer moves
         // to another display, and both overlays would claim Tab and ⌘C.
-        guard isMagnifierEnabled, !isDragging else { return }
+        guard (smartSelection != nil || isMagnifierEnabled), !isDragging else { return }
         if let screen = window?.screen, NSMouseInRect(NSEvent.mouseLocation, screen.frame, false) { return }
         currentMouseLocation = nil
         refreshWindowSnapHover()
-        syncLayers()
+        needsDisplay = true
     }
 
     private func refreshWindowHover() {
@@ -2930,6 +1456,11 @@ final class CaptureOverlayView: NSView {
             }
         } else if event.keyCode == 49, !event.isARepeat { // Space
             requestSpaceToggle()
+        } else if event.keyCode == 15 { // R key
+            guard case .area = mode, !isDragging, !presetsDisabled else { return }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let backward = flags.contains(.shift)
+            cyclePreset(forward: !backward)
         }
     }
 
@@ -2951,24 +1482,26 @@ final class CaptureOverlayView: NSView {
     /// not propagate (for example to ⌘C).
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let result = centerLockTracker.handle(
-            event,
-            modifiers: dragModifiers(event),
-            shortcut: settings.squareCenterLockShortcut,
-            requireShiftOrDrag: true,
-            isActiveDrag: isDragging
-        )
-        if result.shouldUpdateGeometry {
-            recomputeConstrainedSelection(timestamp: event.timestamp)
-            syncLayers()
+        let shortcut = settings.squareCenterLockShortcut
+        guard event.keyCode == shortcut.keyCode, !event.isARepeat else { return false }
+
+        if event.type == .keyUp {
+            centerLockKeyHeld = false
+        } else if dragModifiers(event).intersection([.command, .option, .control]).isEmpty {
+            centerLockKeyHeld = true
+        } else {
+            return false
         }
-        return result.consumed
+
+        recomputeConstrainedSelection(timestamp: event.timestamp)
+        return true
     }
 
     private func recomputeConstrainedSelection(timestamp: TimeInterval, allowsAcquisition: Bool = true) {
         guard case .area = mode, isDragging else { return }
-        let end = constrainedDragEnd(rawEnd: lastRawEnd)
-        let free = constrainedSelectionRect(to: end)
+        dragEnd = constrainedDragEnd(rawEnd: lastRawEnd)
+        let free = selectionRect
+        snapGuides.sides = []
         if snapDrag != nil, let snapSource {
             let raw = CGRect(
                 x: dragStart.x, y: dragStart.y,
@@ -2982,21 +1515,17 @@ final class CaptureOverlayView: NSView {
                 bypassed: bypass, allowsAcquisition: allowsAcquisition,
                 initialPreview: free, align: snapSource.alignedForEditor
             )
-            if !bypass, let result, result.rect != free || !result.guides.isEmpty {
-                selectionRect = result.rect
-                snapGuides.show(result.guides, on: selectionRect, scale: currentBackingScale)
-                currentMouseLocation = activeCorner
-                return
+            if !bypass, let result {
+                dragEnd = activeCorner(of: result.rect)
+                snapGuides.sides = result.guides
             }
         }
-        snapGuides.clear()
-        selectionRect = free
-        currentMouseLocation = isCenterLocked ? activeCorner : end
+        currentMouseLocation = isCenterLocked ? activeCorner(of: free) : dragEnd
+        needsDisplay = true
     }
 
-    private var activeCorner: NSPoint {
-        let rect = selectionRect
-        return NSPoint(
+    private func activeCorner(of rect: CGRect) -> CGPoint {
+        CGPoint(
             x: lastRawEnd.x >= dragStart.x ? rect.maxX : rect.minX,
             y: lastRawEnd.y >= dragStart.y ? rect.maxY : rect.minY
         )
@@ -3007,15 +1536,15 @@ final class CaptureOverlayView: NSView {
     /// reliable even when the dragging view is not first responder.
     func handleFlagsChanged(_ event: NSEvent, allowsNonKeyConfirmation: Bool = false) {
         let flags = dragModifiers(event)
-        let shiftNow = flags.contains(.shift)
+        let shift = flags.contains(.shift)
         let option = flags.contains(.option)
-        if isDragging, shiftNow != squareLock || (snapDrag != nil && option != optionHeld) {
-            squareLock = shiftNow
+        if isDragging, shift != squareLock || (snapDrag != nil && option != optionHeld) {
+            squareLock = shift
             optionHeld = option
             recomputeConstrainedSelection(timestamp: event.timestamp)
-            syncLayers()
         }
         guard allowsMultiWindowSelection else { return }
+        let shiftNow = event.modifierFlags.contains(.shift)
         if (isShiftHeld || allowsNonKeyConfirmation) && !shiftNow {
             confirmMultiWindowSelectionIfNeeded(allowsNonKeyConfirmation: allowsNonKeyConfirmation)
         }
@@ -3052,14 +1581,14 @@ final class CaptureOverlayView: NSView {
         // Keep Shift-held tracking in sync even if flagsChanged hasn't fired yet.
         isShiftHeld = true
         broadcastMultiWindowSelection()
-        syncLayers()
+        needsDisplay = true
     }
 
     private func clearMultiWindowSelection() {
         guard !selectedWindowIDs.isEmpty else { return }
         selectedWindowIDs = []
         broadcastMultiWindowSelection()
-        syncLayers()
+        needsDisplay = true
     }
 
     private func broadcastMultiWindowSelection() {
@@ -3101,12 +1630,10 @@ final class CaptureOverlayView: NSView {
     private func cancelCurrentSelection() {
         finishSnapDrag()
         isDragging = false
-        snapPressWindow = nil
-        snapDragExceeded = false
         let currentLocation = currentMouseLocation ?? .zero
         dragStart = currentLocation
-        selectionRect = CGRect(origin: currentLocation, size: .zero)
-        syncLayers()
+        dragEnd = currentLocation
+        needsDisplay = true
     }
 
     private func cancelOverlay() {
@@ -3115,23 +1642,114 @@ final class CaptureOverlayView: NSView {
         onCancel?()
     }
 
-    // MARK: - Shared Grouped Preset Menu
+    // MARK: - Right-click Preset Menu
 
     private func showPresetMenu(at location: NSPoint) {
-        let built = CapturePresetMenuBuilder.makeMenu(
-            presets: settings.visiblePresetChoices,
-            activeChoice: activeChoice,
-            target: self,
-            selectAction: #selector(presetMenuItemSelected(_:)),
-            manageAction: #selector(openPresetSettings)
+        let menu = NSMenu(title: "")
+        presetMenuMap.removeAll()
+        var tagCounter = 1
+
+        let presets = settings.visiblePresets
+
+        // Collect visible ratios (freeform + aspect ratios) and fixed sizes
+        let ratioPresets = presets.filter {
+            if case .fixedSize = $0 { return false }
+            return true
+        }
+        let fixedPresets = presets.filter {
+            if case .fixedSize = $0 { return true }
+            return false
+        }
+
+        // --- Aspect Ratios section ---
+        if !ratioPresets.isEmpty {
+            let ratioHeader = makeHeaderItem(String(localized: "ASPECT RATIOS"))
+            menu.addItem(ratioHeader)
+
+            for preset in ratioPresets {
+                let item = NSMenuItem(
+                    title: preset.displayName,
+                    action: #selector(presetMenuItemSelected(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = tagCounter
+                if preset == activePreset {
+                    item.state = .on
+                }
+                presetMenuMap[tagCounter] = preset
+                tagCounter += 1
+                menu.addItem(item)
+            }
+        }
+
+        // --- Fixed Sizes section ---
+        if !fixedPresets.isEmpty {
+            menu.addItem(.separator())
+            let fixedHeader = makeHeaderItem(String(localized: "FIXED SIZES"))
+            menu.addItem(fixedHeader)
+
+            for preset in fixedPresets {
+                let item = NSMenuItem(
+                    title: preset.displayName,
+                    action: #selector(presetMenuItemSelected(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = tagCounter
+                if preset == activePreset {
+                    item.state = .on
+                }
+                presetMenuMap[tagCounter] = preset
+                tagCounter += 1
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        let manageItem = NSMenuItem(
+            title: String(localized: "Manage Presets\u{2026}"),
+            action: #selector(openPresetSettings),
+            keyEquivalent: ""
         )
-        presetMenuMap = built.tagMap
-        built.menu.popUp(positioning: nil, at: location, in: self)
+        manageItem.target = self
+        menu.addItem(manageItem)
+
+        menu.popUp(positioning: nil, at: location, in: self)
+    }
+
+    /// Create a non-interactive section header menu item.
+    private func makeHeaderItem(_ title: String) -> NSMenuItem {
+        let font = NSFont.safeSystemFont(ofSize: 10, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        let attributed = NSAttributedString(string: title.uppercased(), attributes: attrs)
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        item.attributedTitle = attributed
+        item.isEnabled = false
+        return item
     }
 
     @objc private func presetMenuItemSelected(_ sender: NSMenuItem) {
         guard let preset = presetMenuMap[sender.tag] else { return }
-        applyPresetChoice(preset)
+        activePreset = preset
+        settings.capturePreset = preset
+
+        // Update cursor visibility after preset change
+        if activePreset.isFixedSize {
+            restoreCursorIfNeeded()
+        } else if !cursorHidden {
+            NSCursor.hide()
+            cursorHidden = true
+        }
+
+        setNeedsDisplay(bounds)
+        display()
+
+        // Notify other overlay views (multi-screen) to sync their preset
+        NotificationCenter.default.post(name: .capturePresetChanged, object: self)
     }
 
     @objc private func openPresetSettings() {

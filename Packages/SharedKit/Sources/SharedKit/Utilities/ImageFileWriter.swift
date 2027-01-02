@@ -29,7 +29,7 @@ public enum ImageFileWriter {
             return ImageUtilities.tiffData(from: cgImage, pixelScale: scale)
         }
         if type.conforms(to: .gif) {
-            return ImageUtilities.encodeImageIO(cgImage, type: .gif)
+            return NSBitmapImageRep(cgImage: cgImage).representation(using: .gif, properties: [:])
         }
         return ImageUtilities.pngData(from: cgImage, pixelScale: scale)
     }

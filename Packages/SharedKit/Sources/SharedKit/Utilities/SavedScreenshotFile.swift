@@ -43,7 +43,9 @@ public struct SavedScreenshotFile: Equatable, Sendable {
         self = file
     }
 
-    func removeIfCurrent() throws -> Bool {
+    /// Discard the exported file only while it still belongs to this writer.
+    @discardableResult
+    public func removeIfCurrent() throws -> Bool {
         guard Version(url) == version else { return false }
         return try identity.removeIfCurrent(at: url)
     }

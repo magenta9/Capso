@@ -166,7 +166,7 @@ final class AnnotationEditorWindowCenteringTests: XCTestCase {
             anchorScreen: screen,
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}

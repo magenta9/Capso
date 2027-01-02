@@ -139,33 +139,6 @@ public enum CaptureDisplayGeometry {
         return aligned
     }
 
-    /// Computes the image-pixel offset to keep existing annotations anchored to screen content
-    /// when a bottom-left selection rect moves from `oldRect` to `newRect`.
-    /// `displayScale` is points-per-pixel (`screenRect / imageSize`, e.g. `0.5` on 2x Retina).
-    public static func annotationObjectOffset(
-        from oldRect: CGRect,
-        to newRect: CGRect,
-        displayScale: CGFloat
-    ) -> CGSize {
-        guard displayScale > 0 else { return .zero }
-        return CGSize(
-            width: (oldRect.minX - newRect.minX) / displayScale,
-            height: (newRect.maxY - oldRect.maxY) / displayScale
-        )
-    }
-
-    /// Computes the exact image-pixel offset directly from top-left frozen-image crop origins,
-    /// eliminating cumulative floating-point rounding drift across live drag ticks.
-    public static func annotationObjectOffset(
-        fromCropOrigin oldOrigin: CGPoint,
-        toCropOrigin newOrigin: CGPoint
-    ) -> CGSize {
-        CGSize(
-            width: oldOrigin.x - newOrigin.x,
-            height: oldOrigin.y - newOrigin.y
-        )
-    }
-
     public static func displayLocalRect(
         fromGlobalTopLeftRect globalRect: CGRect,
         displayBounds: CGRect

@@ -1,5 +1,4 @@
 // Packages/AnnotationKit/Tests/AnnotationKitTests/CounterObjectTests.swift
-import CapsoTestSupport
 import Testing
 import Foundation
 import CoreGraphics
@@ -118,10 +117,24 @@ struct CounterObjectTests {
     }
 
     @Test("Counter render draws arrow outside badge")
-    func renderDrawsArrowOutsideBadge() throws {
+    func renderDrawsArrowOutsideBadge() {
         let width = 140
         let height = 80
-        let context = try makeBitmapContext(width: width, height: height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+
+        guard let context else {
+            Issue.record("Could not create bitmap context")
+            return
+        }
 
         let counter = CounterObject(
             center: CGPoint(x: 30, y: 40),
@@ -133,7 +146,6 @@ struct CounterObjectTests {
 
         counter.render(in: context)
 
-        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
         let alphaIndex = (40 * width + 100) * 4 + 3
         #expect(pixels[alphaIndex] > 0)
     }

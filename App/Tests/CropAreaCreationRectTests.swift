@@ -1,12 +1,74 @@
+import AnnotationKit
 import AppKit
 import CoreGraphics
-import SharedKit
 import XCTest
 @testable import Capso
 
 @MainActor
 final class CropAreaCreationRectTests: XCTestCase {
     private let bounds = CGSize(width: 1000, height: 800)
+
+    func testRotatedRedactionMapsBackToActualSourcePixels() throws {
+        try checkRedaction(after: [.left], expected: CGRect(x: 5, y: 9, width: 2, height: 3))
+    }
+
+    func testRepeatedRotationsMapRedactionsBackToSource() throws {
+        try checkRedaction(after: [.left, .left], expected: CGRect(x: 9, y: 2, width: 3, height: 2))
+        try checkRedaction(after: [.left, .left, .left], expected: CGRect(x: 2, y: 1, width: 2, height: 3))
+        try checkRedaction(after: [.left, .left, .left, .left], expected: CGRect(x: 1, y: 5, width: 3, height: 2))
+    }
+
+    func testRotationAndFlipMapRedactionsBackToSourceInEitherOrder() throws {
+        try checkRedaction(after: [.left, .flip], expected: CGRect(x: 2, y: 9, width: 2, height: 3))
+        try checkRedaction(after: [.flip, .left], expected: CGRect(x: 5, y: 1, width: 2, height: 3))
+    }
+
+    private enum Operation { case left, flip }
+
+    private func checkRedaction(after operations: [Operation], expected: CGRect) throws {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 13, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 1, y: 2, width: 3, height: 2))
+        let source = try XCTUnwrap(context.makeImage())
+        var image = source
+        var transform = CGAffineTransform.identity
+        for operation in operations {
+            let size = CGSize(width: image.width, height: image.height)
+            switch operation {
+            case .left:
+                image = try XCTUnwrap(ImageTransforms.rotate90CCW(image))
+                transform = CropEditorView.rotatedSourceTransform(transform, in: size)
+            case .flip:
+                image = try XCTUnwrap(ImageTransforms.flipHorizontal(image))
+                transform = CropEditorView.flippedSourceTransform(transform, in: size)
+            }
+        }
+
+        func opaqueBounds(_ image: CGImage) throws -> CGRect {
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            var bounds = CGRect.null
+            for y in 0..<image.height {
+                for x in 0..<image.width where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.5 {
+                    bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            XCTAssertFalse(bounds.isNull)
+            return bounds
+        }
+
+        let actual = try opaqueBounds(image)
+        XCTAssertEqual(actual, expected, String(describing: operations))
+        let export = try XCTUnwrap(AnnotationRenderer.export(
+            sourceImage: image, objects: [PixelateObject(rect: actual)],
+            sourceTransform: transform, includeAnnotations: true
+        ))
+        let snapshot = try XCTUnwrap(export.snapshot)
+        XCTAssertEqual(snapshot.masks, [expected], String(describing: operations))
+        XCTAssertEqual(snapshot.hiddenRegions, [try opaqueBounds(source)], String(describing: operations))
+    }
 
     func testDragDownRightProducesRectFromStart() {
         let rect = CropAreaNSView.creationRect(from: CGPoint(x: 10, y: 20), to: CGPoint(x: 110, y: 70), aspectRatio: nil, in: bounds)
@@ -34,221 +96,5 @@ final class CropAreaCreationRectTests: XCTestCase {
     func testDragPastTheEdgeStopsAtTheImage() {
         let rect = CropAreaNSView.creationRect(from: CGPoint(x: 900, y: 700), to: CGPoint(x: 1200, y: 900), aspectRatio: nil, in: bounds)
         XCTAssertEqual(rect, CGRect(x: 900, y: 700, width: 100, height: 100))
-    }
-
-    func testKeyDownIgnoresRepeatEscapeAndReturnEvents() throws {
-        let view = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-        var cancelCount = 0
-        var commitCount = 0
-        view.onCancelRequested = { cancelCount += 1 }
-        view.onCommitRequested = { commitCount += 1 }
-
-        let repeatEscape = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: true,
-            keyCode: 53
-        ))
-        view.keyDown(with: repeatEscape)
-        XCTAssertEqual(cancelCount, 0, "CropAreaNSView must ignore repeat Escape events")
-
-        let freshEscape = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-        view.keyDown(with: freshEscape)
-        XCTAssertEqual(cancelCount, 1)
-
-        let repeatReturn = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: true,
-            keyCode: 36
-        ))
-        let repeatKeypadEnter = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: true,
-            keyCode: 76
-        ))
-        view.keyDown(with: repeatReturn)
-        view.keyDown(with: repeatKeypadEnter)
-        XCTAssertEqual(commitCount, 0, "CropAreaNSView must ignore repeat Return/Enter events")
-
-        let freshReturn = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: false,
-            keyCode: 36
-        ))
-        view.keyDown(with: freshReturn)
-        XCTAssertEqual(commitCount, 1)
-    }
-
-    func testKeyDownDoesNotStealEscapeOrCommitWhileDiscardConfirmationIsActive() throws {
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: 8,
-            height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: 32,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let image = try XCTUnwrap(context.makeImage())
-        let window = AnnotationEditorWindow(
-            image: image,
-            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
-            onCopy: { _ in },
-            onPin: { _, _ in },
-            onClose: {}
-        )
-        defer { window.close() }
-
-        let cropView = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        var cancelCount = 0
-        var commitCount = 0
-        cropView.onCancelRequested = { cancelCount += 1 }
-        cropView.onCommitRequested = { commitCount += 1 }
-        window.contentView?.addSubview(cropView)
-        defer { cropView.removeFromSuperview() }
-
-        window.closePromptState.isShowingDiscardConfirmation = true
-        XCTAssertFalse(cropView.acceptsFirstResponder)
-
-        let returnEvent = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: false,
-            keyCode: 36
-        ))
-        cropView.keyDown(with: returnEvent)
-        XCTAssertEqual(commitCount, 0)
-        XCTAssertTrue(window.closePromptState.isShowingDiscardConfirmation)
-
-        let escapeEvent = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-        cropView.keyDown(with: escapeEvent)
-        XCTAssertEqual(cancelCount, 0, "CropAreaNSView must not exit Crop while discard confirmation is active")
-        XCTAssertFalse(window.closePromptState.isShowingDiscardConfirmation)
-    }
-
-    func testKeyDownIgnoresReturnAndEscapeWhenInspectorTextFieldIsFocused() throws {
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: 8,
-            height: 8,
-            bitsPerComponent: 8,
-            bytesPerRow: 32,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        let image = try XCTUnwrap(context.makeImage())
-        let window = AnnotationEditorWindow(
-            image: image,
-            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
-            onCopy: { _ in },
-            onPin: { _, _ in },
-            onClose: {}
-        )
-        defer { window.close() }
-
-        let cropView = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
-        var cancelCount = 0
-        var commitCount = 0
-        cropView.onCancelRequested = { cancelCount += 1 }
-        cropView.onCommitRequested = { commitCount += 1 }
-        let inspectorField = NSTextField(frame: NSRect(x: 120, y: 10, width: 80, height: 24))
-        window.contentView?.addSubview(cropView)
-        window.contentView?.addSubview(inspectorField)
-        defer {
-            cropView.removeFromSuperview()
-            inspectorField.removeFromSuperview()
-        }
-
-        XCTAssertTrue(window.makeFirstResponder(inspectorField))
-        XCTAssertTrue(StudioTextInputFocus.isInspectorTextInputFocused(in: window))
-
-        let returnEvent = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: false,
-            keyCode: 36
-        ))
-        let escapeEvent = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-
-        cropView.keyDown(with: returnEvent)
-        cropView.keyDown(with: escapeEvent)
-        XCTAssertEqual(commitCount, 0, "CropAreaNSView must not commit crop while an inspector TextField holds focus")
-        XCTAssertEqual(cancelCount, 0, "CropAreaNSView must not cancel crop while an inspector TextField holds focus")
     }
 }

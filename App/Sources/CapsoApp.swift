@@ -5,11 +5,15 @@ import SwiftUI
 enum CapsoMain {
     @MainActor
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--mcp" {
+            AgentService.runBridge()
+        }
         // Finish helper requests before SwiftUI/AppKit starts an application
         // lifecycle. An OCR retry must not take focus from the running app.
         if OCRProcessFallback.runHelperIfRequested() {
             return
         }
+        CompositionWorker.runIfRequested()
         CapsoApp.main()
     }
 }

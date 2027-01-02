@@ -1,352 +1,437 @@
 {
-  "sourceLanguage": "en",
-  "strings": {
-    "CFBundleDisplayName": {
-      "comment": "Bundle display name",
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+  "sourceLanguage" : "en",
+  "strings" : {
+    "CFBundleDisplayName" : {
+      "comment" : "Bundle display name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "new",
-            "value": "Capso"
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         }
       }
     },
-    "CFBundleName": {
-      "comment": "Bundle name",
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+    "CFBundleName" : {
+      "comment" : "Bundle name",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "new",
-            "value": "Capso"
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso"
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso"
           }
         }
       }
     },
-    "NSCameraUsageDescription": {
-      "comment": "Privacy - Camera Usage Description",
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso benötigt Zugriff auf die Kamera, um deine Webcam während Bildschirmaufnahmen anzuzeigen."
+    "NSCameraUsageDescription" : {
+      "comment" : "Privacy - Camera Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso benötigt Zugriff auf die Kamera, um deine Webcam während Bildschirmaufnahmen anzuzeigen."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "new",
-            "value": "Capso needs camera access to show your webcam during screen recordings."
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso needs camera access to show your webcam during screen recordings."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso necesita acceso a la cámara para mostrar tu webcam durante las grabaciones de pantalla."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso necesita acceso a la cámara para mostrar tu webcam durante las grabaciones de pantalla."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso a besoin d'accéder à la caméra pour afficher votre webcam pendant les enregistrements de l'écran."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso a besoin d'accéder à la caméra pour afficher votre webcam pendant les enregistrements de l'écran."
           }
         },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso ha bisogno dell'accesso alla fotocamera per mostrare la tua webcam durante le registrazioni dello schermo."
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso ha bisogno dell'accesso alla fotocamera per mostrare la tua webcam durante le registrazioni dello schermo."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso は画面録画中にウェブカメラを表示するためにカメラへのアクセスが必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso は画面録画中にウェブカメラを表示するためにカメラへのアクセスが必要です。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso가 화면 녹화 중 웹캠을 표시하려면 카메라 접근 권한이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso가 화면 녹화 중 웹캠을 표시하려면 카메라 접근 권한이 필요합니다."
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Capso precisa de acesso à câmera para mostrar sua webcam durante as gravações de tela."
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso precisa de acesso à câmera para mostrar sua webcam durante as gravações de tela."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso нужен доступ к камере, чтобы показывать изображение с веб-камеры во время записи экрана."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso нужен доступ к камере, чтобы показывать изображение с веб-камеры во время записи экрана."
           }
         },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso, ekran kayıtları sırasında web kameranızı göstermek için kamera erişimine ihtiyaç duyar."
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, ekran kayıtları sırasında web kameranızı göstermek için kamera erişimine ihtiyaç duyar."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso 需要摄像头权限以在录屏时显示摄像头画面。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso 需要摄像头权限以在录屏时显示摄像头画面。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso 需要取用相機，才能在螢幕錄製期間顯示你的網路攝影機畫面。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 需要取用相機，才能在螢幕錄製期間顯示你的網路攝影機畫面。"
           }
         }
       }
     },
-    "NSMicrophoneUsageDescription": {
-      "comment": "Privacy - Microphone Usage Description",
-      "extractionState": "extracted_with_value",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso benötigt Zugriff auf das Mikrofon, um während Bildschirmaufnahmen Audio aufzuzeichnen."
+    "NSMicrophoneUsageDescription" : {
+      "comment" : "Privacy - Microphone Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso benötigt Zugriff auf das Mikrofon, um während Bildschirmaufnahmen Audio aufzuzeichnen."
           }
         },
-        "en": {
-          "stringUnit": {
-            "state": "new",
-            "value": "Capso needs microphone access to record audio during screen recordings."
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso needs microphone access to record audio during screen recordings."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso necesita acceso al micrófono para grabar audio durante las grabaciones de pantalla."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso necesita acceso al micrófono para grabar audio durante las grabaciones de pantalla."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso a besoin d'accéder au micro pour enregistrer l'audio pendant les enregistrements de l'écran."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso a besoin d'accéder au micro pour enregistrer l'audio pendant les enregistrements de l'écran."
           }
         },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso ha bisogno dell'accesso al microfono per registrare l'audio durante le registrazioni dello schermo."
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso ha bisogno dell'accesso al microfono per registrare l'audio durante le registrazioni dello schermo."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso は画面録画中にオーディオを録音するためにマイクへのアクセスが必要です。"
+        "ja" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso は画面録画中にオーディオを録音するためにマイクへのアクセスが必要です。"
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso가 화면 녹화 중 오디오를 녹음하려면 마이크 접근 권한이 필요합니다."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso가 화면 녹화 중 오디오를 녹음하려면 마이크 접근 권한이 필요합니다."
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Capso precisa de acesso ao microfone para gravar áudio durante as gravações de tela."
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso precisa de acesso ao microfone para gravar áudio durante as gravações de tela."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso нужен доступ к микрофону, чтобы записывать звук во время записи экрана."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso нужен доступ к микрофону, чтобы записывать звук во время записи экрана."
           }
         },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso, ekran kayıtları sırasında ses kaydetmek için mikrofon erişimine ihtiyaç duyar."
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, ekran kayıtları sırasında ses kaydetmek için mikrofon erişimine ihtiyaç duyar."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "needs_review",
-            "value": "Capso 需要麦克风权限以在录屏时录制音频。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Capso 需要麦克风权限以在录屏时录制音频。"
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso 需要取用麥克風，才能在螢幕錄製期間錄製音訊。"
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 需要取用麥克風，才能在螢幕錄製期間錄製音訊。"
           }
         }
       }
     },
-    "NSScreenCaptureUsageDescription": {
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso benötigt die Berechtigung zur Bildschirmaufnahme, um Bildschirmfotos zu erstellen und den Bildschirm aufzuzeichnen."
+    "NSScreenCaptureUsageDescription" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso benötigt die Berechtigung zur Bildschirmaufnahme, um Bildschirmfotos zu erstellen und den Bildschirm aufzuzeichnen."
           }
         },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso necesita acceso a la grabación de pantalla para hacer capturas y grabar la pantalla."
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso needs screen recording permission to capture screenshots and record your screen."
           }
         },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso a besoin de l'autorisation d'enregistrement de l'écran pour prendre des captures d'écran et enregistrer l'écran."
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso necesita acceso a la grabación de pantalla para hacer capturas y grabar la pantalla."
           }
         },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso ha bisogno dell'autorizzazione di registrazione dello schermo per catturare istantanee e registrare lo schermo."
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso a besoin de l'autorisation d'enregistrement de l'écran pour prendre des captures d'écran et enregistrer l'écran."
           }
         },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso はスクリーンショットの撮影と画面録画のために画面収録の許可が必要です。"
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso ha bisogno dell'autorizzazione di registrazione dello schermo per catturare istantanee e registrare lo schermo."
           }
         },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso가 스크린샷을 캡처하고 화면을 녹화하려면 화면 녹화 권한이 필요합니다."
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso はスクリーンショットの撮影と画面録画のために画面収録の許可が必要です。"
           }
         },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O Capso precisa de permissão de Gravação de Tela para fazer capturas de tela e gravar a tela."
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso가 스크린샷을 캡처하고 화면을 녹화하려면 화면 녹화 권한이 필요합니다."
           }
         },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso нужно разрешение на запись экрана, чтобы делать снимки экрана и записывать экран."
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso precisa de permissão de Gravação de Tela para fazer capturas de tela e gravar a tela."
           }
         },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso, ekran görüntüsü almak ve ekranı kaydetmek için ekran kaydı iznine ihtiyaç duyar."
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso нужно разрешение на запись экрана, чтобы делать снимки экрана и записывать экран."
           }
         },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso 需要屏幕录制权限来截取屏幕截图和录制屏幕。"
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, ekran görüntüsü almak ve ekranı kaydetmek için ekran kaydı iznine ihtiyaç duyar."
           }
         },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Capso 需要螢幕錄製權限，才能擷取截圖和錄製螢幕。"
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 需要屏幕录制权限来截取屏幕截图和录制屏幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 需要螢幕錄製權限，才能擷取截圖和錄製螢幕。"
+          }
+        }
+      }
+    },
+    "NSSpeechRecognitionUsageDescription" : {
+      "comment" : "Privacy - Speech Recognition Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso verwendet die Spracherkennung auf dem Gerät, um automatisch Videountertitel zu erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso uses on-device speech recognition to automatically generate video captions."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso usa el reconocimiento de voz en el dispositivo para generar automáticamente subtítulos de vídeo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso utilise la reconnaissance vocale sur l’appareil pour générer automatiquement les sous-titres des vidéos."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso usa il riconoscimento vocale sul dispositivo per generare automaticamente i sottotitoli dei video."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso はデバイス上の音声認識を使用して、動画の字幕を自動生成します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso는 기기 내 음성 인식을 사용하여 비디오 자막을 자동으로 생성합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso usa o reconhecimento de fala no dispositivo para gerar legendas de vídeo automaticamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso использует распознавание речи на устройстве, чтобы автоматически создавать субтитры к видео."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, video altyazılarını otomatik olarak oluşturmak için cihaz üzerinde konuşma tanımayı kullanır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用设备端语音识别自动生成视频字幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用裝置端語音辨識自動產生影片字幕。"
           }
         }
       }
     }
   },
-  "version": "1.0"
+  "version" : "1.0"
 }

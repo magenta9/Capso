@@ -1,107 +1,6 @@
 // App/Sources/AnnotationEditor/Crop/CropEditorView.swift
-import AppKit
-import Observation
 import SwiftUI
 import AnnotationKit
-import SharedKit
-
-enum CropImageTransform: Sendable, Equatable {
-    case rotate90CCW
-    case flipHorizontal
-
-    func mapping(in size: CGSize) -> CGAffineTransform {
-        switch self {
-        case .rotate90CCW:
-            return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.width)
-        case .flipHorizontal:
-            return CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: size.width, ty: 0)
-        }
-    }
-
-    func apply(to image: CGImage) -> CGImage? {
-        ImageTransforms.apply(mapping(in: CGSize(width: image.width, height: image.height)), to: image)
-    }
-
-    func apply(to rect: CGRect, in size: CGSize) -> CGRect {
-        rect.applying(mapping(in: size))
-    }
-}
-
-/// Coordinates background rotate/flip transforms for `CropEditorView`,
-/// freezing crop edits while a transform is in flight and validating
-/// `cropEditRevision` before writing back so late completions can never
-/// silently overwrite intervening user edits.
-@MainActor
-@Observable
-final class CropTransformCoordinator {
-    typealias ImageTransformer = @Sendable (CGImage, CropImageTransform) async -> CGImage?
-
-    private(set) var isTransformingImage: Bool = false
-    @ObservationIgnored private(set) var transformGeneration: Int = 0
-    @ObservationIgnored private(set) var cropEditRevision: Int = 0
-
-    @ObservationIgnored private let imageTransformer: ImageTransformer
-    @ObservationIgnored private var transformTask: Task<Void, Never>?
-
-    init(imageTransformer: ImageTransformer? = nil) {
-        self.imageTransformer = imageTransformer ?? { image, transform in
-            let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
-                guard !Task.isCancelled else { return nil }
-                return transform.apply(to: image)
-            }
-            return await withTaskCancellationHandler {
-                await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-    }
-
-    func recordUserCropEdit() {
-        cropEditRevision += 1
-    }
-
-    func cancelPendingTransform() {
-        transformGeneration += 1
-        transformTask?.cancel()
-        transformTask = nil
-        isTransformingImage = false
-    }
-
-    func startTransform(
-        _ transform: CropImageTransform,
-        canTransformImage: Bool,
-        inputImage: CGImage,
-        inputSize: CGSize,
-        inputCropRect: CGRect,
-        onComplete: @escaping @MainActor (CGImage, CGRect) -> Void
-    ) {
-        guard canTransformImage, !isTransformingImage else { return }
-        isTransformingImage = true
-        transformGeneration += 1
-        let generation = transformGeneration
-        let expectedCropEditRevision = cropEditRevision
-        let runTransform = imageTransformer
-
-        transformTask?.cancel()
-        transformTask = Task { @MainActor [weak self] in
-            let transformed = await runTransform(inputImage, transform)
-            guard let self,
-                  !Task.isCancelled,
-                  generation == self.transformGeneration else {
-                return
-            }
-            self.isTransformingImage = false
-            self.transformTask = nil
-            guard expectedCropEditRevision == self.cropEditRevision,
-                  let newImage = transformed else {
-                return
-            }
-            let newCropRect = transform.apply(to: inputCropRect, in: inputSize)
-            onComplete(newImage, newCropRect)
-        }
-    }
-}
 
 struct CropEditorView: View {
     let sourceImage: CGImage
@@ -111,16 +10,19 @@ struct CropEditorView: View {
     /// disabled in that case to avoid orphaning annotations whose coordinates
     /// assume the pre-transform image space.
     let canTransformImage: Bool
+    @Binding var hasDraft: Bool
     let onCancel: () -> Void
     /// Receives the (possibly transformed) image and the committed crop rect.
     /// `image` is nil if no rotate/flip was applied (caller keeps its existing
     /// source image). `cropRect` is nil when the rect covers the full image.
-    let onCommit: (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?) -> Void
+    let onCommit: (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?, _ transform: CGAffineTransform) -> Void
 
     /// The live preview image. Starts equal to `sourceImage` and accumulates
     /// rotate/flip transforms on user action. Never mutated by Cancel.
     @State private var displayImage: CGImage
+    @State private var sourceTransform = CGAffineTransform.identity
     @State private var cropRect: CGRect
+    @State private var hasDimensionDraft = false
     @State private var resizeOutputEnabled: Bool
     @State private var outputWidthDraft: String
     @State private var outputHeightDraft: String
@@ -128,8 +30,7 @@ struct CropEditorView: View {
     /// Persist the most recently chosen ratio preset across editor sessions.
     @AppStorage("annotationLastCropPreset") private var preset: CropPreset = .freeform
     @AppStorage("annotationCropSnapEnabled") private var snapEnabled: Bool = true
-    @State private var zoomScale: CGFloat
-    @State private var viewportSize: CGSize = .zero
+    @State private var zoomScale: CGFloat = 1.0
     /// Non-nil when a user-defined ratio is the active constraint; its
     /// aspect overrides `preset.ratio(imageSize:)`. Cleared when the user
     /// selects a built-in preset from the menu. Not persisted.
@@ -147,31 +48,24 @@ struct CropEditorView: View {
     /// `true` once the user has applied a rotate or flip. Drives the commit
     /// callback so the caller knows to swap its source image.
     @State private var didTransformImage: Bool = false
-    /// Prevents concurrent background rotate/flip allocations and stale writebacks.
-    @State private var transformCoordinator: CropTransformCoordinator
-    @State private var isApplyingTransform: Bool = false
     @FocusState private var focusedOutputField: OutputField?
 
     private enum OutputField { case width, height }
-
-    private var isTransformingImage: Bool {
-        transformCoordinator.isTransformingImage
-    }
 
     init(
         sourceImage: CGImage,
         initialCropRect: CGRect?,
         initialOutputSize: CGSize?,
-        initialZoomScale: CGFloat? = nil,
         canTransformImage: Bool,
-        transformCoordinator: CropTransformCoordinator? = nil,
+        hasDraft: Binding<Bool>,
         onCancel: @escaping () -> Void,
-        onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?) -> Void
+        onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?, _ transform: CGAffineTransform) -> Void
     ) {
         self.sourceImage = sourceImage
         self.initialCropRect = initialCropRect
         self.initialOutputSize = initialOutputSize
         self.canTransformImage = canTransformImage
+        self._hasDraft = hasDraft
         self.onCancel = onCancel
         self.onCommit = onCommit
         let size = CGSize(width: sourceImage.width, height: sourceImage.height)
@@ -182,40 +76,16 @@ struct CropEditorView: View {
         self._resizeOutputEnabled = State(initialValue: initialOutputSize != nil)
         self._outputWidthDraft = State(initialValue: "\(Int(outputSize.width.rounded()))")
         self._outputHeightDraft = State(initialValue: "\(Int(outputSize.height.rounded()))")
-        self._zoomScale = State(initialValue: initialZoomScale ?? Self.defaultInitialZoomScale(imageSize: size))
-        self._transformCoordinator = State(initialValue: transformCoordinator ?? CropTransformCoordinator())
-    }
-
-    private static func defaultInitialZoomScale(imageSize: CGSize) -> CGFloat {
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let backingScale = screen?.backingScaleFactor ?? 2
-        let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
-        let chromeHeight: CGFloat = 110
-        let contentSize = AnnotationEditorWindowGeometry.contentSize(
-            imagePixelSize: imageSize,
-            backingScaleFactor: backingScale,
-            visibleSize: visibleSize,
-            chromeHeight: chromeHeight
-        )
-        return Self.fitScale(
-            imageSize: imageSize,
-            available: CGSize(
-                width: max(contentSize.width, 1),
-                height: max(contentSize.height - chromeHeight, 1)
-            )
-        )
-    }
-
-    static func fitScale(imageSize: CGSize, available: CGSize) -> CGFloat {
-        AnnotationEditorWindowGeometry.fitZoomScale(
-            contentPixelSize: imageSize,
-            availableViewportSize: available,
-            viewportPadding: 20
-        )
     }
 
     private var imageSize: CGSize {
         CGSize(width: displayImage.width, height: displayImage.height)
+    }
+
+    private var changed: Bool {
+        let original = initialCropRect ?? CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        return hasDimensionDraft || cropRect != original || !sourceTransform.isIdentity
+            || resizeOutputEnabled != (initialOutputSize != nil) || committedOutputSize != initialOutputSize
     }
 
     private var isIdentityCrop: Bool {
@@ -237,12 +107,12 @@ struct CropEditorView: View {
                 preset: $preset,
                 selectedCustom: $selectedCustom,
                 cropRect: $cropRect,
+                hasDimensionDraft: $hasDimensionDraft,
                 imageSize: imageSize,
-                canTransformImage: canTransformImage && !isTransformingImage,
-                isTransformingImage: isTransformingImage,
+                canTransformImage: canTransformImage,
                 onRotateCCW: rotateCCW,
                 onFlipH: flipHorizontal,
-                onCancel: handleCancel,
+                onCancel: onCancel,
                 onCommit: commit
             )
             Divider()
@@ -262,15 +132,12 @@ struct CropEditorView: View {
                             zoomScale: zoomScale,
                             aspectRatio: activeAspectRatio,
                             snapEnabled: snapEnabled,
-                            isInteractionDisabled: isTransformingImage,
                             onDragEnded: { oldRect in
-                                guard !isTransformingImage else { return }
                                 pushHistory(rect: oldRect, preset: preset)
                             },
                             onCommit: commit,
-                            onCancel: handleCancel
+                            onCancel: onCancel
                         )
-                        .allowsHitTesting(!isTransformingImage)
                         .frame(
                             width: imageSize.width * zoomScale,
                             height: imageSize.height * zoomScale
@@ -280,37 +147,24 @@ struct CropEditorView: View {
                         width: imageSize.width * zoomScale,
                         height: imageSize.height * zoomScale
                     )
-                    .frame(
-                        minWidth: geo.size.width,
-                        minHeight: geo.size.height,
-                        alignment: .center
-                    )
                 }
-                .background(CapsoPalette.studioCanvas)
-                .onAppear {
-                    viewportSize = geo.size
-                    fitToWindow(available: geo.size)
-                }
+                .background(Color(white: 0.12))
+                .onAppear { fitToWindow(available: geo.size) }
                 .onChange(of: geo.size) { _, newSize in
-                    viewportSize = newSize
                     fitToWindow(available: newSize)
                 }
                 .onChange(of: preset) { oldPreset, newPreset in
-                    guard !isApplyingHistory, !isTransformingImage else { return }
-                    transformCoordinator.recordUserCropEdit()
+                    guard !isApplyingHistory else { return }
                     pushHistory(rect: cropRect, preset: oldPreset)
                     applyRatio(newPreset.ratio(imageSize: imageSize))
                 }
                 .onChange(of: selectedCustom) { _, newCustom in
-                    guard !isApplyingHistory, !isTransformingImage else { return }
-                    if let newCustom {
-                        transformCoordinator.recordUserCropEdit()
-                        applyRatio(newCustom.ratio)
-                    }
+                    guard !isApplyingHistory else { return }
+                    if let newCustom { applyRatio(newCustom.ratio) }
                 }
                 .onChange(of: cropRect) { _, _ in
-                    if !isApplyingTransform {
-                        transformCoordinator.recordUserCropEdit()
+                    if !resizeOutputEnabled {
+                        syncOutputDraftsToCrop()
                     }
                 }
             }
@@ -318,52 +172,31 @@ struct CropEditorView: View {
             Divider()
             bottomBar
         }
-        .background(CapsoPalette.studioCanvas)
         .focusable()
         .focusEffectDisabled()
+        .onChange(of: changed) { _, changed in hasDraft = changed }
         .onKeyPress(keys: ["r"]) { press in
-            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
-            guard !isTransformingImage else { return .handled }
             cyclePreset(forward: !press.modifiers.contains(.shift))
             return .handled
         }
         .onKeyPress(keys: ["1", "2", "3", "4", "5", "6"]) { press in
-            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
-            guard !isTransformingImage else { return .handled }
             selectPreset(byDigit: press.characters)
             return .handled
         }
         .onKeyPress(keys: ["z"]) { press in
             guard press.modifiers.contains(.command) else { return .ignored }
-            guard !StudioTextInputFocus.isTextInputFocused() else { return .ignored }
-            guard !isTransformingImage else { return .handled }
             if press.modifiers.contains(.shift) {
                 redo(); return .handled
             }
             undo(); return .handled
         }
-        .onDisappear {
-            cancelPendingTransform()
-        }
-        .environment(\.colorScheme, .dark)
-        .preferredColorScheme(.dark)
-    }
-
-    private func handleCancel() {
-        cancelPendingTransform()
-        onCancel()
-    }
-
-    private func cancelPendingTransform() {
-        transformCoordinator.cancelPendingTransform()
     }
 
     private func commit() {
-        guard !isTransformingImage else { return }
         onCommit(
             didTransformImage ? displayImage : nil,
             isIdentityCrop ? nil : cropRect,
-            committedOutputSize
+            committedOutputSize, sourceTransform
         )
     }
 
@@ -373,9 +206,7 @@ struct CropEditorView: View {
     }
 
     private func undo() {
-        guard !isTransformingImage else { return }
         guard let snapshot = undoStack.popLast() else { return }
-        transformCoordinator.recordUserCropEdit()
         redoStack.append((cropRect, preset))
         isApplyingHistory = true
         cropRect = snapshot.0
@@ -384,9 +215,7 @@ struct CropEditorView: View {
     }
 
     private func redo() {
-        guard !isTransformingImage else { return }
         guard let snapshot = redoStack.popLast() else { return }
-        transformCoordinator.recordUserCropEdit()
         undoStack.append((cropRect, preset))
         isApplyingHistory = true
         cropRect = snapshot.0
@@ -395,7 +224,6 @@ struct CropEditorView: View {
     }
 
     private func cyclePreset(forward: Bool) {
-        guard !isTransformingImage else { return }
         let cases = CropPreset.allCases
         guard let idx = cases.firstIndex(of: preset) else { return }
         let next = forward
@@ -405,7 +233,6 @@ struct CropEditorView: View {
     }
 
     private func selectPreset(byDigit digit: String) {
-        guard !isTransformingImage else { return }
         guard let n = Int(digit), (1...CropPreset.allCases.count).contains(n) else { return }
         preset = CropPreset.allCases[n - 1]
     }
@@ -428,24 +255,21 @@ struct CropEditorView: View {
             Spacer()
 
             outputResizeControls
-                .disabled(isTransformingImage)
 
             Divider().frame(height: 18)
 
             if !isIdentityCrop {
                 Button("Revert to Original") {
-                    guard !isTransformingImage else { return }
                     cropRect = CGRect(origin: .zero, size: imageSize)
                     preset = .freeform
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(isTransformingImage)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(CapsoPalette.studioChrome)
+        .background(.bar)
     }
 
     private var outputResizeControls: some View {
@@ -548,42 +372,48 @@ struct CropEditorView: View {
         }
     }
 
+    // Follow the actual bitmap pixels in top-left coordinates.
+    static func rotatedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.width))
+    }
+
+    static func flippedSourceTransform(_ transform: CGAffineTransform, in size: CGSize) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: size.width, ty: 0))
+    }
+
     private func rotateCCW() {
-        performImageTransform(.rotate90CCW)
+        guard let newImage = ImageTransforms.rotate90CCW(displayImage) else { return }
+        let oldSize = imageSize
+        displayImage = newImage
+        sourceTransform = Self.rotatedSourceTransform(sourceTransform, in: oldSize)
+        cropRect = RectTransforms.rotate90CCW(cropRect, in: oldSize)
+        didTransformImage = true
+        selectedCustom = nil
+        // History is not tracked across transforms in v1: undo after a rotate
+        // would need to also roll back the displayImage, not just the rect.
+        undoStack.removeAll()
+        redoStack.removeAll()
     }
 
     private func flipHorizontal() {
-        performImageTransform(.flipHorizontal)
-    }
-
-    private func performImageTransform(_ transform: CropImageTransform) {
-        transformCoordinator.startTransform(
-            transform,
-            canTransformImage: canTransformImage,
-            inputImage: displayImage,
-            inputSize: imageSize,
-            inputCropRect: cropRect
-        ) { newImage, newCropRect in
-            isApplyingTransform = true
-            displayImage = newImage
-            cropRect = newCropRect
-            didTransformImage = true
-            selectedCustom = nil
-            // History is not tracked across transforms in v1: undo after a rotate
-            // would need to also roll back the displayImage, not just the rect.
-            undoStack.removeAll()
-            redoStack.removeAll()
-            if transform == .rotate90CCW, viewportSize.width > 0, viewportSize.height > 0 {
-                fitToWindow(available: viewportSize)
-            }
-            DispatchQueue.main.async { isApplyingTransform = false }
-        }
+        guard let newImage = ImageTransforms.flipHorizontal(displayImage) else { return }
+        displayImage = newImage
+        sourceTransform = Self.flippedSourceTransform(sourceTransform, in: imageSize)
+        cropRect = RectTransforms.flipHorizontal(cropRect, in: imageSize)
+        didTransformImage = true
+        selectedCustom = nil
+        undoStack.removeAll()
+        redoStack.removeAll()
     }
 
     private func fitToWindow(available: CGSize) {
-        guard imageSize.width > 0, imageSize.height > 0,
-              available.width > 0, available.height > 0 else { return }
-        zoomScale = Self.fitScale(imageSize: imageSize, available: available)
+        guard imageSize.width > 0, imageSize.height > 0 else { return }
+        let toolbarH: CGFloat = 80
+        let availW = available.width - 24
+        let availH = available.height - toolbarH
+        let scaleX = availW / imageSize.width
+        let scaleY = availH / imageSize.height
+        zoomScale = min(scaleX, scaleY, 1.0)
     }
 
     /// Re-fit the current crop rect to enforce a new aspect ratio, keeping

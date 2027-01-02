@@ -1,37 +1,11 @@
 import AppKit
-import QuartzCore
 
-/// Feedback lives on the capture chrome, outside the frozen image and annotation document.
-@MainActor
-final class SelectionSnapGuides {
-    private let stroke = CAShapeLayer()
-    private(set) var sides: [CGRectEdge] = []
-    private var lastRect = CGRect.null
+/// Draw on the selection overlay only, outside the frozen image and annotation document.
+struct SelectionSnapGuides {
+    var sides: [CGRectEdge] = []
 
-    func attach(to root: CALayer) {
-        stroke.fillColor = nil
-        stroke.strokeColor = NSColor(CapsoPalette.subtitleGuideCyan).cgColor
-        stroke.lineWidth = 2.5
-        stroke.lineCap = .round
-        stroke.shadowColor = NSColor.black.cgColor
-        stroke.shadowOffset = .zero
-        stroke.shadowOpacity = 0.85
-        stroke.shadowRadius = 1.5
-        stroke.actions = ["path": NSNull(), "contentsScale": NSNull()]
-        root.addSublayer(stroke)
-    }
-
-    func clear() {
+    func draw(in context: CGContext, on rect: CGRect) {
         guard !sides.isEmpty else { return }
-        sides = []
-        stroke.path = nil
-    }
-
-    func show(_ sides: [CGRectEdge], on rect: CGRect, scale: CGFloat) {
-        guard !sides.isEmpty else { return clear() }
-        guard self.sides != sides || lastRect != rect || stroke.contentsScale != scale else { return }
-        self.sides = sides
-        lastRect = rect
         let path = CGMutablePath()
         for side in sides {
             switch side {
@@ -49,7 +23,13 @@ final class SelectionSnapGuides {
                 continue
             }
         }
-        stroke.contentsScale = scale
-        stroke.path = path
+        context.saveGState()
+        context.setStrokeColor(NSColor(srgbRed: 0, green: 214 / 255, blue: 1, alpha: 1).cgColor)
+        context.setLineWidth(2.5)
+        context.setLineCap(.round)
+        context.setShadow(offset: .zero, blur: 1.5, color: NSColor.black.withAlphaComponent(0.85).cgColor)
+        context.addPath(path)
+        context.strokePath()
+        context.restoreGState()
     }
 }

@@ -4,9 +4,9 @@ let package = Package(
     name: "CameraKit",
     platforms: [.macOS(.v15)],
     products: [.library(name: "CameraKit", targets: ["CameraKit"])],
-    dependencies: [.package(path: "../CapsoTestSupport")],
+    dependencies: [.package(path: "../SharedKit")],
     targets: [
-        .target(name: "CameraKit"),
-        .testTarget(name: "CameraKitTests", dependencies: ["CameraKit", "CapsoTestSupport"]),
+        .target(name: "CameraKit", dependencies: ["SharedKit"]),
+        .testTarget(name: "CameraKitTests", dependencies: ["CameraKit"]),
     ]
 )

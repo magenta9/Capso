@@ -1,97 +1,70 @@
-import AnnotationKit
 import AppKit
-import CaptureKit
+import HistoryKit
+import SharedKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
+@MainActor
 final class CaptureLocalizationTests: XCTestCase {
-    func testCaptureStringsShipInEverySupportedLanguage() throws {
-        try checkTranslations(in: "Localizable", including: [
-            "Review & Copy", "Review and edit the text, then click Copy.",
-            "Show links from text and QR codes below the editor",
-            "OCR — Text Recognition", "TRANSLATION", "Red", "Hollow", "Capture failed: %@",
-            "OCR retry process exited with status %@.", "The translation service reported an error.",
-            "Connection failed: %@", "API key saved",
-            "The source recording could not be found.",
-            "Could not read the recording’s media tracks or frames.",
-            "Could not create the animated GIF.",
-            "Recording export was cancelled."
-        ])
-    }
-
-    func testCaptureErrorsKeepWindowIDsAndOriginalDetails() {
-        let windowID = "123456"
-        XCTAssertEqual(CaptureError.windowNotFound(123456).localizedDescription,
-                       String(localized: "Window with ID \(windowID) not found."))
-        let reason = "Error 100% %@"
-        XCTAssertEqual(CaptureError.captureFailed(reason).localizedDescription,
-                       String(localized: "Capture failed: \(reason)"))
-    }
-
-    func testAnnotationColorsPreserveCustomHexAndDistinguishThePresets() throws {
-        let custom = try XCTUnwrap(AnnotationColor(rawValue: "#12AB34"))
-        XCTAssertEqual(custom.localizedDisplayName, "#12AB34")
-        XCTAssertEqual(Set(AnnotationColor.allCases.map(\.localizedDisplayName)).count, AnnotationColor.allCases.count)
-    }
-
-    func testOCRCountsChooseTheirPluralFormsIndependently() throws {
-        let resources = try XCTUnwrap(Bundle.main.resourceURL)
-        let english = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("en.lproj")))
-        let locale = Locale(identifier: "en")
-        func summary(_ regions: Int, _ chars: Int) -> String {
-            String(localized: "\(regions) regions · \(chars) chars", bundle: english, locale: locale)
+    func testPackagedCaptureAndTranslationStringsUseTheSelectedLanguage() throws {
+        let bundle = Bundle.main
+        let language = try XCTUnwrap(bundle.preferredLocalizations.first)
+        let path = try XCTUnwrap(bundle.path(forResource: language, ofType: "lproj"))
+        let resources = try XCTUnwrap(Bundle(path: path))
+        let usage = "NSScreenCaptureUsageDescription"
+        let consent = try XCTUnwrap(bundle.object(forInfoDictionaryKey: usage) as? String)
+        XCTAssertFalse(consent.isEmpty)
+        if language != "en" {
+            XCTAssertEqual(consent, resources.localizedString(forKey: usage, value: nil, table: "InfoPlist"))
         }
-        XCTAssertEqual(summary(1, 7), "1 region · 7 chars")
-        XCTAssertEqual(summary(2, 1), "2 regions · 1 char")
-        XCTAssertEqual(summary(0, 0), "0 regions · 0 chars")
-        let one = 1
-        let two = 2
-        XCTAssertEqual(String(localized: "Copied \(one) characters", bundle: english, locale: locale), "Copied 1 character")
-        XCTAssertEqual(String(localized: "Copied \(two) characters", bundle: english, locale: locale), "Copied 2 characters")
-    }
-
-    @MainActor
-    func testLongRecognitionToastFitsTheVisibleScreen() throws {
-        let screen = try XCTUnwrap(NSScreen.main)
-        let short = ToastWindow(message: "Saved", screen: screen)
-        let long = ToastWindow(message: String(repeating: "Texterkennung fehlgeschlagen. ", count: 50), screen: screen)
-        defer {
-            short.orderOut(nil)
-            long.orderOut(nil)
+        for key in [
+            "Connect to the Internet to download the translation languages.", "Freeform",
+            "No text to translate.", "Cloud API · Streaming", "TRANSLATION", "Follow", "Report",
+            "Add Screenshots", "Add Screenshots to PDF", "Insert (%lld)", "Page %lld",
+            "PDF import incomplete. Missing pages in \"%@\" (%@).",
+            "Could not import image \"%@\".",
+            "Incorrect password for \"%@\".", "Click Start, then scroll", "Start Capture",
+        ] {
+            let value = resources.localizedString(forKey: key, value: language == "en" ? key : "<missing>", table: nil)
+            XCTAssertNotEqual(value, "<missing>", "\(language): \(key)")
+            XCTAssertEqual(bundle.localizedString(forKey: key, value: nil, table: nil), value)
         }
-        let shortSize = short.frame.size
-        let longSize = long.frame.size
-        short.show()
-        long.show()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
-        XCTAssertEqual(short.frame.size, shortSize)
-        XCTAssertEqual(long.frame.size, longSize)
-        XCTAssertTrue(screen.visibleFrame.contains(long.frame))
-        XCTAssertGreaterThan(long.frame.height, short.frame.height)
-        XCTAssertLessThan(short.frame.width, long.frame.width)
     }
 
-    private func checkTranslations(in table: String, including required: Set<String>) throws {
-        let resources = try XCTUnwrap(Bundle.main.resourceURL)
-        let languages = Bundle.main.localizations.filter { $0 != "en" && $0 != "Base" }
-        XCTAssertFalse(languages.isEmpty)
-        var keysByLanguage = [String: Set<String>]()
-        for language in languages {
-            // Read the shipped tables directly so a fallback language cannot hide missing translations.
-            let folder = resources.appendingPathComponent("\(language).lproj")
-            var keys = Set<String>()
-            for suffix in ["strings", "stringsdict"] {
-                let file = folder.appendingPathComponent("\(table).\(suffix)")
-                guard FileManager.default.fileExists(atPath: file.path) else { continue }
-                let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil)
-                keys.formUnion(try XCTUnwrap(plist as? [String: Any]).keys)
+    func testPDFCollectionAndInsertHeadersFitTheirWindows() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let history = HistoryCoordinator(settings: AppSettings(defaults: defaults), openStore: {
+            throw CocoaError(.fileReadNoSuchFile)
+        })
+        let collection = HistoryCollection(title: "Meeting notes")
+        let detail = HistoryCollectionDetailView(
+            collection: HistoryCollectionSummary(collection: collection, pageCount: 0, coverEntry: nil),
+            coordinator: history
+        )
+        let sheet = AddScreenshotsToCollectionSheet(
+            coordinator: history, collectionID: collection.id, defaultInsertIndex: 1, onDismiss: {}
+        )
+        XCTAssertLessThanOrEqual(NSHostingView(rootView: detail.headerBar.fixedSize()).fittingSize.width, 964)
+        XCTAssertLessThanOrEqual(NSHostingView(rootView: sheet.header.fixedSize()).fittingSize.width, 600)
+        let small = CGSize(width: 640, height: 600)
+        XCTAssertLessThanOrEqual(NSHostingController(rootView: detail).sizeThatFits(in: small).width, small.width)
+    }
+
+    func testScrollingToolbarFitsBeforeAndDuringLongCaptures() {
+        let model = ScrollCaptureViewModel()
+        for capturing in [false, true] {
+            model.isCapturing = capturing
+            model.currentHeight = capturing ? 125_000 : 0
+            model.frameCount = capturing ? 472 : 0
+            let bar = ScrollCaptureControlsView(viewModel: model, onStart: {}, onCancel: {}, onFinish: { _ in })
+            let host = NSHostingController(rootView: bar)
+            for width in [304, 560] {
+                let available = CGSize(width: CGFloat(width), height: LongCaptureLayout.barHeight)
+                XCTAssertEqual(host.sizeThatFits(in: available), available)
             }
-            keysByLanguage[language] = keys
-        }
-        let expected = keysByLanguage.values.reduce(required) { $0.union($1) }
-        for (language, keys) in keysByLanguage {
-            let missing = expected.subtracting(keys)
-            XCTAssertTrue(missing.isEmpty, "\(table) in \(language) lacks \(missing.count) keys, including \(missing.sorted().prefix(5))")
         }
     }
 }

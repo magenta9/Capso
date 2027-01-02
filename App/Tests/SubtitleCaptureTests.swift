@@ -1,6 +1,6 @@
 import AppKit
 import AVFoundation
-import CaptureKit
+import SubtitleKit
 import ImageIO
 import Observation
 import SharedKit
@@ -9,97 +9,6 @@ import XCTest
 
 @MainActor
 final class SubtitleCaptureTests: XCTestCase {
-    private func openMovie(_ movie: URL, on coordinator: CaptureCoordinator) async throws -> SubtitleCaptureController {
-        coordinator.openPanelURLsProvider = { [movie] }
-        coordinator.openSubtitleVideo()
-        let deadline = Date(timeIntervalSinceNow: 3)
-        while coordinator.subtitleController == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        return try XCTUnwrap(coordinator.subtitleController)
-    }
-
-    func testFailedAutoSaveKeepsEditorOpenAndAllowsPNGRetry() async throws {
-        let movie = try RecordingVideoFixture.make()
-        let png = movie.deletingPathExtension().appendingPathExtension("png")
-        let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer {
-            try? FileManager.default.removeItem(at: movie)
-            try? FileManager.default.removeItem(at: png)
-            defaults.removePersistentDomain(forName: suite)
-        }
-        let settings = AppSettings(defaults: defaults)
-        settings.screenshotShowPreview = false
-        settings.screenshotAutoSave = true
-        settings.playShutterSound = false
-        settings.setExportLocation(movie) // A regular file cannot be a destination directory.
-        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: NSPasteboard.withUniqueName())
-        let editor = try await openMovie(movie, on: coordinator)
-        editor.capture()
-        await editor.operation?.value
-        editor.finish(.done)
-        await editor.operation?.value
-        XCTAssertTrue(coordinator.subtitleController === editor)
-        XCTAssertNotNil(editor.message)
-        XCTAssertEqual(editor.session.stack.strips.count, 1)
-
-        editor.capture()
-        await editor.operation?.value
-        editor.finish(.done)
-        await editor.operation?.value
-        XCTAssertTrue(coordinator.subtitleController === editor)
-        editor.finish(.png(png))
-        await editor.operation?.value
-        XCTAssertNil(coordinator.subtitleController)
-        XCTAssertNil(coordinator.subtitleWindow)
-        let file = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
-        XCTAssertEqual(CGImageSourceGetType(file) as String?, "public.png")
-        let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
-        XCTAssertEqual(exported.width, 160)
-        XCTAssertEqual(exported.height, 168)
-        XCTAssertEqual(coordinator.screenshotHistory.entries.map(\.result.mode), [.subtitles])
-        XCTAssertEqual(coordinator.screenshotHistory.entries.first?.preferredFileURL, png)
-    }
-
-    func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
-        let screen = try XCTUnwrap(NSScreen.main)
-        let movie = try RecordingVideoFixture.make()
-        defer { try? FileManager.default.removeItem(at: movie) }
-        let coordinator = CaptureCoordinator(settings: AppSettings())
-        let editor = try await openMovie(movie, on: coordinator)
-        defer { coordinator.dismissAllInOneForTesting() }
-        let rect = CGRect(x: 100, y: 100, width: 240, height: 160)
-        let busy = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-            selectionRect: rect, screen: screen, frozenImage: nil
-        ))
-        XCTAssertNil(busy.onSubtitles)
-        coordinator.dismissAllInOneForTesting()
-        editor.cancel()
-        let ready = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-            selectionRect: rect, screen: screen, frozenImage: nil
-        ))
-        XCTAssertNotNil(ready.onSubtitles)
-    }
-
-    func testClearingHistoryDuringSubtitleExportPreservesTheFileWithoutRestoringTheCapture() async throws {
-        let movie = try RecordingVideoFixture.make()
-        let png = movie.deletingPathExtension().appendingPathExtension("png")
-        defer {
-            try? FileManager.default.removeItem(at: movie)
-            try? FileManager.default.removeItem(at: png)
-        }
-        let coordinator = CaptureCoordinator(settings: AppSettings())
-        let editor = try await openMovie(movie, on: coordinator)
-        editor.capture()
-        await editor.operation?.value
-        editor.finish(.png(png))
-        coordinator.clearScreenshotHistory()
-        await editor.operation?.value
-        XCTAssertNotNil(ImageFileReader.image(at: png))
-        XCTAssertFalse(coordinator.hasScreenshotHistory)
-    }
-
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {
         let frame = makeFrame(1)
         let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
@@ -112,9 +21,11 @@ final class SubtitleCaptureTests: XCTestCase {
             schedule: { completions.append($0) }, chooseURL: { _ in chosen }
         )
         var outputs: [Int] = []
-        window.onOutput = { export, _ in
-            XCTAssertEqual(export.savedFile?.currentURL, file)
-            outputs.append(export.image.height)
+        window.prepareOutput = { _ in
+            { export in
+                XCTAssertEqual(export.savedFile?.currentURL, file)
+                outputs.append(export.image.height)
+            }
         }
         window.savePNG()
         window.capture()
@@ -136,6 +47,41 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertEqual(CGImageSourceCreateImageAtIndex(saved, 0, nil)?.height, 120)
     }
 
+    func testSavePanelCannotAuthorizeAFileReplacedWhenTheOverlayReappears() async throws {
+        for existing in [false, true] {
+            let frame = makeFrame(0.5)
+            let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
+            try await session.append()
+            let revision = session.stack.revisionID
+            let editor = SubtitleCaptureController(session: session)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            if existing { try Data([1]).write(to: url) }
+            editor.savePanelPresentation = .init(schedule: { $0() }, chooseURL: { _ in url })
+            let replacement = Data([2])
+            editor.onActivityChange = { [weak editor] in
+                guard editor?.activity == .idle else { return }
+                editor?.onActivityChange = nil
+                do {
+                    try replacement.write(to: url, options: .atomic)
+                } catch {
+                    XCTFail(error.localizedDescription)
+                }
+            }
+            editor.savePNG()
+            await editor.operation?.value
+            XCTAssertEqual(try Data(contentsOf: url), replacement)
+            XCTAssertEqual(editor.message, CocoaError(.fileWriteFileExists).localizedDescription)
+            XCTAssertEqual(editor.activity, .idle)
+            XCTAssertEqual(session.stack.revisionID, revision)
+            editor.savePNG()
+            await editor.operation?.value
+            XCTAssertEqual(ImageFileReader.image(at: url)?.height, session.stack.height)
+            XCTAssertNil(editor.message)
+            XCTAssertEqual(editor.activity, .closed)
+        }
+    }
+
     func testSteppingBackFromVideoEndCapturesThePreviousFrame() async throws {
         let black = makeFrame(0)
         let white = makeFrame(1)
@@ -153,7 +99,7 @@ final class SubtitleCaptureTests: XCTestCase {
     }
 
     func testPausingPlaybackOrCancellingSavePreservesDeletedManualCueWhenScanning() async throws {
-        let movie = try RecordingVideoFixture.make(frames: [(0, 0), (1, 128), (2, 128), (3, 255)], timescale: 1)
+        let movie = try SubtitleVideoFixture.make(frames: [(0, 0), (1, 128), (2, 128), (3, 255)], timescale: 1)
         defer { try? FileManager.default.removeItem(at: movie) }
         for cancelSave in [false, true] {
             let session = try await SubtitleSession(source: .video(url: movie))
@@ -197,7 +143,7 @@ final class SubtitleCaptureTests: XCTestCase {
     }
 
     func testVariableRateMovieStepsToTheAdjacentSamplesInBothDirections() async throws {
-        let movie = try RecordingVideoFixture.make(
+        let movie = try SubtitleVideoFixture.make(
             frames: [(0, 0), (1, 255), (2, 32), (10, 0)], timescale: 10
         )
         defer { try? FileManager.default.removeItem(at: movie) }
@@ -216,7 +162,7 @@ final class SubtitleCaptureTests: XCTestCase {
     func testMovieScanAfterManualCaptureSkipsTheLastStripAcrossABlank() async throws {
         // Luminance encodes a subtitle cue so this exercises real movie decoding
         // without making the assertion depend on a particular Vision model.
-        let movie = try RecordingVideoFixture.make(
+        let movie = try SubtitleVideoFixture.make(
             frames: [(0, 32), (1, 32), (2, 128), (3, 0), (4, 128), (5, 245)], timescale: 3
         )
         defer { try? FileManager.default.removeItem(at: movie) }
@@ -356,7 +302,7 @@ final class SubtitleCaptureTests: XCTestCase {
 
     func testSubtitleCaptureWindowAppliesDarkStudioAppearanceToInternalPanel() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let movie = try RecordingVideoFixture.make()
+        let movie = try SubtitleVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: movie) }
 
         let session = try await SubtitleSession(source: .video(url: movie))
@@ -366,39 +312,40 @@ final class SubtitleCaptureTests: XCTestCase {
 
         let panel = try XCTUnwrap(window.panel)
         XCTAssertEqual(panel.appearance?.name, .darkAqua)
-        XCTAssertEqual(panel.backgroundColor, CapsoPalette.nsStudioCanvas)
+        XCTAssertEqual(panel.backgroundColor, SubtitlePalette.nsStudioCanvas)
     }
 
-    func testStackRevisionIncrementsMonotonicallyOnMutations() async throws {
+    func testEveryEditInvalidatesThePreviousExportRevision() async throws {
         let frame = makeFrame(0.5)
         let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in frame })
         let controller = SubtitleCaptureController(session: session)
 
-        XCTAssertEqual(controller.stackRevision, 0)
-        XCTAssertEqual(controller.currentStackRevision, 0)
+        var revisions = Set([session.stack.revisionID])
+        func checkRevision() {
+            XCTAssertTrue(revisions.insert(session.stack.revisionID).inserted)
+        }
 
         controller.replaceFirstFrame()
         await controller.operation?.value
-        XCTAssertEqual(controller.stackRevision, 1)
+        checkRevision()
 
         controller.capture()
         await controller.operation?.value
-        XCTAssertEqual(controller.stackRevision, 2)
+        checkRevision()
 
         controller.capture()
         await controller.operation?.value
-        XCTAssertEqual(controller.stackRevision, 3)
+        checkRevision()
 
         let secondID = try XCTUnwrap(session.stack.strips.last?.id)
         controller.moveStrip(id: secondID, by: -1)
-        XCTAssertEqual(controller.stackRevision, 4)
+        checkRevision()
 
         controller.removeStrip(id: secondID)
-        XCTAssertEqual(controller.stackRevision, 5)
+        checkRevision()
 
         let remainingID = try XCTUnwrap(session.stack.strips.first?.id)
         session.stack.remove(id: remainingID)
-        XCTAssertEqual(controller.currentStackRevision, 6)
-        XCTAssertEqual(controller.syncStackRevision(), 6)
+        checkRevision()
     }
 }

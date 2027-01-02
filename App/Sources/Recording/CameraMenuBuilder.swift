@@ -1,6 +1,6 @@
 // App/Sources/Recording/CameraMenuBuilder.swift
 import AppKit
-import CameraKit
+import AVFoundation
 import SharedKit
 
 @MainActor
@@ -17,8 +17,6 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
 
     /// The currently selected camera unique ID (nil = None).
     var selectedCameraID: String?
-    /// Optional explicit camera list (e.g., already fetched by the recording toolbar).
-    var camerasOverride: [CaptureDeviceDescriptor]? = nil
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -29,38 +27,26 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
-        // CAMERA section (skip device enumeration when the caller doesn't handle selection).
-        if onCameraSelected != nil {
-            addSectionHeader(menu, title: String(localized: "Camera"))
-            let noneItem = makeItem(
-                title: String(localized: "None"),
-                isSelected: selectedCameraID == nil,
-                action: #selector(selectNone)
+        // CAMERA section
+        addSectionHeader(menu, title: String(localized: "Camera"))
+        let noneItem = makeItem(
+            title: String(localized: "None"),
+            isSelected: selectedCameraID == nil,
+            action: #selector(selectNone)
+        )
+        menu.addItem(noneItem)
+
+        for device in cameraDevices() {
+            let item = makeItem(
+                title: device.localizedName,
+                isSelected: selectedCameraID == device.uniqueID,
+                action: #selector(selectCamera(_:))
             )
-            menu.addItem(noneItem)
-
-            let cameras: [CaptureDeviceDescriptor]
-            if let camerasOverride {
-                cameras = camerasOverride
-            } else if let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
-                cameras = cached.cameras
-                CaptureDeviceCatalog.shared.prewarm()
-            } else {
-                cameras = []
-                CaptureDeviceCatalog.shared.prewarm()
-            }
-            for device in cameras {
-                let item = makeItem(
-                    title: device.name,
-                    isSelected: selectedCameraID == device.id,
-                    action: #selector(selectCamera(_:))
-                )
-                item.representedObject = device.id
-                menu.addItem(item)
-            }
-
-            menu.addItem(.separator())
+            item.representedObject = device.uniqueID
+            menu.addItem(item)
         }
+
+        menu.addItem(.separator())
 
         // SHAPE section
         addSectionHeader(menu, title: String(localized: "Shape"))
@@ -139,6 +125,14 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.state = isSelected ? .on : .off
         return item
+    }
+
+    private func cameraDevices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external],
+            mediaType: .video,
+            position: .unspecified
+        ).devices
     }
 
     // MARK: - Actions

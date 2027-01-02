@@ -1,7 +1,8 @@
+import AVFoundation
 import CoreMedia
 
-/// Audio can arrive on its own queue before the first video frame establishes
-/// the time origin. Retain a short tail per track, even on a static screen.
+/// Keep only a bounded tail while waiting for the encoder to accept
+/// the first image. The writer must never produce an audio-only fragment.
 struct RecordingStartupAudio {
     static let maximumBuffers = 32
     static let maximumBytes = 512 * 1024
@@ -27,8 +28,10 @@ struct RecordingStartupAudio {
         bytes += length
     }
 
-    mutating func take() -> [CMSampleBuffer] {
-        defer { self = RecordingStartupAudio() }
-        return samples
+    func write(to input: AVAssetWriterInput?) {
+        guard let input else { return }
+        for sample in samples where input.isReadyForMoreMediaData {
+            if !input.append(sample) { break }
+        }
     }
 }

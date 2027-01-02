@@ -1,62 +1,64 @@
-# Build & Tests
+# Build and verify Capso
 
-Local build and test commands and gotchas for fresh clones and git worktrees.
+Use macOS with a full Xcode installation, XcodeGen and Python 3.9 or later. The local reference build uses Xcode 26.6 and targets macOS 15. Set `DEVELOPER_DIR` to the desired Xcode developer directory when it differs from `/Applications/Xcode.app/Contents/Developer`. SwiftPM may need network access on a fresh checkout.
 
-## Canonical verification scripts
+GitHub runs the quick checks on Linux and uses Linux for CodeQL analysis of Actions and Python. Pull requests, pushes to `main` and scheduled checks use no macOS runners. Run the macOS checks locally on an unlocked desktop before merging. A green GitHub check covers only the checks listed on GitHub.
 
-Prefer the repo scripts over hand-rolling `DEVELOPER_DIR` / signing flags:
+## Fast feedback
 
-```bash
-# Guardrails + all local Swift packages under Packages/*
-.github/scripts/verify.sh
+Run these commands at the repository root. The quick check uses the working tree. The optional commit hook checks the Git index, including partially staged files. It runs only the static checks. Check your existing hook setting before opting in, since local Git configuration can be shared by linked worktrees.
 
-# Full run (guardrails + packages + xcodegen + CapsoTests)
-.github/scripts/verify.sh --app
-
-# Fast app iteration: build once, then re-run suites without recompiling
-.github/scripts/verify.sh --app-only --build-only
-.github/scripts/verify.sh --app-only --no-build --only W2RecordingUXTests
-
-# Multi-locale layout & localization audit (build-for-testing once + test-without-building)
-.github/scripts/l10n_audit.sh
+```sh
+python3 -B .github/scripts/verify.py quick
+python3 -B .github/scripts/check_guardrails.py --audit
+git config --show-origin --get core.hooksPath
+git config --local core.hooksPath .githooks
+.githooks/pre-commit
 ```
 
-`verify.sh` accepts repeatable `--only <Suite>` / `--skip <Suite>` filters (auto-prefixed with `CapsoTests/`); re-run `--build-only` after code or test edits.
+An unset hooks path makes `git config --get` exit with status 1. Restore your previous value when opting out, or unset the local key if it was previously absent. The audit also lists stale translations, package imports, event taps and panels that need human review. A manually sized panel can be correct. Check the actual layout before changing it.
 
-## Host test caveats
+## Select a verification run
 
-`CapsoTests` runs inside the live macOS AppKit session:
+| Command after `python3 -B .github/scripts/verify.py` | Coverage |
+| --- | --- |
+| `packages OCRKit HistoryKit` | Selected Swift packages |
+| `packages` | All manifests under `Packages/*/Package.swift`, currently 14 |
+| `app CaptureKeyboardTests` | Named App suites or individual methods such as `CaptureKeyboardTests/testScrollCaptureStartsOnceAndIgnoresKeysInOtherWindows` |
+| `app` | Debug build and all App tests |
+| `release` | Unsigned Release build with the production identifier. No installation or upload |
+| `l10n` | Language suite in English, Simplified and Traditional Chinese, German, French and Russian |
+| `l10n ja pt-BR` | Selected supported languages |
+| `l10n --all` | The language suite under all 12 supported locales |
+| `full` | Quick checks, every package, Release, Debug, all App tests and the full language sweep |
+| `codeql` | Separate local Swift analysis using the CodeQL CLI bundle |
 
-- **Focus-sensitive shortcut tests** (e.g., `CaptureAllInOneAnnotationShortcutTests`): focus shifts during a long full run can cause spurious failures. Re-run isolated with `.github/scripts/verify.sh --app-only --no-build --only CaptureAllInOneAnnotationShortcutTests`.
+The runner regenerates the Xcode project and uses a new build directory. Only tests in the same invocation share that build. The test host gets a fresh bundle identifier, private home and application support directory. Preferences for that generated app domain are removed at the end. Foundation on macOS can still return the user's system temp folder. Give fixtures unique names and remove them during teardown.
 
-## Direct commands & toolchain gotchas
+Run UI tests on an unlocked desktop. They create windows and change focus. Use two displays to verify pointer-following and cross-display card movement. Keep a record of skips, failures, display configuration and lock state. The [language suite list](../../.github/scripts/l10n_suites.txt) includes runtime language, packaged strings, layout, plural and capture checks. Some tests additionally open a specific language bundle.
 
-- **Bootstrap `Capso.xcodeproj`**: `*.xcodeproj` is gitignored; run `xcodegen generate` before invoking `xcodebuild` directly.
-- **Xcode `DEVELOPER_DIR`**: if `xcode-select` points to CommandLineTools, `xcodebuild` and Swift `Testing` fail. Prefix direct invocations with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
-- **Ad-hoc signing**: `project.yml` sets manual Developer ID signing (`CODE_SIGN_STYLE: Manual`) and pins `CapsoTests` to `language: en`, so direct `xcodebuild test` runs need ad-hoc overrides:
+## Full verification and results
 
-```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-xcodebuild test -project Capso.xcodeproj -scheme Capso -destination 'platform=macOS' \
-  CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO DEVELOPMENT_TEAM="" \
-  -only-testing:CapsoTests/<SuiteName>
+```sh
+python3 -B .github/scripts/verify.py --results "build/verification-$(date +%Y%m%d-%H%M%S)" full
 ```
 
-For a single Swift package under `Packages/*`:
+Provide a new results path **before** the mode to retain logs, package reports, test identifiers and `.xcresult` bundles. Without this option the runner cleans its temporary output on exit. Inspect reports for private data before sharing them.
 
-```bash
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
-swift test --package-path Packages/<PackageName>
+After quick checks pass, `full` runs the macOS checks sequentially. A failed package or Release check still lets the other checks run. App and language tests share one isolated Debug build. If an App test fails, language checks continue. The command reports failures together and exits with a nonzero status. Run the affected mode above to retry. Record the tested commit, results and skips in the pull request.
+
+## Local Swift CodeQL
+
+Put the [CodeQL CLI bundle](https://docs.github.com/en/code-security/codeql-cli/getting-started-with-the-codeql-cli/setting-up-the-codeql-cli) with Swift support on `PATH`. Run this separately when Swift analysis is needed. Each Swift compiler process also runs an extractor. To reduce memory use the scan requests two concurrent Xcode build jobs and two Swift compilation batches per module.
+
+```sh
+python3 -B .github/scripts/verify.py --results "build/codeql-$(date +%Y%m%d-%H%M%S)" codeql
 ```
 
-## Static guardrails
+This creates a temporary database from a fresh unsigned Debug build and runs the standard Swift queries. Review `swift.sarif` in the results directory. Findings are reported locally and the command does not upload the database or results.
 
-Pre-commit (`.githooks/pre-commit`) runs:
+## Publishing boundary
 
-```bash
-python3 .github/scripts/check_guardrails.py
-```
+The [signed release workflow](../../.github/workflows/build-release.yml) is disabled by default on this fork. Only `magenta9/Capso` can opt in by setting the Actions variable `CAPSO_RELEASE_REPOSITORY` to `magenta9/Capso`. Once enabled, pushing a version tag such as `v1.6.1` or manually selecting that tag with `create_release` checked starts signing, notarization and GitHub draft creation. Branches and pull requests do not qualify.
 
-Checks `.xcstrings` 12-locale completeness & format specifiers, static `String(localized:)` catalog coverage, `Info.plist` usage descriptions, `l10n_audit.sh` suite existence, unused local package deps, `CGEvent.tapCreate` timeout handling, and `NSPanel` `NSHostingView` sizing.
-
-Ensure hooks are active in a fresh clone or worktree with `git config core.hooksPath .githooks`.
+Only `lzhgus/Capso` can run the Homebrew and Sparkle publication steps. The app's update feed is independent of these workflow gates. Validate changes to the gates with offline event fixtures. Keep signing credentials out of verification runs.

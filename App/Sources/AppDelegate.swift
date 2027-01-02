@@ -1,8 +1,8 @@
 // App/Sources/AppDelegate.swift
 import AppKit
 import SharedKit
+import ShareKit
 import KeyboardShortcuts
-import Sparkle
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -12,41 +12,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static private(set) var shared: AppDelegate?
 
     private var menuBarController: MenuBarController?
-    let settings: AppSettings
+    let settings = AppSettings()
     let permissionManager = PermissionManager()
-    let overlaySessionArbiter = OverlaySessionArbiter()
     private(set) var captureCoordinator: CaptureCoordinator?
     private(set) var recordingCoordinator: RecordingCoordinator?
     let desktopIconsCover = DesktopIconsCover()
     private(set) var ocrCoordinator: OCRCoordinator?
     private(set) var translationCoordinator: TranslationCoordinator?
+    private(set) var historyCoordinator: HistoryCoordinator?
+    private(set) var shareCoordinator: ShareCoordinator?
+    private(set) var agentService: AgentService?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
+    private var pdfFileOpenBuffer = ImageFileOpenBuffer()
+    private var projectFileOpenBuffer = ImageFileOpenBuffer()
     let networkPolicy: NetworkPolicy = .process
-    /// Sparkle update coordinator used by preferences and manual update checks.
-    /// Deferred until after menu bar and global shortcuts are ready.
-    let updateManager = UpdateManager(startImmediately: false, isOffline: NetworkPolicy.process.isOffline)
 
-    override init() {
-        self.settings = AppSettings()
-        super.init()
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
+        Task {
+            await recordings.stopAndWait(.quit, timeout: .seconds(10))
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
-    init(settings: AppSettings) {
-        self.settings = settings
-        super.init()
-    }
-
-    func setCoordinatorsForTesting(
-        capture: CaptureCoordinator?,
-        recording: RecordingCoordinator?
-    ) {
-        captureCoordinator = capture
-        recordingCoordinator = recording
-        performPendingAutomationURLAction()
-        performPendingImageFileOpen()
+    func applicationWillTerminate(_ notification: Notification) {
+        agentService?.stop()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -57,9 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let launchInterval = PerformanceSignpost.beginInterval(.coldStart, name: "Launch")
-        defer { PerformanceSignpost.endInterval(.coldStart, name: "Launch", launchInterval) }
-
+        Task.detached(priority: .utility) {
+            UploadStaging.removeAbandoned()
+            RecordingCard.pruneOldExports()
+        }
         Self.shared = self
         NSAppleEventManager.shared().setEventHandler(
             self, andSelector: #selector(handleReopen(_:withReplyEvent:)),
@@ -67,80 +62,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         DiagnosticLogger.installUncaughtExceptionHandler()
 
-        // Show tooltips faster (default is ~2s, reduce to 0.3s) without forcing a
-        // redundant CFPreferences write + didChangeNotification broadcast on every launch.
-        if UserDefaults.standard.object(forKey: "NSInitialToolTipDelay") as? Int != 300 {
-            UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
-        }
+        // Show tooltips faster (default is ~2s, reduce to 0.3s)
+        UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
 
-        // Guard before evaluating `KeyboardShortcuts.storedNames`, which otherwise scans
-        // the entire `UserDefaults.standard.dictionaryRepresentation()` on every cold start.
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.ShortcutsSetup") {
-            if !UserDefaults.standard.bool(forKey: "didConfigureSmartCaptureShortcuts") {
-                CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
-                    KeyboardShortcuts.setShortcut($1, for: $0)
-                }
-            }
+        CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
+            KeyboardShortcuts.setShortcut($1, for: $0)
         }
-
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.Coordinators") {
-            captureCoordinator = CaptureCoordinator(settings: settings)
-            recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
-            ocrCoordinator = OCRCoordinator(settings: settings, captureCoordinator: captureCoordinator)
-            translationCoordinator = TranslationCoordinator(
-                settings: settings,
-                networkPolicy: networkPolicy,
-                captureCoordinator: captureCoordinator
-            )
-            captureCoordinator!.overlaySessionArbiter = overlaySessionArbiter
-            recordingCoordinator!.overlaySessionArbiter = overlaySessionArbiter
-            ocrCoordinator!.overlaySessionArbiter = overlaySessionArbiter
-            translationCoordinator!.overlaySessionArbiter = overlaySessionArbiter
-            captureCoordinator!.ocrCoordinator = ocrCoordinator
-            captureCoordinator!.translationCoordinator = translationCoordinator
-            captureCoordinator!.recordingCoordinator = recordingCoordinator
-            ocrCoordinator!.translationCoordinator = translationCoordinator
-            translationCoordinator!.ocrCoordinator = ocrCoordinator
-            recordingCoordinator!.desktopIconsCover = desktopIconsCover
-            recordingCoordinator!.recoverInterruptedRecording()
-            dockPresenceController = DockPresenceController()
+        settings.startTrial()
+        captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
+        recordingCoordinator = RecordingCoordinator(settings: settings)
+        let ocrPrewarmer = OCRPrewarmer.shared
+        ocrCoordinator = OCRCoordinator(settings: settings, ocrPrewarmer: ocrPrewarmer)
+        translationCoordinator = TranslationCoordinator(
+            settings: settings, ocrPrewarmer: ocrPrewarmer, networkPolicy: networkPolicy
+        )
+        historyCoordinator = HistoryCoordinator(settings: settings)
+        ocrCoordinator?.captureCoordinator = captureCoordinator
+        translationCoordinator?.captureCoordinator = captureCoordinator
+        ocrCoordinator?.onTranslateText = { [weak self] text, screen in
+            self?.translationCoordinator?.translate(text: text, anchorScreen: screen)
         }
-
+        captureCoordinator!.ocrCoordinator = ocrCoordinator
+        captureCoordinator!.translationCoordinator = translationCoordinator
+        captureCoordinator!.recordingCoordinator = recordingCoordinator
+        recordingCoordinator!.captureCoordinator = captureCoordinator
+        captureCoordinator!.historyCoordinator = historyCoordinator
+        refreshShareCoordinator()
+        recordingCoordinator!.historyCoordinator = historyCoordinator
+        historyCoordinator!.recordingExports.flushEdits = { [weak recordingCoordinator] url in
+            recordingCoordinator?.flushHistoryEdits(at: url) ?? true
+        }
+        historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
+            recordingCoordinator?.openEditor(for: source)
+        }
+        recordingCoordinator!.desktopIconsCover = desktopIconsCover
+        recordingCoordinator!.recoverInterruptedRecording()
+        preferencesWindow = PreferencesWindow(
+            settings: settings,
+            permissionManager: permissionManager,
+            updateManager: UpdateManager(isOffline: networkPolicy.isOffline),
+            networkPolicy: networkPolicy
+        )
+        dockPresenceController = DockPresenceController()
         if settings.diagnosticLoggingEnabled {
             DiagnosticLogger.append(
                 "App launched version=\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown") build=\(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown")",
                 category: "App"
             )
         }
-
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.MenuBar") {
-            menuBarController = MenuBarController(
-                settings: settings,
-                captureCoordinator: captureCoordinator!,
-                recordingCoordinator: recordingCoordinator!,
-                ocrCoordinator: ocrCoordinator!,
-                translationCoordinator: translationCoordinator!,
-                desktopIconsCover: desktopIconsCover,
-                onShowPreferences: { [weak self] in self?.showPreferences() }
-            )
-        }
-
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.GlobalShortcuts") {
-            registerGlobalShortcuts()
-        }
-
-        PerformanceSignpost.withInterval(.coldStart, name: "Launch.PendingOpens") {
-            performPendingAutomationURLAction()
-            performPendingImageFileOpen()
-        }
-
-        // Start Sparkle after menu bar & shortcuts are live so update subsystem
-        // setup stays off the launch critical path while retaining auto-updates.
-        DispatchQueue.main.async { [weak self] in
-            PerformanceSignpost.withInterval(.coldStart, name: "Launch.DeferredSparkle") {
-                self?.updateManager.startUpdaterIfNeeded()
+        menuBarController = MenuBarController(
+            settings: settings,
+            captureCoordinator: captureCoordinator!,
+            recordingCoordinator: recordingCoordinator!,
+            ocrCoordinator: ocrCoordinator!,
+            translationCoordinator: translationCoordinator!,
+            historyCoordinator: historyCoordinator!,
+            desktopIconsCover: desktopIconsCover,
+            onShowPreferences: { [weak self] in self?.showPreferences() }
+        )
+        registerGlobalShortcuts()
+        performPendingAutomationURLAction()
+        performPendingImageFileOpen()
+        performPendingPDFFileOpen()
+        performPendingProjectFileOpen()
+        if let historyCoordinator, let id = Bundle.main.bundleIdentifier {
+            agentService = AgentService(history: historyCoordinator, bundleID: id, coordinator: recordingCoordinator, onEnable: {
+                ocrPrewarmer.prewarmForInteraction(forAgents: true)
+            }) { [weak self] in
+                guard let self, let captureCoordinator, let recordingCoordinator else { return true }
+                return captureCoordinator.blocksAgentCapture || recordingCoordinator.blocksAgentCapture
             }
         }
+
+        historyCoordinator?.runCleanup()
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,
@@ -150,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tabRaw = (notification.object as? PreferencesTab)?.rawValue
             MainActor.assumeIsolated {
                 let tab = tabRaw.flatMap(PreferencesTab.init(rawValue:)) ?? .screenshots
-                self?.ensurePreferencesWindow().show(tab: tab)
+                self?.preferencesWindow?.show(tab: tab)
             }
         }
         NotificationCenter.default.addObserver(
@@ -161,22 +155,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tabRaw = (notification.object as? PreferencesTab)?.rawValue
             MainActor.assumeIsolated {
                 let tab = tabRaw.flatMap(PreferencesTab.init(rawValue:)) ?? .general
-                self?.ensurePreferencesWindow().show(tab: tab)
+                self?.preferencesWindow?.show(tab: tab)
             }
         }
-        // Defer ScreenCaptureKit permission XPC probe off the launch critical path;
-        // PermissionSettingsView refreshes live when opened.
-        Task(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            await PerformanceSignpost.withAsyncInterval(.coldStart, name: "Launch.DeferredPermissions") {
-                await self?.permissionManager.checkScreenRecordingPermission()
-            }
+        // A bridge launch must not trigger a screen recording authorization prompt.
+        if !CommandLine.arguments.contains("--agent-launch") {
+            Task { await permissionManager.checkScreenRecordingPermission() }
         }
-        OCRPrewarmer.shared.start(settings: settings)
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        OCRPrewarmer.shared.stop()
+        ocrPrewarmer.prewarmAtLaunch()
     }
 
     private func registerGlobalShortcuts() {
@@ -184,8 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureArea()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAllInOne) { [weak self] in
-            let launch = KeyboardShortcuts.getShortcut(for: .captureAllInOne)?.modifiers ?? []
-            self?.captureCoordinator?.captureAllInOne(launchedWith: launch.intersection(NSEvent.modifierFlags))
+            let flags = KeyboardShortcuts.getShortcut(for: .captureAllInOne)?.modifiers ?? []
+            self?.captureCoordinator?.captureAllInOne(launchedWith: flags.intersection(NSEvent.modifierFlags))
         }
         KeyboardShortcuts.onKeyDown(for: .captureFullscreen) { [weak self] in
             self?.captureCoordinator?.captureFullscreen()
@@ -197,16 +183,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.ocrCoordinator?.startAreaOCR()
         }
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
-            self?.recordingCoordinator?.startRecordingFlow()
+            let flags = KeyboardShortcuts.getShortcut(for: .recordScreen)?.modifiers ?? []
+            self?.recordingCoordinator?.startRecordingFlow(launchedWith: flags.intersection(NSEvent.modifierFlags))
         }
         KeyboardShortcuts.onKeyDown(for: .recordFullscreen) { [weak self] in
             self?.recordingCoordinator?.startFullScreenRecordingFlow()
         }
-        KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
-            self?.captureCoordinator?.captureScrolling()
-        }
         KeyboardShortcuts.onKeyDown(for: .captureSubtitles) { [weak self] in
             self?.captureCoordinator?.captureSubtitles()
+        }
+        KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
+            self?.captureCoordinator?.captureScrolling()
         }
         KeyboardShortcuts.onKeyDown(for: .selfTimerCapture) { [weak self] in
             self?.captureCoordinator?.captureAreaWithSelfTimer()
@@ -232,9 +219,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureLastArea) { [weak self] in
             self?.captureCoordinator?.replayLastCapture()
         }
+        KeyboardShortcuts.onKeyDown(for: .screenshotHistory) { [weak self] in
+            self?.historyCoordinator?.toggleWindow()
+        }
         KeyboardShortcuts.onKeyDown(for: .captureAndTranslate) { [weak self] in
             guard let self else { return }
-            if self.captureCoordinator?.handleQuickAccessTranslation(keyWindow: NSApp.keyWindow) == true {
+            // If the user pressed the global Translate shortcut while a Quick
+            // Access panel has focus
+            // (hovered / clicked), translate THAT capture rather than
+            // starting a brand-new capture flow. The global hotkey otherwise
+            // always wins over the panel's local `.keyboardShortcut`.
+            if self.captureCoordinator?.invokeQuickAccessTranslateIfKey() == true {
                 return
             }
             self.translationCoordinator?.startCaptureAndTranslate()
@@ -252,13 +247,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let (imageFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
+        let (imageFiles, nonImageURLs) = ImageFileOpenRequest.partition(urls: urls)
+        let (pdfFiles, nonPDFURLs) = ImageFileOpenRequest.partitionPDFs(urls: nonImageURLs)
+        let (projectFiles, remainder) = ImageFileOpenRequest.partitionProjects(urls: nonPDFURLs)
 
-        // Opening image files is never gated by the Automation URLs toggle —
+        // Opening image, PDF and project files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
             performPendingImageFileOpen()
+        }
+
+        if !pdfFiles.isEmpty {
+            pdfFileOpenBuffer.enqueue(pdfFiles)
+            performPendingPDFFileOpen()
+        }
+
+        if !projectFiles.isEmpty {
+            projectFileOpenBuffer.enqueue(projectFiles)
+            performPendingProjectFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -295,16 +302,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performPendingImageFileOpen() {
-        while let urls = imageFileOpenBuffer.takeIfReady(coordinatorIsReady: captureCoordinator != nil) {
-            captureCoordinator?.openImageFiles(urls)
+        guard let urls = imageFileOpenBuffer.takeIfReady(coordinatorIsReady: captureCoordinator != nil) else {
+            return
         }
+        captureCoordinator?.openImageFiles(urls)
+    }
+
+    private func performPendingPDFFileOpen() {
+        guard let urls = pdfFileOpenBuffer.takeIfReady(coordinatorIsReady: historyCoordinator != nil) else {
+            return
+        }
+        historyCoordinator?.importCollectionFiles(urls, openHistoryWindow: true)
+    }
+
+    private func performPendingProjectFileOpen() {
+        let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil)
+        guard let url = urls?.first else { return }
+        recordingCoordinator?.openProjectBundle(at: url)
     }
 
     private func performPendingAutomationURLAction() {
-        let selectionIsActive = (captureCoordinator?.isCaptureSelectionActive ?? false)
-            || overlaySessionArbiter.hasActiveSession
+        let selectionIsActive = captureCoordinator?.isCaptureSelectionActive ?? false
         guard let action = automationURLRequestBuffer.takeIfReady(
-            coordinatorIsReady: captureCoordinator != nil && recordingCoordinator != nil,
+            coordinatorIsReady: captureCoordinator != nil,
             captureSelectionIsActive: selectionIsActive
         ), let captureCoordinator else {
             return
@@ -322,8 +342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.captureAllInOne()
         case .captureScrolling:
             captureCoordinator.captureScrolling()
-        case .captureSubtitles:
-            captureCoordinator.captureSubtitles()
         case .captureSelfTimer:
             captureCoordinator.captureAreaWithSelfTimer()
         case .captureLastArea:
@@ -331,20 +349,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.replayLastCapture()
         case .captureAreaToClipboard:
             captureCoordinator.captureAreaToClipboard()
+        case .captureAreaAndShare:
+            captureCoordinator.captureAreaAndShare()
         case .captureAreaAndAnnotate:
             captureCoordinator.captureAreaAndAnnotate()
         case .captureAreaAndPin:
             captureCoordinator.captureAreaAndPin()
         case .pinFromClipboard:
             captureCoordinator.pinFromClipboard()
-        case .togglePins:
-            captureCoordinator.togglePinsVisibility()
         case .editClipboardImage:
             captureCoordinator.editClipboardImage()
         case .openImageFile:
             captureCoordinator.openImageFilesWithPanel()
         case .captureOCR:
-            ocrCoordinator?.startAreaOCR()
+            ocrCoordinator?.startAreaOCR(mode: .copy)
         case .captureAndTranslate:
             translationCoordinator?.startCaptureAndTranslate()
         case .translateSelectedText:
@@ -355,6 +373,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             recordingCoordinator?.startRecordingFlow()
         case .recordFullscreen:
             recordingCoordinator?.startFullScreenRecordingFlow()
+        case .openHistory:
+            historyCoordinator?.showWindow()
         case .openPreferences:
             showPreferences()
         case .hideDesktopIcons:
@@ -382,34 +402,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPreferences()
     }
 
-    private func ensurePreferencesWindow() -> PreferencesWindow {
-        if let existing = preferencesWindow {
-            return existing
-        }
-        let window = PreferencesWindow(
-            settings: settings,
-            permissionManager: permissionManager,
-            updateManager: updateManager,
-            networkPolicy: networkPolicy
-        )
-        preferencesWindow = window
-        return window
-    }
-
     func showPreferences() {
-        updateManager.startUpdaterIfNeeded()
-        ensurePreferencesWindow().show()
+        preferencesWindow?.show()
     }
 
     func relaunchApplication() {
         if recordingCoordinator?.isRecording == true {
-            ToastPresenter.shared.show(
-                message: String(localized: "Stop recording before restarting"),
-                icon: "exclamationmark.triangle.fill",
-                iconColor: .recoveryWarning,
-                surface: .darkHUD,
-                autoDismissAfter: 4.0
-            )
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = String(localized: "Stop recording before restarting")
+            alert.informativeText = String(localized: "A screen recording is currently in progress. Stop the recording before restarting Capso.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.runModal()
             return
         }
 
@@ -419,20 +424,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
             Task { @MainActor in
                 if let error {
-                    let title = String(localized: "Couldn't restart Capso")
-                    let detail = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let message = detail.isEmpty ? title : "\(title): \(detail)"
-                    ToastPresenter.shared.show(
-                        message: message,
-                        icon: "exclamationmark.triangle.fill",
-                        iconColor: .recoveryWarning,
-                        surface: .darkHUD,
-                        autoDismissAfter: 4.0
-                    )
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = String(localized: "Couldn't restart Capso")
+                    alert.informativeText = error.localizedDescription
+                    alert.addButton(withTitle: String(localized: "OK"))
+                    alert.runModal()
                     return
                 }
                 NSApp.terminate(nil)
             }
+        }
+    }
+
+    /// Use the same service at launch and after saving or resetting Cloud Share.
+    func refreshShareCoordinator() {
+        shareCoordinator = makeShareCoordinator(settings: settings)
+        captureCoordinator?.shareCoordinator = shareCoordinator
+        historyCoordinator?.shareCoordinator = shareCoordinator
+        CloudShareAvailability.shared.update(with: shareCoordinator) { available in
+            // Removing the handler releases the global key without changing
+            // the user's binding, including a deliberately cleared shortcut.
+            guard available else {
+                KeyboardShortcuts.removeHandler(for: .captureAreaAndShare)
+                return
+            }
+            KeyboardShortcuts.onKeyDown(for: .captureAreaAndShare) { [weak self] in
+                self?.captureCoordinator?.captureAreaAndShare()
+            }
+        }
+    }
+
+    private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {
+        guard !networkPolicy.isOffline else { return nil }
+        guard
+            settings.isCloudShareConfigured,
+            let providerRaw = settings.cloudShareProvider,
+            let provider = ShareProvider(rawValue: providerRaw),
+            let urlPrefix = settings.cloudShareURLPrefix,
+            let bucket = settings.cloudShareBucket
+        else {
+            return nil
+        }
+
+        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+        guard
+            let access = AppDelegate.keychainString(keychain, account: "accessKey"),
+            let secret = AppDelegate.keychainString(keychain, account: "secretKey")
+        else {
+            return nil
+        }
+
+        var fields: [String: String] = [:]
+        if let accountID = settings.cloudShareAccountID {
+            fields["accountID"] = accountID
+        }
+        if let region = settings.cloudShareRegion {
+            fields["region"] = region
+        }
+        if let endpoint = settings.cloudShareEndpoint {
+            fields["endpoint"] = endpoint
+        }
+        if let pathPrefix = settings.cloudSharePathPrefix {
+            fields["pathPrefix"] = pathPrefix
+        }
+
+        let config = ShareConfig(provider: provider, urlPrefix: urlPrefix, bucket: bucket, fields: fields)
+        guard let destination = try? ShareDestinationFactory.make(config: config, accessKey: access, secretKey: secret) else {
+            return nil
+        }
+        return ShareCoordinator(destination: destination) { [settings] in
+            settings.cloudShareCopyLinkWhenUploadStarts
+        }
+    }
+
+    /// Read a string from Keychain. Returns nil on missing entry or known recoverable errors.
+    /// Any unexpected error triggers an assertion failure in debug builds.
+    private static func keychainString(_ keychain: KeychainHelper, account: String) -> String? {
+        do {
+            return try keychain.get(account: account)
+        } catch KeychainError.interactionNotAllowed {
+            // Keychain locked (e.g., app launched at login before user logs in).
+            // Returning nil leaves the coordinator nil; the user can re-enter
+            // Settings → Cloud Share to trigger refreshShareCoordinator().
+            return nil
+        } catch {
+            assertionFailure("Unexpected Keychain error reading '\(account)': \(error)")
+            return nil
         }
     }
 }

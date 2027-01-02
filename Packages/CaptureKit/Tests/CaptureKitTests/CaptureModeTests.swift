@@ -1,8 +1,7 @@
 // Packages/CaptureKit/Tests/CaptureKitTests/CaptureModeTests.swift
-import CapsoTestSupport
-import CoreGraphics
-import Foundation
 import Testing
+import Foundation
+import CoreGraphics
 @testable import CaptureKit
 
 @Suite("CaptureMode")
@@ -14,8 +13,15 @@ struct CaptureModeTests {
     }
 
     @Test("CaptureResult stores image and metadata")
-    func captureResult() throws {
-        let image = try makeSolidImage(width: 1, height: 1, rgba: .clear)
+    func captureResult() {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(
+            data: nil, width: 1, height: 1,
+            bitsPerComponent: 8, bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let image = context.makeImage()!
 
         let result = CaptureResult(
             image: image,
@@ -30,8 +36,14 @@ struct CaptureModeTests {
     }
 
     @Test("CaptureResult keeps an explicit pixel scale, and falls back to 1 for an unknown display")
-    func captureResultPixelScale() throws {
-        let image = try makeSolidImage(width: 2, height: 2, rgba: .clear)
+    func captureResultPixelScale() {
+        let context = CGContext(
+            data: nil, width: 2, height: 2,
+            bitsPerComponent: 8, bytesPerRow: 8,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let image = context.makeImage()!
         let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
         let retina = CaptureResult(image: image, mode: .area, captureRect: rect, displayID: 1, pixelScale: 2)
@@ -42,8 +54,15 @@ struct CaptureModeTests {
     }
 
     @Test("CaptureResult with window metadata")
-    func captureResultWindow() throws {
-        let image = try makeSolidImage(width: 1, height: 1, rgba: .clear)
+    func captureResultWindow() {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(
+            data: nil, width: 1, height: 1,
+            bitsPerComponent: 8, bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let image = context.makeImage()!
 
         let result = CaptureResult(
             image: image,

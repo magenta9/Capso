@@ -5,7 +5,7 @@ import SharedKit
 extension AnnotationTool {
     /// Order and visibility of the Annotate window toolbar tools, stored under
     /// `AppSettings.annotationToolOrderKey` and `annotationHiddenToolsKey`.
-    static let toolbarLayout = ToolbarItemLayout(defaultOrder: AnnotationTool.allCases.filter { $0 != .ruler })
+    static let toolbarLayout = ToolbarItemLayout(defaultOrder: AnnotationTool.allCases)
 }
 
 /// The tool buttons of the annotation toolbar. Tools the user hid (in Settings
@@ -17,7 +17,6 @@ struct AnnotationToolbarToolGroup: View {
 
     @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
     @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
-    @Environment(\.isEnabled) private var isEnabled
     @State private var showsOverflow = false
 
     private var orderedTools: [AnnotationTool] {
@@ -37,7 +36,7 @@ struct AnnotationToolbarToolGroup: View {
     }
 
     var body: some View {
-        HStack(spacing: 1) {
+        HStack(spacing: 4) {
             ForEach(visibleTools, id: \.self) { tool in
                 AnnotationToolbarToolButton(
                     tool: tool,
@@ -71,8 +70,8 @@ struct AnnotationToolbarToolGroup: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, activeToolIsHidden ? 6 : 4)
-            .frame(minWidth: 22, minHeight: 38)
+            // Reserve the icon and chevron even when the active tool is visible.
+            .frame(width: 44, height: 38)
             .background(
                 activeToolIsHidden
                     ? Color.accentColor.opacity(0.45)
@@ -80,10 +79,9 @@ struct AnnotationToolbarToolGroup: View {
             )
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
-            .opacity(isEnabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
-        .floatingHelp("More tools")
+        .help("More tools")
         .popover(isPresented: $showsOverflow, arrowEdge: .bottom) {
             HStack(spacing: 4) {
                 ForEach(overflowTools, id: \.self) { tool in

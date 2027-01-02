@@ -1,305 +1,23 @@
-import Accelerate
-import CoreGraphics
 import Foundation
-import os
-import Synchronization
+import CoreGraphics
+import CoreImage
 
-public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
-    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
-    private static let preblurredCache = PreblurredCache()
-    private static let prewarmQueue = DispatchQueue(
-        label: "com.capso.annotationkit.redaction.prewarm",
-        qos: .userInitiated
-    )
+public final class PixelateObject: AnnotationObject, @unchecked Sendable {
+    public let id = ObjectID()
+    public var style: StrokeStyle
+    public var rect: CGRect
+    public var blockSize: CGFloat = 12
+    public var mode: RedactionMode
+    /// The last redacted pixels, so redraws don't filter them again.
+    private var cache: RedactedCache?
 
-    private final class PreblurredCache: @unchecked Sendable {
-        static let maxEntries = 6
-        static let defaultMaxBytes = 128 * 1024 * 1024
-
-        struct PrewarmKey: Hashable {
-            let sourceIdentifier: ObjectIdentifier
-            let blockSize: CGFloat
-            let mode: RedactionMode
-        }
-
-        // A cleared key can be queued again before the previous job has finished.
-        final class PrewarmTicket: Sendable {
-            let key: PrewarmKey
-
-            init(key: PrewarmKey) {
-                self.key = key
-            }
-        }
-
-        struct Entry {
-            let sourceIdentifier: ObjectIdentifier
-            // Retain the matched source CGImage while in the bounded LRU so its address
-            // cannot be reused by a different CGImage (eliminates ABA cache collisions).
-            let sourceImage: CGImage
-            let sourceWidth: Int
-            let sourceHeight: Int
-            let blockSize: CGFloat
-            let mode: RedactionMode
-            let blurredImage: CGImage
-            let blurredBytes: Int
-            let sourceBytes: Int
-        }
-
-        private struct State {
-            var entries: [Entry] = []
-            var inFlightPrewarms: [PrewarmKey: PrewarmTicket] = [:]
-            var maxBytes: Int = PreblurredCache.defaultMaxBytes
-        }
-
-        private let stateLock = OSAllocatedUnfairLock(initialState: State())
-        private let memoryPressureSource: DispatchSourceMemoryPressure
-
-        init() {
-            let source = DispatchSource.makeMemoryPressureSource(
-                eventMask: [.warning, .critical],
-                queue: DispatchQueue.global(qos: .utility)
-            )
-            self.memoryPressureSource = source
-            source.setEventHandler { [weak self] in
-                self?.clear(for: nil)
-            }
-            source.resume()
-        }
-
-        deinit {
-            memoryPressureSource.cancel()
-        }
-
-        private static func estimatedImageBytes(_ image: CGImage) -> Int {
-            let (bytes, overflow) = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
-            if overflow || bytes <= 0 {
-                let (fallbackPixels, pixelOverflow) = image.width.multipliedReportingOverflow(by: image.height)
-                guard !pixelOverflow else { return Int.max / 4 }
-                let (fallbackBytes, byteOverflow) = fallbackPixels.multipliedReportingOverflow(by: 4)
-                return byteOverflow ? Int.max / 4 : fallbackBytes
-            }
-            return bytes
-        }
-
-        /// Counts each cached blurred bitmap plus each distinct retained source image once.
-        private static func totalRetainedBytes(_ entries: [Entry]) -> Int {
-            var total = 0
-            var seenSources: Set<ObjectIdentifier> = []
-            for entry in entries {
-                total = total.addingReportingOverflow(entry.blurredBytes).overflow
-                    ? Int.max
-                    : total + entry.blurredBytes
-                if seenSources.insert(entry.sourceIdentifier).inserted {
-                    total = total.addingReportingOverflow(entry.sourceBytes).overflow
-                        ? Int.max
-                        : total + entry.sourceBytes
-                }
-            }
-            return total
-        }
-
-        private static func trim(_ state: inout State) {
-            if state.entries.count > Self.maxEntries {
-                state.entries.removeFirst(state.entries.count - Self.maxEntries)
-            }
-            // Enforce byte budget while keeping at least the most recent entry so
-            // dragging a single large (e.g. 5K) image still hits the interactive cache.
-            while state.entries.count > 1 && totalRetainedBytes(state.entries) > state.maxBytes {
-                state.entries.removeFirst()
-            }
-        }
-
-        func cachedImage(for sourceImage: CGImage, blockSize: CGFloat, mode: RedactionMode) -> CGImage? {
-            stateLock.withLock { state in
-                guard let index = state.entries.firstIndex(where: {
-                    $0.sourceImage === sourceImage
-                        && $0.sourceWidth == sourceImage.width
-                        && $0.sourceHeight == sourceImage.height
-                        && $0.blockSize == blockSize
-                        && $0.mode == mode
-                }) else {
-                    return nil
-                }
-                let entry = state.entries.remove(at: index)
-                state.entries.append(entry)
-                return entry.blurredImage
-            }
-        }
-
-        func beginPrewarmIfNeeded(
-            for sourceImage: CGImage,
-            blockSize: CGFloat,
-            mode: RedactionMode
-        ) -> PrewarmTicket? {
-            stateLock.withLock { state in
-                let alreadyCached = state.entries.contains {
-                    $0.sourceImage === sourceImage
-                        && $0.sourceWidth == sourceImage.width
-                        && $0.sourceHeight == sourceImage.height
-                        && $0.blockSize == blockSize
-                        && $0.mode == mode
-                }
-                guard !alreadyCached else { return nil }
-                let key = PrewarmKey(
-                    sourceIdentifier: ObjectIdentifier(sourceImage),
-                    blockSize: blockSize,
-                    mode: mode
-                )
-                guard state.inFlightPrewarms[key] == nil else { return nil }
-                let ticket = PrewarmTicket(key: key)
-                state.inFlightPrewarms[key] = ticket
-                return ticket
-            }
-        }
-
-        func finishPrewarm(_ ticket: PrewarmTicket) {
-            stateLock.withLock { state in
-                guard state.inFlightPrewarms[ticket.key] === ticket else { return }
-                state.inFlightPrewarms.removeValue(forKey: ticket.key)
-            }
-        }
-
-        func store(
-            _ blurredImage: CGImage,
-            for sourceImage: CGImage,
-            blockSize: CGFloat,
-            mode: RedactionMode,
-            ticket: PrewarmTicket? = nil
-        ) {
-            let blurredBytes = Self.estimatedImageBytes(blurredImage)
-            let sourceBytes = Self.estimatedImageBytes(sourceImage)
-            stateLock.withLock { state in
-                if let ticket, state.inFlightPrewarms[ticket.key] !== ticket {
-                    return
-                }
-                state.entries.removeAll {
-                    $0.sourceImage === sourceImage
-                        && $0.sourceWidth == sourceImage.width
-                        && $0.sourceHeight == sourceImage.height
-                        && $0.blockSize == blockSize
-                        && $0.mode == mode
-                }
-                state.entries.append(Entry(
-                    sourceIdentifier: ObjectIdentifier(sourceImage),
-                    sourceImage: sourceImage,
-                    sourceWidth: sourceImage.width,
-                    sourceHeight: sourceImage.height,
-                    blockSize: blockSize,
-                    mode: mode,
-                    blurredImage: blurredImage,
-                    blurredBytes: blurredBytes,
-                    sourceBytes: sourceBytes
-                ))
-                Self.trim(&state)
-            }
-        }
-
-        func clear(for sourceImage: CGImage?) {
-            clear(sourceIdentifier: sourceImage.map(ObjectIdentifier.init))
-        }
-
-        func clear(sourceIdentifier: ObjectIdentifier?) {
-            stateLock.withLock { state in
-                guard let sourceIdentifier else {
-                    state.entries.removeAll()
-                    state.inFlightPrewarms.removeAll()
-                    return
-                }
-                state.entries.removeAll { $0.sourceIdentifier == sourceIdentifier }
-                for key in state.inFlightPrewarms.keys where key.sourceIdentifier == sourceIdentifier {
-                    state.inFlightPrewarms.removeValue(forKey: key)
-                }
-            }
-        }
-
-        var count: Int {
-            stateLock.withLock { $0.entries.count }
-        }
-
-        var totalBytes: Int {
-            stateLock.withLock { Self.totalRetainedBytes($0.entries) }
-        }
-
-        var maxBytes: Int {
-            get { stateLock.withLock { $0.maxBytes } }
-            set {
-                stateLock.withLock { state in
-                    state.maxBytes = max(1, newValue)
-                    Self.trim(&state)
-                }
-            }
-        }
-    }
-
-    private struct CacheEntry {
-        // Retain the matched source CGImage so its address cannot be reused by a
-        // different CGImage (eliminates ABA cache collisions). `copy()` creates a
-        // fresh PixelateObject with `cachedRedacted = nil`, so undo snapshots
-        // never retain source or redacted images.
-        let sourceImage: CGImage
-        let cropRect: CGRect
+    private struct RedactedCache {
+        let source: CGImage
+        let rect: CGRect
         let blockSize: CGFloat
         let mode: RedactionMode
         let image: CGImage
     }
-
-    private struct AlphaSample {
-        weak var source: CGImage?
-        var empty: CGRect = .null
-        var visible: (first: CGPoint, last: CGPoint)?
-    }
-
-    private struct CacheState {
-        var cachedRedacted: CacheEntry?
-        var alpha = AlphaSample()
-        /// Transient quantized local preview used only while scrubbing the intensity
-        /// slider. Kept strictly separate from `cachedRedacted` so approximate
-        /// previews can never leak into `copyForRendering()` or final exports.
-        var sliderPreviewCache: CacheEntry?
-        var blurFilterInvocationCount = 0
-        var pixelateFilterInvocationCount = 0
-    }
-
-    public let id = ObjectID()
-    internal let spatialTag = AnnotationMutationTracker.allocateTag()
-    private let _mutationRevision = Atomic<UInt64>(0)
-    internal var lastCapturedDragSessionID: UInt64 = 0
-
-    internal var mutationRevision: UInt64 {
-        _mutationRevision.load(ordering: .relaxed)
-    }
-
-    @inline(__always)
-    private func willMutate() {
-        AnnotationMutationTracker.willMutate(self)
-    }
-
-    @inline(__always)
-    private func didMutate() {
-        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
-        AnnotationMutationTracker.didMutate(tag: spatialTag)
-    }
-
-    public var style: StrokeStyle {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var rect: CGRect {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var blockSize: CGFloat = 12 {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var mode: RedactionMode {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    /// Optional per-instance test seam for simulating `makeRedactedImage` failures
-    /// without mutating global state across concurrent test suites.
-    internal var redactedImageFactoryForTesting: (@Sendable (CGImage, CGFloat, RedactionMode, Int) -> CGImage?)?
-    private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
         self.rect = rect
@@ -343,106 +61,6 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         ctx.restoreGState()
     }
 
-    internal var cachedRedactedImage: CGImage? {
-        cacheLock.withLock { $0.cachedRedacted?.image }
-    }
-
-    internal var cachedCropRect: CGRect? {
-        cacheLock.withLock { $0.cachedRedacted?.cropRect }
-    }
-
-    internal var blurFilterInvocationCount: Int {
-        cacheLock.withLock { $0.blurFilterInvocationCount }
-    }
-
-    internal var pixelateFilterInvocationCount: Int {
-        cacheLock.withLock { $0.pixelateFilterInvocationCount }
-    }
-
-    /// A solid redaction can outlive its last filtered crop without ever rendering it again.
-    public func releaseCachedSourceImage(_ sourceImage: CGImage) {
-        cacheLock.withLock { state in
-            if state.cachedRedacted?.sourceImage === sourceImage {
-                state.cachedRedacted = nil
-            }
-            if state.sliderPreviewCache?.sourceImage === sourceImage {
-                state.sliderPreviewCache = nil
-            }
-        }
-    }
-
-    public static func clearInteractiveBlurCache(for sourceImage: CGImage? = nil) {
-        preblurredCache.clear(for: sourceImage)
-    }
-
-    public static func clearInteractiveBlurCache(sourceIdentifier: ObjectIdentifier) {
-        preblurredCache.clear(sourceIdentifier: sourceIdentifier)
-    }
-
-    /// Asynchronously pre-warms the full-source interactive redaction backdrop
-    /// off the main thread for `.blur` or `.pixelate` so the first frame of a
-    /// drag or resize never stalls the UI thread.
-    public static func prewarmInteractiveCache(
-        for sourceImage: CGImage,
-        blockSize: CGFloat,
-        mode: RedactionMode
-    ) {
-        prewarmInteractiveCache(for: sourceImage, blockSize: blockSize, mode: mode, on: prewarmQueue)
-    }
-
-    static func prewarmInteractiveCache(
-        for sourceImage: CGImage,
-        blockSize: CGFloat,
-        mode: RedactionMode,
-        on queue: DispatchQueue
-    ) {
-        guard mode == .blur || mode == .pixelate else { return }
-        guard let ticket = preblurredCache.beginPrewarmIfNeeded(
-            for: sourceImage,
-            blockSize: blockSize,
-            mode: mode
-        ) else {
-            return
-        }
-        queue.async {
-            defer { preblurredCache.finishPrewarm(ticket) }
-            guard let generated = makeRedactedImage(from: sourceImage, blockSize: blockSize, mode: mode) else {
-                return
-            }
-            preblurredCache.store(
-                generated,
-                for: sourceImage,
-                blockSize: blockSize,
-                mode: mode,
-                ticket: ticket
-            )
-        }
-    }
-
-    internal static var interactiveBlurCacheCount: Int {
-        preblurredCache.count
-    }
-
-    internal static var maxInteractiveBlurCacheEntries: Int {
-        PreblurredCache.maxEntries
-    }
-
-    internal static var interactiveBlurCacheBytes: Int {
-        preblurredCache.totalBytes
-    }
-
-    internal static var maxInteractiveBlurCacheBytes: Int {
-        get { preblurredCache.maxBytes }
-        set { preblurredCache.maxBytes = newValue }
-    }
-
-    /// Quantizes continuous intensity-slider scrubbing to coarse steps so small
-    /// intermediate slider ticks reuse the local preview without running
-    /// blur on every tick.
-    internal static func quantizedInteractiveSliderBlockSize(_ blockSize: CGFloat) -> CGFloat {
-        max(4, (blockSize / 4).rounded() * 4)
-    }
-
     internal static func normalizedCropRect(_ rect: CGRect, imageBounds: CGRect) -> CGRect {
         let clipped = rect.standardized.intersection(imageBounds)
         guard !clipped.isEmpty, imageBounds.width >= 1, imageBounds.height >= 1 else {
@@ -458,12 +76,7 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
     /// Apply the selected redaction filter on the source image region.
     /// `rect` is in image coordinates (top-left origin, matching source image pixel dimensions).
     /// The CGContext is assumed to be in a flipped coordinate system (isFlipped NSView).
-    public func renderWithSource(
-        in ctx: CGContext,
-        sourceImage: CGImage,
-        isInteractive: Bool = false,
-        isAdjustingIntensity: Bool = false
-    ) {
+    public func renderWithSource(in ctx: CGContext, sourceImage: CGImage) {
         guard rect.width > 0, rect.height > 0 else { return }
 
         if mode == .solid {
@@ -471,170 +84,42 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
             return
         }
 
-        // Redaction bounds already use source-image pixel coordinates with a top-left origin.
-        // Normalize to integer pixels so sub-pixel jitter during interactive drags/zooms
-        // does not repeatedly invalidate the cache.
-        let imageBounds = CGRect(
-            x: 0,
-            y: 0,
-            width: CGFloat(sourceImage.width),
-            height: CGFloat(sourceImage.height)
-        )
-        let cropRect = Self.normalizedCropRect(rect, imageBounds: imageBounds)
-        guard !cropRect.isEmpty else { return }
+        let bounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        let crop = Self.normalizedCropRect(rect, imageBounds: bounds)
+        guard !crop.isEmpty else { return }
 
-        if isAdjustingIntensity && mode == .blur {
-            let previewBlockSize = Self.quantizedInteractiveSliderBlockSize(blockSize)
-            let previewImage: CGImage?
-            if let cached = cacheLock.withLock({ $0.sliderPreviewCache }),
-               cached.sourceImage === sourceImage,
-               cached.cropRect == cropRect,
-               cached.blockSize == previewBlockSize,
-               cached.mode == .blur {
-                previewImage = cached.image
-            } else if let cropped = sourceImage.cropping(to: cropRect),
-                      let generated = makeRedactedImageForInstance(
-                          from: cropped,
-                          blockSize: previewBlockSize,
-                          mode: .blur,
-                          maxWorkDivisor: 8
-                      ) {
-                let entry = CacheEntry(
-                    sourceImage: sourceImage,
-                    cropRect: cropRect,
-                    blockSize: previewBlockSize,
-                    mode: .blur,
-                    image: generated
-                )
-                cacheLock.withLock { state in
-                    state.blurFilterInvocationCount += 1
-                    state.sliderPreviewCache = entry
-                }
-                previewImage = generated
-            } else {
-                previewImage = nil
-            }
-            guard let previewImage else {
-                drawFailClosedSolidBlock(in: cropRect, context: ctx)
-                return
-            }
-            draw(previewImage, in: cropRect, context: ctx)
-            return
-        }
-
-        if isInteractive && (mode == .blur || mode == .pixelate) {
-            // A shared full-image preview may cover a clear crop. Opaque formats never need this check.
-            switch sourceImage.alphaInfo {
-            case .none, .noneSkipFirst, .noneSkipLast: break
-            default:
-                guard hasVisiblePixels(in: cropRect, source: sourceImage) else { return }
-            }
-            let preRedacted: CGImage?
-            if let cachedFull = Self.preblurredCache.cachedImage(
-                for: sourceImage,
-                blockSize: blockSize,
-                mode: mode
-            ) {
-                preRedacted = cachedFull
-            } else if let generated = makeRedactedImageForInstance(from: sourceImage, blockSize: blockSize, mode: mode) {
-                cacheLock.withLock { state in
-                    if mode == .blur {
-                        state.blurFilterInvocationCount += 1
-                    } else {
-                        state.pixelateFilterInvocationCount += 1
-                    }
-                }
-                Self.preblurredCache.store(generated, for: sourceImage, blockSize: blockSize, mode: mode)
-                preRedacted = generated
-            } else {
-                preRedacted = nil
-            }
-            if let preRedacted {
-                drawClippedFullImage(
-                    preRedacted,
-                    imageBounds: imageBounds,
-                    clippedTo: cropRect,
-                    interpolation: mode == .pixelate ? .none : .high,
-                    context: ctx
-                )
-                return
-            }
-        }
-
-        let redacted: CGImage?
-        if let cached = cacheLock.withLock({ $0.cachedRedacted }),
-           cached.sourceImage === sourceImage,
-           cached.cropRect == cropRect,
-           cached.blockSize == blockSize,
-           cached.mode == mode {
-            cacheLock.withLock { $0.sliderPreviewCache = nil }
-            redacted = cached.image
-        } else if let cropped = sourceImage.cropping(to: cropRect),
-                  let generated = makeRedactedImageForInstance(from: cropped, blockSize: blockSize, mode: mode) {
-            let entry = CacheEntry(
-                sourceImage: sourceImage,
-                cropRect: cropRect,
-                blockSize: blockSize,
-                mode: mode,
-                image: generated
-            )
-            cacheLock.withLock { state in
-                if mode == .blur {
-                    state.blurFilterInvocationCount += 1
-                } else if mode == .pixelate {
-                    state.pixelateFilterInvocationCount += 1
-                }
-                state.cachedRedacted = entry
-                state.sliderPreviewCache = nil
-            }
-            redacted = generated
-        } else {
-            redacted = nil
-        }
-
-        guard let redacted else {
-            drawFailClosedSolidBlock(in: cropRect, context: ctx)
-            return
-        }
-        draw(redacted, in: cropRect, context: ctx)
-    }
-
-    private func drawFailClosedSolidBlock(in cropRect: CGRect, context ctx: CGContext) {
+        // Flatten transparent pixels and keep the original concealed if filtering fails.
         ctx.saveGState()
-        ctx.setBlendMode(.normal)
-        ctx.setAlpha(1.0)
-        ctx.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
-        ctx.fill(cropRect)
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        ctx.fill(crop)
+        if let redacted = redactedImage(from: sourceImage, in: crop) {
+            draw(redacted, in: crop, context: ctx)
+        }
         ctx.restoreGState()
     }
 
-    private func makeRedactedImageForInstance(
-        from image: CGImage,
-        blockSize: CGFloat,
-        mode: RedactionMode,
-        maxWorkDivisor: Int = 4
-    ) -> CGImage? {
-        if let factory = redactedImageFactoryForTesting {
-            return factory(image, blockSize, mode, maxWorkDivisor)
+    private func redactedImage(from source: CGImage, in rect: CGRect) -> CGImage? {
+        if let cache, cache.source === source, cache.rect == rect, cache.blockSize == blockSize, cache.mode == mode {
+            return cache.image
         }
-        return Self.makeRedactedImage(from: image, blockSize: blockSize, mode: mode, maxWorkDivisor: maxWorkDivisor)
+        guard let cropped = source.cropping(to: rect),
+              let image = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode) else { return nil }
+        cache = RedactedCache(source: source, rect: rect, blockSize: blockSize, mode: mode, image: image)
+        return image
     }
 
     private static func makeRedactedImage(
         from image: CGImage,
         blockSize: CGFloat,
-        mode: RedactionMode,
-        maxWorkDivisor: Int = 4
+        mode: RedactionMode
     ) -> CGImage? {
         switch mode {
         case .pixelate:
-            makeChunkyImage(from: image, blockSize: blockSize)
+            makePixelatedImage(from: image, blockSize: blockSize)
         case .blur:
             // Pixelating first leaves only block averages, so the blur can't be undone to reveal text.
-            // Blur directly at a downsampled working size (<= 1/4 full resolution) using Accelerate
-            // vImage separable Gaussian convolution (zero GPU/CIContext round-trip); `draw(_:in:context:)`
-            // stretches it smoothly with `.high` quality.
-            makeBlurredImage(from: image, blockSize: blockSize, maxWorkDivisor: maxWorkDivisor)
+            makePixelatedImage(from: image, blockSize: blockSize)
+                .flatMap { makeBlurredImage(from: $0, radius: max(4, blockSize * 0.9)) }
         case .solid:
             nil
         }
@@ -649,341 +134,72 @@ public final class PixelateObject: AnnotationObject, TrackedAnnotationObject, @u
         ctx.restoreGState()
     }
 
-    private func drawClippedFullImage(
-        _ fullImage: CGImage,
-        imageBounds: CGRect,
-        clippedTo cropRect: CGRect,
-        interpolation: CGInterpolationQuality,
-        context ctx: CGContext
-    ) {
-        ctx.saveGState()
-        ctx.clip(to: cropRect)
-        ctx.interpolationQuality = interpolation
-        ctx.translateBy(x: imageBounds.minX, y: imageBounds.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(fullImage, in: CGRect(origin: .zero, size: imageBounds.size))
-        ctx.restoreGState()
-    }
-
-    // Remember both ends of a stroke so dragging off either edge keeps the other hit.
-    // Moving over empty space only requires testing the newly exposed edges.
-    private func hasVisiblePixels(in crop: CGRect, source: CGImage) -> Bool {
-        var sample = cacheLock.withLock { $0.alpha }
-        if sample.source !== source { sample = AlphaSample(source: source) }
-        if let ink = sample.visible, crop.contains(ink.first) || crop.contains(ink.last) { return true }
-        if sample.empty.contains(crop) { return false }
-
-        let clear = crop.intersection(sample.empty)
-        let strips = clear.isEmpty ? [crop] : [
-            CGRect(x: crop.minX, y: crop.minY, width: crop.width, height: clear.minY - crop.minY),
-            CGRect(x: crop.minX, y: clear.maxY, width: crop.width, height: crop.maxY - clear.maxY),
-            CGRect(x: crop.minX, y: clear.minY, width: clear.minX - crop.minX, height: clear.height),
-            CGRect(x: clear.maxX, y: clear.minY, width: crop.maxX - clear.maxX, height: clear.height),
-        ]
-        for strip in strips where !strip.isEmpty {
-            guard let image = source.cropping(to: strip) else { return true }
-            let visible = Self.containsVisiblePixels(image) { first, last in
-                func offset(_ p: CGPoint) -> CGPoint { CGPoint(x: strip.minX + p.x, y: strip.minY + p.y) }
-                sample.visible = (offset(first), offset(last))
-            }
-            if visible {
-                cacheLock.withLock { [sample] in $0.alpha = sample }
-                return true
-            }
-        }
-        sample.empty = crop
-        cacheLock.withLock { [sample] in $0.alpha = sample }
-        return false
-    }
-
-    // Downsampling can miss every stroke. Check the original at 1:1 in bounded strips,
-    // stopping at the first nonempty one and failing closed if the check is unavailable.
-    private static func containsVisiblePixels(_ image: CGImage, onHit: ((CGPoint, CGPoint) -> Void)? = nil) -> Bool {
-        let width = image.width
-        let rows = min(image.height, max(1, 65_536 / width))
-        guard let alpha = CGContext(
-            data: nil, width: width, height: rows, bitsPerComponent: 8, bytesPerRow: width,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
-        ), let data = alpha.data else { return true }
-        alpha.setBlendMode(.copy)
-        alpha.interpolationQuality = .none
-        let clear = [UInt8](repeating: 0, count: rows * width)
-        for y in stride(from: 0, to: image.height, by: rows) {
-            // The first row in memory is the top row of the cropped source.
-            alpha.draw(image, in: CGRect(x: 0, y: rows + y - image.height, width: width, height: image.height))
-            guard memcmp(data, clear, clear.count) != 0 else { continue }
-            if let onHit {
-                let bytes = UnsafeRawBufferPointer(start: data, count: clear.count)
-                if let first = bytes.firstIndex(where: { $0 != 0 }), let last = bytes.lastIndex(where: { $0 != 0 }) {
-                    func location(_ index: Int) -> CGPoint { CGPoint(x: index % width, y: y + index / width) }
-                    onHit(location(first), location(last))
-                }
-            }
-            return true
-        }
-        return false
-    }
-
-    /// Downsamples `image` directly into `chunkyCtx` (or returns raw RGBA8 buffer)
-    /// without allocating an intermediate `CGImage` or extra zero-filled buffers.
-    private static func makeChunkyContext(from image: CGImage, blockSize: CGFloat) -> (ctx: CGContext, width: Int, height: Int)? {
+    private static func makePixelatedImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
         let block = max(4, Int(blockSize.rounded()))
         let tinyWidth = max(1, image.width / block)
         let tinyHeight = max(1, image.height / block)
-        let chunkyWidth = max(1, tinyWidth / 2)
-        let chunkyHeight = max(1, tinyHeight / 2)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
 
-        func finish(_ context: CGContext) -> (ctx: CGContext, width: Int, height: Int)? {
-            guard let data = context.data else { return nil }
-            let pixels = UnsafeBufferPointer(
-                start: data.assumingMemoryBound(to: UInt32.self), count: chunkyWidth * chunkyHeight
-            )
-            // The canvas draws the filter and source in separate layers. Transparent filter
-            // pixels would show the original text even with a copy blend on the overlay.
-            if pixels.contains(where: { $0 != 0 }) || containsVisiblePixels(image) {
-                context.setBlendMode(.destinationOver)
-                context.setFillColor(CGColor(gray: 0, alpha: 1))
-                context.fill(CGRect(x: 0, y: 0, width: chunkyWidth, height: chunkyHeight))
-            }
-            return (context, chunkyWidth, chunkyHeight)
-        }
-
-        if chunkyWidth == tinyWidth && chunkyHeight == tinyHeight {
-            guard let ctx = CGContext(
-                data: nil,
-                width: tinyWidth,
-                height: tinyHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: tinyWidth * 4,
-                space: Self.deviceRGB,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else { return nil }
-            ctx.interpolationQuality = .low
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: tinyWidth, height: tinyHeight))
-            return finish(ctx)
-        }
-
-        let tinyBytesPerRow = tinyWidth * 4
-        let tinyRaw = UnsafeMutableRawPointer.allocate(byteCount: tinyBytesPerRow * tinyHeight, alignment: 16)
-        defer { tinyRaw.deallocate() }
-
-        guard let tinyCtx = CGContext(
-            data: tinyRaw,
+        guard let downsampledContext = CGContext(
+            data: nil,
             width: tinyWidth,
             height: tinyHeight,
             bitsPerComponent: 8,
-            bytesPerRow: tinyBytesPerRow,
-            space: Self.deviceRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
         ) else { return nil }
-        tinyCtx.setBlendMode(.copy)
-        tinyCtx.interpolationQuality = .low
-        tinyCtx.draw(image, in: CGRect(x: 0, y: 0, width: tinyWidth, height: tinyHeight))
+        downsampledContext.interpolationQuality = .low
+        downsampledContext.draw(image, in: CGRect(x: 0, y: 0, width: tinyWidth, height: tinyHeight))
+        guard let downsampled = downsampledContext.makeImage() else { return nil }
 
-        let chunkyBytesPerRow = chunkyWidth * 4
-        guard let chunkyCtx = CGContext(
+        let chunkyWidth = max(1, tinyWidth / 2)
+        let chunkyHeight = max(1, tinyHeight / 2)
+        guard let chunkyContext = CGContext(
             data: nil,
             width: chunkyWidth,
             height: chunkyHeight,
             bitsPerComponent: 8,
-            bytesPerRow: chunkyBytesPerRow,
-            space: Self.deviceRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let dstRaw = chunkyCtx.data else { return nil }
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        chunkyContext.interpolationQuality = .low
+        chunkyContext.draw(downsampled, in: CGRect(x: 0, y: 0, width: chunkyWidth, height: chunkyHeight))
+        guard let chunky = chunkyContext.makeImage() else { return nil }
 
-        if tinyWidth == chunkyWidth * 2 && tinyHeight == chunkyHeight * 2 {
-            let src = tinyRaw.assumingMemoryBound(to: UInt8.self)
-            let dst = dstRaw.assumingMemoryBound(to: UInt8.self)
-            for y in 0..<chunkyHeight {
-                let row0 = src.advanced(by: (y &* 2) &* tinyBytesPerRow)
-                let row1 = row0.advanced(by: tinyBytesPerRow)
-                let outRow = dst.advanced(by: y &* chunkyBytesPerRow)
-                for x in 0..<chunkyWidth {
-                    let s0 = x &* 8
-                    let s1 = s0 &+ 4
-                    let d = x &* 4
-                    outRow[d] = UInt8((Int(row0[s0]) &+ Int(row0[s1]) &+ Int(row1[s0]) &+ Int(row1[s1]) &+ 2) >> 2)
-                    outRow[d &+ 1] = UInt8((Int(row0[s0 &+ 1]) &+ Int(row0[s1 &+ 1]) &+ Int(row1[s0 &+ 1]) &+ Int(row1[s1 &+ 1]) &+ 2) >> 2)
-                    outRow[d &+ 2] = UInt8((Int(row0[s0 &+ 2]) &+ Int(row0[s1 &+ 2]) &+ Int(row1[s0 &+ 2]) &+ Int(row1[s1 &+ 2]) &+ 2) >> 2)
-                    outRow[d &+ 3] = UInt8((Int(row0[s0 &+ 3]) &+ Int(row0[s1 &+ 3]) &+ Int(row1[s0 &+ 3]) &+ Int(row1[s1 &+ 3]) &+ 2) >> 2)
-                }
-            }
-        } else {
-            var srcV = vImage_Buffer(
-                data: tinyRaw,
-                height: vImagePixelCount(tinyHeight),
-                width: vImagePixelCount(tinyWidth),
-                rowBytes: tinyBytesPerRow
-            )
-            var dstV = vImage_Buffer(
-                data: dstRaw,
-                height: vImagePixelCount(chunkyHeight),
-                width: vImagePixelCount(chunkyWidth),
-                rowBytes: chunkyBytesPerRow
-            )
-            guard vImageScale_ARGB8888(&srcV, &dstV, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError else {
-                return nil
-            }
-        }
-
-        return finish(chunkyCtx)
-    }
-
-    private static func makeChunkyImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
-        guard let chunky = makeChunkyContext(from: image, blockSize: blockSize) else { return nil }
-        return chunky.ctx.makeImage()
-    }
-
-    private static func makeBlurredImage(
-        from image: CGImage,
-        blockSize: CGFloat,
-        maxWorkDivisor: Int = 4
-    ) -> CGImage? {
-        guard let chunky = makeChunkyContext(from: image, blockSize: blockSize),
-              let chunkyData = chunky.ctx.data else { return nil }
-        if chunky.width <= 1 && chunky.height <= 1 {
-            return chunky.ctx.makeImage()
-        }
-
-        // Work at <= 1/maxWorkDivisor of full resolution (and <= 4× chunky resolution, i.e. 4 samples per block)
-        // so the blur processes 16×–600× fewer pixels while preserving smooth edges.
-        let divisor = max(1, maxWorkDivisor)
-        let maxDownsampledWidth = max(chunky.width, min(image.width, (image.width + divisor - 1) / divisor))
-        let maxDownsampledHeight = max(chunky.height, min(image.height, (image.height + divisor - 1) / divisor))
-        let workWidth = min(maxDownsampledWidth, chunky.width * 4)
-        let workHeight = min(maxDownsampledHeight, chunky.height * 4)
-
-        let fullRadius = max(4, blockSize * 0.9)
-        let scaleX = CGFloat(workWidth) / CGFloat(image.width)
-        let scaleY = CGFloat(workHeight) / CGFloat(image.height)
-        let scaledRadius = max(0.5, fullRadius * min(scaleX, scaleY))
-
-        let workBytesPerRow = workWidth * 4
-        guard let workCtx = CGContext(
+        guard let outputContext = CGContext(
             data: nil,
-            width: workWidth,
-            height: workHeight,
+            width: max(1, image.width),
+            height: max(1, image.height),
             bitsPerComponent: 8,
-            bytesPerRow: workBytesPerRow,
-            space: Self.deviceRGB,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ), let workData = workCtx.data else {
-            return nil
-        }
-
-        // Nearest-neighbor upscale from chunky grid into work buffer (matches CIImage.samplingNearest()).
-        let dstPixels = workData.assumingMemoryBound(to: UInt32.self)
-        let srcPixels = chunkyData.assumingMemoryBound(to: UInt32.self)
-        var xMap = [Int](repeating: 0, count: workWidth)
-        let invScaleX = Double(chunky.width) / Double(workWidth)
-        for x in 0..<workWidth {
-            xMap[x] = min(chunky.width - 1, Int((Double(x) + 0.5) * invScaleX))
-        }
-        let invScaleY = Double(chunky.height) / Double(workHeight)
-        for y in 0..<workHeight {
-            let sy = min(chunky.height - 1, Int((Double(y) + 0.5) * invScaleY))
-            let srcRowOffset = sy &* chunky.width
-            let dstRowOffset = y &* workWidth
-            for x in 0..<workWidth {
-                dstPixels[dstRowOffset &+ x] = srcPixels[srcRowOffset &+ xMap[x]]
-            }
-        }
-
-        // O(1)-per-pixel 3-pass vImageBoxConvolve_ARGB8888 (Peter Kovesi exact variance-matched
-        // Gaussian approximation): combines horizontal+vertical passes in a single NEON call per pass
-        // with `kvImageEdgeExtend` (no dark fringes) and zero GPU/CIContext round-trip.
-        let boxSizes = Self.gaussianBoxSizes(sigma: Double(scaledRadius))
-        let tempByteCount = workBytesPerRow * workHeight
-        let tempRaw = UnsafeMutableRawPointer.allocate(byteCount: tempByteCount, alignment: 16)
-        defer { tempRaw.deallocate() }
-
-        var bgColor: [UInt8] = [0, 0, 0, 0]
-        let flags = vImage_Flags(kvImageEdgeExtend)
-        var workV = vImage_Buffer(
-            data: workData,
-            height: vImagePixelCount(workHeight),
-            width: vImagePixelCount(workWidth),
-            rowBytes: workBytesPerRow
-        )
-        var tempV = vImage_Buffer(
-            data: tempRaw,
-            height: vImagePixelCount(workHeight),
-            width: vImagePixelCount(workWidth),
-            rowBytes: workBytesPerRow
-        )
-
-        let maxK = max(boxSizes.0, max(boxSizes.1, boxSizes.2))
-        let scratchSize = max(0, vImageBoxConvolve_ARGB8888(
-            &workV, &tempV, nil, 0, 0, maxK, maxK, &bgColor,
-            flags | vImage_Flags(kvImageGetTempBufferSize)
-        ))
-        let scratchBuf = scratchSize > 0 ? UnsafeMutableRawPointer.allocate(byteCount: scratchSize, alignment: 16) : nil
-        defer { scratchBuf?.deallocate() }
-
-        // Pass 1: work -> temp, Pass 2: temp -> work, Pass 3: work -> temp, then copy temp -> work
-        // (or if Pass 3 is 1×1 identity, stop after Pass 2 directly in work!).
-        guard vImageBoxConvolve_ARGB8888(&workV, &tempV, scratchBuf, 0, 0, boxSizes.0, boxSizes.0, &bgColor, flags) == kvImageNoError,
-              vImageBoxConvolve_ARGB8888(&tempV, &workV, scratchBuf, 0, 0, boxSizes.1, boxSizes.1, &bgColor, flags) == kvImageNoError else {
-            return nil
-        }
-        if boxSizes.2 > 1 {
-            guard vImageBoxConvolve_ARGB8888(&workV, &tempV, scratchBuf, 0, 0, boxSizes.2, boxSizes.2, &bgColor, flags) == kvImageNoError else {
-                return nil
-            }
-            memcpy(workData, tempRaw, tempByteCount)
-        }
-        return workCtx.makeImage()
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        outputContext.interpolationQuality = .none
+        outputContext.draw(chunky, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return outputContext.makeImage()
     }
 
-    /// Computes 3 odd box kernel widths whose combined variance matches a Gaussian of `sigma`.
-    private static func gaussianBoxSizes(sigma: Double) -> (UInt32, UInt32, UInt32) {
-        let s = max(0.5, sigma)
-        let n = 3.0
-        let wIdeal = sqrt((12.0 * s * s / n) + 1.0)
-        var wl = Int(floor(wIdeal))
-        if wl % 2 == 0 { wl -= 1 }
-        wl = max(1, wl)
-        let wu = wl + 2
-        let mIdeal = (12.0 * s * s - n * Double(wl * wl) - 4.0 * n * Double(wl) - 3.0 * n) / (-4.0 * Double(wl) - 4.0)
-        let m = max(0, min(3, Int(mIdeal.rounded())))
-        let k0 = UInt32(0 < m ? wl : wu)
-        let k1 = UInt32(1 < m ? wl : wu)
-        let k2 = UInt32(2 < m ? wl : wu)
-        // Put the smallest kernel last so a 1×1 third pass can be skipped cleanly.
-        let sorted = [k0, k1, k2].sorted(by: >)
-        return (sorted[0], sorted[1], sorted[2])
+    private static func makeBlurredImage(from image: CGImage, radius: CGFloat) -> CGImage? {
+        let ciImage = CIImage(cgImage: image)
+        let filter = CIFilter(name: "CIGaussianBlur")
+        filter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
+        filter?.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let outputImage = filter?.outputImage?.cropped(to: ciImage.extent) else { return nil }
+        return CIContext().createCGImage(outputImage, from: ciImage.extent)
     }
 
     public func move(by delta: CGSize) {
-        rect = rect.offsetBy(dx: delta.width, dy: delta.height)
+        rect.origin.x += delta.width
+        rect.origin.y += delta.height
     }
 
     public func copy() -> any AnnotationObject {
         let copy = PixelateObject(rect: rect, blockSize: blockSize, mode: mode)
         copy.style = style
-        return copy
-    }
-
-    /// Creates a snapshot for background export/drag rendering that reuses
-    /// `cachedRedacted` only when the exact cached parameters still match this
-    /// object's current geometry, `blockSize`, and `mode`. Interactive slider
-    /// previews are never copied.
-    public func copyForRendering() -> any AnnotationObject {
-        let copy = PixelateObject(rect: rect, blockSize: blockSize, mode: mode)
-        copy.style = style
-        if let exact = cacheLock.withLock({ $0.cachedRedacted }),
-           exact.blockSize == blockSize,
-           exact.mode == mode {
-            let sourceBounds = CGRect(
-                x: 0,
-                y: 0,
-                width: CGFloat(exact.sourceImage.width),
-                height: CGFloat(exact.sourceImage.height)
-            )
-            if exact.cropRect == Self.normalizedCropRect(rect, imageBounds: sourceBounds) {
-                copy.cacheLock.withLock { $0.cachedRedacted = exact }
-            }
-        }
         return copy
     }
 }

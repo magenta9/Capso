@@ -3,7 +3,6 @@ import SwiftUI
 import SharedKit
 
 struct RecordingSettingsView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: PreferencesViewModel
 
     var body: some View {
@@ -13,118 +12,129 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Cursor") {
                 SettingCard {
-                    SettingToggleRow(.showCursor, isOn: $viewModel.showCursor)
-                    SettingToggleRow(
-                        .highlightClicks,
-                        showDivider: true,
-                        isOn: $viewModel.highlightClicks
-                    )
-                    SettingToggleRow(
-                        .showKeyPressesWhileRecording,
-                        showDivider: true,
-                        isOn: $viewModel.showKeyPressesWhileRecording
-                    )
+                    SettingRow(label: "Show Cursor") {
+                        Toggle("", isOn: $viewModel.showCursor)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(label: "Highlight Clicks", sublabel: "Radial pulse on mouse click", showDivider: true) {
+                        Toggle("", isOn: $viewModel.highlightClicks)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(
+                        label: "Show Key Presses",
+                        sublabel: "KeyCastr-style overlay of keys while recording. Requires Input Monitoring. Off by default.",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.showKeyPressesWhileRecording)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    // TODO: Re-enable "Cursor Smoothing" once Bézier interpolation
+                    // of the cursor path is actually implemented in the recording
+                    // pipeline. AppSettings.cursorSmoothing is stored but never
+                    // read anywhere today.
+                    // SettingRow(label: "Cursor Smoothing", sublabel: "Bézier interpolation to reduce jitter", showDivider: true) {
+                    //     Toggle("", isOn: $viewModel.cursorSmoothing)
+                    //         .toggleStyle(.switch)
+                    //         .controlSize(.small)
+                    // }
                 }
             }
 
             SettingGroup(title: "Behavior") {
                 SettingCard {
-                    SettingRow(.recordingFPS) {
-                        Picker("Frame Rate", selection: $viewModel.recordingFPS) {
-                            Text("30 fps").tag(30)
-                            Text("60 fps").tag(60)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .frame(width: 140)
-                    }
-                    SettingToggleRow(
-                        .showCountdown,
-                        showDivider: true,
-                        isOn: $viewModel.showCountdown
-                    )
-                    SettingToggleRow(
-                        .hideDesktopIconsWhileRecording,
-                        showDivider: true,
-                        isOn: $viewModel.hideDesktopIconsWhileRecording
-                    )
-                    SettingRow(.recordingCompletion, showDivider: true) {
-                        Picker("", selection: $viewModel.recordingCompletion) {
-                            ForEach(RecordingCompletion.allCases, id: \.self) { action in
-                                Text(action.title).tag(action)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                    }
-                    SettingToggleRow(
-                        .recordingAutoCopy,
-                        showDivider: true,
-                        isOn: $viewModel.recordingAutoCopy
-                    )
-                    SettingToggleRow(
-                        .rememberLastRecordingArea,
-                        showDivider: true,
-                        isOn: $viewModel.rememberLastRecordingArea
-                    )
-                }
-            }
-
-            SettingGroup(title: "Camera PiP") {
-                SettingCard {
-                    SettingToggleRow(
-                        .cameraPiPFadeOnHover,
-                        isOn: $viewModel.cameraPiPFadeOnHover
-                    )
-                    SettingToggleRow(
-                        .cameraPiPClickThrough,
-                        showDivider: true,
-                        isOn: $viewModel.cameraPiPClickThrough
-                    )
-                }
-            }
-
-            SettingGroup(title: "Format & Quality") {
-                SettingCard {
-                    SettingRow(.recordingFormat) {
-                        Picker("", selection: $viewModel.recordingFormat) {
+                    SettingRow(label: "Recording Format") {
+                        Picker("Recording Format", selection: $viewModel.recordingFormat) {
                             Text("MP4").tag(RecordingFormat.mp4)
                             Text("GIF").tag(RecordingFormat.gif)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(width: 140)
+                        .frame(width: 155)
                     }
-                    Divider()
-                        .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
-                    VStack(alignment: .leading, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Export Quality")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.primary)
-                            Text("Sets the initial recording size. The recording toolbar remembers later choices.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                        }
-                        Picker("", selection: $viewModel.exportQuality) {
-                            Text("Maximum").tag(ExportQuality.maximum)
-                            Text("Social").tag(ExportQuality.social)
-                            Text("Web").tag(ExportQuality.web)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .settingsTarget(.item(.exportQuality))
-                    SettingRow(.recordingVideoCodec, showDivider: true) {
-                        Picker("", selection: $viewModel.recordingVideoCodec) {
-                            ForEach(VideoCodec.availableCases, id: \.self) { codec in
-                                Text(verbatim: codec.displayName).tag(codec)
+                    SettingRow(label: "Output Size", showDivider: true) {
+                        Picker("Output Size", selection: $viewModel.recordingProfile.resolution) {
+                            ForEach(viewModel.recordingFormat.resolutions, id: \.self) { resolution in
+                                Text(resolution.title).tag(resolution)
                             }
                         }
-                        .pickerStyle(.menu)
-                        .frame(width: 140)
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "Frame Rate", showDivider: true) {
+                        Picker("Frame Rate", selection: $viewModel.recordingProfile.fps) {
+                            ForEach(viewModel.recordingFormat.frameRates, id: \.self) { fps in
+                                Text(verbatim: "\(fps) fps").tag(fps)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "After Recording", showDivider: true) {
+                        Picker("After Recording", selection: $viewModel.recordingProfile.completion) {
+                            ForEach(RecordingCompletion.allCases, id: \.self) { action in
+                                Text(action.title).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 155)
+                    }
+                    SettingRow(label: "Show Countdown", sublabel: "3-second countdown before recording", showDivider: true) {
+                        Toggle("", isOn: $viewModel.showCountdown)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(label: "Hide Desktop Icons", sublabel: "Cover desktop icons with the wallpaper while recording", showDivider: true) {
+                        Toggle("", isOn: $viewModel.hideDesktopIconsWhileRecording)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(
+                        label: "Copy to Clipboard",
+                        sublabel: "Copy the finished recording as an MP4 or GIF file",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.recordingAutoCopy)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    // TODO: Re-enable the row below once its behavior is
+                    // implemented. It is stored in AppSettings but never
+                    // consumed by RecordingCoordinator:
+                    //   - dimScreenWhileRecording: dim non-captured displays
+                    // SettingRow(label: "Dim Screen While Recording", showDivider: true) {
+                    //     Toggle("", isOn: $viewModel.dimScreenWhileRecording)
+                    //         .toggleStyle(.switch)
+                    //         .controlSize(.small)
+                    // }
+                    SettingRow(label: "Remember Last Recording Area", showDivider: true) {
+                        Toggle("", isOn: $viewModel.rememberLastRecordingArea)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
+            SettingGroup(title: "Camera PiP") {
+                SettingCard {
+                    SettingRow(
+                        label: "Fade on Hover",
+                        sublabel: "Solid until you hover — then nearly transparent so you can see behind it. Stays solid in fullscreen. Recorded output matches what you see."
+                    ) {
+                        Toggle("", isOn: $viewModel.cameraPiPFadeOnHover)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(
+                        label: "Click Through PiP",
+                        sublabel: "While the pointer is over the small camera view, clicks pass through to whatever is behind it. Independent of Fade on Hover. Never applies in fullscreen.",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.cameraPiPClickThrough)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                     }
                 }
             }

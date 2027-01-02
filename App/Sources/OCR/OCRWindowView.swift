@@ -54,7 +54,7 @@ final class OCRSession {
         self.links = links
         self.regions = regions
         text = OCRContent.joinedText(regions, separator: separator)
-        state = text.isEmpty ? .empty : .ready
+        state = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .empty : .ready
     }
 }
 
@@ -90,46 +90,72 @@ struct OCRWindowView: View {
             VStack(spacing: 16) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 26))
-                    .foregroundStyle(Color(nsColor: .recoveryWarning))
+                    .foregroundStyle(.orange)
                     .accessibilityHidden(true)
-                FailureReason(message: message, alignment: .center)
+                Text(verbatim: message).multilineTextAlignment(.center).textSelection(.enabled)
                 Button("Retry", action: session.retry)
-                    .buttonStyle(RecoveryButtonStyle())
+                    .buttonStyle(.bordered)
             }
             .padding(24)
         }
     }
 }
 
-private struct OCRSourceImage: View {
+struct OCRSourceImage: View {
     let image: CGImage
     let regions: [TextRegion]
+    @State private var originalSize = false
+
+    static func fittedScale(image: CGSize, viewport: CGSize) -> CGFloat {
+        let width = viewport.width / image.width
+        let height = viewport.height / image.height
+        // A scrolling screenshot or a subtitle strip can be tens of screens tall.
+        // Keep it readable at the pane width and let the user scroll down.
+        return width > 1.5 * height ? width : min(width, height)
+    }
 
     var body: some View {
         GeometryReader { proxy in
-            let scale = min(proxy.size.width / CGFloat(image.width), proxy.size.height / CGFloat(image.height))
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .frame(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
-                .overlay {
-                    Canvas { context, _ in
-                        var outlines = Path()
-                        let transform = CGAffineTransform(scaleX: scale, y: scale)
-                        for region in regions {
-                            outlines.addRoundedRect(
-                                in: region.boundingBox.applying(transform),
-                                cornerSize: CGSize(width: 3, height: 3)
-                            )
+            let size = CGSize(width: image.width, height: image.height)
+            let fitted = Self.fittedScale(image: size, viewport: proxy.size)
+            let scale = originalSize ? 1 : fitted
+            ScrollView([.horizontal, .vertical]) {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .frame(width: size.width * scale, height: size.height * scale)
+                    .overlay {
+                        Canvas { context, _ in
+                            var outlines = Path()
+                            let transform = CGAffineTransform(scaleX: scale, y: scale)
+                            for region in regions {
+                                outlines.addRoundedRect(
+                                    in: region.boundingBox.applying(transform),
+                                    cornerSize: CGSize(width: 3, height: 3)
+                                )
+                            }
+                            context.stroke(outlines, with: .color(.blue.opacity(0.6)), lineWidth: 1)
                         }
-                        context.stroke(outlines, with: .color(.blue.opacity(0.55)), lineWidth: 1)
                     }
+                    .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+                    .onTapGesture(count: 2) { originalSize.toggle() }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if fitted < 1 || originalSize {
+                    let title = originalSize ? String(localized: "Fit") : String(localized: "Original Size")
+                    Button { originalSize.toggle() } label: {
+                        Image(systemName: originalSize ? "arrow.down.right.and.arrow.up.left" : "plus.magnifyingglass")
+                            .frame(width: 28, height: 28)
+                            .background(.regularMaterial, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(title)
+                    .accessibilityLabel(Text(title))
+                    .padding(8)
                 }
-                .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .padding(16)
-        .background(.primary.opacity(0.04))
-        .allowsHitTesting(false)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -155,32 +181,40 @@ private struct OCRTranscript: View {
             if !session.links.isEmpty {
                 linkActions
             }
-            HStack(spacing: 10) {
-                if session.onTranslate != nil {
-                    Button(action: session.translate) {
-                        Label("Translate", systemImage: "character.bubble")
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!session.canTranslate)
-                    .help(String(localized: "Translate") + " (⌘T)")
-                    Text(verbatim: "⌘T")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+            ViewThatFits(in: .horizontal) {
+                actions
+                actions.labelStyle(.titleOnly).controlSize(.small)
+                actions.labelStyle(.iconOnly)
+            }
+            .padding(12)
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 10) {
+            if session.onTranslate != nil {
+                Button(action: session.translate) {
+                    Label("Translate", systemImage: "character.bubble")
                 }
-                Spacer()
-                Text(verbatim: "⌘↩")
+                .buttonStyle(.bordered)
+                .disabled(!session.canTranslate)
+                .help(String(localized: "Translate") + " (⌘T)")
+                Text(verbatim: "⌘T")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Button(action: session.copy) {
-                    Label("Copy & Close", systemImage: "doc.on.doc")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!session.canCopy)
-                .help(String(localized: "Copy & Close") + " (⌘↩)")
             }
-            .padding(12)
+            Spacer()
+            Text(verbatim: "⌘↩")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Button(action: session.copy) {
+                Label("Copy & Close", systemImage: "doc.on.doc")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!session.canCopy)
+            .help(String(localized: "Copy & Close") + " (⌘↩)")
         }
     }
 

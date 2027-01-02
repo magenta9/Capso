@@ -13,39 +13,20 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
     /// Every item in its default order.
     public let defaultOrder: [Item]
 
-    /// Items hidden by default when resetting to defaults.
-    /// Generic empty-set encoding (`hidden(from: "") == []`, `rawHidden([]) == ""`)
-    /// remains unchanged; callers with non-empty `defaultHidden` manage one-time
-    /// initialization/migration explicitly.
-    public let defaultHidden: Set<Item>
-
-    public init(defaultOrder: [Item], defaultHidden: Set<Item> = []) {
+    public init(defaultOrder: [Item]) {
         self.defaultOrder = defaultOrder
-        self.defaultHidden = defaultHidden.intersection(defaultOrder)
-    }
-
-    /// The stored form of `defaultHidden`, in default order; empty when nothing is hidden by default.
-    public var defaultHiddenRaw: String {
-        rawHidden(defaultHidden)
     }
 
     // MARK: Order
 
     /// The items in the stored order, then any items missing from it.
     public func order(from raw: String) -> [Item] {
-        guard !raw.isEmpty else { return defaultOrder }
-        var seen = Set<Item>(minimumCapacity: defaultOrder.count)
+        var seen = Set<Item>()
         var result: [Item] = []
-        result.reserveCapacity(defaultOrder.count)
-        forEachItem(in: raw) { item in
-            if seen.insert(item).inserted {
-                result.append(item)
-            }
-        }
-        for item in defaultOrder where !seen.contains(item) {
+        for item in items(in: raw) where seen.insert(item).inserted {
             result.append(item)
         }
-        return result
+        return result + defaultOrder.filter { !seen.contains($0) }
     }
 
     /// The stored form of `order`; empty when it is the default order.
@@ -71,18 +52,12 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
 
     /// The hidden items stored in `raw`.
     public func hidden(from raw: String) -> Set<Item> {
-        guard !raw.isEmpty else { return [] }
-        var result = Set<Item>()
-        forEachItem(in: raw) { item in
-            result.insert(item)
-        }
-        return result
+        Set(items(in: raw))
     }
 
     /// The stored form of `hidden`, in default order; empty when nothing is hidden.
     public func rawHidden(_ hidden: Set<Item>) -> String {
-        guard !hidden.isEmpty else { return "" }
-        return defaultOrder.filter { hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
+        defaultOrder.filter { hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
     }
 
     /// The stored hidden list with `item` hidden or shown.
@@ -98,34 +73,9 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
 
     // MARK: Private
 
-    private func forEachItem(in raw: String, body: (Item) -> Void) {
-        let utf8 = raw.utf8
-        var start = utf8.startIndex
-        let end = utf8.endIndex
-        while start < end {
-            var comma = start
-            while comma < end && utf8[comma] != 0x2C { // ','
-                utf8.formIndex(after: &comma)
-            }
-            var tokenStart = start
-            var tokenEnd = comma
-            while tokenStart < tokenEnd && (utf8[tokenStart] == 0x20 || utf8[tokenStart] == 0x09) {
-                utf8.formIndex(after: &tokenStart)
-            }
-            while tokenEnd > tokenStart {
-                let prev = utf8.index(before: tokenEnd)
-                let b = utf8[prev]
-                if b == 0x20 || b == 0x09 {
-                    tokenEnd = prev
-                } else {
-                    break
-                }
-            }
-            if tokenStart < tokenEnd,
-               let item = Item(rawValue: String(raw[tokenStart..<tokenEnd])) {
-                body(item)
-            }
-            start = comma < end ? utf8.index(after: comma) : end
+    private func items(in raw: String) -> [Item] {
+        raw.split(separator: ",").compactMap {
+            Item(rawValue: $0.trimmingCharacters(in: .whitespaces))
         }
     }
 

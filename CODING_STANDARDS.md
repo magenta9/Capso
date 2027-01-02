@@ -1,35 +1,19 @@
-# Capso Coding Standards (Review Checklist)
+# Capso review checklist
 
-Read during diff and PR review. Mechanical checks (12-locale `.xcstrings` completeness, format specifier parity, static `String(localized:)` catalog coverage, `Info.plist` usage keys, `l10n_audit.sh` suite existence, unused local package deps, `CGEventTap` timeout recovery, and new `NSPanel` `NSHostingView` sizing) are enforced deterministically by `.github/scripts/check_guardrails.py`. Apply every rule below to modified paths.
+## Ownership and lifetimes
 
-## 1. Destructive Lifecycle & Immutable Async Snapshots
+- Keep reusable behavior in the appropriate Swift package. The App layer owns presentation, window lifecycles and product integration. Review the package graph before adding an edge.
+- Use Swift 6 actor isolation. Keep AppKit calls on the main actor. Carry immutable, sendable snapshots across suspension points. Check the active session before delivering a result.
+- On close or cancellation, detach monitors and observers, end timers, release callbacks and stop pending work. Apply equivalent protections to keyboard, menu and mouse actions.
 
-- **Verify file identity before deleting a temporary source.** Capture synchronous `lstat` identity (`device + inode + fileSize + mtime`) before spawning async delivery, discard, restart, or recovery work, and confirm both the temp source identity and a non-empty published export destination before unlinking the temporary source.
-- **Freeze an immutable snapshot before crossing an `await`.** Async exports, OCR-to-translation handoffs, and recording stop deliveries capture active endpoint/provider configuration, recording stop/export delivery options, and source display ID up front so concurrent edits, settings changes, or new selections leave in-flight jobs and their saved state intact.
-- **Preserve the failed action kind on retry.** Retrying a failed Save As re-uses the Save As path/panel rather than silently falling back to the default save directory.
-- **Audit every sibling action against in-flight async flags.** When guarding `isExporting`, `isBusy`, or `isTransformingImage`, gate cancel, discard, close, auto-close, and background reanalysis entry points alongside the primary trigger button.
+## User actions and data
 
-## 2. Session-Scoped Callbacks & Input Priority
+- Respect the event's target, active editor, confirmation sheet and countdown. Test auto-repeat and focus changes between press and release.
+- Preserve the operation, format, destination and source material when retrying an export. Recheck identity before replacing or deleting files. Validate user-selected inputs and preserve the order of open requests.
+- Keep clipboard changes tied to the user's action. Respect offline mode and configured sharing destinations. Use the [editable OCR decision](docs/adr/0001-unified-editable-ocr-window.md) for recognition changes.
 
-- **Bind async completions and global shortcuts to a session token.** Guard queued capture/scroll completions and registered shortcut handlers against the active session identity so cancelling and starting a replacement session cannot leak stale callbacks or close the new session.
-- **Suppress held-key repeats across state transitions.** When a capture/overlay control consumes a key (`Return`, `Enter`, `Escape`) that transitions phase, track consumed keys until `keyUp` so held repeats (`isARepeat`) do not bleed into the foreground app.
-- **Prioritize active countdowns and confirmation sheets on `Escape`.** Pressing `Escape` cancels an active countdown or dismisses an open confirmation sheet before exiting secondary overlay modes (teleprompter editing, PiP presentation).
-- **Validate coupled numeric drafts and state-diff writes.** Clamp external numeric text drafts to finite bounds before `Int` conversion, constrain aspect-locked axes jointly while preserving the edited axis on commit, and confirm every state variable compared in a `changed` diff is written back before triggering side effects.
+## UI and verification
 
-## 3. Localization & User-Content Boundaries
-
-- **Keep user content and external diagnostics verbatim.** Custom preset names, custom HTML template IDs/parameters, and provider error bodies (including `%`, `%@`, newlines) bypass localization and format-string interpolation; match built-in presets/templates by explicit identity rather than display name.
-- **Report real status codes only.** Preserve provider error text and surface an HTTP status code only when the response actually supplied one.
-
-## 4. Floating Panel Layout & Stable Drag Coordinates
-
-- **Measure wrapped localized text at an explicit width before pinning panel bounds.** Floating panels hosting multi-line localized text compute height at their constrained width before setting frame size so long locales (`fr`, `de`, `ru`, `pt-BR`) never clip action rows.
-- **Track drags in a stable coordinate space.** When a dragged view or floating overlay dynamically resizes or repositions during interaction, compute drag deltas in an ancestor or global coordinate space rather than the moving view's local space.
-- **Gate resting card visibility on real window/pointer focus.** Non-key floating cards must not rely solely on SwiftUI `@FocusState` to swap resting metadata (status, duration, size) for hover/action bars.
-- **Break panel callback retain cycles on teardown.** Panel and window closures that reference the panel or its coordinator capture `[weak self, weak panel]` and clear callbacks in `close()`.
-
-## 5. Refactor Test Fidelity & External File Opens
-
-- **Preserve live-path regression coverage when removing test-only APIs.** Before deleting a legacy or test-only entry point, verify its tests are not the sole coverage for still-live production behavior (background pruning, event filtering, live audio mix ramps). Migrate async tests to deterministic completion hooks rather than fixed wall-clock sleeps.
-- **Assert errors by type or localized description rather than English literals.** Verify thrown errors against enum cases, error codes, or underlying `error.localizedDescription` values so tests stay locale-independent on non-English macOS hosts.
-- **Validate external file opens asynchronously and preserve request batches.** When handling Finder/Dock/OpenPanel URLs, match formats by `UTType` conformance (aligned with `Info.plist`), reject directories and broken symlinks, verify file readability and media tracks before opening image annotation or subtitle workflows, and keep separate cold-launch open events in distinct batches rather than flattening them.
+- Measure wrapped text at the available width. Keep floating panels on the intended screen and use stable coordinates during drags. Exercise long labels, display edges and scale changes.
+- Localize interface strings, preserve typed placeholders and plural rules, and display user content verbatim. Report errors with their original error type or actual status.
+- Exercise the production event path. Wait for observable state with a deadline. Preserve the first failure when diagnosing order-dependent tests. Follow the [verification guide](docs/agents/build-and-test.md).

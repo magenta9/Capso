@@ -1,7 +1,9 @@
 import SwiftUI
 
-private final class SettingsSearchControl: NSSearchField {
-    // Keep this a window key equivalent so shortcut recorders see key events first.
+private final class SearchTextField: NSTextField {
+    var onFocusChange: ((Bool) -> Void)?
+
+    // Recorder monitors must get the first chance to consume the keystroke.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard let window, window.isKeyWindow, event.window === window,
               event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
@@ -12,84 +14,133 @@ private final class SettingsSearchControl: NSSearchField {
         currentEditor()?.selectAll(nil)
         return true
     }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        onFocusChange?(currentEditor() != nil)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        onFocusChange?(true)
+        return true
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        onFocusChange?(currentEditor() != nil)
+    }
 }
 
 struct SettingsSearchField: NSViewRepresentable {
-    let navigation: PreferencesNavigation
-    let results: () -> [SettingsSearch.Entry]
+    let query: String
+    @Binding var isFocused: Bool
+    let search: (String) -> Void
+    let move: (Int) -> Void
+    let submit: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSSearchField {
-        let field = SettingsSearchControl()
+    func makeNSView(context: Context) -> NSTextField {
+        let field = SearchTextField()
+        field.focusRingType = .none
+        field.onFocusChange = { [coordinator = context.coordinator] in
+            coordinator.parent.isFocused = $0
+        }
         let placeholder = String(localized: "Search Settings…")
         field.placeholderString = placeholder
-        field.font = .systemFont(ofSize: 12)
         field.setAccessibilityLabel(placeholder)
-        field.toolTip = placeholder + " (⌘K)"
-        field.maximumRecents = 0
-        field.sendsSearchStringImmediately = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.usesSingleLineMode = true
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.delegate = context.coordinator
-        field.target = context.coordinator
-        field.action = #selector(Coordinator.searchFieldAction(_:))
         return field
     }
 
-    func updateNSView(_ field: NSSearchField, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.parent = self
-        if field.stringValue != navigation.query, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
-            field.stringValue = navigation.query
-        }
-        if let visit = navigation.destination, coordinator.lastVisit != visit {
-            coordinator.lastVisit = visit
-            if field.currentEditor() == nil, let window = field.window, window.isKeyWindow {
-                window.makeFirstResponder(field)
-            }
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != query {
+            field.stringValue = query
         }
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
+    final class Coordinator: NSObject, NSTextFieldDelegate {
         var parent: SettingsSearchField
-        var lastVisit: PreferencesNavigation.Destination?
 
         init(_ parent: SettingsSearchField) {
             self.parent = parent
         }
 
         func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSSearchField else { return }
-            parent.navigation.search(field.stringValue)
+            guard let field = notification.object as? NSTextField else { return }
+            parent.search(field.stringValue)
         }
 
-        // Without a field editor the native cancel button sends only the control action.
-        @objc func searchFieldAction(_ field: NSSearchField) {
-            guard field.stringValue.isEmpty, !parent.navigation.query.isEmpty,
-                  (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-            parent.navigation.search("")
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
-            let navigation = parent.navigation
-            switch command {
-            case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)):
-                guard navigation.isSearching else { return false }
-                navigation.moveSelection(by: command == #selector(NSResponder.moveUp(_:)) ? -1 : 1,
-                                         in: parent.results())
-            case #selector(NSResponder.insertNewline(_:)):
-                navigation.openResult(navigation.selection, in: parent.results())
-            case #selector(NSResponder.cancelOperation(_:)):
-                guard !navigation.query.isEmpty else { return false }
-                navigation.search("")
-            default:
-                return false
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText(), !parent.query.isEmpty else { return false }
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)): parent.move(-1)
+            case #selector(NSResponder.moveDown(_:)): parent.move(1)
+            case #selector(NSResponder.insertNewline(_:)): parent.submit()
+            case #selector(NSResponder.cancelOperation(_:)): parent.search("")
+            default: return false
             }
             return true
         }
+    }
+}
+
+struct SettingsSearchResults: View {
+    let results: [SettingsSearch.Entry]
+    let selection: Int
+    let open: (SettingsSearch.Entry) -> Void
+
+    var body: some View {
+        if results.isEmpty {
+            Text("No matching settings")
+                .foregroundStyle(.secondary)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(results.indices, id: \.self) { index in
+                            resultRow(results[index], selected: selection == index)
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: selection) { proxy.scrollTo(selection) }
+                .onChange(of: results) { proxy.scrollTo(0, anchor: .top) }
+            }
+        }
+    }
+
+    private func resultRow(_ entry: SettingsSearch.Entry, selected: Bool) -> some View {
+        let name = NSLocalizedString(entry.label, comment: "")
+        let tab = NSLocalizedString(entry.tab.title, comment: "")
+        let group = NSLocalizedString(entry.group, comment: "")
+        return Button {
+            open(entry)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name)
+                    .font(.system(size: 13))
+                Text(verbatim: group.isEmpty ? tab : "\(tab) › \(group)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .preferencesSidebarSelectionBackground(isSelected: selected, isHovered: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(verbatim: "\(name), \(tab), \(group)"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

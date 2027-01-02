@@ -2,7 +2,6 @@
 import AppKit
 import CaptureKit
 import SharedKit
-import Synchronization
 
 enum SmartSelection {
     case screenshot
@@ -28,99 +27,10 @@ enum CaptureOverlayShortcutAction: Equatable {
     init?(event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard !event.isARepeat,
-              modifiers.intersection([.command, .option, .control]).isEmpty,
-              let action = Self(keyCode: event.keyCode) else {
+              modifiers.intersection([.command, .option, .control]).isEmpty else {
             return nil
         }
-        self = action
-    }
-}
-
-@MainActor
-struct EventMonitorRegistrar {
-    var addGlobal: (NSEvent.EventTypeMask, @escaping (NSEvent) -> Void) -> Any?
-    var addLocal: (NSEvent.EventTypeMask, @escaping (NSEvent) -> NSEvent?) -> Any?
-    var remove: (Any) -> Void
-
-    static let live = EventMonitorRegistrar(
-        addGlobal: { mask, handler in
-            NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
-        },
-        addLocal: { mask, handler in
-            NSEvent.addLocalMonitorForEvents(matching: mask, handler: handler)
-        },
-        remove: { monitor in
-            NSEvent.removeMonitor(monitor)
-        }
-    )
-}
-
-/// Owns an `NSEvent` monitor token and guarantees `remove` is invoked at most once.
-/// If dropped without explicit `invalidate()`, `deinit` removes the residual monitor
-/// on the main thread while preserving single ownership.
-final class OwnedEventMonitor: @unchecked Sendable {
-    private struct RemovalPayload: @unchecked Sendable {
-        let token: Any
-        let remove: (Any) -> Void
-    }
-
-    private let payload: Mutex<RemovalPayload?>
-
-    init(token: Any?, remove: @escaping (Any) -> Void) {
-        self.payload = Mutex(token.map { RemovalPayload(token: $0, remove: remove) })
-    }
-
-    var isActive: Bool {
-        payload.withLock { $0 != nil }
-    }
-
-    @MainActor
-    func invalidate() {
-        guard let taken = payload.withLock({ state -> RemovalPayload? in
-            defer { state = nil }
-            return state
-        }) else { return }
-        taken.remove(taken.token)
-    }
-
-    deinit {
-        guard let taken = payload.withLock({ state -> RemovalPayload? in
-            defer { state = nil }
-            return state
-        }) else { return }
-        if Thread.isMainThread {
-            taken.remove(taken.token)
-        } else {
-            DispatchQueue.main.async {
-                taken.remove(taken.token)
-            }
-        }
-    }
-}
-
-/// The opaque desktop behind a selection, never a window on the captured desktop.
-@MainActor
-final class CaptureFreezeWindow: NSWindow {
-    init(screen: NSScreen, image: CGImage) {
-        super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        level = OverlayWindowLevel.freezeBackdrop
-        isOpaque = true
-        backgroundColor = .clear
-        hasShadow = false
-        animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        hidesOnDeactivate = false
-        setFrame(screen.frame, display: false)
-
-        let view = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        view.wantsLayer = true
-        view.layer?.actions = [
-            "contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "contentsScale": NSNull(),
-        ]
-        view.layer?.contentsScale = screen.backingScaleFactor
-        view.layer?.contents = image
-        view.layer?.contentsGravity = .resize
-        contentView = view
+        self.init(keyCode: event.keyCode)
     }
 }
 
@@ -132,20 +42,16 @@ final class CaptureOverlayWindow: NSPanel {
     var onCancelled: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
     var onShortcutAction: ((CaptureOverlayShortcutAction) -> Void)?
-    var eventMonitorRegistrar = EventMonitorRegistrar.live
     var onColorPicked: ((String, NSColor) -> Void)?
 
-    let displayID: CGDirectDisplayID
     private let settings: AppSettings
     private let handlesGlobalKeyEvents: Bool
     private let allowsMultiWindowSelection: Bool
     private var overlayView: CaptureOverlayView!
-    private var globalEscMonitor: OwnedEventMonitor?
-    private var globalFlagsMonitor: OwnedEventMonitor?
-    private var localEscMonitor: OwnedEventMonitor?
-    private var localFlagsMonitor: OwnedEventMonitor?
-    private var monitorSessionToken: UInt64 = 0
-    private var isMonitorSessionActive = false
+    private var globalEscMonitor: Any?
+    private var globalFlagsMonitor: Any?
+    private var localEscMonitor: Any?
+    private var localFlagsMonitor: Any?
 
     init(
         screen: NSScreen,
@@ -155,11 +61,9 @@ final class CaptureOverlayWindow: NSPanel {
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
         smartSelection: SmartSelection? = nil,
-        snapSource: SelectionSnapSource? = nil,
         launchModifiers: SelectionDragModifiers? = nil,
-        displayID: CGDirectDisplayID? = nil
+        snapSource: SelectionSnapSource? = nil
     ) {
-        self.displayID = displayID ?? screen.displayID
         self.settings = settings
         self.handlesGlobalKeyEvents = handlesGlobalKeyEvents
         self.allowsMultiWindowSelection = allowsMultiWindowSelection
@@ -170,11 +74,10 @@ final class CaptureOverlayWindow: NSPanel {
             defer: false
         )
 
-        self.level = OverlayWindowLevel.selectionOverlay
+        self.level = .screenSaver
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.animationBehavior = .none
         self.ignoresMouseEvents = false
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.isMovable = false
@@ -193,26 +96,18 @@ final class CaptureOverlayWindow: NSPanel {
             safeAreaTopInset: screen.safeAreaInsets.top,
             presetsDisabled: presetsDisabled,
             allowsMultiWindowSelection: allowsMultiWindowSelection,
-            smartSelection: smartSelection
+            smartSelection: smartSelection,
+            launchModifiers: launchModifiers
         )
-        if smartSelection == .screenshot {
-            overlayView.snapSource = snapSource
-            overlayView.launchModifiers = launchModifiers
-        }
+        overlayView.snapSource = snapSource
         overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
-            guard let self else { return }
-            if let source = self.overlayView.snapSource {
-                // AppKit may have moved the window to another screen before the change notification.
-                guard let screen = NSScreen.screens.first(where: { $0.displayID == self.displayID }),
-                      source.matches(screen) else {
-                    self.onCancelled?()
-                    return
-                }
-                self.onAreaSelected?(rect, screen)
-            } else if let screen = self.screen {
-                self.onAreaSelected?(rect, screen)
+            guard let self, let screen = self.screen else { return }
+            guard self.overlayView.snapSource?.matches(screen) != false else {
+                self.onCancelled?()
+                return
             }
+            self.onAreaSelected?(rect, screen)
         }
         overlayView.onWindowSelected = { [weak self] windowID in
             guard let self, let window = self.overlayView.windowInfo(for: windowID) else { return }
@@ -240,40 +135,31 @@ final class CaptureOverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func activate(
-        mode: CaptureOverlayMode = .area,
-        makeKey shouldMakeKey: Bool = true,
-        flush: Bool = true
-    ) {
-        ignoresMouseEvents = false
+    func activate(mode: CaptureOverlayMode = .area) {
         overlayView.setMode(mode)
         overlayView.resetSelection()
-
-        // Prime the cursor, reticle, fixed-size preview, and any pre-fetched
-        // window hover BEFORE ordering front so frame 1 is fully composed
-        // (eliminating the transparent first-frame flash in fixed-size mode).
-        overlayView.prepareForPresentation(flush: flush)
 
         // Show the window. Non-activating panel won't activate our app.
         orderFrontRegardless()
 
-        if shouldMakeKey {
-            // Make this window key so it receives keyboard events (ESC).
-            // On a .nonactivatingPanel, makeKey() does NOT activate the app.
-            focusForKeyEvents()
+        if overlayView.smartSelection == nil || screen == Self.screenUnderPointer {
+            makeKey()
+            makeFirstResponder(overlayView)
         }
 
-        invalidateCursorRects(for: overlayView)
+        // Prime the reticle/cursor only after the window is visible and key.
+        // Doing this earlier can leave the first frame using a stale or zero
+        // cursor position until the user moves the mouse.
+        overlayView.prepareForPresentation()
 
-        monitorSessionToken &+= 1
-        isMonitorSessionActive = true
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
-        installKeyMonitor(sessionToken: monitorSessionToken)
+        installKeyMonitor()
     }
 
     var selectionMode: CaptureOverlayMode { overlayView.mode }
     var isDraggingSelection: Bool { overlayView.isDragging }
+    var selectionModifiers: NSEvent.ModifierFlags { overlayView.selectionModifiers }
 
     func switchSelectionMode(to mode: CaptureOverlayMode) {
         overlayView.resetSelection()
@@ -281,135 +167,62 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.prepareForPresentation()
     }
 
-    func focusForKeyEvents() {
-        makeKey()
-        makeFirstResponder(overlayView)
-    }
-
-    static func overlayToFocus(
-        in overlays: [CaptureOverlayWindow],
-        preferredDisplayID: CGDirectDisplayID?
-    ) -> CaptureOverlayWindow? {
-        if let preferredDisplayID,
-           let match = overlays.first(where: { $0.displayID == preferredDisplayID }) {
-            return match
-        }
-        return overlays.first
-    }
-
-    /// Focus the overlay on the display currently under the pointer so key
-    /// events land on the active screen instead of whichever display was
-    /// activated last in a multi-screen loop.
-    @discardableResult
-    static func focusOverlayUnderPointer(
-        _ overlays: [CaptureOverlayWindow],
-        preferredDisplayID: CGDirectDisplayID? = CaptureOverlayWindow.screenUnderPointer?.displayID
-    ) -> CaptureOverlayWindow? {
-        guard let target = overlayToFocus(in: overlays, preferredDisplayID: preferredDisplayID) else {
-            return nil
-        }
-        target.focusForKeyEvents()
-        return target
-    }
-
-    /// Recording uses the current window list. Still screenshots keep their frozen list for reselection.
-    static func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow], excluding panels: [NSWindow]) {
-        guard !overlays.isEmpty else { return }
-        let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
-        let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
-        for overlay in overlays where overlay.isVisible {
-            overlay.setWindowSnapCandidates(candidates, animated: false)
-        }
-    }
-
     func setFrozenBackground(_ image: CGImage) {
         overlayView.frozenBackground = image
+        overlayView.needsDisplay = true
     }
 
-    /// Feed the area overlay the windows it can hover and click to snap to.
-    func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
-        overlayView.setWindowSnapCandidates(windows, animated: animated)
+    func setWindowSnapCandidates(_ windows: [WindowInfo]) {
+        overlayView.setWindowSnapCandidates(windows)
     }
 
     func setPointerOverPanel(_ isOver: Bool) {
         overlayView.setPointerOverPanel(isOver)
     }
 
-    var isPointerOverPanelForTesting: Bool { overlayView.isPointerOverPanelForTesting }
-    var isCursorHiddenForTesting: Bool { overlayView.isCursorHiddenForTesting }
-    var windowSnapCandidatesForTesting: [WindowInfo] { overlayView.windowSnapCandidatesForTesting }
-
-    /// Freeze interaction on outgoing overlays while an async destination
-    /// handoff runs so duplicate clicks or shortcuts cannot fire a second capture.
-    func lockForHandoff() {
-        ignoresMouseEvents = true
-        isMonitorSessionActive = false
-        monitorSessionToken &+= 1
-        removeKeyMonitor()
-        overlayView.restoreCursorIfNeeded()
-    }
-
     func deactivate() {
-        isMonitorSessionActive = false
-        monitorSessionToken &+= 1
-        if overlayView.snapSource != nil && overlayView.isDragging { overlayView.resetSelection() }
+        if overlayView.isDragging { overlayView.resetSelection() }
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
+        // The default fade-out would leave the overlay's edges in the capture that follows.
+        animationBehavior = .none
         orderOut(nil)
     }
 
-    private func installKeyMonitor(sessionToken: UInt64) {
-        // Ensure repeated activate() calls never overwrite or leak existing monitors.
-        removeKeyMonitor()
-
-        let registrar = eventMonitorRegistrar
+    private func installKeyMonitor() {
         // A single display overlay owns the global monitor so app-wide events
         // are handled once, including when another app is frontmost and no
         // capture overlay is key.
         if handlesGlobalKeyEvents {
-            let token = registrar.addGlobal(.keyDown) { [weak self] event in
+            globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 DispatchQueue.main.async {
-                    guard let self,
-                          self.isMonitorSessionActive,
-                          self.monitorSessionToken == sessionToken else { return }
+                    guard let self, self.isVisible else { return }
                     self.handleGlobalKeyEvent(event)
                 }
             }
-            globalEscMonitor = OwnedEventMonitor(token: token, remove: registrar.remove)
             if allowsMultiWindowSelection {
-                let flagsToken = registrar.addGlobal(.flagsChanged) { [weak self] event in
+                globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
                     DispatchQueue.main.async {
-                        guard let self,
-                              self.isMonitorSessionActive,
-                              self.monitorSessionToken == sessionToken else { return }
+                        guard let self, self.isVisible else { return }
                         self.handleGlobalFlagsChanged(event)
                     }
                 }
-                globalFlagsMonitor = OwnedEventMonitor(token: flagsToken, remove: registrar.remove)
             }
         }
         // Local monitor: catches ESC/Space when our window is key.
-        let localKeyHandler = makeLocalKeyMonitorHandler()
-        let localKeyToken = registrar.addLocal([.keyDown, .keyUp]) { [weak self] event in
-            guard let self,
-                  self.isMonitorSessionActive,
-                  self.monitorSessionToken == sessionToken else { return event }
-            return localKeyHandler(event)
-        }
-        localEscMonitor = OwnedEventMonitor(token: localKeyToken, remove: registrar.remove)
+        localEscMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp],
+            handler: makeLocalKeyMonitorHandler()
+        )
         // Ensure Shift-driven behavior still runs when the view is not first
         // responder (e.g. after clicking across screens): multi-window
         // confirmation on release, and the live 1:1 square lock during a drag.
         // Installed for every overlay since the square lock is not gated on
         // multi-window selection. Double delivery (view + monitor) is a no-op.
-        let localFlagsToken = registrar.addLocal(.flagsChanged) { [weak self] event in
-            guard let self,
-                  self.isMonitorSessionActive,
-                  self.monitorSessionToken == sessionToken else { return event }
-            self.overlayView.handleFlagsChanged(event)
+        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            self?.overlayView.handleFlagsChanged(event)
             return event
         }
-        localFlagsMonitor = OwnedEventMonitor(token: localFlagsToken, remove: registrar.remove)
     }
 
     func handleGlobalFlagsChanged(_ event: NSEvent) {
@@ -423,13 +236,11 @@ final class CaptureOverlayWindow: NSPanel {
 
     static var screenUnderPointer: NSScreen? {
         let location = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { $0.frame.contains(location) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
+        return NSScreen.screens.first { $0.frame.contains(location) } ?? NSScreen.main ?? NSScreen.screens.first
     }
 
     private func handleSelectionShortcut(_ event: NSEvent) -> Bool {
-        guard let action = CaptureOverlayShortcutAction(event: event) else { return false }
+        guard !overlayView.isDragging, let action = CaptureOverlayShortcutAction(event: event) else { return false }
         if overlayView.smartSelection == .screenshot, action == .selectFullScreen,
            let target = Self.screenUnderPointer {
             onAreaSelected?(CGRect(origin: .zero, size: target.frame.size), target)
@@ -475,6 +286,8 @@ final class CaptureOverlayWindow: NSPanel {
             return nil
         }
         guard event.windowNumber == windowNumber else { return event }
+        // A custom center-lock key (for example F) only wins over a mode switch during a drag.
+        if event.type == .keyDown, handleSelectionShortcut(event) { return nil }
         if overlayView.handleCenterLockKeyEvent(event) {
             return nil
         }
@@ -491,18 +304,26 @@ final class CaptureOverlayWindow: NSPanel {
             if !event.isARepeat { overlayView.requestSpaceToggle() }
             return nil
         default:
-            return handleSelectionShortcut(event) ? nil : event
+            return event
         }
     }
 
     private func removeKeyMonitor() {
-        globalEscMonitor?.invalidate()
-        globalEscMonitor = nil
-        globalFlagsMonitor?.invalidate()
-        globalFlagsMonitor = nil
-        localEscMonitor?.invalidate()
-        localEscMonitor = nil
-        localFlagsMonitor?.invalidate()
-        localFlagsMonitor = nil
+        if let globalEscMonitor {
+            NSEvent.removeMonitor(globalEscMonitor)
+            self.globalEscMonitor = nil
+        }
+        if let globalFlagsMonitor {
+            NSEvent.removeMonitor(globalFlagsMonitor)
+            self.globalFlagsMonitor = nil
+        }
+        if let localEscMonitor {
+            NSEvent.removeMonitor(localEscMonitor)
+            self.localEscMonitor = nil
+        }
+        if let localFlagsMonitor {
+            NSEvent.removeMonitor(localFlagsMonitor)
+            self.localFlagsMonitor = nil
+        }
     }
 }

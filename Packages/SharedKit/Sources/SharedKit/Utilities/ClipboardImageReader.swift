@@ -1,107 +1,11 @@
 import AppKit
 import CoreGraphics
-import ImageIO
 
 public enum ClipboardImageReader {
-    private static let supportedDataTypes: [NSPasteboard.PasteboardType] = [
-        .png,
-        NSPasteboard.PasteboardType("public.jpeg"),
-        NSPasteboard.PasteboardType("public.heic"),
-        .tiff,
-    ]
-
     public static func image(from pasteboard: NSPasteboard = .general) -> CGImage? {
         fileURLImage(from: pasteboard)
             ?? objectImage(from: pasteboard)
             ?? dataImage(from: pasteboard)
-    }
-
-    /// Snapshots the highest-priority file URL / encoded pasteboard image payload
-    /// together with `changeCount` on `@MainActor` before crossing any `await`,
-    /// decodes via ImageIO on a background task, and only consults lower-priority
-    /// or AppKit fallbacks if the pasteboard `changeCount` is still unchanged.
-    @MainActor
-    public static func imageAsync(
-        from pasteboard: NSPasteboard = .general,
-        priority: TaskPriority = .userInitiated
-    ) async -> CGImage? {
-        await imageForEditing(from: pasteboard, priority: priority)?.image
-    }
-
-    /// Return the pixels and scale of the same successfully decoded representation.
-    @MainActor
-    public static func imageForEditing(
-        from pasteboard: NSPasteboard = .general,
-        priority: TaskPriority = .userInitiated
-    ) async -> (image: CGImage, pixelScale: CGFloat)? {
-        await imageForEditing(from: pasteboard) { fileURL, data in
-            await Task.detached(priority: priority) {
-                if let fileURL {
-                    return ImageFileReader.imageForEditing(at: fileURL)
-                }
-                guard let data,
-                      let source = CGImageSourceCreateWithData(data as CFData, nil),
-                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
-                return (image, ImagePixelScale.ofImageSource(source))
-            }.value
-        }
-    }
-
-    @MainActor
-    static func imageForEditing(
-        from pasteboard: NSPasteboard,
-        decode: @Sendable (URL?, Data?) async -> (image: CGImage, pixelScale: CGFloat)?
-    ) async -> (image: CGImage, pixelScale: CGFloat)? {
-        let initialChangeCount = pasteboard.changeCount
-        let options: [NSPasteboard.ReadingOptionKey: Any] = [
-            .urlReadingFileURLsOnly: true
-        ]
-        let fileURL = (pasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL])?
-            .first(where: { $0.isFileURL })
-
-        guard pasteboard.changeCount == initialChangeCount else { return nil }
-
-        let available = Set(pasteboard.types ?? [])
-        let matchingTypes = supportedDataTypes.filter { available.isEmpty || available.contains($0) }
-
-        var primaryData: Data?
-        var remainingTypeRawValues: [String] = []
-
-        if fileURL != nil {
-            remainingTypeRawValues = matchingTypes.map(\.rawValue)
-        } else {
-            for (index, type) in matchingTypes.enumerated() {
-                guard pasteboard.changeCount == initialChangeCount else { return nil }
-                if let data = pasteboard.data(forType: type) {
-                    primaryData = data
-                    remainingTypeRawValues = matchingTypes.dropFirst(index + 1).map(\.rawValue)
-                    break
-                }
-            }
-        }
-
-        guard pasteboard.changeCount == initialChangeCount else { return nil }
-
-        if fileURL != nil || primaryData != nil {
-            if let decoded = await decode(fileURL, primaryData) {
-                return decoded
-            }
-            guard pasteboard.changeCount == initialChangeCount else { return nil }
-        }
-
-        for rawType in remainingTypeRawValues {
-            guard pasteboard.changeCount == initialChangeCount else { return nil }
-            let type = NSPasteboard.PasteboardType(rawType)
-            guard let data = pasteboard.data(forType: type) else { continue }
-            guard pasteboard.changeCount == initialChangeCount else { return nil }
-            if let decoded = await decode(nil, data) {
-                return decoded
-            }
-            guard pasteboard.changeCount == initialChangeCount else { return nil }
-        }
-
-        guard pasteboard.changeCount == initialChangeCount else { return nil }
-        return objectImage(from: pasteboard).map { ($0, 1) }
     }
 
     private static func fileURLImage(from pasteboard: NSPasteboard) -> CGImage? {

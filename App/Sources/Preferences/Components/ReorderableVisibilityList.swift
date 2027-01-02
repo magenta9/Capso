@@ -8,12 +8,10 @@ import SharedKit
 /// item. Order and visibility are stored through a `ToolbarItemLayout` in two
 /// raw strings, typically `@AppStorage` bindings.
 struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>: View where Item.RawValue == String {
-    @Environment(\.colorScheme) private var colorScheme
     let layout: ToolbarItemLayout<Item>
     @Binding var orderRaw: String
     @Binding var hiddenRaw: String
     let hint: LocalizedStringKey
-    let accessibilityLabel: (Item) -> String
     @ViewBuilder let label: (Item) -> Label
 
     /// The row being dragged. A reference, so the drag-end watcher below
@@ -38,10 +36,10 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Reset") {
                     orderRaw = ""
-                    hiddenRaw = layout.defaultHiddenRaw
+                    hiddenRaw = ""
                 }
                 .controlSize(.small)
-                .disabled(orderRaw.isEmpty && hiddenRaw == layout.defaultHiddenRaw)
+                .disabled(orderRaw.isEmpty && hiddenRaw.isEmpty)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -49,7 +47,7 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
             ForEach(Array(order.enumerated()), id: \.element) { index, item in
                 VStack(spacing: 0) {
                     Divider()
-                        .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
+                        .background(Color.white.opacity(0.06))
                     row(for: item, index: index)
                 }
                 .onDrag {
@@ -85,13 +83,10 @@ struct ReorderableVisibilityList<Item: RawRepresentable & Hashable, Label: View>
             .buttonStyle(.borderless)
             .disabled(index == order.count - 1)
             .help("Move Down")
-            Toggle(isOn: visibilityBinding(for: item)) {
-                Text(verbatim: accessibilityLabel(item))
-            }
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .labelsHidden()
-            .accessibilityLabel(Text(verbatim: accessibilityLabel(item)))
+            Toggle("", isOn: visibilityBinding(for: item))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

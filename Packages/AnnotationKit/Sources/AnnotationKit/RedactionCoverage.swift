@@ -3,59 +3,35 @@ import Foundation
 
 /// Strict rescans work in image pixels. Only fully painted pixels count as solid coverage.
 enum RedactionCoverage {
+    // Bound fragmentation of a finding. A source layer may still need one backing
+    // at its own depth so we never repaint existing solid colors above it.
     private static let fragmentLimit = 64
 
     struct Layer {
         let rect: CGRect
-        let sourceTag: UInt64?
+        let filterIndex: Int?
         let partial: CGRect
 
-        init?(_ mask: PixelateObject, bounds: CGRect, strict: Bool, requiredSolidOpacity: CGFloat?) {
-            if mask.mode != .solid, strict || requiredSolidOpacity != nil {
-                sourceTag = mask.spatialTag
+        init?(_ mask: PixelateObject, index: Int, bounds: CGRect) {
+            if mask.mode != .solid {
+                filterIndex = index
                 rect = PixelateObject.normalizedCropRect(mask.rect, imageBounds: bounds)
                 partial = .null
                 return
             }
-            sourceTag = nil
-            if mask.mode == .solid {
-                let minimum = requiredSolidOpacity ?? (strict ? 1 : 0)
-                guard mask.style.opacity > 0, mask.style.opacity >= minimum else { return nil }
-            }
-            guard strict else {
-                rect = mask.rect
-                partial = .null
-                return
-            }
-            let clipped = mask.rect.standardized.intersection(bounds)
-            guard !clipped.isEmpty else { return nil }
+            let clipped = mask.rect.intersection(bounds)
+            guard mask.style.opacity >= 1, !clipped.isEmpty else { return nil }
+            filterIndex = nil
             let x = ceil(clipped.minX), y = ceil(clipped.minY)
             rect = CGRect(x: x, y: y, width: max(0, floor(clipped.maxX) - x), height: max(0, floor(clipped.maxY) - y))
             partial = clipped == clipped.integral ? .null : clipped.integral
         }
     }
 
-    static func hasApproximateCoverage(in target: CGRect, layers: [Layer], threshold: CGFloat) -> Bool {
-        var matches = false
-        var covered: [CGRect] = []
-        for layer in layers {
-            let overlap = layer.rect.intersection(target)
-            if layer.sourceTag != nil {
-                // Only solids above the filter can conceal its source samples.
-                if !overlap.isEmpty, !gaps(in: overlap, outside: covered, stoppingAt: 1).isEmpty { return false }
-            } else {
-                if layer.rect.contains(target) { return true }
-                if AnnotationGeometry.intersectionOverUnion(layer.rect, target) >= threshold { matches = true }
-                if !overlap.isEmpty { covered.append(overlap) }
-            }
-        }
-        return matches
-    }
-
     struct Pieces {
         var filters: [CGRect] = []
         var solids: [CGRect] = []
-        var backings: [(rect: CGRect, aboveSource: UInt64?)] = []
+        var backings: [(rect: CGRect, index: Int)] = []
         var isEmpty: Bool { filters.isEmpty && solids.isEmpty && backings.isEmpty }
     }
 
@@ -69,27 +45,23 @@ enum RedactionCoverage {
             guard !overlap.isEmpty else { continue }
             // For a solid pass every visible filter must be covered. A filter pass only
             // needs to repair 1×1 samples, which draw the original pixel unchanged.
-            if let tag = layer.sourceTag, solid || (layer.rect.width == 1 && layer.rect.height == 1) {
-                let available = fragmentLimit - result.solids.count - result.backings.count
+            if let index = layer.filterIndex, solid || (layer.rect.width == 1 && layer.rect.height == 1) {
+                let available = fragmentLimit - result.solids.count
                 let exposed = gaps(in: overlap, outside: covered, stoppingAt: available + 1)
                 if exposed.count <= available {
                     result.solids += exposed
-                } else if available > 0 {
-                    // Cover this sample at its own depth so the colors above it remain intact.
-                    result.backings.append((overlap, tag))
                 } else {
-                    return Pieces(solids: [target])
+                    result.backings.append((overlap, index + 1))
                 }
             }
             if overlap == target { return result }
             covered.append(overlap)
         }
 
-        let available = fragmentLimit - result.solids.count - result.backings.count
+        let available = fragmentLimit - result.solids.count
         var pending = gaps(in: target, outside: covered, stoppingAt: available + 1)
         if pending.count > available {
-            guard available > 0 else { return Pieces(solids: [target]) }
-            result.backings.append((target, nil))
+            result.backings.append((target, 0))
             return result
         }
         if solid {
@@ -112,7 +84,7 @@ enum RedactionCoverage {
             }
             pending = next
             if pending.count + seals.count > available {
-                result.backings.append((target, nil))
+                result.backings.append((target, 0))
                 return result
             }
         }
@@ -128,7 +100,7 @@ enum RedactionCoverage {
     }
 
     /// Within each horizontal band the same rectangles are active. Merge their x-intervals
-    /// once, stopping at the first gap for a yes/no query or at the editable-piece budget.
+    /// once, stopping when the number of editable pieces would exceed our limit.
     private static func gaps(in target: CGRect, outside rects: [CGRect], stoppingAt limit: Int) -> [CGRect] {
         guard !rects.isEmpty else { return [target] }
         var cuts = [target.minY, target.maxY]

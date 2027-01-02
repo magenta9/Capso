@@ -9,11 +9,13 @@ final class OCRWindow: NSPanel {
     private var screenChanges: AnyCancellable?
 
     static func initialFrame(in visible: NSRect) -> NSRect {
-        WindowScreenPlacement.centered(size: NSSize(width: 900, height: 550), in: visible)
+        let size = NSSize(width: min(900, visible.width), height: min(550, visible.height))
+        return NSRect(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2,
+                      width: size.width, height: size.height)
     }
 
     init(image: CGImage, anchorScreen: NSScreen?) {
-        let screen = WindowScreenPlacement.current.screen(for: anchorScreen?.displayID)
+        let screen = anchorScreen ?? NSScreen.main ?? NSScreen.screens.first
         let frame = Self.initialFrame(in: screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 900, height: 550))
         let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
         super.init(
@@ -28,9 +30,16 @@ final class OCRWindow: NSPanel {
         isReleasedWhenClosed = false
         isRestorable = false
         hidesOnDeactivate = false
-        installContent(NSHostingView(rootView: OCRWindowView(image: image, session: session)))
+        contentView = NSHostingView(rootView: OCRWindowView(image: image, session: session))
         setFrame(frame, display: false)
-        screenChanges = WindowScreenPlacement.keepVisible(self)
+        screenChanges = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let screen = NSScreen.main,
+                          !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(self.frame) }) else { return }
+                    self.setFrame(Self.initialFrame(in: screen.visibleFrame), display: true)
+                }
+            }
     }
 
     func show() {
@@ -75,7 +84,7 @@ final class OCRWindow: NSPanel {
             session.copy()
             guard !isVisible else { return true }
         }
-        EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
         return true
     }
 

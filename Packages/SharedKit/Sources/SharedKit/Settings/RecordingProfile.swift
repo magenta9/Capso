@@ -1,119 +1,6 @@
 import CoreGraphics
-import Foundation
-import VideoToolbox
 
-/// Video codec used for recording and MP4 export.
-public enum VideoCodec: String, CaseIterable, Codable, Sendable {
-    case h264
-    case hevc
-
-    public var displayName: String {
-        switch self {
-        case .h264: "H.264"
-        case .hevc: "HEVC (H.265)"
-        }
-    }
-
-    /// Whether this Mac has a hardware-accelerated encoder for this codec.
-    public var isHardwareSupported: Bool {
-        switch self {
-        case .h264:
-            return Self.hardwareCapabilities.isSupported(.h264)
-        case .hevc:
-            return Self.isHardwareHEVCSupported
-        }
-    }
-
-    /// Whether this Mac supports hardware-accelerated HEVC (H.265) encoding.
-    public static var isHardwareHEVCSupported: Bool {
-        hardwareCapabilities.isSupported(.hevc)
-    }
-
-    /// Video codecs selectable on this Mac, omitting HEVC when hardware encoding is unavailable.
-    public static var availableCases: [VideoCodec] {
-        availableCases(isHEVCSupported: isHardwareHEVCSupported)
-    }
-
-    public static func availableCases(isHEVCSupported: Bool) -> [VideoCodec] {
-        isHEVCSupported ? [.h264, .hevc] : [.h264]
-    }
-
-    /// Thread-safe snapshot cache for VideoToolbox hardware encoder queries.
-    /// Enumeration failures return conservative defaults without poisoning the cache.
-    final class HardwareCapabilityCache: @unchecked Sendable {
-        struct Snapshot: Equatable, Sendable {
-            let h264: Bool
-            let hevc: Bool
-        }
-
-        private let lock = NSLock()
-        private var cached: Snapshot?
-        private let loader: @Sendable () -> Snapshot?
-
-        init(loader: @escaping @Sendable () -> Snapshot?) {
-            self.loader = loader
-        }
-
-        func isSupported(_ codec: VideoCodec) -> Bool {
-            if let existing = lock.withLock({ cached }) {
-                return Self.value(for: codec, in: existing)
-            }
-            guard let loaded = loader() else {
-                // Enumeration failed transiently — do not permanently cache `false`.
-                return codec == .h264
-            }
-            let resolved = lock.withLock { () -> Snapshot in
-                if let existing = cached {
-                    return existing
-                }
-                cached = loaded
-                return loaded
-            }
-            return Self.value(for: codec, in: resolved)
-        }
-
-        private static func value(for codec: VideoCodec, in snapshot: Snapshot) -> Bool {
-            switch codec {
-            case .h264: snapshot.h264
-            case .hevc: snapshot.hevc
-            }
-        }
-    }
-
-    private static let hardwareCapabilities = HardwareCapabilityCache {
-        queryHardwareEncoderSnapshot()
-    }
-
-    private static func queryHardwareEncoderSnapshot() -> HardwareCapabilityCache.Snapshot? {
-        var encoderList: CFArray?
-        let status = VTCopyVideoEncoderList(nil, &encoderList)
-        guard status == noErr, let entries = encoderList as? [[String: Any]] else {
-            return nil
-        }
-        let codecKey = kVTVideoEncoderList_CodecType as String
-        let hardwareKey = kVTVideoEncoderList_IsHardwareAccelerated as String
-        var hasH264 = false
-        var hasHEVC = false
-        for entry in entries {
-            guard let entryCodec = entry[codecKey] as? NSNumber else { continue }
-            let isHardware = (entry[hardwareKey] as? NSNumber)?.boolValue ?? false
-            guard isHardware else { continue }
-            switch CMVideoCodecType(entryCodec.uint32Value) {
-            case kCMVideoCodecType_H264:
-                hasH264 = true
-            case kCMVideoCodecType_HEVC:
-                hasHEVC = true
-            default:
-                break
-            }
-            if hasH264 && hasHEVC { break }
-        }
-        return HardwareCapabilityCache.Snapshot(h264: hasH264, hevc: hasHEVC)
-    }
-}
-
-/// Video fits a landscape or portrait frame. GIF choices limit the longer edge.
-public enum RecordingResolution: String, Sendable {
+public enum RecordingResolution: String, Codable, Sendable {
     case original, uhd4K, hd1080, hd720
     case gif1920, gif1080, gif720
 
@@ -128,10 +15,31 @@ public enum RecordingResolution: String, Sendable {
         case .gif720: CGSize(width: 720, height: 720)
         }
     }
+
+    /// ScreenCaptureKit and the toolbar use the same even-pixel NV12 dimensions.
+    public func pixelSize(for size: CGSize, scale: CGFloat) -> CGSize {
+        let width = size.width * max(1, scale)
+        let height = size.height * max(1, scale)
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else {
+            return CGSize(width: 2, height: 2)
+        }
+        if let bounds {
+            let longEdge = max(width, height)
+            let shortEdge = min(width, height)
+            let ratio = min(bounds.width / longEdge, bounds.height / shortEdge)
+            if ratio < 1 {
+                return CGSize(
+                    width: max(2, (width * ratio / 2).rounded() * 2),
+                    height: max(2, (height * ratio / 2).rounded() * 2)
+                )
+            }
+        }
+        return CGSize(width: ceil(width / 2) * 2, height: ceil(height / 2) * 2)
+    }
 }
 
-public enum RecordingCompletion: String, CaseIterable, Sendable {
-    case preview, save
+public enum RecordingCompletion: String, CaseIterable, Codable, Sendable {
+    case preview, save, editor
 }
 
 extension RecordingFormat {
@@ -150,14 +58,30 @@ extension RecordingFormat {
     }
 }
 
-public struct RecordingProfile: Equatable, Sendable {
+/// A snapshot is taken at start so restarting and completing the recording
+/// keep the same settings even if preferences change during the session.
+public struct RecordingProfile: Equatable, Codable, Sendable {
     public let format: RecordingFormat
     public var resolution: RecordingResolution
     public var fps: Int
+    public var completion: RecordingCompletion
 
-    public init(format: RecordingFormat, resolution: RecordingResolution, fps: Int) {
+    // The source video already fits the chosen box, including portrait selections.
+    // A landscape quality preset would shrink a portrait MP4 a second time.
+    public var exportQuality: ExportQuality {
+        switch resolution {
+        case .gif1080: .social
+        case .gif720: .web
+        default: .maximum
+        }
+    }
+
+    public var gifFrameRate: Int? { format == .gif ? fps : nil }
+
+    public init(format: RecordingFormat, resolution: RecordingResolution, fps: Int, completion: RecordingCompletion) {
         self.format = format
         self.resolution = format.resolutions.contains(resolution) ? resolution : format.resolutions[0]
         self.fps = format.frameRates.contains(fps) ? fps : (format == .mp4 ? 30 : 15)
+        self.completion = completion
     }
 }

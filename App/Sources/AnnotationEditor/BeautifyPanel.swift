@@ -3,185 +3,126 @@ import SwiftUI
 
 struct BeautifyPanel: View {
     @Binding var settings: BeautifySettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private struct PresetColorSwatch {
-        let color: Color
-        let r: CGFloat
-        let g: CGFloat
-        let b: CGFloat
-    }
-
-    // Curated palette: 4 neutrals + 4 soft pastels. Precomputed sRGB tuples
-    // avoid 16 `NSColorSpace` conversions per SwiftUI body evaluation.
-    private static let presetSwatches: [PresetColorSwatch] = {
-        let colors: [Color] = [
-            .white,
-            Color(nsColor: NSColor(calibratedWhite: 0.96, alpha: 1)),
-            Color(nsColor: NSColor(calibratedWhite: 0.18, alpha: 1)),
-            .black,
-            Color(nsColor: NSColor(srgbRed: 0.729, green: 0.902, blue: 0.992, alpha: 1)), // sky blue
-            Color(nsColor: NSColor(srgbRed: 0.996, green: 0.843, blue: 0.663, alpha: 1)), // peach
-            Color(nsColor: NSColor(srgbRed: 0.733, green: 0.969, blue: 0.816, alpha: 1)), // mint
-            Color(nsColor: NSColor(srgbRed: 0.867, green: 0.839, blue: 0.996, alpha: 1)), // lavender
-        ]
-        return colors.map { color in
-            let srgb = NSColor(color).usingColorSpace(.sRGB)
-            return PresetColorSwatch(
-                color: color,
-                r: srgb?.redComponent ?? 0,
-                g: srgb?.greenComponent ?? 0,
-                b: srgb?.blueComponent ?? 0
-            )
-        }
-    }()
-
-    private static let styleOptions: [CapsoNeutralSegmentedControl<BeautifyBackgroundStyle>.Option] =
-        BeautifyBackgroundStyle.allCases.map { style in
-            .init(value: style, label: style.localizedTitle)
-        }
+    // Curated palette: 4 neutrals + 4 soft pastels. The full macOS colour
+    // picker is still available next to the swatches for anything else.
+    private let presetColors: [Color] = [
+        .white,
+        Color(nsColor: NSColor(calibratedWhite: 0.96, alpha: 1)),
+        Color(nsColor: NSColor(calibratedWhite: 0.18, alpha: 1)),
+        .black,
+        Color(nsColor: NSColor(srgbRed: 0.729, green: 0.902, blue: 0.992, alpha: 1)), // sky blue
+        Color(nsColor: NSColor(srgbRed: 0.996, green: 0.843, blue: 0.663, alpha: 1)), // peach
+        Color(nsColor: NSColor(srgbRed: 0.733, green: 0.969, blue: 0.816, alpha: 1)), // mint
+        Color(nsColor: NSColor(srgbRed: 0.867, green: 0.839, blue: 0.996, alpha: 1)), // lavender
+    ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                CapsoInspectorSectionHeader("Background")
-                CapsoInspectorCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Toggle("Enable background", isOn: $settings.isEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .tint(CapsoPalette.darkAccent)
-
-                        if settings.isEnabled {
-                            CapsoNeutralSegmentedControl(
-                                options: Self.styleOptions,
-                                selection: $settings.backgroundStyle,
-                                fontSize: 10.5,
-                                controlHeight: 24
-                            )
-
-                            if settings.backgroundStyle == .solid {
-                                let currentSRGB = NSColor(settings.backgroundColor).usingColorSpace(.sRGB)
-                                HStack(spacing: 4) {
-                                    ForEach(Array(Self.presetSwatches.enumerated()), id: \.offset) { _, swatchItem in
-                                        colorSwatch(swatchItem, currentSRGB: currentSRGB)
-                                    }
-                                    Spacer(minLength: 2)
-                                    ColorPicker("", selection: $settings.backgroundColor, supportsOpacity: false)
-                                        .labelsHidden()
-                                }
-                            }
-
-                            if settings.backgroundStyle == .gradient {
-                                HStack(spacing: 6) {
-                                    ForEach(BeautifyGradientPreset.allCases) { preset in
-                                        gradientSwatch(preset)
-                                            .frame(maxWidth: .infinity)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Enable background", isOn: $settings.isEnabled)
 
             if settings.isEnabled {
-                VStack(alignment: .leading, spacing: 6) {
-                    CapsoInspectorSectionHeader("Ratio")
-                    CapsoInspectorCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            aspectRatioGrid
+                VStack(alignment: .leading, spacing: 8) {
+                    // -- Appearance --
+                    settingRow("Style") {
+                        Picker("", selection: $settings.backgroundStyle) {
+                            ForEach(BeautifyBackgroundStyle.allCases) { style in
+                                Text(style.label).tag(style)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
 
-                            Toggle(isOn: $settings.autoBalance) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text("Auto Balance")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white)
-                                    Text("Trim uneven borders")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(CapsoPalette.studioMutedText)
+                    if settings.backgroundStyle == .solid {
+                        settingRow("Background") {
+                            HStack(spacing: 4) {
+                                ForEach(Array(presetColors.enumerated()), id: \.offset) { _, color in
+                                    colorSwatch(color)
+                                }
+                                ColorPicker("", selection: $settings.backgroundColor, supportsOpacity: false)
+                                    .labelsHidden()
+                            }
+                        }
+                    }
+
+                    if settings.backgroundStyle == .gradient {
+                        settingRow("Background") {
+                            HStack(spacing: 4) {
+                                ForEach(BeautifyGradientPreset.allCases) { preset in
+                                    gradientSwatch(preset)
                                 }
                             }
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .tint(CapsoPalette.darkAccent)
-
-                            sliderRow("Padding", value: $settings.padding, range: 0...80)
-                            sliderRow("Corners", value: $settings.cornerRadius, range: 0...24)
                         }
                     }
-                }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    CapsoInspectorSectionHeader("Shadow")
-                    CapsoInspectorCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Toggle("Shadow", isOn: $settings.shadowEnabled)
-                                    .toggleStyle(.switch)
-                                    .controlSize(.small)
-                                    .tint(CapsoPalette.darkAccent)
-                                Spacer()
-                                valueLabel(Int(settings.shadowRadius))
+                    Divider()
+                        .padding(.vertical, 1)
+
+                    // -- Dimensions --
+                    settingRow("Ratio") {
+                        Picker("Ratio", selection: $settings.aspectRatio) {
+                            ForEach(BeautifyAspectRatio.allCases) { ratio in
+                                Text(ratio.label).tag(ratio)
                             }
-
-                            Slider(value: $settings.shadowRadius, in: 0...40, step: 1)
-                                .tint(CapsoPalette.darkAccent)
-                                .disabled(!settings.shadowEnabled)
-                                .opacity(settings.shadowEnabled ? 1 : 0.45)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    Toggle(isOn: $settings.autoBalance) {
+                        HStack(spacing: 8) {
+                            Text("Auto Balance")
+                                .foregroundStyle(.secondary)
+                            Text("Trim uneven borders")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
                         }
                     }
+                    sliderRow("Padding", value: $settings.padding, range: 0...80)
+                    sliderRow("Corners", value: $settings.cornerRadius, range: 0...24)
+
+                    Divider()
+                        .padding(.vertical, 1)
+
+                    // -- Shadow --
+                    HStack(spacing: 8) {
+                        Toggle(isOn: $settings.shadowEnabled) {
+                            Text("Shadow")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 80, alignment: .leading)
+
+                        SteppedSlider(value: $settings.shadowRadius, range: 0...40, step: 1)
+                            .disabled(!settings.shadowEnabled)
+
+                        valueLabel(Int(settings.shadowRadius))
+                    }
+                    .opacity(settings.shadowEnabled ? 1 : 0.55)
+                    .animation(.easeInOut(duration: 0.15), value: settings.shadowEnabled)
                 }
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: settings.isEnabled)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.12), value: settings.backgroundStyle)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(.bar)
+        .animation(.easeInOut(duration: 0.2), value: settings.isEnabled)
+        .animation(.easeInOut(duration: 0.15), value: settings.backgroundStyle)
     }
 
     // MARK: - Reusable Components
 
-    private var aspectRatioGrid: some View {
-        let firstRow: [BeautifyAspectRatio] = [.auto, .square, .landscape4x3]
-        let secondRow: [BeautifyAspectRatio] = [.widescreen16x9, .portrait4x5, .vertical9x16]
-
-        return VStack(spacing: 4) {
-            ratioRow(firstRow)
-            ratioRow(secondRow)
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.black.opacity(0.26))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.5)
-                .allowsHitTesting(false)
-        )
-    }
-
-    private func ratioRow(_ ratios: [BeautifyAspectRatio]) -> some View {
-        HStack(spacing: 2) {
-            ForEach(ratios) { ratio in
-                let isSelected = settings.aspectRatio == ratio
-                Button {
-                    settings.aspectRatio = ratio
-                } label: {
-                    Text(ratio.label)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.white : CapsoPalette.studioMutedText)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(isSelected ? CapsoPalette.studioNeutralThumb : Color.clear)
-                                .shadow(color: isSelected ? .black.opacity(0.28) : .clear, radius: 1.5, y: 0.5)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+    private func settingRow<Content: View>(
+        _ title: LocalizedStringKey,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 80, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
         }
     }
 
@@ -190,43 +131,31 @@ struct BeautifyPanel: View {
         value: Binding<CGFloat>,
         range: ClosedRange<CGFloat>
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                    .font(.system(size: 12))
-                    .foregroundStyle(CapsoPalette.studioMutedText)
-                Spacer()
-                valueLabel(Int(value.wrappedValue))
-            }
-            Slider(value: value, in: range, step: 1)
-                .tint(CapsoPalette.darkAccent)
+        HStack(spacing: 8) {
+            Text(title)
+                .foregroundStyle(.secondary)
+                .frame(width: 80, alignment: .leading)
+            SteppedSlider(value: value, range: range, step: 1)
+            valueLabel(Int(value.wrappedValue))
         }
     }
 
     private func valueLabel(_ value: Int) -> some View {
         Text("\(value)")
             .font(.system(size: 11, weight: .medium, design: .monospaced))
-            .foregroundStyle(CapsoPalette.studioMutedText)
-            .frame(minWidth: 28, alignment: .trailing)
+            .foregroundStyle(.tertiary)
+            .frame(width: 28, alignment: .trailing)
     }
 
-    private func colorSwatch(_ item: PresetColorSwatch, currentSRGB: NSColor?) -> some View {
-        let matched: Bool
-        if let c = currentSRGB {
-            matched = abs(item.r - c.redComponent) < 0.02
-                && abs(item.g - c.greenComponent) < 0.02
-                && abs(item.b - c.blueComponent) < 0.02
-        } else {
-            matched = false
-        }
-        return swatch(item.color, selected: matched) {
-            settings.backgroundColor = item.color
+    private func colorSwatch(_ color: Color) -> some View {
+        swatch(color, selected: isColorMatch(color, settings.backgroundColor)) {
+            settings.backgroundColor = color
         }
     }
 
     private func gradientSwatch(_ preset: BeautifyGradientPreset) -> some View {
         let selected = settings.gradientPreset == preset
-        return swatch(preset.linearGradient, selected: selected, diameter: 22) {
+        return swatch(preset.linearGradient, selected: selected) {
             settings.gradientPreset = preset
         }
         .help(preset.label)
@@ -234,23 +163,26 @@ struct BeautifyPanel: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func swatch(
-        _ fill: some ShapeStyle,
-        selected: Bool,
-        diameter: CGFloat = 18,
-        action: @escaping () -> Void
-    ) -> some View {
+    private func swatch(_ fill: some ShapeStyle, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Circle()
                 .fill(fill)
-                .frame(width: diameter, height: diameter)
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                .frame(width: 18, height: 18)
+                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .padding(2)
                 .overlay(
                     Circle()
-                        .strokeBorder(Color.white, lineWidth: selected ? 1.75 : 0)
+                        .strokeBorder(Color.accentColor, lineWidth: selected ? 1.5 : 0)
                 )
         }
         .buttonStyle(.plain)
+    }
+
+    private func isColorMatch(_ a: Color, _ b: Color) -> Bool {
+        guard let c1 = NSColor(a).usingColorSpace(.sRGB),
+              let c2 = NSColor(b).usingColorSpace(.sRGB) else { return false }
+        return abs(c1.redComponent - c2.redComponent) < 0.02
+            && abs(c1.greenComponent - c2.greenComponent) < 0.02
+            && abs(c1.blueComponent - c2.blueComponent) < 0.02
     }
 }

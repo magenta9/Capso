@@ -8,10 +8,9 @@ let package = Package(
     dependencies: [
         .package(path: "../SharedKit"),
         .package(path: "../OCRKit"),
-        .package(path: "../CapsoTestSupport"),
     ],
     targets: [
         .target(name: "TranslationKit", dependencies: ["SharedKit", "OCRKit"]),
-        .testTarget(name: "TranslationKitTests", dependencies: ["TranslationKit", "CapsoTestSupport"]),
+        .testTarget(name: "TranslationKitTests", dependencies: ["TranslationKit"]),
     ]
 )

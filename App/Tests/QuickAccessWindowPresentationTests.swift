@@ -1,7 +1,5 @@
 import AppKit
 import CaptureKit
-import os
-import RecordingKit
 import SharedKit
 import SwiftUI
 import XCTest
@@ -20,15 +18,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 268, height: 142))
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
-        XCTAssertEqual(view.captureImage.width, 4096)
-        XCTAssertEqual(view.captureImage.height, 2048)
-    }
-
-    func testWidescreenThumbnailPreservesTheWholeFrame() throws {
-        let image = try makeImage(width: 1920, height: 1080)
-        let preview = QuickAccessWindow.makeThumbnail(from: image, displayScale: 2)
-        XCTAssertEqual(CGFloat(preview.width) / CGFloat(preview.height), 16.0 / 9.0, accuracy: 0.01)
-        XCTAssertEqual(preview.height, 284)
+        XCTAssertEqual(view.captureImage?.width, 4096)
+        XCTAssertEqual(view.captureImage?.height, 2048)
     }
 
     func testSmallStackKeepsItsSizeUntilEmptyAtEveryPosition() throws {
@@ -52,9 +43,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 defaults.removePersistentDomain(forName: suite)
             }
 
-            let first = coordinator.showQuickAccess(for: result, captureID: UUID())
+            let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
             settings.quickAccessCardSize = .default
-            let second = coordinator.showQuickAccess(for: result, captureID: UUID())
+            let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
             settleRunLoop(for: 0.6)
 
             let size = CGSize(width: 180, height: 101)
@@ -76,11 +67,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 160, height: 85))
             let scale = max(2, screen.backingScaleFactor)
             XCTAssertEqual(view.thumbnail.size.width, 160 * scale, accuracy: 1)
-            XCTAssertEqual(view.thumbnail.size.height, 80 * scale, accuracy: 1)
-            XCTAssertEqual(view.captureImage.width, result.image.width)
+            XCTAssertEqual(view.thumbnail.size.height, 85 * scale, accuracy: 1)
+            XCTAssertEqual(view.captureImage?.width, result.image.width)
 
             coordinator.closeAllQuickAccess()
-            let fresh = coordinator.showQuickAccess(for: result, captureID: UUID())
+            let fresh = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
             settleRunLoop(for: 0.6)
             XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
         }
@@ -111,8 +102,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
                 // Trigger two captures back-to-back with no delay so the first card
                 // is restacked while its entrance scaling animation is still in flight.
-                let first = coordinator.showQuickAccess(for: result, captureID: UUID())
-                let second = coordinator.showQuickAccess(for: result, captureID: UUID())
+                let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+                let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
                 settleRunLoop(for: 0.6)
 
                 for (index, window) in [first, second].enumerated() {
@@ -198,8 +189,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             // The display texture must match the card, rather than stretching
             // a downsampled panorama's few remaining rows to fill its height.
             XCTAssertEqual(view.thumbnail.size.width / view.thumbnail.size.height, 268.0 / 142.0, accuracy: 0.04)
-            XCTAssertEqual(view.captureImage.width, width)
-            XCTAssertEqual(view.captureImage.height, height)
+            XCTAssertEqual(view.captureImage?.width, width)
+            XCTAssertEqual(view.captureImage?.height, height)
         }
     }
 
@@ -219,71 +210,34 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.collectionBehavior.contains(.transient))
     }
 
-    func testShowPresentsVisibleWindowWithoutStealingFocus() throws {
+    func testShowPresentsVisibleKeyWindow() throws {
         let (window, defaultsSuiteName) = try makeWindow(autoClose: false)
-        let hostWindow = NSWindow(
-            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        hostWindow.isReleasedWhenClosed = false
         defer {
             window.orderOut(nil)
-            hostWindow.orderOut(nil)
             UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
         }
 
-        hostWindow.makeKeyAndOrderFront(nil)
-        let hostWasKey = hostWindow.isKeyWindow
-
+        // Check focus at presentation. A later capture can legitimately take it during entrance.
         window.show()
-        settleRunLoop(for: 0.4)
-
         XCTAssertTrue(window.isVisible)
-        XCTAssertTrue(window.canBecomeKey)
-        XCTAssertFalse(window.isKeyWindow, "Quick Access must not steal keyboard focus when appearing")
-        if hostWasKey {
-            XCTAssertTrue(hostWindow.isKeyWindow, "Existing key window should keep focus")
-        }
-    }
-
-    func testExplicitFocusMakesPreviewKeyForShortcuts() throws {
-        let control = KeyablePanel(
-            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
-            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
-        )
-        defer { control.orderOut(nil) }
-        control.makeKeyAndOrderFront(nil)
-        try XCTSkipUnless(control.isKeyWindow, "The desktop cannot give a nonactivating panel focus.")
-
-        let (window, suite) = try makeWindow(autoClose: false)
-        defer {
-            window.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        window.show()
-        settleRunLoop(for: 0.4)
-        XCTAssertTrue(control.isKeyWindow)
-        window.makeKey()
         XCTAssertTrue(window.isKeyWindow)
-        settleRunLoop(for: 0.3)
-        XCTAssertTrue(window.isVisible)
-    }
 
-    func testShowFromSourceFrameDoesNotStealFocus() throws {
-        let (window, defaultsSuiteName) = try makeWindow(autoClose: false)
+        let (next, nextSuite) = try makeWindow(autoClose: false, position: .bottomLeft)
         defer {
-            window.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+            next.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: nextSuite)
         }
+        next.show()
+        XCTAssertTrue(next.isVisible)
+        XCTAssertTrue(next.isKeyWindow)
+        XCTAssertFalse(window.isKeyWindow)
 
-        window.show(from: NSRect(x: 100, y: 100, width: 400, height: 300))
-        settleRunLoop(for: 0.7)
-
-        XCTAssertTrue(window.isVisible)
-        XCTAssertTrue(window.canBecomeKey)
-        XCTAssertFalse(window.isKeyWindow, "Animated Quick Access entrance must not steal keyboard focus")
+        let deadline = Date().addingTimeInterval(2)
+        while (!window.canFollowPointer || !next.canFollowPointer) && Date() < deadline {
+            settleRunLoop(for: 0.01)
+        }
+        XCTAssertTrue(window.canFollowPointer, "The first card should remain visible and ready after losing focus")
+        XCTAssertTrue(next.canFollowPointer)
     }
 
     func testFollowingWaitsForEntranceAndSavePanel() throws {
@@ -331,14 +285,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         let animationSourceFrame = source.frame.insetBy(dx: source.frame.width / 4, dy: source.frame.height / 4)
         let stationary = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(stationary.targetScreen.displayID, source.displayID)
         coordinator.closeAllQuickAccess()
 
         settings.quickAccessFollowsPointer = true
         let following = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(following.targetScreen.displayID, destination.displayID)
         XCTAssertTrue(following.isVisible)
@@ -347,7 +301,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         pointer.x = try XCTUnwrap(screens.map(\.frame.minX).min()) - 1
         let fallback = coordinator.showQuickAccess(
-            for: result, captureID: UUID(), animationSourceFrame: animationSourceFrame
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(fallback.targetScreen.displayID, source.displayID)
     }
@@ -376,8 +330,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             displayID: source.displayID
         )
-        let first = coordinator.showQuickAccess(for: result, captureID: UUID())
-        let second = coordinator.showQuickAccess(for: result, captureID: UUID())
+        let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+        let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
         pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
         settleRunLoop(for: 0.7)
         XCTAssertEqual(first.targetScreen.displayID, source.displayID)
@@ -428,43 +382,13 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(titles(), groups + [close])
         window.onShowInFinder = { calls.append("finder") }
         XCTAssertEqual(titles(), groups + [String(localized: "Show in Finder"), nil, close])
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.keyEquivalent, "c")
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.keyEquivalent, "s")
         for (index, item) in menu.items.enumerated() {
+            XCTAssertEqual(item.keyEquivalent, "")
             if !item.isSeparatorItem { menu.performActionForItem(at: index) }
         }
         XCTAssertEqual(calls, ["copy", "save", "saveAs", "annotate", "ocr", "translate", "pin", "finder", "close"])
         window.onShowInFinder = nil
         XCTAssertEqual(titles(), groups + [close])
-
-        XCTAssertFalse(QuickAccessMenuAction.visibleToolbarActions.contains(.drag))
-        let overflowDefault = QuickAccessMenuAction.overflowMenuSections(canShowInFinder: true).flatMap { $0 }
-        let contextActions = QuickAccessMenuAction.contextMenuSections(canShowInFinder: true).flatMap { $0 }
-        XCTAssertTrue(overflowDefault.contains(.showInFinder))
-        XCTAssertTrue(contextActions.contains(.showInFinder))
-    }
-
-    func testAutoSaveSuspendsAutoDismissUntilResumed() throws {
-        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
-        defer {
-            window.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
-        }
-        var closeCount = 0
-        window.onClose = { closeCount += 1 }
-        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
-
-        window.show()
-        settleRunLoop(for: 0.4)
-        window.suspendAutoDismiss()
-        XCTAssertFalse(window.canFollowPointer)
-        settleRunLoop(for: 1.2)
-        XCTAssertEqual(closeCount, 0, "Auto-dismiss must stay suspended during auto-save")
-        XCTAssertTrue(window.isVisible)
-
-        window.resumeAutoDismiss()
-        settleRunLoop(for: 1.2)
-        XCTAssertEqual(closeCount, 1, "Auto-dismiss must resume cleanly once auto-save completes")
     }
 
     func testContextClickAnywhereOnTheCardOpensTheMenu() throws {
@@ -545,10 +469,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let size = NSSize(width: 20, height: 20)
         let source = DragSourceNSView(
             thumbnail: NSImage(size: size), dragImageSize: size,
-            readyFileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
-            asyncFileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
+            fileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
             dragImageProvider: { nil },
-            onDragStarted: { _ in XCTFail("Context click started a drag") },
+            onDragStarted: { XCTFail("Context click started a drag") },
             onDragEnded: { _ in }
         )
         func event(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [], x: CGFloat = 0) throws -> NSEvent {
@@ -563,7 +486,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
     }
 
-    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() async throws {
+    func testThumbnailDragsTheFileAndOpensThePreviewWhileTheBorderStillMovesTheCard() throws {
         for cardSize in [QuickAccessCardSize.default, .small] {
             let (window, suiteName) = try makeWindow(autoClose: false, cardSize: cardSize)
             defer {
@@ -580,8 +503,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             let imagePoint = NSPoint(x: size.width - 60, y: size.height - 80)
             let source = try XCTUnwrap(contentView.hitTest(imagePoint) as? DragSourceNSView, "\(cardSize)")
             XCTAssertEqual(source.bounds.size, cardSize.thumbnailSize)
-            let prepared = await source.asyncFileURLProvider()
-            XCTAssertNotNil(prepared)
+            XCTAssertNotNil(source.fileURLProvider())
 
             for clickCount in 1...2 {
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -617,23 +539,24 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
         let title = String(localized: "Show in Finder")
         try Data([1]).write(to: url)
-        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), savedFile: SavedScreenshotFile(url))
+        let file = try XCTUnwrap(SavedScreenshotFile(url))
+        let saved = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFile: file)
         let menu = try XCTUnwrap(saved.contentView?.menu)
         let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
         menu.performActionForItem(at: index)
         XCTAssertEqual(revealed, [url])
         XCTAssertFalse(coordinator.hasQuickAccess)
 
-        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), savedFile: SavedScreenshotFile(url))
+        let deleted = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFile: file)
         try FileManager.default.removeItem(at: url)
         let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
         deleted.menuNeedsUpdate(deletedMenu)
         XCTAssertNil(deletedMenu.item(withTitle: title))
         deleted.onShowInFinder?()
         XCTAssertEqual(revealed, [url])
-        for preferredURL in [url, nil] {
+        for preferredFile in [file, nil] {
             let card = coordinator.showQuickAccess(
-                for: result, captureID: UUID(), savedFile: SavedScreenshotFile(preferredURL)
+                for: result, entryID: UUID(), autoUpload: false, preferredFile: preferredFile
             )
             let cardMenu = try XCTUnwrap(card.contentView?.menu)
             XCTAssertNil(cardMenu.item(withTitle: title))
@@ -722,12 +645,12 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
     }
 
-    func testRapidCapturesKeepOnlyFiveVisibleAndDismissiblePreviews() throws {
+    func testRapidCapturesKeepFivePreviewsAndPageWithoutOverlapping() throws {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
+        let coordinator = CaptureCoordinator(settings: settings)
         let result = CaptureResult(
             image: try makeImage(),
             mode: .area,
@@ -742,14 +665,29 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         for _ in 0..<6 {
             windows.append(coordinator.showQuickAccess(
                 for: result,
-                captureID: UUID(),
+                entryID: UUID(),
+                autoUpload: false,
                 animationSourceFrame: result.captureRect
             ))
         }
         settleRunLoop(for: 0.8)
 
         XCTAssertFalse(windows[0].isVisible)
-        XCTAssertEqual(windows.filter(\.isVisible).count, 5)
+        let newest = try XCTUnwrap(windows.last)
+        let capacity = QuickAccessStackGeometry.pageCapacity(
+            visibleHeight: newest.targetScreen.visibleFrame.height, cardHeight: newest.cardSize.panelSize.height
+        )
+        let visible = windows.filter(\.isVisible)
+        XCTAssertEqual(visible.count, min(capacity, 5))
+        for (previous, next) in zip(visible, visible.dropFirst()) {
+            XCTAssertFalse(previous.frame.intersects(next.frame))
+        }
+        if capacity < 5 {
+            newest.page.navigate?(1)
+            XCTAssertFalse(newest.isVisible)
+            XCTAssertTrue(windows[5 - capacity].isVisible)
+            XCTAssertFalse(windows[0].isVisible)
+        }
 
         windows.forEach { $0.onClose?() }
         settleRunLoop(for: 0.8)
@@ -761,7 +699,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
+        let coordinator = CaptureCoordinator(settings: settings)
         defer {
             coordinator.closeAllQuickAccess()
             settleRunLoop(for: 0.4)
@@ -772,7 +710,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, captureID: UUID(),
+            for: result, entryID: UUID(), autoUpload: false,
             animationSourceFrame: result.captureRect
         )
 
@@ -787,7 +725,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
+        let coordinator = CaptureCoordinator(settings: settings)
         defer {
             coordinator.closeAllQuickAccess()
             settleRunLoop(for: 0.4)
@@ -798,7 +736,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, captureID: UUID(),
+            for: result, entryID: UUID(), autoUpload: false,
             animationSourceFrame: result.captureRect
         )
 
@@ -809,6 +747,30 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         XCTAssertTrue(coordinator.hasQuickAccess)
         XCTAssertFalse(window.isVisible, "The cancelled entrance must not restore the old card")
+    }
+
+    func testCancelDragAcrossCaptureAndPageChangesRestoresOnlyTheVisiblePage() throws {
+        let (window, suiteName) = try makeWindow(autoClose: false, interval: 1)
+        defer {
+            window.close()
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+        window.show()
+        settleRunLoop(for: 0.5)
+        let root = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
+        root.onDragStarted()
+        window.setHiddenForCapture(true)
+        window.setHiddenForCapture(false)
+        XCTAssertFalse(window.isVisible)
+        root.onDragEnded(false)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.ignoresMouseEvents)
+        root.onDragStarted()
+        window.setOffPage(true)
+        root.onDragEnded(false)
+        XCTAssertFalse(window.isVisible)
+        window.setOffPage(false)
+        XCTAssertTrue(window.isVisible)
     }
 
     func testDragEndingAfterCloseDoesNotRestorePanelOrRestartAutoDismiss() throws {
@@ -831,8 +793,56 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(closeCount, 0)
     }
 
+    func testEditorDragDoesNotReuseAReplacedExport() throws {
+        let editor = AnnotationEditorWindow(
+            image: try makeImage(width: 400, height: 300),
+            anchorScreen: try XCTUnwrap(NSScreen.main),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Editor drag",
+            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+        defer { editor.close() }
+        editor.show()
+        settleRunLoop(for: 0.3)
+        let source = try XCTUnwrap(dragSourceView(in: editor))
+        let first = try XCTUnwrap(source.fileURLProvider())
+        defer { try? FileManager.default.removeItem(at: first) }
+        let original = try Data(contentsOf: first)
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: makeImage(width: 43, height: 60)))
+        try replacement.write(to: first, options: .atomic)
+        let second = try XCTUnwrap(source.fileURLProvider())
+        defer { try? FileManager.default.removeItem(at: second) }
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(try Data(contentsOf: second), original)
+        XCTAssertEqual(try Data(contentsOf: first), replacement)
+    }
+
+    func testPreparedDragRechecksTheFileOnDragAndOnDismissal() throws {
+        let replacement = try XCTUnwrap(ImageUtilities.pngData(from: makeImage(width: 43, height: 60)))
+        var paths = Set<URL>()
+        defer { for url in paths { try? FileManager.default.removeItem(at: url) } }
+        _ = try dragFileURLAfterCardCloses { source, window in
+            let first = try XCTUnwrap(source.fileURLProvider())
+            paths.insert(first)
+            let original = try Data(contentsOf: first)
+            try replacement.write(to: first, options: .atomic)
+            let second = try XCTUnwrap(source.fileURLProvider())
+            paths.insert(second)
+            XCTAssertNotEqual(first, second)
+            XCTAssertEqual(try Data(contentsOf: second), original)
+            XCTAssertEqual(try Data(contentsOf: first), replacement)
+
+            try replacement.write(to: second, options: .atomic)
+            window.onClose?()
+        }
+        for url in paths {
+            XCTAssertEqual(try Data(contentsOf: url), replacement)
+        }
+    }
+
     func testDroppedFileOutlivesTheCardThatClosesAfterTheDrop() throws {
         let fileURL = try dragFileURLAfterCardCloses { dragSource, _ in
+            dragSource.onDragStarted()
             dragSource.onDragEnded(true)
         }
         defer { try? FileManager.default.removeItem(at: fileURL) }
@@ -845,16 +855,13 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     func testUndroppedFileIsRemovedWhenTheCardCloses() throws {
         let fileURL = try dragFileURLAfterCardCloses { dragSource, window in
+            dragSource.onDragStarted()
             dragSource.onDragEnded(false)
             window.onClose?()
         }
         defer { try? FileManager.default.removeItem(at: fileURL) }
 
-        let removed = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in !FileManager.default.fileExists(atPath: fileURL.path) },
-            object: nil
-        )
-        wait(for: [removed], timeout: 3)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     func testClosingDuringEntranceDoesNotReappearAtAnimationCompletion() throws {
@@ -875,15 +882,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             }
 
             window.show()
-            settleRunLoop(for: 0.6)
+            waitForAnimation { window.canFollowPointer }
             let startFrame = window.frame
             let screenFrame = window.targetScreen.frame
             let contentLayer = try XCTUnwrap(window.contentView?.layer)
 
             window.close()
-            settleRunLoop(for: 0.5)
+            waitForAnimation { !window.isVisible }
 
-            XCTAssertFalse(window.isVisible)
             XCTAssertGreaterThanOrEqual(window.frame.minX, screenFrame.minX)
             XCTAssertLessThanOrEqual(window.frame.maxX, screenFrame.maxX)
             XCTAssertGreaterThanOrEqual(window.frame.minY, screenFrame.minY)
@@ -908,29 +914,15 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         }
     }
 
-    func testReduceMotionPresentsAndClosesImmediatelyWithoutTransitionWindow() throws {
-        let (window, suiteName) = try makeWindow(autoClose: false, reduceMotion: true)
-        defer {
-            window.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
-
-        let startFrame = window.frame
-        let contentLayer = try XCTUnwrap(window.contentView?.layer)
-
-        window.show(from: NSRect(x: 100, y: 100, width: 400, height: 300))
-        XCTAssertNil(window.activeTransitionWindow)
-        XCTAssertTrue(window.isVisible)
-        XCTAssertTrue(window.canFollowPointer)
-
-        window.close()
-        XCTAssertFalse(window.isVisible)
-        XCTAssertEqual(window.frame, startFrame)
-        XCTAssertEqual(contentLayer.transform.m11, 1)
-        XCTAssertEqual(contentLayer.transform.m22, 1)
+    func testCloseReturnsDraggedCardEntirelyToTargetScreen() throws {
+        try checkDraggedCardClose(hiddenForCapture: false)
     }
 
-    func testCloseReturnsDraggedCardEntirelyToTargetScreen() throws {
+    func testClosingADraggedCardWhileHiddenForCaptureReturnsItToTheScreen() throws {
+        try checkDraggedCardClose(hiddenForCapture: true)
+    }
+
+    private func checkDraggedCardClose(hiddenForCapture: Bool) throws {
         for position in QuickAccessPosition.allCases {
             let (window, suiteName) = try makeWindow(autoClose: false, position: position)
             defer {
@@ -939,7 +931,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             }
 
             window.show()
-            settleRunLoop(for: 0.6)
+            waitForAnimation { window.canFollowPointer }
             let screenFrame = window.targetScreen.frame
             let draggedFrame = NSRect(
                 x: screenFrame.maxX - window.frame.width / 2,
@@ -948,9 +940,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 height: window.frame.height
             )
             window.setFrame(draggedFrame, display: false)
+            XCTAssertFalse(screenFrame.contains(window.frame))
+            if hiddenForCapture {
+                window.setHiddenForCapture(true)
+                XCTAssertFalse(window.isVisible)
+            }
 
             window.close()
-            settleRunLoop(for: 0.5)
+            waitForAnimation { !window.isVisible }
 
             XCTAssertGreaterThanOrEqual(window.frame.minX, screenFrame.minX)
             XCTAssertLessThanOrEqual(window.frame.maxX, screenFrame.maxX)
@@ -959,7 +956,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         }
     }
 
-    func testCaptureTemporarilyHidesAndRestoresQuickAccessCard() async throws {
+    func testCaptureTemporarilyHidesAndRestoresQuickAccessCard() throws {
         let suiteName = "CaptureQuickAccessVisibilityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -972,7 +969,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            captureID: UUID()
+            entryID: UUID(),
+            autoUpload: false
         )
         defer {
             coordinator.closeAllQuickAccess()
@@ -981,137 +979,17 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.5)
         XCTAssertTrue(preview.isVisible)
 
-        let wasVisibleDuringCapture = await coordinator.withQuickAccessHidden {
+        let wasVisibleDuringCapture = coordinator.withQuickAccessHidden {
             preview.isVisible
         }
 
         XCTAssertFalse(wasVisibleDuringCapture)
         XCTAssertTrue(preview.isVisible, "The preview should return after capture sampling")
-    }
-
-    func testPrecomputedThumbnailIsUsedDirectlyWithoutMainThreadScaling() throws {
-        let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-
-        let original = try makeImage(width: 4096, height: 2048)
-        let precomputed = try makeImage(width: 268, height: 142)
-        let window = QuickAccessWindow(
-            result: CaptureResult(
-                image: original,
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 640, height: 480)
-            ),
-            settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            precomputedThumbnail: precomputed
-        )
-        defer { window.orderOut(nil) }
-
-        let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
-        let thumbnailCG = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        XCTAssertEqual(thumbnailCG.width, 268)
-        XCTAssertEqual(thumbnailCG.height, 142)
-        XCTAssertEqual(view.captureImage.width, 4096)
-        XCTAssertEqual(view.captureImage.height, 2048)
-    }
-
-    func testDragImageProviderUsesBoundedThumbnailInsteadOfFullResolutionCapture() throws {
-        let original = try makeImage(width: 4096, height: 2048)
-        let (window, suiteName) = try makeWindow(autoClose: false, image: original)
-        defer {
-            window.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        preview.onClose?()
+        coordinator.withQuickAccessHidden {
+            XCTAssertFalse(preview.isVisible, "A card animating out must not be in the next screenshot")
         }
-        window.show()
-        settleRunLoop(for: 0.5)
-
-        let dragSource = try XCTUnwrap(dragSourceView(in: window))
-        let dragImage = try XCTUnwrap(dragSource.dragImageProvider())
-        let dragCG = try XCTUnwrap(dragImage.cgImage(forProposedRect: nil, context: nil, hints: nil))
-        let scale = max(2, window.targetScreen.backingScaleFactor)
-        XCTAssertLessThanOrEqual(dragCG.width, Int(268 * scale))
-        XCTAssertLessThanOrEqual(dragCG.height, Int(142 * scale))
-    }
-
-    func testQuickAccessDragReusesMatchingPreferredFileWithoutReencodingOrDeletingIt() throws {
-        let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        settings.screenshotOutputFormat = .png
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("QuickAccessPreferredDrag-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let autoSavedURL = tempDir.appendingPathComponent("autosaved.png")
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: autoSavedURL)
-
-        let encodeCalls = OSAllocatedUnfairLock(initialState: 0)
-        let guardedStore = QuickAccessDragFileStore(directory: tempDir.appendingPathComponent("drag", isDirectory: true)) { _ in
-            encodeCalls.withLock { $0 += 1 }
-            return nil
-        }
-
-        do {
-            let window = QuickAccessWindow(
-                result: CaptureResult(
-                    image: try makeImage(width: 64, height: 64),
-                    mode: .area,
-                    captureRect: CGRect(x: 0, y: 0, width: 64, height: 64)
-                ),
-                settings: settings,
-                screen: try XCTUnwrap(NSScreen.main),
-                savedFile: SavedScreenshotFile(autoSavedURL),
-                dragFileStore: guardedStore
-            )
-            window.show()
-            settleRunLoop(for: 0.5)
-
-            let dragSource = try XCTUnwrap(dragSourceView(in: window))
-            let providedURL = try XCTUnwrap(dragSource.readyFileURLProvider())
-            XCTAssertEqual(providedURL.standardizedFileURL, autoSavedURL.standardizedFileURL)
-            XCTAssertEqual(encodeCalls.withLock { $0 }, 0, "Matching preferredFileURL must be reused without re-encoding")
-
-            dragSource.onDragStarted(providedURL)
-            dragSource.onDragEnded(false)
-            window.close()
-        }
-        settleRunLoop(for: 0.6)
-
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: autoSavedURL.path),
-            "Closing an undropped card must never delete the user's Auto-Save file"
-        )
-    }
-
-    func testDragSourcePreviewCacheHitsSameImageAndInvalidatesOnReplacementOrResize() throws {
-        let firstImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
-        let secondImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
-        let dragView = DragSourceNSView(
-            thumbnail: firstImage,
-            dragImageSize: CGSize(width: 268, height: 142),
-            readyFileURLProvider: { nil }, asyncFileURLProvider: { nil },
-            dragImageProvider: { nil },
-            onDragStarted: { _ in },
-            onDragEnded: { _ in }
-        )
-
-        let renderedFirst = dragView.dragImage(previewImage: firstImage)
-        let cachedFirst = dragView.dragImage(previewImage: firstImage)
-        XCTAssertTrue(renderedFirst === cachedFirst, "Repeated drag with the same preview image and scale should hit cache")
-
-        let renderedSecond = dragView.dragImage(previewImage: secondImage)
-        XCTAssertFalse(renderedSecond === renderedFirst, "Different NSImage instance must invalidate drag preview cache")
-
-        dragView.dragImageSize = CGSize(width: 200, height: 100)
-        let resizedSecond = dragView.dragImage(previewImage: secondImage)
-        XCTAssertFalse(resizedSecond === renderedSecond, "Changing dragImageSize must invalidate drag preview cache")
+        XCTAssertFalse(preview.isVisible)
     }
 
     func testAsyncCaptureDoesNotRestoreQuickAccessCardClosedDuringCapture() async throws {
@@ -1127,7 +1005,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            captureID: UUID()
+            entryID: UUID(),
+            autoUpload: false
         )
         defer {
             coordinator.closeAllQuickAccess()
@@ -1136,7 +1015,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.5)
         XCTAssertTrue(preview.isVisible)
 
-        try await coordinator.withQuickAccessHidden {
+        await coordinator.withQuickAccessHidden {
             await Task.yield()
             preview.onClose?()
         }
@@ -1145,1233 +1024,12 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(preview.isVisible, "A card closed during async capture must not be restored")
     }
 
-    func testOverlappingWithQuickAccessHiddenKeepsCardsHiddenUntilAllCapturesFinish() async throws {
-        let suiteName = "CaptureQuickAccessOverlapTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
-        let preview = coordinator.showQuickAccess(
-            for: CaptureResult(
-                image: try makeImage(),
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
-            ),
-            captureID: UUID()
-        )
-        defer {
-            coordinator.closeAllQuickAccess()
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-        settleRunLoop(for: 0.5)
-        XCTAssertTrue(preview.isVisible)
-
-        var releaseFirst: CheckedContinuation<Void, Never>?
-        var releaseSecond: CheckedContinuation<Void, Never>?
-        var firstEntered: CheckedContinuation<Void, Never>?
-        var secondEntered: CheckedContinuation<Void, Never>?
-
-        let firstTask = Task { @MainActor in
-            await coordinator.withQuickAccessHidden {
-                firstEntered?.resume()
-                firstEntered = nil
-                await withCheckedContinuation { continuation in
-                    releaseFirst = continuation
-                }
-            }
-        }
-
-        await withCheckedContinuation { continuation in
-            if releaseFirst != nil {
-                continuation.resume()
-            } else {
-                firstEntered = continuation
-            }
-        }
-        XCTAssertFalse(preview.isVisible, "First capture must hide Quick Access")
-
-        let secondTask = Task { @MainActor in
-            await coordinator.withQuickAccessHidden {
-                secondEntered?.resume()
-                secondEntered = nil
-                await withCheckedContinuation { continuation in
-                    releaseSecond = continuation
-                }
-                return preview.isVisible
-            }
-        }
-
-        await withCheckedContinuation { continuation in
-            if releaseSecond != nil {
-                continuation.resume()
-            } else {
-                secondEntered = continuation
-            }
-        }
-
-        // Complete the first capture while the second capture is still sampling.
-        releaseFirst?.resume()
-        releaseFirst = nil
-        await firstTask.value
-
-        XCTAssertFalse(
-            preview.isVisible,
-            "Quick Access must stay hidden while an overlapping capture is still active"
-        )
-
-        // Now finish the second capture; Quick Access should be restored.
-        releaseSecond?.resume()
-        releaseSecond = nil
-        let wasVisibleAtEndOfSecond = await secondTask.value
-        XCTAssertFalse(wasVisibleAtEndOfSecond)
-        XCTAssertTrue(preview.isVisible, "Quick Access should return once all overlapping captures finish")
-    }
-
-    func testNewQuickAccessCardCreatedDuringCaptureStaysHiddenUntilCaptureFinishes() async throws {
-        let suiteName = "CaptureQuickAccessDeferredShowTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
-        defer {
-            coordinator.closeAllQuickAccess()
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let image = try makeImage()
-        let (createdWindow, wasVisibleDuringCapture): (QuickAccessWindow, Bool) = await coordinator.withQuickAccessHidden {
-            let window = coordinator.showQuickAccess(
-                for: CaptureResult(
-                    image: image,
-                    mode: .area,
-                    captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
-                ),
-                captureID: UUID()
-            )
-            return (window, window.isVisible)
-        }
-
-        XCTAssertFalse(
-            wasVisibleDuringCapture,
-            "A Quick Access card created while another capture is sampling must stay hidden"
-        )
-        settleRunLoop(for: 0.5)
-        XCTAssertTrue(
-            createdWindow.isVisible,
-            "Deferred Quick Access card should appear once the active capture finishes"
-        )
-    }
-
-    func testMixedResultsSharePositionsAndCaptureExclusionButOnlyScreenshotsAreClosedInBulk() async throws {
-        let suite = "MixedPreview.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.quickAccessAutoClose = false
-        settings.recordingAutoCopy = false
-        let source = try RecordingVideoFixture.make(timescale: 24)
-        defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-        }
-        let capture = CaptureCoordinator(settings: settings)
-        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
-        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await recording.finishRecording(result, completion: .preview)
-        let video = try XCTUnwrap(recording.recordingPreviewWindow)
-        let shot = capture.showQuickAccess(
-            for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            captureID: UUID()
-        )
-        try await Task.sleep(for: .milliseconds(650))
-        XCTAssertEqual(video.frame.size, shot.frame.size)
-        XCTAssertFalse(video.frame.intersects(shot.frame))
-        XCTAssertEqual(capture.previewStack.panels.count, 2)
-        await capture.withQuickAccessHidden {
-            XCTAssertFalse(video.isVisible)
-            XCTAssertFalse(shot.isVisible)
-        }
-        XCTAssertTrue(video.isVisible)
-        XCTAssertTrue(shot.isVisible)
-        capture.closeAllQuickAccess()
-        XCTAssertFalse(capture.hasQuickAccess)
-        XCTAssertTrue(video.isVisible)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        video.requestClose()
-        video.onDiscard?()
-        XCTAssertTrue(capture.previewStack.panels.isEmpty)
-    }
-
-    func testCompactSaveErrorKeepsCopySaveAndMoreActions() async throws {
-        let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        settings.quickAccessAutoClose = false
-        let window = QuickAccessWindow(
-            result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            settings: settings, stackCardSize: .small, screen: NSScreen.main
-        )
-        window.shouldReduceMotion = { true }
-        var actions = [String]()
-        window.onCopy = { actions.append("copy") }
-        window.onSave = { actions.append("save") }
-        window.onAnnotate = { actions.append("edit") }
-        window.onPin = { actions.append("pin") }
-        window.onClose = { actions.append("close") }
-        window.show()
-        defer { window.close() }
-        window.delivery.begin(.save)
-        window.delivery.fail("Disk full")
-        try await waitUntil { window.frame.height > QuickAccessCardSize.small.panelSize.height }
-
-        // While DeliveryFailureBar is active on a Compact card, the compact hover action
-        // overlay is suppressed so hovering never overlaps the failure bar.
-        XCTAssertNil(window.contentView?.firstSubview(of: NSPopUpButton.self))
-
-        window.delivery.clearFailure()
-        try await waitUntil { window.frame.size == QuickAccessCardSize.small.panelSize }
-        XCTAssertTrue(window.isVisible)
-        XCTAssertFalse(actions.contains("close"))
-
-        // Once the save error is dismissed, compact actions and shortcuts are restored.
-        window.makeKey()
-        func command(_ key: String, code: UInt16) throws {
-            let event = try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
-            ))
-            XCTAssertTrue(window.performKeyEquivalent(with: event), key)
-        }
-        try command("c", code: 8)
-        try command("s", code: 1)
-        try command("e", code: 14)
-        try command("p", code: 35)
-        XCTAssertEqual(actions, ["copy", "save", "edit", "pin"])
-        let more = try XCTUnwrap(window.contentView?.firstSubview(of: NSPopUpButton.self))
-        XCTAssertTrue(more.isEnabled)
-    }
-
-    func testQuickAccessDeliveryInProgressGuardsCloseAnnotateAndSwipe() throws {
-        let suite = "QuickAccessDeliveryGuardTests.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        settings.quickAccessAutoClose = false
-        let window = QuickAccessWindow(
-            result: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            settings: settings,
-            screen: NSScreen.main
-        )
-        defer { window.orderOut(nil) }
-
-        var fired: [String] = []
-        window.onCopy = { fired.append("copy") }
-        window.onSave = { fired.append("save") }
-        window.onSaveAs = { fired.append("saveAs") }
-        window.onAnnotate = { fired.append("annotate") }
-        window.onOCR = { fired.append("ocr") }
-        window.onTranslate = { fired.append("translate") }
-        window.onPin = { fired.append("pin") }
-        window.onShowInFinder = { fired.append("finder") }
-        window.onClose = { fired.append("close") }
-
-        window.delivery.begin(.save)
-        XCTAssertTrue(window.delivery.isBusy)
-        XCTAssertFalse(window.canDismissBySwipe)
-
-        window.requestClose()
-        window.performClose(nil)
-        window.requestAnnotate()
-        XCTAssertTrue(fired.isEmpty, "Close and Annotate must be guarded while delivery is in progress")
-
-        let menu = try XCTUnwrap(window.contentView?.menu)
-        let guardedTitles = [
-            String(localized: "Copy"),
-            String(localized: "Save"),
-            String(localized: "Save As…"),
-            String(localized: "Annotate"),
-            String(localized: "Extract Text"),
-            String(localized: "Translate"),
-            String(localized: "Pin to Screen"),
-            String(localized: "Show in Finder"),
-            String(localized: "Close"),
-        ]
-        window.menuNeedsUpdate(menu)
-        for title in guardedTitles {
-            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
-            XCTAssertFalse(item.isEnabled, "\(title) must be disabled while delivery is in progress")
-            if let action = item.action {
-                _ = item.target?.perform(action, with: item)
-            }
-        }
-        XCTAssertTrue(fired.isEmpty, "Context menu actions must not fire callbacks while delivery is in progress")
-
-        window.delivery.finish(showSuccess: false)
-        XCTAssertFalse(window.delivery.isBusy)
-        XCTAssertTrue(window.canDismissBySwipe)
-        window.menuNeedsUpdate(menu)
-        for title in guardedTitles {
-            let item = try XCTUnwrap(menu.item(withTitle: title), "Missing menu item \(title)")
-            XCTAssertTrue(item.isEnabled, "\(title) must re-enable after delivery finishes")
-        }
-
-        window.requestAnnotate()
-        window.requestClose()
-        XCTAssertEqual(fired, ["annotate", "close"])
-    }
-
-    func testCaptureCoordinatorGuardsQuickAccessDismissalDuringDelivery() throws {
-        let suite = "QuickAccessCoordinatorDeliveryGuardTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
-        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try Data([1]).write(to: tempFile)
-        var revealed: [URL] = []
-        coordinator.revealInFinder = { revealed.append($0) }
-
-        let window = coordinator.showQuickAccess(
-            for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
-            captureID: UUID(),
-            savedFile: SavedScreenshotFile(tempFile)
-        )
-        defer {
-            window.delivery.finish(showSuccess: false)
-            coordinator.closeAllQuickAccess()
-            try? FileManager.default.removeItem(at: tempFile)
-        }
-
-        window.delivery.begin(.save)
-        window.onCopy?()
-        window.onSave?()
-        window.onSaveAs?()
-        window.onAnnotate?()
-        window.onPin?()
-        window.onOCR?()
-        window.onTranslate?()
-        window.onShowInFinder?()
-        window.onClose?()
-        coordinator.closeAllQuickAccess()
-
-        XCTAssertTrue(coordinator.hasQuickAccess, "Quick Access card must not be dismissed mid-save")
-        XCTAssertEqual(window.delivery.active, .save)
-        XCTAssertTrue(revealed.isEmpty)
-
-        window.delivery.finish(showSuccess: false)
-        coordinator.closeAllQuickAccess()
-        XCTAssertFalse(coordinator.hasQuickAccess)
-    }
-
-    func testSmallRecordingPreviewDiscardPromptShowsActionsAndSaveAsIsAvailableNormally() async throws {
-        let suite = "SmallRecordingPreviewTests.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        settings.quickAccessCardSize = .small
-
-        let state = RecordingPreviewState()
-        let window = RecordingPreviewWindow(
-            thumbnail: nil,
-            videoURL: nil,
-            duration: "00:08",
-            fileSize: "2.4 MB",
-            state: state,
-            settings: settings,
-            screen: NSScreen.main
-        )
-        window.shouldReduceMotion = { true }
-        defer { window.close() }
-
-        var saveAsCount = 0
-        window.onSaveAs = { saveAsCount += 1 }
-        window.show()
-
-        // Save As… is exposed normally in the context menu even before any failure.
-        let menu = try XCTUnwrap(window.contentView?.menu)
-        window.menuNeedsUpdate(menu)
-        let saveAsItem = try XCTUnwrap(menu.item(withTitle: String(localized: "Save As…")))
-        XCTAssertTrue(saveAsItem.isEnabled)
-        menu.performActionForItem(at: menu.index(of: saveAsItem))
-        XCTAssertEqual(saveAsCount, 1)
-
-        state.delivery.begin(.save)
-        window.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, false)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, false)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Copy"))?.isEnabled, false)
-
-        state.delivery.finish()
-        window.menuNeedsUpdate(menu)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Save"))?.isEnabled, true)
-        XCTAssertEqual(menu.item(withTitle: String(localized: "Save As…"))?.isEnabled, true)
-
-        // Requesting close in .small mode expands the card to render Discard / Keep / Save controls.
-        let baseHeight = QuickAccessCardSize.small.panelSize.height
-        window.requestClose()
-        XCTAssertTrue(state.isConfirmingDiscard)
-        try await waitUntil { window.frame.height > baseHeight }
-
-        func findAccessibilityButton(_ title: String, in element: AnyObject) -> AnyObject? {
-            if element.accessibilityRole?() == .button,
-               (element.accessibilityTitle?() == title || element.accessibilityLabel?() == title) {
-                return element
-            }
-            for child in element.accessibilityChildren?() ?? [] {
-                if let match = findAccessibilityButton(title, in: child as AnyObject) {
-                    return match
-                }
-            }
-            return nil
-        }
-
-        if !NSApp.isActive, (window.contentView?.accessibilityChildren()?.isEmpty ?? true) {
-            state.isConfirmingDiscard = false
-            try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
-            try XCTSkipIf(true, "AppKit needs an active desktop for SwiftUI accessibility buttons.")
-        }
-
-        try await waitUntil { findAccessibilityButton(String(localized: "Discard"), in: window) != nil }
-        XCTAssertNotNil(findAccessibilityButton(String(localized: "Keep"), in: window))
-        XCTAssertNotNil(findAccessibilityButton(String(localized: "Save"), in: window))
-
-        let keepButton = try XCTUnwrap(findAccessibilityButton(String(localized: "Keep"), in: window))
-        _ = keepButton.accessibilityPerformPress?()
-        try await waitUntil { !state.isConfirmingDiscard }
-        try await waitUntil { abs(window.frame.height - baseHeight) <= 1 }
-    }
-
-    func testRegularCardSizeAndCollapsedPillTracksCount() throws {
-        let suite = "RegularCard.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        settings.quickAccessAutoClose = false
-
-        let panel = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false, cardSize: .default)
-        panel.shouldReduceMotion = { true }
-        panel.host(CaptureResultCard(
-            cardSize: .default,
-            delivery: CaptureDelivery(),
-            page: panel.page,
-            onCopy: {},
-            onSave: {},
-            onClose: {}
-        ) {
-            Color.black
-        } caption: {
-            Text("Captured")
-        } actions: {
-            EmptyView()
-        })
-        let stack = CaptureResultStack(settings: settings)
-        let second = CaptureResultPanel(settings: settings, screen: NSScreen.main, allowsAutoDismiss: false, cardSize: .default)
-        second.shouldReduceMotion = { true }
-        stack.present(panel)
-        stack.present(second)
-        defer {
-            stack.remove(panel)
-            stack.remove(second)
-            panel.close()
-            second.close()
-        }
-        settleRunLoop(for: 0.15)
-
-        XCTAssertEqual(panel.appearance?.name, .darkAqua)
-        XCTAssertEqual(panel.frame.size, QuickAccessCardSize.default.panelSize)
-        XCTAssertEqual(panel.page.totalCardCount, 2)
-        XCTAssertEqual(second.page.totalCardCount, 2)
-    }
-
-    func testCompactFailureResizesStackAndRestoresAfterRecovery() async throws {
-        let (shot, suite) = try makeWindow(autoClose: false, cardSize: .small, reduceMotion: true)
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let other = CaptureResultPanel(settings: settings, screen: shot.targetScreen, allowsAutoDismiss: false, cardSize: .small)
-        other.shouldReduceMotion = { true }
-        let stack = CaptureResultStack(settings: settings)
-        stack.present(shot)
-        stack.present(other)
-        defer {
-            for panel in stack.panels {
-                stack.remove(panel)
-                panel.close()
-            }
-        }
-        let original = shot.frame
-        let neighbor = other.frame
-        shot.delivery.begin(.save)
-        shot.delivery.fail("/Volumes/" + String(repeating: "LongPath", count: 80))
-        try await waitUntil { shot.frame.height > original.height }
-        let scroll = try XCTUnwrap(shot.contentView?.firstSubview(of: NSScrollView.self))
-        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, scroll.contentSize.height)
-        XCTAssertFalse(shot.frame.intersects(other.frame))
-        XCTAssertEqual(other.frame.size, neighbor.size)
-        XCTAssertEqual(shot.frame.width, original.width)
-
-        stack.setCollapsed(true)
-        stack.setCollapsed(false)
-        XCTAssertGreaterThan(shot.frame.height, original.height)
-        XCTAssertFalse(shot.frame.intersects(other.frame))
-        shot.delivery.clearFailure()
-        try await waitUntil { shot.frame == original && other.frame == neighbor }
-    }
-
-    func testExpandingFailureKeepsOlderPreviewVisibleWhenPageCapacityChanges() throws {
-        let screen = try XCTUnwrap(NSScreen.main)
-        let size = CaptureResultMetrics.panelSize
-        let fullCapacity = QuickAccessStackGeometry.pageCapacity(visibleFrame: screen.visibleFrame, windowSize: size)
-        let tallHeight = max(size.height + 100, screen.visibleFrame.height - 60)
-        try XCTSkipUnless(fullCapacity >= 2, "The display must fit at least two regular previews.")
-        let suite = "ResizingPreview.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let stack = CaptureResultStack(settings: settings)
-        let cards = (0..<fullCapacity).map { _ in
-            CaptureResultPanel(settings: settings, screen: screen, allowsAutoDismiss: false)
-        }
-        defer { cards.forEach { $0.orderOut(nil) } }
-        for card in cards {
-            card.shouldReduceMotion = { true }
-            stack.present(card)
-        }
-        XCTAssertTrue(cards.allSatisfy(\.isVisible))
-        XCTAssertEqual(cards[0].appearance?.name, .darkAqua)
-        XCTAssertEqual(cards[0].page.totalCardCount, fullCapacity)
-
-        // Expanding the oldest card on a full page pushes it onto page 1 while keeping it visible.
-        let oldest = cards[0]
-        oldest.page.onHeightChange?(tallHeight)
-        XCTAssertEqual(oldest.page.index, 1)
-        XCTAssertEqual(oldest.page.count, 2)
-        XCTAssertTrue(oldest.isVisible)
-        XCTAssertFalse(cards[fullCapacity - 1].isVisible)
-
-        // Shrinking back restores all cards onto page 0.
-        oldest.page.onHeightChange?(size.height)
-        XCTAssertEqual(oldest.page.index, 0)
-        XCTAssertTrue(cards.allSatisfy(\.isVisible))
-    }
-
-    func testOverflowPagesRemainReachableWithoutLeakingIntoCaptures() throws {
-        let screen = try XCTUnwrap(NSScreen.main)
-        let suite = "OverflowPreview.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let stack = CaptureResultStack(settings: settings)
-        let capacity = QuickAccessStackGeometry.pageCapacity(
-            visibleFrame: screen.visibleFrame, windowSize: CaptureResultMetrics.panelSize
-        )
-        let cards = (0...capacity).map { _ in
-            CaptureResultPanel(settings: settings, screen: screen, allowsAutoDismiss: false)
-        }
-        defer { cards.forEach { $0.orderOut(nil) } }
-        for panel in cards { stack.present(panel) }
-        XCTAssertEqual(stack.panels.count, capacity + 1)
-        XCTAssertFalse(cards[0].isVisible)
-        XCTAssertEqual(cards[1].page.count, 2)
-        cards[1].page.select?(1)
-        XCTAssertTrue(cards[0].isVisible)
-        XCTAssertEqual(cards.filter(\.isVisible).count, 1)
-        XCTAssertTrue(stack.beginCapture())
-        XCTAssertFalse(stack.beginCapture())
-        cards[0].page.select?(0)
-        XCTAssertFalse(stack.endCapture())
-        XCTAssertFalse(cards.contains(where: \.isVisible))
-        XCTAssertTrue(stack.endCapture())
-        XCTAssertFalse(cards[0].isVisible)
-        XCTAssertEqual(cards.filter(\.isVisible).count, capacity)
-        cards[1].page.select?(1)
-        XCTAssertTrue(stack.remove(cards[0]))
-        cards[0].orderOut(nil)
-        XCTAssertEqual(cards[1].page.count, 1)
-        XCTAssertEqual(cards.filter(\.isVisible).count, capacity)
-    }
-
-    func testProgressFromPreviousAttemptCannotOverwriteRetry() throws {
-        let delivery = CaptureDelivery()
-        let first = try XCTUnwrap(delivery.begin(.save))
-        XCTAssertNil(delivery.begin(.copy))
-        delivery.fail()
-        XCTAssertEqual(delivery.failed, .save)
-        let second = try XCTUnwrap(delivery.begin(.copy))
-        delivery.update(0.25, for: second)
-        delivery.update(0.1, for: second)
-        delivery.update(1, for: first)
-        XCTAssertNil(delivery.failed)
-        XCTAssertEqual(delivery.progress, 0.25)
-        XCTAssertEqual(delivery.active, .copy)
-    }
-
-    func testJustCapturedNeverShowsFutureRelativeTime() {
-        let now = Date()
-        for offset in [-5.0, -1.24, -0.98, -0.5, 0.0, 0.1] {
-            XCTAssertEqual(QuickAccessView.relativeTime(for: now.addingTimeInterval(offset), now: now), String(localized: "Just now"))
-        }
-    }
-
-    func testQuickAccessDragSourceProvidesNonBlockingReadyAndAsyncProviders() async throws {
-        let suiteName = "QuickAccessAsyncDragTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("QuickAccessAsyncDrag-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let store = QuickAccessDragFileStore(directory: tempDir)
-        let window = QuickAccessWindow(
-            result: CaptureResult(
-                image: try makeImage(width: 16, height: 16),
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 16, height: 16)
-            ),
-            settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            dragFileStore: store
-        )
-        defer { window.orderOut(nil) }
-        window.show()
-        settleRunLoop(for: 0.4)
-
-        let dragSource = try XCTUnwrap(dragSourceView(in: window))
-        let readyProvider = dragSource.readyFileURLProvider
-        let asyncProvider = dragSource.asyncFileURLProvider
-
-        XCTAssertNil(readyProvider(), "Cold card must not block synchronously in readyFileURLProvider")
-        let resolvedURL = await asyncProvider()
-        let preparedURL = try XCTUnwrap(resolvedURL)
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: preparedURL.path))
-        XCTAssertEqual(readyProvider()?.standardizedFileURL, preparedURL.standardizedFileURL)
-    }
-
-    func testSelectedTextReaderRestoresClipboardAndProtectsPromisedOrConcurrentWrites() async {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderTests.\(UUID().uuidString)"))
-        pasteboard.clearContents()
-        pasteboard.setString("original-clipboard", forType: .string)
-
-        // Normal simulated copy restores original clipboard.
-        let copied = await SelectedTextReader.copySelectedText(
-            pasteboard: pasteboard,
-            postCopy: {
-                pasteboard.clearContents()
-                pasteboard.setString("selected-phrase", forType: .string)
-            },
-            pollInterval: .milliseconds(5),
-            maxWait: .milliseconds(80)
-        )
-        XCTAssertEqual(copied, "selected-phrase")
-        XCTAssertEqual(pasteboard.string(forType: .string), "original-clipboard")
-
-        // Promised file payload must abort safely without clearing clipboard.
-        let promisedItem = NSPasteboardItem()
-        promisedItem.setData(Data("meta".utf8), forType: NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"))
-        promisedItem.setString("keep-promised", forType: .string)
-        pasteboard.clearContents()
-        pasteboard.writeObjects([promisedItem])
-
-        var copyTriggered = false
-        let promisedResult = await SelectedTextReader.copySelectedText(
-            pasteboard: pasteboard,
-            postCopy: { copyTriggered = true },
-            pollInterval: .milliseconds(5),
-            maxWait: .milliseconds(40)
-        )
-        XCTAssertNil(promisedResult)
-        XCTAssertFalse(copyTriggered, "Promised clipboard content must abort before clearing or posting Cmd+C")
-        XCTAssertEqual(pasteboard.string(forType: .string), "keep-promised")
-
-        // Concurrent external write during wait must not be clobbered by stale restore,
-        // and must never be returned as the user's selected text.
-        pasteboard.clearContents()
-        pasteboard.setString("before-external", forType: .string)
-        let doubleWriteResult = await SelectedTextReader.copySelectedText(
-            pasteboard: pasteboard,
-            postCopy: {
-                // Simulate our Cmd+C followed by an immediate user copy (2 changeCount bumps).
-                pasteboard.clearContents()
-                pasteboard.setString("cmd-c-text", forType: .string)
-                pasteboard.clearContents()
-                pasteboard.setString("user-new-copy", forType: .string)
-            },
-            pollInterval: .milliseconds(5),
-            maxWait: .milliseconds(80)
-        )
-        XCTAssertNil(doubleWriteResult, "A double clipboard write must never be treated as selected text")
-        XCTAssertEqual(pasteboard.string(forType: .string), "user-new-copy")
-    }
-
-    func testSelectedTextReaderPostCopyCancellationWaitsBoundedInsideGateWithoutCrossContamination() async {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderCancelTests.\(UUID().uuidString)"))
-        pasteboard.clearContents()
-        pasteboard.setString("original-clipboard", forType: .string)
-
-        let postCopyFired = expectation(description: "first postCopy fired")
-        let firstTask = Task { @MainActor in
-            await SelectedTextReader.copySelectedText(
-                pasteboard: pasteboard,
-                postCopy: {
-                    postCopyFired.fulfill()
-                    // Simulate delayed Cmd+C arrival 50ms after posting.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
-                        pasteboard.clearContents()
-                        pasteboard.setString("first-delayed-copy", forType: .string)
-                    }
-                },
-                pollInterval: .milliseconds(10),
-                maxWait: .milliseconds(150)
-            )
-        }
-
-        await fulfillment(of: [postCopyFired], timeout: 1.0)
-        // Cancel after Cmd+C was already posted, then immediately launch a second request.
-        firstTask.cancel()
-
-        let secondTask = Task { @MainActor in
-            await SelectedTextReader.copySelectedText(
-                pasteboard: pasteboard,
-                postCopy: {
-                    pasteboard.clearContents()
-                    pasteboard.setString("second-selection", forType: .string)
-                },
-                pollInterval: .milliseconds(5),
-                maxWait: .milliseconds(120)
-            )
-        }
-
-        let firstResult = await firstTask.value
-        let secondResult = await secondTask.value
-
-        XCTAssertNil(firstResult, "Cancelled transaction must discard delayed copy")
-        XCTAssertEqual(secondResult, "second-selection", "Second translation must not receive first request's delayed copy")
-        XCTAssertEqual(pasteboard.string(forType: .string), "original-clipboard")
-    }
-
-    func testSelectedTextReaderAbortsWhenPasteboardBackupCannotReadAllRepresentations() async {
-        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderIncompleteBackup.\(UUID().uuidString)"))
-        let unreadableType = NSPasteboard.PasteboardType("com.capso.test.unreadable")
-        let failingProvider = FailingPasteboardDataProvider()
-        let item = NSPasteboardItem()
-        item.setString("keep-intact", forType: .string)
-        item.setDataProvider(failingProvider, forTypes: [unreadableType])
-
-        pasteboard.clearContents()
-        pasteboard.writeObjects([item])
-        let changeCountBefore = pasteboard.changeCount
-
-        var copyPosted = false
-        let result = await SelectedTextReader.copySelectedText(
-            pasteboard: pasteboard,
-            postCopy: { copyPosted = true },
-            pollInterval: .milliseconds(5),
-            maxWait: .milliseconds(40)
-        )
-
-        XCTAssertNil(result)
-        XCTAssertFalse(copyPosted, "Incomplete pasteboard backup must abort before clearing or posting Cmd+C")
-        XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
-        XCTAssertEqual(pasteboard.string(forType: .string), "keep-intact")
-        XCTAssertTrue((pasteboard.types ?? []).contains(unreadableType))
-    }
-
-    func testQuickAccessDragRecoversWhenPreparedTempFileOrPreferredAutoSaveDisappears() async throws {
-        let suiteName = "QuickAccessDragRecoveryTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        settings.screenshotOutputFormat = .png
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("QuickAccessDragRecovery-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        // Scenario 1: Prepared temp drag file disappears externally.
-        let store = QuickAccessDragFileStore(directory: tempDir.appendingPathComponent("store", isDirectory: true))
-        let window1 = QuickAccessWindow(
-            result: CaptureResult(
-                image: try makeImage(width: 24, height: 18),
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 24, height: 18)
-            ),
-            settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            dragFileStore: store
-        )
-        defer { window1.orderOut(nil) }
-        window1.show()
-        settleRunLoop(for: 0.4)
-
-        let dragSource1 = try XCTUnwrap(dragSourceView(in: window1))
-        let ready1 = dragSource1.readyFileURLProvider
-        let async1 = dragSource1.asyncFileURLProvider
-
-        let initialResolved = await async1()
-        let initialTempURL = try XCTUnwrap(initialResolved)
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: initialTempURL.path))
-
-        // Delete the prepared temp file externally.
-        try FileManager.default.removeItem(at: initialTempURL)
-        XCTAssertNil(ready1(), "Missing prepared temp file must clear stale URL")
-
-        let regeneratedResolved = await async1()
-        let regeneratedTempURL = try XCTUnwrap(regeneratedResolved)
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: regeneratedTempURL.path))
-        XCTAssertEqual(ready1()?.standardizedFileURL, regeneratedTempURL.standardizedFileURL)
-
-        // Scenario 2: Reused preferred Auto-Save file is moved/deleted externally.
-        let autoSavedURL = tempDir.appendingPathComponent("autosave.png")
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: autoSavedURL)
-        let window2 = QuickAccessWindow(
-            result: CaptureResult(
-                image: try makeImage(width: 24, height: 18),
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 24, height: 18)
-            ),
-            settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            savedFile: SavedScreenshotFile(autoSavedURL),
-            dragFileStore: store
-        )
-        defer { window2.orderOut(nil) }
-        window2.show()
-        settleRunLoop(for: 0.4)
-
-        let dragSource2 = try XCTUnwrap(dragSourceView(in: window2))
-        let ready2 = dragSource2.readyFileURLProvider
-        let async2 = dragSource2.asyncFileURLProvider
-
-        XCTAssertEqual(ready2()?.standardizedFileURL, autoSavedURL.standardizedFileURL)
-        try FileManager.default.removeItem(at: autoSavedURL)
-        XCTAssertNil(ready2(), "Moved/deleted Auto-Save file must clear stale URL")
-
-        let fallbackResolved = await async2()
-        let fallbackTempURL = try XCTUnwrap(fallbackResolved)
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: fallbackTempURL.path))
-        XCTAssertNotEqual(fallbackTempURL.standardizedFileURL, autoSavedURL.standardizedFileURL)
-    }
-
-    func testQuickAccessCloseCleanupDoesNotDeleteReplacementFileWithSameTemplate() async throws {
-        let suiteName = "QuickAccessSameNameCleanupTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        settings.screenshotFilenameTemplate = "FixedDragName"
-
-        let tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("QuickAccessSameName-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let store = QuickAccessDragFileStore(directory: tempDir)
-        let fixedDate = Date(timeIntervalSince1970: 1_800)
-
-        let firstURL: URL
-        do {
-            let firstWindow = QuickAccessWindow(
-                result: CaptureResult(
-                    image: try makeImage(width: 16, height: 16),
-                    mode: .area,
-                    captureRect: CGRect(x: 0, y: 0, width: 16, height: 16),
-                    timestamp: fixedDate
-                ),
-                settings: settings,
-                screen: try XCTUnwrap(NSScreen.main),
-                dragFileStore: store
-            )
-            firstWindow.show()
-            settleRunLoop(for: 0.4)
-            let dragSource = try XCTUnwrap(dragSourceView(in: firstWindow))
-            let firstResolved = await dragSource.asyncFileURLProvider()
-            firstURL = try XCTUnwrap(firstResolved)
-            XCTAssertEqual(firstURL.lastPathComponent, "FixedDragName.png")
-            firstWindow.close()
-        }
-
-        // Wait briefly for card 1's serialized store removal to enqueue, then immediately
-        // prepare a second card using the identical template in the same store.
-        let secondWindow = QuickAccessWindow(
-            result: CaptureResult(
-                image: try makeImage(width: 20, height: 20),
-                mode: .area,
-                captureRect: CGRect(x: 0, y: 0, width: 20, height: 20),
-                timestamp: fixedDate
-            ),
-            settings: settings,
-            screen: try XCTUnwrap(NSScreen.main),
-            dragFileStore: store
-        )
-        defer { secondWindow.orderOut(nil) }
-        secondWindow.show()
-        settleRunLoop(for: 0.5)
-
-        let secondDragSource = try XCTUnwrap(dragSourceView(in: secondWindow))
-        let secondResolved = await secondDragSource.asyncFileURLProvider()
-        let secondURL = try XCTUnwrap(secondResolved)
-        settleRunLoop(for: 0.3)
-
-        XCTAssertTrue(
-            FileManager.default.isReadableFile(atPath: secondURL.path),
-            "Card 1 cleanup must never delete card 2's replacement file"
-        )
-    }
-
-    func testDeliveryFailureBarWrapsCleanlyAcrossCompactAndVerboseLocales() throws {
-        let localeFixtures: [(locale: String, title: String, saveAs: String, retry: String, back: String)] = [
-            ("en", "Save failed", "Save As…", "Retry", "Back"),
-            ("de", "Sichern fehlgeschlagen", "Sichern unter …", "Erneut versuchen", "Zurück"),
-            ("fr", "Échec de l’enregistrement", "Enregistrer sous…", "Réessayer", "Retour"),
-            ("pt-BR", "Falha ao salvar", "Salvar como…", "Tentar Novamente", "Voltar"),
-            ("ru", "Ошибка сохранения", "Сохранить как…", "Повторить", "Назад"),
-        ]
-
-        // Baseline single-row height at a generous width where all 3 English buttons fit on 1 row.
-        let wideEnglish = makeDeliveryFailureBarHosting(
-            width: 320,
-            title: "Save failed",
-            saveAs: "Save As…",
-            retry: "Retry",
-            back: "Back"
-        )
-        let singleRowHeight = wideEnglish.fittingSize.height
-
-        for fixture in localeFixtures {
-            for cardSize in [QuickAccessCardSize.default, .small] {
-                let targetWidth = cardSize.thumbnailSize.width
-                let hosting = makeDeliveryFailureBarHosting(
-                    width: targetWidth,
-                    title: fixture.title,
-                    saveAs: fixture.saveAs,
-                    retry: fixture.retry,
-                    back: fixture.back
-                )
-                let size = hosting.fittingSize
-                XCTAssertLessThanOrEqual(
-                    size.width,
-                    targetWidth + 0.5,
-                    "DeliveryFailureBar overflowed width for \(fixture.locale) in \(cardSize)"
-                )
-                if cardSize == .small {
-                    XCTAssertGreaterThan(
-                        size.height,
-                        singleRowHeight + 10,
-                        "Compact DeliveryFailureBar must wrap onto multiple rows for \(fixture.locale)"
-                    )
-                }
-
-                // Verify DeliveryFailureBar declares the 3 action buttons in [Save As…] [Retry] [Back] order
-                // and DeliveryFailureActionFlowLayout places all 3 RecoveryButtonStyle buttons within bounds
-                // without overlapping siblings. (Custom SwiftUI ButtonStyle does not emit AppKit NSButton
-                // subviews, so we probe each laid-out button via an attached NSViewRepresentable.)
-                let model = DeliveryFailureBar.Model(
-                    title: fixture.title,
-                    reason: nil,
-                    secondaryTitle: fixture.saveAs,
-                    onSecondary: {},
-                    onRetry: {},
-                    dismissLabel: fixture.back,
-                    onDismiss: {},
-                    retryLabel: fixture.retry
-                )
-                let expectedOrder = [fixture.saveAs, fixture.retry, fixture.back]
-                let declaredOrder = extractMatchingStrings(
-                    in: DeliveryFailureBar(model: model).body,
-                    matching: Set(expectedOrder)
-                )
-                XCTAssertEqual(
-                    declaredOrder,
-                    expectedOrder,
-                    "DeliveryFailureBar must declare actions in [Save As…] [Retry] [Back] order for \(fixture.locale)"
-                )
-
-                let flowHosting = makeDeliveryFailureActionFlowHosting(
-                    width: targetWidth,
-                    saveAs: fixture.saveAs,
-                    retry: fixture.retry,
-                    back: fixture.back
-                )
-                let flowSize = flowHosting.fittingSize
-                flowHosting.frame = NSRect(origin: .zero, size: CGSize(width: targetWidth, height: flowSize.height))
-                flowHosting.layoutSubtreeIfNeeded()
-
-                let buttons = collectViews(ofType: DeliveryFailureButtonProbeNSView.self, in: flowHosting)
-                XCTAssertEqual(
-                    buttons.count,
-                    3,
-                    "Expected 3 laid-out action buttons in DeliveryFailureBar for \(fixture.locale) in \(cardSize)"
-                )
-                let ordered = buttons.sorted { lhs, rhs in
-                    let lf = lhs.convert(lhs.bounds, to: flowHosting)
-                    let rf = rhs.convert(rhs.bounds, to: flowHosting)
-                    if abs(lf.midY - rf.midY) > 4 {
-                        return flowHosting.isFlipped ? (lf.minY < rf.minY) : (lf.maxY > rf.maxY)
-                    }
-                    return lf.minX < rf.minX
-                }
-                let titles = ordered.map(\.buttonTitle)
-                XCTAssertEqual(
-                    titles,
-                    expectedOrder,
-                    "Button order must be [Save As…] [Retry] [Back] for \(fixture.locale) in \(cardSize)"
-                )
-                let frames = ordered.map { $0.convert($0.bounds, to: flowHosting) }
-                for frame in frames {
-                    XCTAssertGreaterThan(frame.width, 0)
-                    XCTAssertGreaterThan(frame.height, 0)
-                    XCTAssertGreaterThanOrEqual(frame.minX, -0.5)
-                    XCTAssertLessThanOrEqual(frame.maxX, targetWidth + 0.5)
-                }
-                for i in 0..<frames.count {
-                    for j in (i + 1)..<frames.count {
-                        XCTAssertFalse(
-                            frames[i].insetBy(dx: 1, dy: 1).intersects(frames[j].insetBy(dx: 1, dy: 1)),
-                            "Buttons must not overlap for \(fixture.locale) in \(cardSize)"
-                        )
-                    }
-                }
-            }
-        }
-
-        // Verify a Compact QuickAccessWindow expands vertically when DeliveryFailureBar appears.
-        let (compactWindow, suiteName) = try makeWindow(autoClose: false, cardSize: .small, reduceMotion: true)
-        defer {
-            compactWindow.orderOut(nil)
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
-        compactWindow.show()
-        settleRunLoop(for: 0.2)
-        let baseHeight = compactWindow.frame.height
-        XCTAssertEqual(baseHeight, QuickAccessCardSize.small.panelSize.height, accuracy: 1)
-
-        compactWindow.delivery.begin(.save)
-        compactWindow.delivery.fail("Disk full")
-        settleRunLoop(for: 0.3)
-        XCTAssertGreaterThan(
-            compactWindow.frame.height,
-            baseHeight + 40,
-            "Compact QuickAccessWindow must grow naturally to accommodate wrapped DeliveryFailureBar"
-        )
-    }
-
-    func testCompactCaptureResultCardSuppressesHoverActionsWhenAnyFailureIsActive() {
-        func hasActionsProbe(
-            delivery: CaptureDelivery
-        ) -> Bool {
-            let card = CaptureResultCard(
-                cardSize: .small,
-                delivery: delivery,
-                onSaveAs: {},
-                onCopy: {},
-                onSave: {},
-                onClose: {},
-                media: { Color.black },
-                caption: { EmptyView() },
-                actions: { CompactActionsProbeView() }
-            )
-            let hosting = NSHostingView(rootView: card)
-            hosting.frame = NSRect(origin: .zero, size: CGSize(width: 180, height: 220))
-            hosting.layoutSubtreeIfNeeded()
-            return containsView(ofType: CompactActionsProbeNSView.self, in: hosting)
-        }
-
-        // 1. Idle compact card mounts the hover actions overlay.
-        XCTAssertTrue(
-            hasActionsProbe(delivery: CaptureDelivery()),
-            "Idle compact card must render its hover actions overlay"
-        )
-
-        // 2. Active save/copy delivery failure must suppress compact hover actions.
-        let failedDelivery = CaptureDelivery()
-        failedDelivery.begin(.save)
-        failedDelivery.fail("Permission denied")
-        XCTAssertFalse(
-            hasActionsProbe(delivery: failedDelivery),
-            "Compact hover actions must be suppressed while delivery.failed is active"
-        )
-    }
-
-    func testQuickAccessEvictionProtectsBusyAndFailedCards() throws {
-        let suiteName = "QuickAccessEvictionDeliveryProtection.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { true })
-        let result = CaptureResult(
-            image: try makeImage(),
-            mode: .area,
-            captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
-        )
-        var windows: [QuickAccessWindow] = []
-        defer {
-            windows.first?.delivery.finish()
-            coordinator.closeAllQuickAccess()
-            windows.forEach { $0.orderOut(nil) }
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        for _ in 0..<5 {
-            windows.append(coordinator.showQuickAccess(for: result, captureID: UUID()))
-        }
-        settleRunLoop(for: 0.2)
-
-        // Protect oldest card (#0) as actively saving, and #1 as displaying an unresolved save failure.
-        windows[0].delivery.begin(.save)
-        windows[1].delivery.begin(.save)
-        windows[1].delivery.fail("Disk full")
-
-        XCTAssertTrue(windows[0].isProtectedFromEviction)
-        XCTAssertTrue(windows[1].isProtectedFromEviction)
-        XCTAssertFalse(windows[2].isProtectedFromEviction)
-
-        // 6th capture must skip #0 and #1 and evict #2 instead.
-        let sixth = coordinator.showQuickAccess(for: result, captureID: UUID())
-        windows.append(sixth)
-        settleRunLoop(for: 0.2)
-
-        XCTAssertTrue(windows[0].isVisible, "Actively saving card must be protected from queue eviction")
-        XCTAssertTrue(windows[1].isVisible, "Card with unresolved save failure must be protected from queue eviction")
-        XCTAssertFalse(windows[2].isVisible, "Oldest unprotected card (#2) should be evicted instead")
-        XCTAssertTrue(sixth.isVisible)
-
-        // Once save failure on #1 is dismissed, #1 becomes eligible for eviction on the next capture while #0 stays protected.
-        windows[1].delivery.clearFailure()
-        XCTAssertFalse(windows[1].isProtectedFromEviction)
-
-        let seventh = coordinator.showQuickAccess(for: result, captureID: UUID())
-        windows.append(seventh)
-        settleRunLoop(for: 0.2)
-
-        XCTAssertTrue(windows[0].isVisible, "Actively saving card (#0) must remain protected")
-        XCTAssertFalse(windows[1].isVisible, "Cleared save-failure card (#1) should now be evicted")
-        XCTAssertTrue(seventh.isVisible)
-    }
-
-    private func makeDeliveryFailureBarHosting(
-        width: CGFloat,
-        title: String,
-        saveAs: String,
-        retry: String,
-        back: String
-    ) -> NSHostingView<AnyView> {
-        let model = DeliveryFailureBar.Model(
-            title: title,
-            reason: nil,
-            secondaryTitle: saveAs,
-            onSecondary: {},
-            onRetry: {},
-            dismissLabel: back,
-            onDismiss: {},
-            retryLabel: retry
-        )
-        let view = AnyView(
-            DeliveryFailureBar(model: model)
-                .frame(width: width)
-                .fixedSize(horizontal: false, vertical: true)
-        )
-        let hosting = NSHostingView(rootView: view)
-        hosting.layoutSubtreeIfNeeded()
-        return hosting
-    }
-
-    private func makeDeliveryFailureActionFlowHosting(
-        width: CGFloat,
-        saveAs: String,
-        retry: String,
-        back: String
-    ) -> NSHostingView<AnyView> {
-        let view = AnyView(
-            DeliveryFailureActionFlowLayout(horizontalSpacing: 5, verticalSpacing: 5) {
-                Button(saveAs, action: {})
-                    .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .background(DeliveryFailureButtonProbeView(title: saveAs))
-                Button(retry, action: {})
-                    .buttonStyle(RecoveryButtonStyle(compact: true))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .background(DeliveryFailureButtonProbeView(title: retry))
-                Button(back, action: {})
-                    .buttonStyle(RecoveryButtonStyle(primary: false, compact: true))
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .background(DeliveryFailureButtonProbeView(title: back))
-            }
-            .frame(width: width)
-            .fixedSize(horizontal: false, vertical: true)
-        )
-        let hosting = NSHostingView(rootView: view)
-        hosting.layoutSubtreeIfNeeded()
-        return hosting
-    }
-
-    private func collectViews<T: NSView>(ofType type: T.Type, in root: NSView) -> [T] {
-        var result: [T] = []
-        var stack: [NSView] = [root]
-        while let current = stack.popLast() {
-            if let match = current as? T {
-                result.append(match)
-            }
-            stack.append(contentsOf: current.subviews)
-        }
-        return result
-    }
-
-    private func extractMatchingStrings(in value: Any, matching targets: Set<String>) -> [String] {
-        var results: [String] = []
-        var visited = Set<ObjectIdentifier>()
-
-        func walk(_ current: Any) {
-            if let string = current as? String {
-                if targets.contains(string), !results.contains(string) {
-                    results.append(string)
-                }
-                return
-            }
-            let mirror = Mirror(reflecting: current)
-            if mirror.displayStyle == .class {
-                let id = ObjectIdentifier(current as AnyObject)
-                guard visited.insert(id).inserted else { return }
-            }
-            for child in mirror.children {
-                walk(child.value)
-            }
-        }
-
-        walk(value)
-        return results
-    }
-
-    private func containsView<T: NSView>(ofType type: T.Type, in root: NSView) -> Bool {
-        var stack: [NSView] = [root]
-        while let current = stack.popLast() {
-            if current is T { return true }
-            stack.append(contentsOf: current.subviews)
-        }
-        return false
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(2),
-        condition: @MainActor () -> Bool
-    ) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTFail("Timed out waiting for condition")
-    }
-
     private func makeWindow(
         autoClose: Bool,
         interval: Int = 5,
         position: QuickAccessPosition = .bottomRight,
         cardSize: QuickAccessCardSize = .default,
-        image: CGImage? = nil,
-        reduceMotion: Bool = false
+        image: CGImage? = nil
     ) throws -> (QuickAccessWindow, String) {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -2382,17 +1040,17 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settings.quickAccessPosition = position
         settings.quickAccessCardSize = cardSize
 
-        let window = QuickAccessWindow(
-            result: CaptureResult(
+        return (QuickAccessWindow(
+            media: .screenshot(CaptureResult(
                 image: try image ?? makeImage(),
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
-            ),
+            )),
             settings: settings,
-            screen: try XCTUnwrap(NSScreen.main)
-        )
-        window.shouldReduceMotion = { reduceMotion }
-        return (window, suiteName)
+            screen: try XCTUnwrap(NSScreen.main),
+            sharing: { nil },
+            autoUpload: false
+        ), suiteName)
     }
 
     private func makeImage(width: Int = 8, height: Int = 6) throws -> CGImage {
@@ -2412,7 +1070,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     /// Shows a card the way the app does, so closing it releases the window and tears down its view.
     private func dragFileURLAfterCardCloses(
-        _ interact: (DragSourceNSView, QuickAccessWindow) -> Void
+        _ interact: (DragSourceNSView, QuickAccessWindow) throws -> Void
     ) throws -> URL {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -2427,36 +1085,17 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         weak var closedWindow: QuickAccessWindow?
 
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
-        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
-        let store = QuickAccessDragFileStore(directory: directory)
         let fileURL = try autoreleasepool {
-            let window = coordinator.presentQuickAccess(coordinator.rememberScreenshot(result, dragFileStore: store))
+            let window = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
             closedWindow = window
-            window.contentView?.layoutSubtreeIfNeeded()
+            settleRunLoop(for: 0.8)
             let dragSource = try XCTUnwrap(dragSourceView(in: window))
-            var resolved: URL?
-            let ready = expectation(description: "Card finished entering and prepared the drag file")
-            Task { @MainActor in
-                try await self.waitUntil { window.canFollowPointer }
-                resolved = await dragSource.asyncFileURLProvider()
-                ready.fulfill()
-            }
-            wait(for: [ready], timeout: 4)
-            let fileURL = try XCTUnwrap(resolved)
+            let fileURL = try XCTUnwrap(dragSource.fileURLProvider())
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
-            let windowID = ObjectIdentifier(window)
-            let closed = expectation(forNotification: NSWindow.willCloseNotification, object: nil) { note in
-                guard let panel = note.object as? NSWindow else { return false }
-                return ObjectIdentifier(panel) == windowID
-            }
-            dragSource.onDragStarted(fileURL)
-            interact(dragSource, window)
-            wait(for: [closed], timeout: 3)
+            try interact(dragSource, window)
             return fileURL
         }
-        let released = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in closedWindow == nil }, object: nil)
-        wait(for: [released], timeout: 3)
+        settleRunLoop(for: 1.2)
 
         XCTAssertFalse(coordinator.hasQuickAccess)
         XCTAssertNil(closedWindow)
@@ -2472,42 +1111,38 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         return nil
     }
 
+    private func waitForAnimation(file: StaticString = #filePath, line: UInt = #line, until finished: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !finished() && Date() < deadline { settleRunLoop(for: 0.01) }
+        XCTAssertTrue(finished(), "Window animation did not finish", file: file, line: line)
+    }
+
     private func settleRunLoop(for interval: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(interval))
     }
 }
 
-private final class CompactActionsProbeNSView: NSView {}
+@MainActor
+final class HistoryWindowShortcutToggleTests: XCTestCase {
+    func testToggleShowsHidesAndShowsTheSameHistoryWindow() throws {
+        let suiteName = "HistoryWindowShortcutToggleTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let coordinator = HistoryCoordinator(settings: AppSettings(defaults: defaults))
+        defer {
+            if coordinator.isWindowVisibleForTesting {
+                coordinator.toggleWindow()
+            }
+            defaults.removePersistentDomain(forName: suiteName)
+        }
 
-private struct CompactActionsProbeView: NSViewRepresentable {
-    func makeNSView(context: Context) -> CompactActionsProbeNSView { CompactActionsProbeNSView() }
-    func updateNSView(_ nsView: CompactActionsProbeNSView, context: Context) {}
-}
+        coordinator.toggleWindow()
+        XCTAssertTrue(coordinator.isWindowVisibleForTesting)
 
-private final class DeliveryFailureButtonProbeNSView: NSView {
-    let buttonTitle: String
+        coordinator.toggleWindow()
+        XCTAssertFalse(coordinator.isWindowVisibleForTesting)
 
-    init(title: String) {
-        self.buttonTitle = title
-        super.init(frame: .zero)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-}
-
-private struct DeliveryFailureButtonProbeView: NSViewRepresentable {
-    let title: String
-
-    func makeNSView(context: Context) -> DeliveryFailureButtonProbeNSView {
-        DeliveryFailureButtonProbeNSView(title: title)
-    }
-
-    func updateNSView(_ nsView: DeliveryFailureButtonProbeNSView, context: Context) {}
-}
-
-private final class FailingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
-    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
-        // Intentionally fail to supply data so `item.data(forType:)` returns nil.
+        coordinator.toggleWindow()
+        XCTAssertTrue(coordinator.isWindowVisibleForTesting)
     }
 }

@@ -1,4 +1,3 @@
-import CapsoTestSupport
 import CoreGraphics
 import Foundation
 import Testing
@@ -70,7 +69,7 @@ struct SelectionSnapPixelsTests {
 
     @Test("Unusable display dimensions do not create a sampler")
     func invalidSize() throws {
-        let image = try makeSolidImage(width: 8, height: 8, rgba: .white)
+        let image = try image(width: 8, height: 8) { _, _ in [255, 255, 255, 255] }
         for invalid in [CGFloat.zero, -1, .nan, .infinity] {
             #expect(SelectionSnapPixels(image: image, screenSize: CGSize(width: invalid, height: 80)) == nil)
             #expect(SelectionSnapPixels(image: image, screenSize: CGSize(width: 96, height: invalid)) == nil)
@@ -79,7 +78,9 @@ struct SelectionSnapPixelsTests {
 
     @Test("Only a complete tangent span of at least 24 points can vote")
     func minimumSpan() throws {
-        let image = try makeCheckerboardImage(width: 96, height: 80, squareSize: 40, light: .white, dark: .black)
+        let image = try image { x, y in
+            (x / 40 + y / 40).isMultiple(of: 2) ? [255, 255, 255, 255] : [0, 0, 0, 255]
+        }
         let pixels = try #require(SelectionSnapPixels(image: image, screenSize: display.size))
         func positions(y: CGFloat, height: CGFloat) -> [CGFloat] {
             let rect = CGRect(x: 8, y: y, width: 32, height: height)

@@ -1,16 +1,7 @@
-import AppKit
 import SwiftUI
 import SharedKit
 
 struct PermissionSettingsView: View {
-    static let canonicalOrder: [PermissionKind] = [
-        .screenRecording,
-        .accessibility,
-        .microphone,
-        .camera,
-        .inputMonitoring,
-    ]
-
     @Bindable var viewModel: PreferencesViewModel
 
     var body: some View {
@@ -23,11 +14,45 @@ struct PermissionSettingsView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .controlSize(.small)
-                .settingsTarget(.item(.refreshPermissions))
             }
 
             SettingGroup(title: "Privacy & Security") {
-                permissionRows
+                SettingCard {
+                    permissionRow(
+                        kind: .screenRecording,
+                        title: "Screen Recording",
+                        subtitle: "Required for screenshots and recording",
+                        isGranted: viewModel.screenRecordingGranted
+                    )
+                    permissionRow(
+                        kind: .accessibility,
+                        title: "Accessibility",
+                        subtitle: "Required for selected text translation",
+                        isGranted: viewModel.accessibilityGranted,
+                        showDivider: true
+                    )
+                    permissionRow(
+                        kind: .inputMonitoring,
+                        title: "Input Monitoring",
+                        subtitle: "Required to show key presses while recording",
+                        isGranted: viewModel.inputMonitoringGranted,
+                        showDivider: true
+                    )
+                    permissionRow(
+                        kind: .camera,
+                        title: "Camera",
+                        subtitle: "Required for camera overlay",
+                        isGranted: viewModel.cameraGranted,
+                        showDivider: true
+                    )
+                    permissionRow(
+                        kind: .microphone,
+                        title: "Microphone",
+                        subtitle: "Required for microphone recording",
+                        isGranted: viewModel.microphoneGranted,
+                        showDivider: true
+                    )
+                }
             }
         }
         .task {
@@ -35,101 +60,58 @@ struct PermissionSettingsView: View {
         }
     }
 
-    var permissionRows: some View {
-        SettingCard {
-            ForEach(Array(Self.canonicalOrder.enumerated()), id: \.element) { index, kind in
-                permissionRow(
-                    kind: kind,
-                    title: LocalizedStringKey(Self.rowTitle(for: kind)),
-                    subtitle: LocalizedStringKey(Self.rowSubtitle(for: kind)),
-                    status: viewModel.permissionStatus(for: kind),
-                    showDivider: index > 0
-                )
-            }
-        }
-    }
-
     private func permissionRow(
         kind: PermissionKind,
         title: LocalizedStringKey,
         subtitle: LocalizedStringKey,
-        status: PermissionAuthorizationStatus,
+        isGranted: Bool,
         showDivider: Bool = false
     ) -> some View {
-        let isGranted = status.isGranted
-        let action = kind.primaryAction(for: status)
-        return SettingRow(label: title, sublabel: subtitle, showDivider: showDivider, searchTarget: .permission(kind)) {
+        SettingRow(label: title, sublabel: subtitle, showDivider: showDivider) {
             HStack(spacing: 10) {
                 statusBadge(isGranted)
-                Button(action: {
-                    if isGranted {
-                        viewModel.openPermissionSettings(kind)
-                    } else {
-                        request(kind)
-                    }
-                }) {
-                    Label(Self.actionTitle(for: kind, status: status), systemImage: Self.actionIcon(for: kind, status: status))
+                Button(action: { request(kind) }) {
+                    Label(actionTitle(for: kind, isGranted: isGranted), systemImage: actionIcon(for: kind, isGranted: isGranted))
                 }
                 .controlSize(.small)
                 .fixedSize()
-                .help(action == .openSettings ? "Open System Settings" : "Request or manage access in System Settings")
+                Button(action: { viewModel.openPermissionSettings(kind) }) {
+                    Image(systemName: "arrow.up.forward.app")
+                }
+                .buttonStyle(.borderless)
+                .help("Open System Settings")
             }
         }
     }
 
     private func statusBadge(_ isGranted: Bool) -> some View {
-        Self.statusBadgeView(
-            isGranted: isGranted,
-            label: isGranted ? "Allowed" : "Needs Access"
-        )
-    }
-
-    static func statusBadgeView(isGranted: Bool, label: LocalizedStringKey) -> some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(isGranted ? Color.green : Color(nsColor: .recoveryWarning))
+                .fill(isGranted ? Color.green : Color.orange)
                 .frame(width: 7, height: 7)
-            Text(label)
+            Text(isGranted ? "Allowed" : "Needs Access")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isGranted ? .secondary : .primary)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(width: 96, alignment: .leading)
     }
 
-    static func rowTitle(for kind: PermissionKind) -> String {
+    private func actionTitle(for kind: PermissionKind, isGranted: Bool) -> LocalizedStringKey {
+        if isGranted { return "Open" }
         switch kind {
-        case .screenRecording: "Screen Recording"
-        case .accessibility: "Accessibility"
-        case .microphone: "Microphone"
-        case .camera: "Camera"
-        case .inputMonitoring: "Input Monitoring"
-        }
-    }
-
-    static func rowSubtitle(for kind: PermissionKind) -> String {
-        switch kind {
-        case .screenRecording: "Required for screenshots and recording"
-        case .accessibility: "Required for selected text translation"
-        case .microphone: "Required for microphone recording"
-        case .camera: "Required for camera overlay"
-        case .inputMonitoring: "Required to show key presses while recording"
-        }
-    }
-
-    static func actionTitle(for kind: PermissionKind, status: PermissionAuthorizationStatus) -> LocalizedStringKey {
-        switch kind.primaryAction(for: status) {
-        case .request:
+        case .camera, .microphone:
             return "Request"
-        case .openSettings:
-            return "Open Settings"
+        case .screenRecording, .accessibility, .inputMonitoring:
+            return "Open"
         }
     }
 
-    static func actionIcon(for kind: PermissionKind, status: PermissionAuthorizationStatus) -> String {
-        switch kind.primaryAction(for: status) {
-        case .request:
+    private func actionIcon(for kind: PermissionKind, isGranted: Bool) -> String {
+        if isGranted { return "gearshape" }
+        switch kind {
+        case .camera, .microphone:
             return "hand.tap"
-        case .openSettings:
+        case .screenRecording, .accessibility, .inputMonitoring:
             return "gearshape"
         }
     }

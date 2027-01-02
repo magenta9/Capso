@@ -6,13 +6,11 @@ struct CropToolbar: View {
     @Binding var preset: CropPreset
     @Binding var selectedCustom: CustomCropRatio?
     @Binding var cropRect: CGRect
+    @Binding var hasDimensionDraft: Bool
     let imageSize: CGSize
     /// When false (e.g. document already has annotations), the rotate and flip
     /// buttons render disabled with an explanatory tooltip.
     let canTransformImage: Bool
-    /// True while a background rotate/flip transform is running; freezes crop
-    /// controls and Apply while keeping Cancel active.
-    var isTransformingImage: Bool = false
     let onRotateCCW: () -> Void
     let onFlipH: () -> Void
     let onCancel: () -> Void
@@ -30,26 +28,27 @@ struct CropToolbar: View {
         selectedCustom?.label ?? preset.displayName
     }
 
+    private var editedDimensions: Bool {
+        focusedField != nil && (widthDraft != "\(Int(cropRect.width))" || heightDraft != "\(Int(cropRect.height))")
+    }
+
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: "crop")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 28, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(CapsoPalette.darkAccent))
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor))
 
             ratioMenu
                 .frame(width: 180)
-                .disabled(isTransformingImage)
 
             dimensionField(draft: $widthDraft, field: .width)
-                .disabled(isTransformingImage)
                 .help("Width in pixels")
             Text("×")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 12))
             dimensionField(draft: $heightDraft, field: .height)
-                .disabled(isTransformingImage)
                 .help("Height in pixels")
             Text("px")
                 .foregroundStyle(.secondary)
@@ -93,12 +92,12 @@ struct CropToolbar: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
-            .disabled(isTransformingImage)
             .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .onAppear { syncDrafts() }
+        .onChange(of: editedDimensions) { _, changed in hasDimensionDraft = changed }
         .onChange(of: cropRect) { _, _ in
             if focusedField == nil { syncDrafts() }
         }
@@ -192,14 +191,8 @@ struct CropToolbar: View {
     }
 
     private func syncDrafts() {
-        let nextWidth = "\(Int(cropRect.width))"
-        let nextHeight = "\(Int(cropRect.height))"
-        if widthDraft != nextWidth {
-            widthDraft = nextWidth
-        }
-        if heightDraft != nextHeight {
-            heightDraft = nextHeight
-        }
+        widthDraft = "\(Int(cropRect.width))"
+        heightDraft = "\(Int(cropRect.height))"
     }
 
     private func activeRatio() -> CGFloat? {
@@ -207,7 +200,6 @@ struct CropToolbar: View {
     }
 
     private func commitDraft(for field: Field) {
-        guard !isTransformingImage else { return }
         let rawW = Int(widthDraft) ?? Int(cropRect.width)
         let rawH = Int(heightDraft) ?? Int(cropRect.height)
 

@@ -1,5 +1,5 @@
 import AVKit
-import CaptureKit
+import SubtitleKit
 import SwiftUI
 
 struct SubtitleCaptureView: View {
@@ -27,14 +27,14 @@ struct SubtitleCaptureView: View {
             HStack(spacing: 0) {
                 mainCanvas
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(CapsoPalette.studioCanvas)
+                    .background(SubtitlePalette.studioCanvas)
                 hairlineVertical
                 rightInspectorPane
                     .frame(minWidth: 264, idealWidth: 286, maxWidth: 320)
-                    .background(CapsoPalette.studioChrome)
+                    .background(SubtitlePalette.studioChrome)
             }
         }
-        .background(CapsoPalette.studioCanvas)
+        .background(SubtitlePalette.studioCanvas)
         .environment(\.colorScheme, .dark)
     }
 
@@ -44,7 +44,7 @@ struct SubtitleCaptureView: View {
         HStack(spacing: 8) {
             workspaceModeSwitcher
             topbarSeparator
-            CapsoNeutralSegmentedControl(
+            SubtitleModePicker(
                 options: [
                     .init(value: SubtitleCaptureController.Mode.manual, label: String(localized: "Manual")),
                     .init(value: SubtitleCaptureController.Mode.automatic, label: String(localized: "Auto")),
@@ -64,7 +64,7 @@ struct SubtitleCaptureView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 48)
-        .background(CapsoPalette.studioChrome)
+        .background(SubtitlePalette.studioChrome)
     }
 
     private var workspaceModeSwitcher: some View {
@@ -88,6 +88,7 @@ struct SubtitleCaptureView: View {
     private func workspaceTabButton(title: String, view: WorkspaceView) -> some View {
         let isSelected = workspaceView == view
         return Button {
+            if view == .stitchedPreview, controller.isPlaying { controller.togglePlayback() }
             workspaceView = view
         } label: {
             Text(title)
@@ -98,11 +99,12 @@ struct SubtitleCaptureView: View {
                 .frame(height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(isSelected ? CapsoPalette.darkAccent : Color.clear)
+                        .fill(isSelected ? SubtitlePalette.darkAccent : Color.clear)
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled((!idle && !scanning) || controller.isConfirmingDiscard)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -193,19 +195,19 @@ struct SubtitleCaptureView: View {
 
     private var topbarSeparator: some View {
         Rectangle()
-            .fill(CapsoPalette.studioHairline)
+            .fill(SubtitlePalette.studioHairline)
             .frame(width: 1, height: 18)
     }
 
     private var hairlineHorizontal: some View {
         Rectangle()
-            .fill(CapsoPalette.studioHairline)
+            .fill(SubtitlePalette.studioHairline)
             .frame(height: 1)
     }
 
     private var hairlineVertical: some View {
         Rectangle()
-            .fill(CapsoPalette.studioHairline)
+            .fill(SubtitlePalette.studioHairline)
             .frame(width: 1)
     }
 
@@ -214,7 +216,7 @@ struct SubtitleCaptureView: View {
     private var discardConfirmationBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(CapsoPalette.darkWarning)
+                .foregroundStyle(SubtitlePalette.darkWarning)
             Text("Discard this subtitle capture?")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.white)
@@ -236,7 +238,7 @@ struct SubtitleCaptureView: View {
                     .frame(height: 26)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(CapsoPalette.destructiveRed)
+                            .fill(SubtitlePalette.destructiveRed)
                     )
             }
             .buttonStyle(.plain)
@@ -244,8 +246,8 @@ struct SubtitleCaptureView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
         .background(
-            CapsoPalette.studioChrome
-                .overlay(CapsoPalette.darkWarning.opacity(0.08))
+            SubtitlePalette.studioChrome
+                .overlay(SubtitlePalette.darkWarning.opacity(0.08))
         )
     }
 
@@ -257,7 +259,17 @@ struct SubtitleCaptureView: View {
         case .framePicker:
             sourcePane
         case .stitchedPreview:
-            stitchedPreviewCanvas
+            VStack(spacing: 0) {
+                if let message = controller.message {
+                    Text(verbatim: message)
+                        .font(.callout)
+                        .foregroundStyle(SubtitlePalette.darkWarning)
+                        .lineLimit(3)
+                        .help(message)
+                        .padding([.top, .horizontal], 14)
+                }
+                stitchedPreviewCanvas
+            }
         }
     }
 
@@ -285,7 +297,7 @@ struct SubtitleCaptureView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                    .stroke(SubtitlePalette.studioHairline, lineWidth: 1)
                     .allowsHitTesting(false)
             )
             .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
@@ -303,30 +315,30 @@ struct SubtitleCaptureView: View {
             .frame(height: 44)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(CapsoPalette.studioChrome)
+                    .fill(SubtitlePalette.studioChrome)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                    .stroke(SubtitlePalette.studioHairline, lineWidth: 1)
                     .allowsHitTesting(false)
             )
 
             HStack(spacing: 8) {
                 Text("Drag to select the subtitle strip. Drag its edges to resize.")
-                    .foregroundStyle(CapsoPalette.studioMutedText)
+                    .foregroundStyle(SubtitlePalette.studioMutedText)
                 Spacer()
                 Button("Reset") {
                     session.band = SubtitleBand(frameHeight: session.currentFrame.height)
                 }
                 .buttonStyle(.link)
-                .tint(CapsoPalette.darkAccent)
+                .tint(SubtitlePalette.darkAccent)
                 .disabled(!idle || controller.isConfirmingDiscard)
             }
             .font(.system(size: 11.5))
 
             Text(status)
                 .font(.system(size: 11.5))
-                .foregroundStyle(controller.message == nil ? CapsoPalette.studioMutedText : CapsoPalette.destructiveRed)
+                .foregroundStyle(controller.message == nil ? SubtitlePalette.studioMutedText : SubtitlePalette.destructiveRed)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .topLeading)
                 .lineLimit(2)
                 .help(status)
@@ -352,14 +364,14 @@ struct SubtitleCaptureView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(CapsoPalette.studioHairline, lineWidth: 1)
+                        .stroke(SubtitlePalette.studioHairline, lineWidth: 1)
                         .allowsHitTesting(false)
                 )
                 .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
 
                 Text(verbatim: "\(stack.firstFrame.width) × \(stack.height) px")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(CapsoPalette.studioMutedText)
+                    .foregroundStyle(SubtitlePalette.studioMutedText)
             }
             .padding(20)
             .frame(maxWidth: .infinity)
@@ -456,7 +468,7 @@ struct SubtitleCaptureView: View {
             }
         }
         .padding(12)
-        .background(CapsoPalette.studioChrome)
+        .background(SubtitlePalette.studioChrome)
     }
 
     @ViewBuilder
@@ -484,7 +496,7 @@ private struct SubtitleStudioOutputButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let fill: Color = if prominent {
-            configuration.isPressed ? CapsoPalette.darkAccent.opacity(0.84) : CapsoPalette.darkAccent
+            configuration.isPressed ? SubtitlePalette.darkAccent.opacity(0.84) : SubtitlePalette.darkAccent
         } else {
             configuration.isPressed ? Color.white.opacity(0.16) : Color.white.opacity(0.09)
         }
@@ -576,7 +588,7 @@ struct SubtitleBandOverlay: View {
             ZStack(alignment: .top) {
                 Color.black.opacity(0.38).frame(height: top)
                 Color.black.opacity(0.38).frame(height: max(0, size.height - bottom)).offset(y: bottom)
-                Rectangle().strokeBorder(CapsoPalette.subtitleGuideCyan, lineWidth: 2)
+                Rectangle().strokeBorder(SubtitlePalette.subtitleGuideCyan, lineWidth: 2)
                     .frame(height: bottom - top).offset(y: top)
                 ForEach(0..<2) { index in
                     let edge = index == 0 ? top : bottom
@@ -626,7 +638,7 @@ struct SubtitleBandOverlay: View {
                 .frame(width: 1, height: 11)
             Text(verbatim: "\(band.rows.count) px")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(CapsoPalette.subtitleGuideCyan)
+                .foregroundStyle(SubtitlePalette.subtitleGuideCyan)
                 .fixedSize()
         }
         .padding(.horizontal, 9)
@@ -635,7 +647,7 @@ struct SubtitleBandOverlay: View {
         .background(Color(red: 0.08, green: 0.10, blue: 0.14).opacity(0.90), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(CapsoPalette.subtitleGuideCyan.opacity(0.55), lineWidth: 0.75)
+                .stroke(SubtitlePalette.subtitleGuideCyan.opacity(0.55), lineWidth: 0.75)
         )
         .shadow(color: .black.opacity(0.32), radius: 6, y: 2)
     }
@@ -691,15 +703,15 @@ struct SubtitlePreview: View {
         VStack(spacing: compact ? 6 : 10) {
             if !compact {
                 HStack(spacing: 6) {
-                    CapsoInspectorSectionHeader("Preview")
+                    SubtitleInspectorHeader("Preview")
                     Text(verbatim: "\(strips.count)")
                         .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(CapsoPalette.subtitleGuideCyan)
+                        .foregroundStyle(SubtitlePalette.subtitleGuideCyan)
                         .padding(.horizontal, 7)
                         .frame(height: 20)
                         .background(
                             Capsule()
-                                .fill(CapsoPalette.subtitleGuideCyan.opacity(0.16))
+                                .fill(SubtitlePalette.subtitleGuideCyan.opacity(0.16))
                         )
                 }
             }
@@ -716,7 +728,7 @@ struct SubtitlePreview: View {
                                     .resizable().aspectRatio(contentMode: .fit)
                                     .overlay {
                                         if selection == strip.id && editable {
-                                            Rectangle().strokeBorder(CapsoPalette.darkAccent, lineWidth: 2)
+                                            Rectangle().strokeBorder(SubtitlePalette.darkAccent, lineWidth: 2)
                                         }
                                     }
                             }
@@ -734,7 +746,7 @@ struct SubtitlePreview: View {
                             .fill(Color.black.opacity(0.32))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(CapsoPalette.studioCardBorder, lineWidth: 0.5)
+                                    .stroke(SubtitlePalette.studioCardBorder, lineWidth: 0.5)
                                     .allowsHitTesting(false)
                             )
                     }
@@ -778,7 +790,7 @@ struct SubtitlePreview: View {
             HStack(spacing: compact ? 6 : 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: compact ? 11 : 12))
-                    .foregroundStyle(CapsoPalette.darkWarning)
+                    .foregroundStyle(SubtitlePalette.darkWarning)
                     .accessibilityHidden(true)
                 Button {
                     deleteConfirmation.cancel()
@@ -816,7 +828,7 @@ struct SubtitlePreview: View {
                     .frame(height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill(CapsoPalette.destructiveRed)
+                            .fill(SubtitlePalette.destructiveRed)
                     )
                 }
                 .buttonStyle(.plain)
@@ -826,11 +838,11 @@ struct SubtitlePreview: View {
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(CapsoPalette.darkWarning.opacity(0.12))
+                    .fill(SubtitlePalette.darkWarning.opacity(0.12))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(CapsoPalette.darkWarning.opacity(0.38), lineWidth: 0.75)
+                    .stroke(SubtitlePalette.darkWarning.opacity(0.38), lineWidth: 0.75)
                     .allowsHitTesting(false)
             )
         } else {
@@ -942,12 +954,12 @@ private struct SubtitlePlaybackControls: View {
                     self.scrub = nil
                 }
             }
-            .tint(CapsoPalette.darkAccent)
+            .tint(SubtitlePalette.darkAccent)
             .accessibilityLabel("Video Position")
 
             Text(verbatim: "\(label(time)) / \(label(duration))")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(CapsoPalette.studioMutedText)
+                .foregroundStyle(SubtitlePalette.studioMutedText)
         }
     }
 

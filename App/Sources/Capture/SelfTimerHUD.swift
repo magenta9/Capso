@@ -4,39 +4,20 @@ import SwiftUI
 import SharedKit
 
 /// Floating countdown overlay shown during a Self-Timer capture.
+///
+/// Visual design (see docs / design spec): rounded-square HUD using
+/// `.regularMaterial` vibrancy, monochrome progress ring draining clockwise,
+/// SF Rounded numeric digit driven by `.contentTransition(.numericText)`.
+/// Adapts to light / dark with the system; never branded with accent color.
 @MainActor
 final class SelfTimerHUD {
     private var panel: SelfTimerPanel?
-    private var borderWindow: StageSelectionFrameWindow?
+    private var borderPanel: NSPanel?
     private let viewModel = SelfTimerViewModel()
-    nonisolated(unsafe) private var localKeyMonitor: Any?
-    nonisolated(unsafe) private var globalKeyMonitor: Any?
-    nonisolated(unsafe) private var countdownTask: Task<Void, Never>?
-    private var isDismissing: Bool = false
+    private var keyMonitor: Any?
     private var positionPersist: ((CGPoint) -> Void)?
     private var onCancel: (() -> Void)?
     private var playTickSound: Bool = false
-
-    var isShowing: Bool { panel != nil }
-    var hasLocalKeyMonitor: Bool { localKeyMonitor != nil }
-    var hasGlobalKeyMonitor: Bool { globalKeyMonitor != nil }
-    var panelCanBecomeKey: Bool? { panel?.canBecomeKey }
-    var panelSharingTypeForTesting: NSWindow.SharingType? { panel?.sharingType }
-    var panelLevelForTesting: NSWindow.Level? { panel?.level }
-    var panelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { panel?.animationBehavior }
-    var borderPanelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { borderWindow?.animationBehavior }
-    var borderPresentationForTesting: StageSelectionFrameWindow.Presentation? { borderWindow?.presentation }
-    var borderWindowForTesting: StageSelectionFrameWindow? { borderWindow }
-
-    deinit {
-        countdownTask?.cancel()
-        if let mon = localKeyMonitor {
-            NSEvent.removeMonitor(mon)
-        }
-        if let mon = globalKeyMonitor {
-            NSEvent.removeMonitor(mon)
-        }
-    }
 
     /// Reusable system "Tink" sound for per-second countdown ticks. Loaded
     /// once and stopped/restarted on each tick so consecutive ticks don't
@@ -72,7 +53,7 @@ final class SelfTimerHUD {
 
         showSelectionBorder(rect: selectionRect, screen: screen)
 
-        let size = CountdownView.size
+        let size = NSSize(width: 108, height: 108)
         let origin = Self.resolveOrigin(savedPosition: savedPosition, screen: screen, hudSize: size)
 
         let panel = SelfTimerPanel(
@@ -81,47 +62,48 @@ final class SelfTimerHUD {
             backing: .buffered,
             defer: false
         )
-        panel.level = OverlayWindowLevel.countdownHUD
+        panel.level = .floating
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false  // SwiftUI draws its own
-        panel.sharingType = .none
         panel.isMovableByWindowBackground = false
-        panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
 
         let host = NSHostingView(rootView: SelfTimerHUDView(
             viewModel: viewModel,
+            hudSize: size,
             onCancel: { [weak self] in self?.cancelByUser() },
             onDragEnded: { [weak self] newOrigin in
                 self?.positionPersist?(newOrigin)
             }
         ))
-        panel.installContent(host)
-        host.layoutSubtreeIfNeeded()
+        host.frame = NSRect(origin: .zero, size: size)
+        panel.contentView = host
         self.panel = panel
 
-        installKeyMonitors()
+        installKeyMonitor()
 
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
+            ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
 
         // Drive the visible digit on a 1Hz tick. The progress ring is driven
         // by TimelineView in SwiftUI for sub-second smoothness.
-        countdownTask = Task { [weak self] in
+        Task { [weak self] in
             guard let self else { return }
             for tick in 1...duration {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled || self.panel == nil { return }
                 let next = duration - tick
-                self.viewModel.remaining = next
+                withAnimation(.snappy(duration: 0.28)) {
+                    self.viewModel.remaining = next
+                }
                 // Tick on every beat *except* the final one — at t=0 the
                 // shutter sound from CaptureCoordinator takes over.
                 if next > 0 && self.playTickSound {
@@ -129,62 +111,67 @@ final class SelfTimerHUD {
                     Self.tickSound?.play()
                 }
             }
-            if Task.isCancelled || self.panel == nil { return }
             // Tear down both panels synchronously, give the window server
             // two frames to ensure they're fully off-screen, then fire.
             self.dismissImmediate()
             try? await Task.sleep(for: .milliseconds(33))
-            guard !Task.isCancelled else { return }
-            self.countdownTask = nil
             onComplete()
         }
     }
 
-    /// Draw a clean 2pt white border strictly outside `rect` on `screen` using
-    /// the shared `StageSelectionFrameWindow(.countdownPassive)` container so
-    /// Self-Timer and Recording countdowns share identical border chrome and
-    /// `sharingType = .none` protection.
+    /// Draw a 2pt white border around `rect` on `screen`, with a soft black
+    /// outer shadow so the border stays visible on any wallpaper. Sits at
+    /// `.floating` level just below the HUD; ignores mouse events so the
+    /// user can keep interacting with whatever they're capturing.
     private func showSelectionBorder(rect: CGRect, screen: NSScreen) {
-        let globalRect = CGRect(
-            x: screen.frame.origin.x + rect.origin.x,
-            y: screen.frame.origin.y + rect.origin.y,
-            width: rect.width,
-            height: rect.height
+        let inset: CGFloat = 4  // padding around the rect for the stroke + shadow
+        let screenOrigin = screen.frame.origin
+        let panelRect = NSRect(
+            x: screenOrigin.x + rect.origin.x - inset,
+            y: screenOrigin.y + rect.origin.y - inset,
+            width: rect.width + inset * 2,
+            height: rect.height + inset * 2
         )
-        let border = StageSelectionFrameWindow(
-            screen: screen,
-            dragBounds: screen.frame,
-            level: OverlayWindowLevel.recordingBorder
+        let panel = NSPanel(
+            contentRect: panelRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
         )
-        border.apply(.countdownPassive(selectionRect: globalRect), dragBounds: screen.frame)
-        self.borderWindow = border
+        panel.level = .floating
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.hidesOnDeactivate = false
+
+        let view = SelfTimerBorderView(
+            frame: NSRect(origin: .zero, size: panelRect.size),
+            inset: inset
+        )
+        panel.contentView = view
+        self.borderPanel = panel
+        panel.orderFrontRegardless()
     }
 
     /// User-driven cancel (Esc / click). Animates out then calls onCancel.
     private func cancelByUser() {
-        guard panel != nil, !isDismissing else { return }
-        isDismissing = true
-        countdownTask?.cancel()
-        countdownTask = nil
         let cb = onCancel
-        onCancel = nil
         animatedDismiss { cb?() }
     }
 
     /// Pull both panels down with no animation. Used when the timer fires —
     /// the screenshot must not see either panel, so this is synchronous.
     private func dismissImmediate() {
-        isDismissing = false
-        removeKeyMonitors()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+        if let mon = keyMonitor {
+            NSEvent.removeMonitor(mon)
+            keyMonitor = nil
+        }
         panel?.orderOut(nil)
         panel = nil
-        borderWindow?.apply(.hidden)
-        borderWindow?.close()
-        borderWindow = nil
-        CATransaction.commit()
-        CATransaction.flush()
+        borderPanel?.orderOut(nil)
+        borderPanel = nil
     }
 
     /// Animate then tear down. Used for cancel paths. Uses a delayed
@@ -193,76 +180,49 @@ final class SelfTimerHUD {
     /// nicely with main-actor-isolated state. The pattern matches
     /// `CaptureCoordinator.dismissOverlay`.
     private func animatedDismiss(then completion: (() -> Void)? = nil) {
-        removeKeyMonitors()
-        guard let panel else {
-            isDismissing = false
-            completion?()
-            return
+        guard let panel else { completion?(); return }
+        if let mon = keyMonitor {
+            NSEvent.removeMonitor(mon)
+            keyMonitor = nil
         }
-        let border = borderWindow
+        let border = borderPanel
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
+            ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 0
             border?.animator().alphaValue = 0
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             panel.orderOut(nil)
-            border?.apply(.hidden)
-            border?.close()
-            if let self, self.borderWindow === border {
-                self.borderWindow = nil
-            }
-            if let self, self.panel === panel {
-                self.panel = nil
-                self.isDismissing = false
-                completion?()
-            }
+            border?.orderOut(nil)
+            self?.panel = nil
+            self?.borderPanel = nil
+            completion?()
         }
     }
 
     /// External cancel (e.g., another capture flow starts). No callback fires.
     func dismiss() {
-        countdownTask?.cancel()
-        countdownTask = nil
-        dismissImmediate()
+        if let mon = keyMonitor {
+            NSEvent.removeMonitor(mon)
+            keyMonitor = nil
+        }
+        panel?.orderOut(nil)
+        panel = nil
+        borderPanel?.orderOut(nil)
+        borderPanel = nil
         onCancel = nil
         positionPersist = nil
     }
 
-    private func installKeyMonitors() {
-        removeKeyMonitors()
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            return self.handleLocalKeyEvent(event)
+    private func installKeyMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53, let self,
+                  CaptureKeyboard.accepts(event.window ?? NSApp.keyWindow, for: self.panel, self.borderPanel)
+            else { return event }
+            self.cancelByUser()
+            return nil
         }
-        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            DispatchQueue.main.async {
-                self?.handleGlobalKeyEvent(event)
-            }
-        }
-    }
-
-    private func removeKeyMonitors() {
-        if let mon = localKeyMonitor {
-            NSEvent.removeMonitor(mon)
-            localKeyMonitor = nil
-        }
-        if let mon = globalKeyMonitor {
-            NSEvent.removeMonitor(mon)
-            globalKeyMonitor = nil
-        }
-    }
-
-    func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
-        guard panel != nil, !isDismissing, event.keyCode == 53 else { return event }
-        cancelByUser()
-        return nil
-    }
-
-    func handleGlobalKeyEvent(_ event: NSEvent) {
-        guard panel != nil, !isDismissing, event.keyCode == 53 else { return }
-        cancelByUser()
     }
 
     /// Default placement: top-center of `screen`, 80pt below the menu bar /
@@ -291,11 +251,44 @@ final class SelfTimerHUD {
     }
 }
 
-// MARK: - Panel (non-key so clicking/dragging never steals focus; Esc uses local+global monitors)
+// MARK: - Panel (allows borderless windows to become key for Esc handling)
 
 private final class SelfTimerPanel: NSPanel {
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+}
+
+// MARK: - Selection border view
+
+/// Draws a 2pt white border with a soft black outer shadow so the rect is
+/// visible on bright, dark, and busy backgrounds alike. Static — no marching
+/// ants — to keep the visual language quiet and consistent with the HUD.
+private final class SelfTimerBorderView: NSView {
+    private let inset: CGFloat
+
+    init(frame: NSRect, inset: CGFloat) {
+        self.inset = inset
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: .zero,
+            blur: 4,
+            color: NSColor.black.withAlphaComponent(0.5).cgColor
+        )
+        ctx.setStrokeColor(NSColor.white.cgColor)
+        ctx.setLineWidth(2)
+        ctx.stroke(rect)
+        ctx.restoreGState()
+    }
 }
 
 // MARK: - View model
@@ -312,6 +305,7 @@ final class SelfTimerViewModel {
 
 private struct SelfTimerHUDView: View {
     let viewModel: SelfTimerViewModel
+    let hudSize: NSSize
     let onCancel: () -> Void
     /// Called when a drag finishes, with the new bottom-left origin in screen
     /// coordinates (matching NSWindow.frame.origin convention).
@@ -320,14 +314,59 @@ private struct SelfTimerHUDView: View {
     @State private var isHovering = false
 
     var body: some View {
-        CountdownView(
-            value: viewModel.remaining, duration: viewModel.totalDuration,
-            startDate: viewModel.startDate, isRecording: false, showCancel: isHovering
-        )
+        ZStack {
+            // Backdrop: rounded square with vibrancy + thin inner edge.
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                )
+                .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
+
+            // Progress ring + digit.
+            TimelineView(.animation) { context in
+                let elapsed = context.date.timeIntervalSince(viewModel.startDate)
+                let progress = max(0, min(1, 1 - elapsed / viewModel.totalDuration))
+
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 3)
+                        .frame(width: 80, height: 80)
+
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(
+                            Color.primary.opacity(0.85),
+                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
+                        )
+                        .frame(width: 80, height: 80)
+                        .rotationEffect(.degrees(-90))
+
+                    Group {
+                        if isHovering {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 28, weight: .semibold))
+                                .foregroundStyle(.primary.opacity(0.6))
+                        } else {
+                            Text("\(viewModel.remaining)")
+                                .font(.system(size: 44, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                                .contentTransition(.numericText(countsDown: true))
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .frame(width: hudSize.width, height: hudSize.height)
         .overlay(WindowDragHandle(onTap: onCancel, onDragEnded: onDragEnded))
-        .onHover { isHovering = $0 }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Click to cancel")
-        .accessibilityAction { onCancel() }
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Self-timer countdown"))
+        .accessibilityValue(Text("\(viewModel.remaining) seconds remaining"))
     }
 }

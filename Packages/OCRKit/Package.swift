@@ -4,11 +4,8 @@ let package = Package(
     name: "OCRKit",
     platforms: [.macOS(.v15)],
     products: [.library(name: "OCRKit", targets: ["OCRKit"])],
-    dependencies: [
-        .package(path: "../CapsoTestSupport"),
-    ],
     targets: [
         .target(name: "OCRKit"),
-        .testTarget(name: "OCRKitTests", dependencies: ["OCRKit", "CapsoTestSupport"]),
+        .testTarget(name: "OCRKitTests", dependencies: ["OCRKit"]),
     ]
 )

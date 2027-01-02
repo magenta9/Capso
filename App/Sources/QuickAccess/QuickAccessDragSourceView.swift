@@ -5,21 +5,37 @@ import SwiftUI
 struct QuickAccessDragSourceView: NSViewRepresentable {
     let thumbnail: NSImage
     let dragImageSize: CGSize
-    let readyFileURLProvider: () -> URL?
-    let asyncFileURLProvider: @MainActor () async -> URL?
+    let fileURLProvider: () -> URL?
     let dragImageProvider: () -> NSImage?
     /// Called on a double click that did not turn into a drag.
     let onDoubleClick: (() -> Void)?
-    let onDragStarted: (URL) -> Void
+    let onDragStarted: () -> Void
     /// Called with `true` when the file was dropped somewhere, `false` when the drag was cancelled.
     let onDragEnded: (Bool) -> Void
+
+    init(
+        thumbnail: NSImage,
+        dragImageSize: CGSize,
+        fileURLProvider: @escaping () -> URL?,
+        dragImageProvider: @escaping () -> NSImage? = { nil },
+        onDoubleClick: (() -> Void)? = nil,
+        onDragStarted: @escaping () -> Void,
+        onDragEnded: @escaping (Bool) -> Void
+    ) {
+        self.thumbnail = thumbnail
+        self.dragImageSize = dragImageSize
+        self.fileURLProvider = fileURLProvider
+        self.dragImageProvider = dragImageProvider
+        self.onDoubleClick = onDoubleClick
+        self.onDragStarted = onDragStarted
+        self.onDragEnded = onDragEnded
+    }
 
     func makeNSView(context: Context) -> DragSourceNSView {
         let view = DragSourceNSView(
             thumbnail: thumbnail,
             dragImageSize: dragImageSize,
-            readyFileURLProvider: readyFileURLProvider,
-            asyncFileURLProvider: asyncFileURLProvider,
+            fileURLProvider: fileURLProvider,
             dragImageProvider: dragImageProvider,
             onDragStarted: onDragStarted,
             onDragEnded: onDragEnded
@@ -31,8 +47,7 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
     func updateNSView(_ nsView: DragSourceNSView, context: Context) {
         nsView.thumbnail = thumbnail
         nsView.dragImageSize = dragImageSize
-        nsView.readyFileURLProvider = readyFileURLProvider
-        nsView.asyncFileURLProvider = asyncFileURLProvider
+        nsView.fileURLProvider = fileURLProvider
         nsView.dragImageProvider = dragImageProvider
         nsView.onDoubleClick = onDoubleClick
         nsView.onDragStarted = onDragStarted
@@ -45,33 +60,26 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     var thumbnail: NSImage
     var dragImageSize: CGSize
-    var readyFileURLProvider: () -> URL?
-    var asyncFileURLProvider: @MainActor () async -> URL?
+    var fileURLProvider: () -> URL?
     var dragImageProvider: () -> NSImage?
     var onDoubleClick: (() -> Void)?
-    var onDragStarted: (URL) -> Void
+    var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
 
     private var mouseDownEvent: NSEvent?
-    private var isMouseDown = false
     private var isDragging = false
-    private var dragAttemptID: UInt64 = 0
-    private var pendingAsyncDragTask: Task<Void, Never>?
-    private var dragPreviewCache = DragPreviewCache()
 
     init(
         thumbnail: NSImage,
         dragImageSize: CGSize,
-        readyFileURLProvider: @escaping () -> URL?,
-        asyncFileURLProvider: @escaping @MainActor () async -> URL?,
+        fileURLProvider: @escaping () -> URL?,
         dragImageProvider: @escaping () -> NSImage?,
-        onDragStarted: @escaping (URL) -> Void,
+        onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping (Bool) -> Void
     ) {
         self.thumbnail = thumbnail
         self.dragImageSize = dragImageSize
-        self.readyFileURLProvider = readyFileURLProvider
-        self.asyncFileURLProvider = asyncFileURLProvider
+        self.fileURLProvider = fileURLProvider
         self.dragImageProvider = dragImageProvider
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
@@ -89,70 +97,30 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            cancelPendingDrag()
-        }
-    }
-
     override func mouseDown(with event: NSEvent) {
-        cancelPendingDrag()
         if event.modifierFlags.contains(.control) {
             super.mouseDown(with: event)
             return
         }
         mouseDownEvent = event
-        isMouseDown = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let mouseDownEvent, !isDragging else { return }
-        guard DragPreviewCache.dragDistance(from: mouseDownEvent, to: event) >= Self.dragStartThreshold else { return }
+        guard let mouseDownEvent else { return }
+        guard dragDistance(from: mouseDownEvent, to: event) >= Self.dragStartThreshold else { return }
+        guard let fileURL = fileURLProvider() else { return }
 
-        // Claim this press once, including while a cold file is still being prepared.
         self.mouseDownEvent = nil
-        if let readyURL = readyFileURLProvider() {
-            beginDrag(for: readyURL, from: mouseDownEvent, previewImage: dragImageProvider() ?? thumbnail)
-            return
-        }
-
-        let attemptID = dragAttemptID
-        let resolve = asyncFileURLProvider
-        pendingAsyncDragTask = Task { @MainActor [weak self] in
-            guard !Task.isCancelled else { return }
-            let resolvedURL = await resolve()
-            guard let self, self.dragAttemptID == attemptID, !Task.isCancelled else { return }
-            self.pendingAsyncDragTask = nil
-            guard let resolvedURL,
-                  self.isMouseDown,
-                  !self.isDragging,
-                  let window = self.window,
-                  window.isVisible,
-                  !window.ignoresMouseEvents,
-                  (NSEvent.pressedMouseButtons & 1) != 0 else {
-                self.cancelPendingDrag()
-                return
-            }
-            self.beginDrag(for: resolvedURL, from: mouseDownEvent, previewImage: self.dragImageProvider() ?? self.thumbnail)
-        }
+        beginDrag(for: fileURL, from: mouseDownEvent, previewImage: dragImageProvider() ?? thumbnail)
     }
 
     override func mouseUp(with event: NSEvent) {
         // A drag clears `mouseDownEvent`, so only a still click counts here.
         let wasClick = mouseDownEvent != nil
-        cancelPendingDrag()
+        mouseDownEvent = nil
         if wasClick, event.clickCount == 2 {
             onDoubleClick?()
         }
-    }
-
-    private func cancelPendingDrag() {
-        isMouseDown = false
-        mouseDownEvent = nil
-        dragAttemptID &+= 1
-        pendingAsyncDragTask?.cancel()
-        pendingAsyncDragTask = nil
     }
 
     func draggingSession(
@@ -176,140 +144,50 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     private func beginDrag(for fileURL: URL, from event: NSEvent, previewImage: NSImage) {
         let draggingItem = NSDraggingItem(pasteboardWriter: fileURL as NSURL)
-        draggingItem.setDraggingFrame(
-            DragPreviewCache.draggingFrame(in: bounds, size: dragImageSize),
-            contents: dragImage(previewImage: previewImage)
-        )
+        draggingItem.setDraggingFrame(draggingFrame, contents: dragImage(previewImage: previewImage))
 
-        isDragging = true
-        onDragStarted(fileURL)
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
         session.draggingFormation = .none
+        isDragging = true
+        onDragStarted()
     }
 
-    func dragImage(previewImage: NSImage) -> NSImage {
-        dragPreviewCache.dragImage(previewImage: previewImage, size: dragImageSize, window: window)
-    }
-}
-
-/// Shared drag-preview image renderer, cache, and geometry helpers used by
-/// both Quick Access and Annotation Editor drag sources.
-@MainActor
-struct DragPreviewCache {
-    private final class WeakImageBox {
-        weak var image: NSImage?
-
-        init(_ image: NSImage) {
-            self.image = image
-        }
+    private var draggingFrame: NSRect {
+        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
+        let origin = NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
+        return NSRect(origin: origin, size: size)
     }
 
-    private struct CachedEntry {
-        let source: WeakImageBox
-        let size: CGSize
-        let scale: CGFloat
-        let image: NSImage
-    }
+    private func dragImage(previewImage: NSImage) -> NSImage {
+        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
 
-    private var cached: CachedEntry?
+        let rect = NSRect(origin: .zero, size: size)
+        let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+        clipPath.addClip()
 
-    mutating func dragImage(previewImage: NSImage, size: CGSize, window: NSWindow?) -> NSImage {
-        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-        if let cached,
-           let cachedSource = cached.source.image,
-           cachedSource === previewImage,
-           cached.size == size,
-           cached.scale == scale {
-            return cached.image
-        }
+        NSColor.black.withAlphaComponent(0.12).setFill()
+        rect.fill()
 
-        let targetSize = NSSize(width: size.width, height: size.height)
-        let rendered = Self.renderDragImage(previewImage: previewImage, size: targetSize, scale: scale)
-        cached = CachedEntry(
-            source: WeakImageBox(previewImage),
-            size: size,
-            scale: scale,
-            image: rendered
+        previewImage.draw(
+            in: aspectFitRect(for: previewImage.size, in: rect),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1,
+            respectFlipped: true,
+            hints: [.interpolation: NSImageInterpolation.high]
         )
-        return rendered
+
+        NSColor.black.withAlphaComponent(0.18).setStroke()
+        clipPath.lineWidth = 1
+        clipPath.stroke()
+        return image
     }
 
-    static func draggingFrame(in bounds: NSRect, size: CGSize) -> NSRect {
-        let targetSize = NSSize(width: size.width, height: size.height)
-        let origin = NSPoint(x: bounds.midX - targetSize.width / 2, y: bounds.midY - targetSize.height / 2)
-        return NSRect(origin: origin, size: targetSize)
-    }
-
-    static func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
-        let start = startEvent.locationInWindow
-        let current = currentEvent.locationInWindow
-        let dx = current.x - start.x
-        let dy = current.y - start.y
-        return sqrt(dx * dx + dy * dy)
-    }
-
-    private static func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
-        let pixelWidth = max(1, Int((size.width * scale).rounded()))
-        let pixelHeight = max(1, Int((size.height * scale).rounded()))
-
-        if let cgPreview = previewImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-           let context = CGContext(
-               data: nil,
-               width: pixelWidth,
-               height: pixelHeight,
-               bitsPerComponent: 8,
-               bytesPerRow: pixelWidth * 4,
-               space: CGColorSpaceCreateDeviceRGB(),
-               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-           ) {
-            context.scaleBy(x: scale, y: scale)
-            let rect = CGRect(origin: .zero, size: size)
-            let clipPath = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
-            context.addPath(clipPath)
-            context.clip()
-
-            context.setFillColor(CGColor(gray: 0, alpha: 0.12))
-            context.fill(rect)
-
-            context.interpolationQuality = .medium
-            let drawRect = aspectFitRect(for: previewImage.size, in: rect)
-            context.draw(cgPreview, in: drawRect)
-
-            context.setStrokeColor(CGColor(gray: 0, alpha: 0.18))
-            context.setLineWidth(1)
-            context.addPath(clipPath)
-            context.strokePath()
-
-            if let output = context.makeImage() {
-                return NSImage(cgImage: output, size: size)
-            }
-        }
-
-        return NSImage(size: size, flipped: false) { rect in
-            let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-            clipPath.addClip()
-
-            NSColor.black.withAlphaComponent(0.12).setFill()
-            rect.fill()
-
-            previewImage.draw(
-                in: Self.aspectFitRect(for: previewImage.size, in: rect),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1,
-                respectFlipped: true,
-                hints: [.interpolation: NSImageInterpolation.medium]
-            )
-
-            NSColor.black.withAlphaComponent(0.18).setStroke()
-            clipPath.lineWidth = 1
-            clipPath.stroke()
-            return true
-        }
-    }
-
-    private static func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
+    private func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
         guard imageSize.width > 0, imageSize.height > 0 else { return bounds }
         let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
         let size = NSSize(width: imageSize.width * scale, height: imageSize.height * scale)
@@ -319,5 +197,13 @@ struct DragPreviewCache {
             width: size.width,
             height: size.height
         )
+    }
+
+    private func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
+        let start = startEvent.locationInWindow
+        let current = currentEvent.locationInWindow
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        return sqrt(dx * dx + dy * dy)
     }
 }

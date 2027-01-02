@@ -5,398 +5,70 @@ import OCRKit
 import SharedKit
 import SwiftUI
 
-// MARK: - Unified Toolbar Actions Bridge
-
-struct CaptureAllInOneToolbarActions {
-    let presets: [CapturePreset.Choice]
-    let activePreset: CapturePreset.Choice
-    let canCaptureSubtitles: Bool
-    let canRecordSelection: Bool
-    let onLongCapture: (CaptureAllInOneToolbarWindow.LongCapture) -> Void
-    let onOCR: () -> Void
-    let onTranslate: () -> Void
-    let onTimer: () -> Void
-    let onRecording: () -> Void
-    let onFullscreen: () -> Void
-    let onWindow: () -> Void
-    let onArea: () -> Void
-    let onPresetSelected: (CapturePreset.Choice) -> Void
-    let onOpenStudio: ((CGImage, AnnotationDocument) -> Void)?
-    let onPin: () -> Void
-    let onSave: () -> Void
-    let onCopy: () -> Void
-    let onCancel: () -> Void
-
-    init(
-        presets: [CapturePreset.Choice],
-        activePreset: CapturePreset.Choice,
-        canCaptureSubtitles: Bool,
-        canRecordSelection: Bool,
-        onLongCapture: @escaping (CaptureAllInOneToolbarWindow.LongCapture) -> Void,
-        onOCR: @escaping () -> Void,
-        onTranslate: @escaping () -> Void,
-        onTimer: @escaping () -> Void,
-        onRecording: @escaping () -> Void,
-        onFullscreen: @escaping () -> Void,
-        onWindow: @escaping () -> Void,
-        onArea: @escaping () -> Void,
-        onPresetSelected: @escaping (CapturePreset.Choice) -> Void,
-        onOpenStudio: ((CGImage, AnnotationDocument) -> Void)? = nil,
-        onPin: @escaping () -> Void,
-        onSave: @escaping () -> Void,
-        onCopy: @escaping () -> Void,
-        onCancel: @escaping () -> Void
-    ) {
-        self.presets = presets
-        self.activePreset = activePreset
-        self.canCaptureSubtitles = canCaptureSubtitles
-        self.canRecordSelection = canRecordSelection
-        self.onLongCapture = onLongCapture
-        self.onOCR = onOCR
-        self.onTranslate = onTranslate
-        self.onTimer = onTimer
-        self.onRecording = onRecording
-        self.onFullscreen = onFullscreen
-        self.onWindow = onWindow
-        self.onArea = onArea
-        self.onPresetSelected = onPresetSelected
-        self.onOpenStudio = onOpenStudio
-        self.onPin = onPin
-        self.onSave = onSave
-        self.onCopy = onCopy
-        self.onCancel = onCancel
-    }
-}
-
-// MARK: - Grouped Tool Slots
-
-enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
-    case select
-    case shape
-    case vector
-    case brush
-    case redact
-    case loupe
-    case counter
-    case text
-
-    var id: String { rawValue }
-
-    var members: [AnnotationTool] {
-        switch self {
-        case .select: [.select]
-        case .shape: [.rectangle, .ellipse]
-        case .vector: [.arrow, .line]
-        case .brush: [.freehand, .highlighter]
-        case .redact: [.pixelate, .spotlight]
-        case .loupe: [.loupe]
-        case .counter: [.counter]
-        case .text: [.text]
-        }
-    }
-
-    /// The ruler depends on the capture's source scale. Studio uses the shared members.
-    var captureMembers: [AnnotationTool] {
-        self == .vector ? members + [.ruler] : members
-    }
-
-    var isGrouped: Bool {
-        members.count > 1
-    }
-
-    var defaultTool: AnnotationTool {
-        members[0]
-    }
-
-    static func slot(containing tool: AnnotationTool) -> AllInOneToolSlot {
-        switch tool {
-        case .select: .select
-        case .rectangle, .ellipse: .shape
-        case .arrow, .line, .ruler: .vector
-        case .freehand, .highlighter: .brush
-        case .pixelate, .spotlight: .redact
-        case .loupe: .loupe
-        case .counter: .counter
-        case .text: .text
-        }
-    }
-
-    var defaultsKey: String {
-        "annotationSlotLastTool.\(rawValue)"
-    }
-}
-
-// MARK: - Overlay Controller
-
-/// Owns the annotation canvas and unified toolbar over the frozen selection.
+/// Owns the annotation canvas over the frozen selection. Its panel is the only
+/// All-in-One window that takes keyboard focus while a frozen capture is open.
 @MainActor
 final class CaptureAllInOneAnnotationOverlay {
-    internal static let shadowPadding = CGSize(width: 16, height: 18)
-    internal static let mainBarHeight: CGFloat = 44
-    internal static let stackSpacing: CGFloat = 4
-    internal static let subbarHeight: CGFloat = 48
-    private static let dragEdgeHysteresis: CGFloat = 20
-
-    private static let expandedContentHeight = mainBarHeight + stackSpacing + subbarHeight
-
     private let screen: NSScreen
     private(set) var canvasWindow: NSPanel?
-    private(set) var toolbarWindow: NSPanel?
     private(set) var session: AllInOneAnnotationSession?
-    private weak var cachedCanvasNSView: AnnotationCanvasNSView?
-    /// Last selection rect applied to the annotation canvas (used to compute `objectOffset`).
-    private var canvasSelectionRect: CGRect?
-    /// Last frozen-image top-left crop origin (pixels) applied to the canvas.
-    private var canvasCropOrigin: CGPoint?
-    /// Latest selection rect used to anchor the floating toolbar.
-    private var toolbarSelectionRect: CGRect?
-    /// Current toolbar vertical placement edge for hysteresis and interactive latching.
-    private(set) var currentToolbarEdge: CaptureToolbarEdge?
-    /// Cached toolbar content size reused during live drag when subbar visibility is unchanged.
-    private var cachedToolbarContentSize: CGSize?
-    private var cachedToolbarShowsSubbar: Bool?
-    private var currentActions: CaptureAllInOneToolbarActions?
-    private var layoutScheduled = false
-    /// In-flight right-edge morph target frame so coalesced post-update layout passes
-    /// do not restart an identical `animator().setFrame` 1ms later.
-    private var animatedToolbarTargetFrame: CGRect?
-    private var toolbarMorphToken: UInt64 = 0
-    /// Diagnostic counters for unit tests verifying drag fast paths.
-    internal private(set) var liveToolbarFastOriginMoveCountForTesting = 0
-    internal private(set) var fullToolbarLayoutPassCountForTesting = 0
-    internal var allowsToolbarMorphAnimationForTesting = false
-    internal var animatedToolbarTargetFrameForTesting: CGRect? { animatedToolbarTargetFrame }
-    var orderFront: (NSPanel) -> Void = { $0.orderFrontRegardless() }
-    var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
-    var heldSelectionCenterKey: (() -> UInt16?)?
-    var onActiveToolChanged: ((AnnotationTool?) -> Void)?
-    var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
+    /// Top-left pixel of the current source image within the frozen screenshot.
+    private var currentCropOrigin: CGPoint?
 
     init(screen: NSScreen) {
         self.screen = screen
     }
 
-    func owns(window: NSWindow?) -> Bool {
-        guard let window else { return false }
-        return window === canvasWindow || window === toolbarWindow
-    }
-
-    var activeTool: AnnotationTool? {
-        session?.activeTool
-    }
-
-    var isAnnotationActive: Bool {
-        session?.activeTool != nil
-    }
-
-    private var canvasView: AnnotationCanvasNSView? {
-        if let cachedCanvasNSView { return cachedCanvasNSView }
-        let canvas = canvasWindow?.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
-        cachedCanvasNSView = canvas
-        return canvas
-    }
-
-    var canSwitchTool: Bool { canvasView?.canSwitchTool == true }
-
-    private func makeSession(
-        sourceImage: CGImage,
-        selectionRect: CGRect,
-        actions: CaptureAllInOneToolbarActions?,
-        transitionFromMode: CaptureStageMode? = nil
-    ) -> AllInOneAnnotationSession {
+    func show(sourceImage: CGImage, cropOrigin: CGPoint, selectionRect: CGRect) {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
-            screen: screen,
-            actions: actions,
-            transitionFromMode: transitionFromMode,
-            recognizeTextRegions: recognizeTextRegions ?? AllInOneAnnotationSession.defaultTextRecognizer
+            screen: screen
         )
         session.onRequestCanvasFocus = { [weak self] in
             self?.focusCanvas()
         }
-        session.onRequestFocusRestore = { [weak self] in
-            self?.scheduleCanvasFocusRestore()
-        }
-        session.shouldHandleShortcutWindow = { [weak self] window in
-            guard let self else { return false }
-            return self.owns(window: window) || (self.additionalShortcutWindowCheck?(window) ?? false)
-        }
-        session.heldCenterKey = { [weak self] in
-            self?.canvasView?.heldCenterKey ?? self?.heldSelectionCenterKey?()
-        }
-        session.onRequestToolbarLayout = { [weak self] in
-            self?.handleInteractiveToolbarLayoutRequest()
-        }
-        session.onActiveToolChanged = { [weak self] tool in
-            self?.onActiveToolChanged?(tool)
-        }
-        return session
-    }
-
-    func show(
-        sourceImage: CGImage,
-        selectionRect: CGRect,
-        actions: CaptureAllInOneToolbarActions? = nil,
-        cropOrigin: CGPoint? = nil,
-        transitionFromMode: CaptureStageMode? = nil
-    ) {
-        currentActions = actions
-        let session = makeSession(
-            sourceImage: sourceImage,
-            selectionRect: selectionRect,
-            actions: actions,
-            transitionFromMode: transitionFromMode
-        )
         self.session = session
-        canvasSelectionRect = selectionRect
-        canvasCropOrigin = cropOrigin
-        toolbarSelectionRect = selectionRect
-        currentToolbarEdge = nil
-        cachedToolbarContentSize = nil
-        cachedToolbarShowsSubbar = nil
-        animatedToolbarTargetFrame = nil
-        toolbarMorphToken &+= 1
+        currentCropOrigin = cropOrigin
 
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         showCanvas(session: session, selectionRect: selectionRect)
-        showToolbar(session: session, selectionRect: selectionRect)
-        CATransaction.commit()
     }
 
-    func update(
-        sourceImage: CGImage,
-        selectionRect: CGRect,
-        actions: CaptureAllInOneToolbarActions? = nil,
-        cropOrigin: CGPoint? = nil,
-        shouldRepositionToolbar: Bool = true,
-        isLiveDrag: Bool = false
-    ) {
-        if let actions {
-            currentActions = actions
-        }
-        let previousSelectionRect = canvasSelectionRect
-        let previousCropOrigin = canvasCropOrigin
-        if session == nil {
-            session = makeSession(
-                sourceImage: sourceImage,
-                selectionRect: selectionRect,
-                actions: currentActions
-            )
-        }
-
+    func update(sourceImage: CGImage, cropOrigin: CGPoint, selectionRect: CGRect) {
         guard let session else { return }
-        if let actions {
-            session.actions = actions
-        }
-        let objectOffset = objectOffset(
-            from: previousSelectionRect,
-            to: selectionRect,
-            sourceImage: session.sourceImage,
-            fromCropOrigin: previousCropOrigin,
-            toCropOrigin: cropOrigin
+        // Objects are in image pixels, so shift them by the whole pixels the crop
+        // moved. Converting from points would drift, and uncover redacted content.
+        let previousOrigin = currentCropOrigin ?? cropOrigin
+        let objectOffset = CGSize(
+            width: previousOrigin.x - cropOrigin.x,
+            height: previousOrigin.y - cropOrigin.y
         )
-        let newScale = displayScale(for: sourceImage, selectionRect: selectionRect)
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-
-        let canvasView = self.canvasView
         session.replaceSourceImage(
             sourceImage,
-            displayScale: newScale,
-            objectOffset: objectOffset,
-            isLiveDrag: isLiveDrag,
-            syncedCanvasDirectly: canvasView != nil
+            displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
+            objectOffset: objectOffset
         )
-        canvasSelectionRect = selectionRect
-        canvasCropOrigin = cropOrigin
-        toolbarSelectionRect = selectionRect
-
-        let newCanvasFrame = canvasFrame(for: selectionRect)
-        if let canvasWindow {
-            if !Self.framesApproximatelyEqual(canvasWindow.frame, newCanvasFrame, tolerance: 0.01) {
-                let sizeUnchanged = abs(canvasWindow.frame.width - newCanvasFrame.width) <= 0.01
-                    && abs(canvasWindow.frame.height - newCanvasFrame.height) <= 0.01
-                if sizeUnchanged {
-                    canvasWindow.setFrameOrigin(newCanvasFrame.origin)
-                } else {
-                    canvasWindow.setFrame(newCanvasFrame, display: false)
-                }
-            }
-            canvasView?.syncGeometry(sourceImage: sourceImage, zoomScale: newScale, canvasOrigin: .zero)
-            if !isLiveDrag {
-                canvasWindow.displayIfNeeded()
-            }
-        }
-
-        if shouldRepositionToolbar {
-            repositionToolbar(
-                selectionRect: selectionRect,
-                isLiveDrag: isLiveDrag,
-                lockEdge: false
-            )
-        }
-
-        CATransaction.commit()
-    }
-
-    func finishSelectionInteraction() {
-        session?.finishSelectionInteraction()
-    }
-
-    func updateActions(_ actions: CaptureAllInOneToolbarActions) {
-        currentActions = actions
-        session?.actions = actions
-    }
-
-    func setInteractionEnabled(_ enabled: Bool) {
-        if !enabled { canvasView?.resetModifierGestures() }
-        session?.isInteractionEnabled = enabled
-        canvasWindow?.ignoresMouseEvents = !enabled
-        toolbarWindow?.ignoresMouseEvents = !enabled
-        if enabled, let rect = toolbarSelectionRect {
-            repositionToolbar(selectionRect: rect, isLiveDrag: false, lockEdge: true)
-        }
+        canvasWindow?.setFrame(canvasFrame(for: selectionRect), display: true)
+        currentCropOrigin = cropOrigin
     }
 
     func close() {
-        layoutScheduled = false
-        animatedToolbarTargetFrame = nil
-        toolbarMorphToken &+= 1
-        session?.autoRedactor.cancel()
-        session?.detachColorPanel(orderOutIfElevated: true)
-        session?.invalidate()
-        toolbarWindow?.close()
-        // Clear hosted SwiftUI views immediately so view-owned monitors
-        // (e.g. AnnotationToolShortcutMonitor) tear down before panel deallocation.
-        toolbarWindow?.contentView = nil
-        toolbarWindow = nil
         canvasWindow?.close()
-        canvasWindow?.contentView = nil
         canvasWindow = nil
-        cachedCanvasNSView = nil
+        session?.autoRedactor.cancel()
         session = nil
-        canvasSelectionRect = nil
-        canvasCropOrigin = nil
-        toolbarSelectionRect = nil
-        currentToolbarEdge = nil
-        cachedToolbarContentSize = nil
-        cachedToolbarShowsSubbar = nil
-        animatedToolbarTargetFrame = nil
-        toolbarMorphToken &+= 1
+        currentCropOrigin = nil
     }
 
     func renderImage(
-        for purpose: AllInOneAnnotationSession.RenderPurpose = .pin,
-        afterCommit completion: @escaping (CGImage?) -> Void
+        for purpose: AllInOneAnnotationSession.RenderPurpose,
+        includeAnnotations: Bool, afterCommit completion: @escaping (AnnotationExport?) -> Void
     ) {
         guard let session else {
             completion(nil)
             return
         }
-        session.renderImage(for: purpose, afterCommit: completion)
+        session.renderImage(for: purpose, includeAnnotations: includeAnnotations, afterCommit: completion)
     }
 
     var isEditingText: Bool {
@@ -417,33 +89,9 @@ final class CaptureAllInOneAnnotationOverlay {
         session?.document.selectedObject != nil
     }
 
-    var hasUnsavedChanges: Bool {
-        session?.document.hasUnsavedChanges ?? false
-    }
-
-    var isConfirmingDiscard: Bool {
-        session?.isConfirmingDiscard ?? false
-    }
-
-    func promptDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
-        session?.requestDiscardConfirmation(onConfirm: onConfirm)
-    }
-
-    func dismissDiscardConfirmation() {
-        session?.dismissDiscardConfirmation()
-    }
-
-    func confirmDiscard() {
-        session?.confirmDiscardAction()
-    }
-
-    func openInStudio() {
-        session?.openInStudio()
-    }
-
     func clearSelection() {
         session?.document.clearSelection()
-        if canvasView?.endCopyDrag() != true { session?.markChanged() }
+        session?.markChanged()
     }
 
     var annotationDocument: AnnotationDocument? {
@@ -456,259 +104,32 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     private func showCanvas(session: AllInOneAnnotationSession, selectionRect: CGRect) {
-        let frame = canvasFrame(for: selectionRect)
         let panel = AllInOneAnnotationPanel(
-            contentRect: frame,
+            contentRect: canvasFrame(for: selectionRect),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false,
-            allowsKeyWindow: true
+            defer: false
         )
-        panel.level = OverlayWindowLevel.stageCanvas
+        panel.level = .screenSaver + 1
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        panel.sharingType = .none
-        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
-        let hostingView = AllInOneCanvasHostingView(rootView: AllInOneAnnotationCanvasView(
-            session: session,
-            canvasGeometry: session.canvasGeometry
+        panel.contentView = AllInOneCanvasHostingView(rootView: AllInOneAnnotationCanvasView(
+            session: session
         ))
-        hostingView.frame = CGRect(origin: .zero, size: frame.size)
-        panel.contentView = hostingView
-        hostingView.layoutSubtreeIfNeeded()
-        cachedCanvasNSView = hostingView.firstSubview(of: AnnotationCanvasNSView.self)
-        panel.displayIfNeeded()
-
         canvasWindow = panel
-        orderFront(panel)
+        panel.orderFrontRegardless()
         panel.makeKey()
-    }
-
-    private func showToolbar(session: AllInOneAnnotationSession, selectionRect: CGRect) {
-        let hostingView = AllInOneAnnotationToolbarHostingView(
-            rootView: AllInOneUnifiedToolbarView(session: session)
-        )
-        // Expose the localized row's ideal size without imposing window min/max sizes.
-        hostingView.sizingOptions = [.intrinsicContentSize]
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
-
-        let panel = AllInOneAnnotationPanel(
-            contentRect: CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 640, height: 120)),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false,
-            allowsKeyWindow: false
-        )
-        panel.applyCapsoTier(.darkHUD)
-        panel.level = OverlayWindowLevel.stageControls
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.sharingType = .none
-        panel.animationBehavior = .none
-        panel.hidesOnDeactivate = false
-        panel.acceptsMouseMovedEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.contentView = hostingView
-        toolbarWindow = panel
-
-        // Attach to window and measure synchronously BEFORE positioning & ordering front (B1).
-        hostingView.layoutSubtreeIfNeeded()
-        let measuredWidth = measureInnerWidth(hostingView: hostingView)
-        if let measuredWidth {
-            session.measuredMainBarWidth = measuredWidth
-        }
-
-        let initialPlacement = toolbarPlacement(
-            for: selectionRect,
-            hostingView: hostingView,
-            isLiveDrag: false,
-            lockEdge: false,
-            contentSizeOverride: nil
-        )
-        let showsSubbar = session.showsSubbar
-        cachedToolbarContentSize = intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
-        cachedToolbarShowsSubbar = showsSubbar
-        currentToolbarEdge = initialPlacement.edge
-        session.subbarPointsUp = initialPlacement.subbarPointsUp
-        session.mainBarLeadInContent = initialPlacement.mainBarLeadInContent
-
-        panel.setFrame(initialPlacement.panelFrame, display: false)
-        hostingView.frame = CGRect(origin: .zero, size: initialPlacement.panelFrame.size)
-        hostingView.layoutSubtreeIfNeeded()
-        panel.displayIfNeeded()
-        orderFront(panel)
-        if measuredWidth == nil, let resolvedWidth = measureInnerWidth(hostingView: hostingView) {
-            session.measuredMainBarWidth = resolvedWidth
-            repositionToolbar(selectionRect: selectionRect, lockEdge: true)
-        }
-    }
-
-    private func handleInteractiveToolbarLayoutRequest() {
-        if let rect = toolbarSelectionRect {
-            repositionToolbar(
-                selectionRect: rect,
-                isLiveDrag: false,
-                lockEdge: true
-            )
-        }
-        // Coalesced post-update pass in case SwiftUI defers reflecting a wider
-        // localized subbar until the end of the current run-loop turn.
-        scheduleToolbarLayout(lockEdge: true)
-    }
-
-    private func scheduleToolbarLayout(lockEdge: Bool = true) {
-        guard !layoutScheduled else { return }
-        layoutScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.layoutScheduled = false
-            guard let rect = self.toolbarSelectionRect else { return }
-            self.repositionToolbar(
-                selectionRect: rect,
-                isLiveDrag: false,
-                lockEdge: lockEdge
-            )
-        }
-    }
-
-    func repositionToolbar(
-        selectionRect: CGRect,
-        isLiveDrag: Bool = false,
-        lockEdge: Bool = false
-    ) {
-        toolbarSelectionRect = selectionRect
-        guard let toolbarWindow else { return }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-
-        let availableMainBarWidth = max(1, screen.visibleFrame.width - 24)
-        if let session,
-           abs((session.maxAvailableMainBarWidth ?? 0) - availableMainBarWidth) > 0.5 {
-            session.maxAvailableMainBarWidth = availableMainBarWidth
-        }
-
-        let showsSubbar = session?.showsSubbar ?? false
-        let contentSize: CGSize
-        if isLiveDrag,
-           let cachedSize = cachedToolbarContentSize,
-           cachedToolbarShowsSubbar == showsSubbar {
-            contentSize = cachedSize
-        } else {
-            if let contentView = toolbarWindow.contentView {
-                contentView.needsLayout = true
-                contentView.layoutSubtreeIfNeeded()
-            }
-            let measured = intrinsicContentSize(hostingView: toolbarWindow.contentView, showsSubbar: showsSubbar)
-            cachedToolbarContentSize = measured
-            cachedToolbarShowsSubbar = showsSubbar
-            contentSize = measured
-        }
-
-        let placement = toolbarPlacement(
-            for: selectionRect,
-            hostingView: toolbarWindow.contentView,
-            isLiveDrag: isLiveDrag,
-            lockEdge: lockEdge,
-            contentSizeOverride: contentSize
-        )
-        currentToolbarEdge = placement.edge
-        var appearanceChanged = false
-        if let session {
-            if session.subbarPointsUp != placement.subbarPointsUp {
-                session.subbarPointsUp = placement.subbarPointsUp
-                appearanceChanged = true
-            }
-            if abs(session.mainBarLeadInContent - placement.mainBarLeadInContent) > 0.5 {
-                session.mainBarLeadInContent = placement.mainBarLeadInContent
-                appearanceChanged = true
-            }
-        }
-
-        let currentFrame = toolbarWindow.frame
-        let sizeChanged = abs(currentFrame.size.width - placement.panelFrame.size.width) > 0.25
-            || abs(currentFrame.size.height - placement.panelFrame.size.height) > 0.25
-        let originChanged = abs(currentFrame.origin.x - placement.panelFrame.origin.x) > 0.25
-            || abs(currentFrame.origin.y - placement.panelFrame.origin.y) > 0.25
-        let hasConflictingInFlightAnimation: Bool
-        if let inFlightTarget = animatedToolbarTargetFrame {
-            hasConflictingInFlightAnimation = !Self.framesApproximatelyEqual(
-                inFlightTarget,
-                placement.panelFrame,
-                tolerance: 0.25
-            )
-        } else {
-            hasConflictingInFlightAnimation = false
-        }
-
-        if isLiveDrag && !sizeChanged && !appearanceChanged && !hasConflictingInFlightAnimation {
-            if originChanged {
-                animatedToolbarTargetFrame = nil
-                toolbarMorphToken &+= 1
-                toolbarWindow.setFrameOrigin(placement.panelFrame.origin)
-                liveToolbarFastOriginMoveCountForTesting += 1
-            }
-        } else if sizeChanged || originChanged || appearanceChanged || hasConflictingInFlightAnimation {
-            let allowsMorphAnimation = allowsToolbarMorphAnimationForTesting
-                || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-            let isPureRightEdgeMorph = !isLiveDrag
-                && toolbarWindow.isVisible
-                && allowsMorphAnimation
-                && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-                && !originChanged
-                && abs(currentFrame.size.height - placement.panelFrame.size.height) <= 0.5
-                && !appearanceChanged
-
-            if isPureRightEdgeMorph {
-                if animatedToolbarTargetFrame != nil && !hasConflictingInFlightAnimation {
-                    CATransaction.commit()
-                    return
-                }
-                animatedToolbarTargetFrame = placement.panelFrame
-                toolbarMorphToken &+= 1
-                let morphToken = toolbarMorphToken
-                CATransaction.commit()
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.24
-                    context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                    toolbarWindow.animator().setFrame(placement.panelFrame, display: true)
-                } completionHandler: { [weak self] in
-                    Task { @MainActor in
-                        guard let self, self.toolbarMorphToken == morphToken else { return }
-                        self.animatedToolbarTargetFrame = nil
-                    }
-                }
-                fullToolbarLayoutPassCountForTesting += 1
-                return
-            }
-
-            animatedToolbarTargetFrame = nil
-            toolbarMorphToken &+= 1
-            toolbarWindow.setFrame(placement.panelFrame, display: false)
-            toolbarWindow.contentView?.frame = CGRect(origin: .zero, size: placement.panelFrame.size)
-            toolbarWindow.contentView?.layoutSubtreeIfNeeded()
-            toolbarWindow.displayIfNeeded()
-            fullToolbarLayoutPassCountForTesting += 1
-        }
-
-        CATransaction.commit()
     }
 
     /// Gives the keyboard back to the canvas, or to the text being edited on it.
     func focusCanvas() {
-        guard let canvasWindow, !canvasWindow.ignoresMouseEvents else { return }
+        guard let canvasWindow else { return }
         canvasWindow.makeKey()
-        if let textEditor = canvasWindow.contentView?.firstSubview(of: AnnotationTextEditor.self) {
-            textEditor.focusTextView()
-            return
-        }
         guard let canvas = canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self) else { return }
         let target = canvas.firstSubview(of: NSTextView.self) ?? canvas
         if canvasWindow.firstResponder !== target {
@@ -716,96 +137,15 @@ final class CaptureAllInOneAnnotationOverlay {
         }
     }
 
-    func restoreCanvasFocusIfNeeded() {
-        guard let canvasWindow, canvasWindow.isVisible else { return }
-        guard session?.isToolbarPopoverPresented != true else { return }
-        let keyWindow = NSApp.keyWindow
-        let shouldRestore = keyWindow == nil
-            || owns(window: keyWindow)
-            || keyWindow?.parent === toolbarWindow
-        guard shouldRestore else { return }
-        focusCanvas()
-    }
-
-    private func scheduleCanvasFocusRestore() {
-        restoreCanvasFocusIfNeeded()
-        // AppKit's _NSPopoverWindow can finish ordering out and resigning key
-        // on the next run-loop turn after SwiftUI flips the presentation binding.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.canvasWindow != nil else { return }
-            self.restoreCanvasFocusIfNeeded()
-        }
-    }
-
-    internal func canvasFrame(for selectionRect: CGRect) -> CGRect {
-        CGRect(
-            x: screen.frame.minX + selectionRect.minX,
-            y: screen.frame.minY + selectionRect.minY,
-            width: max(1, selectionRect.width),
-            height: max(1, selectionRect.height)
+    private func canvasFrame(for selectionRect: CGRect) -> CGRect {
+        let inset: CGFloat = 2
+        let rect = selectionRect.insetBy(dx: inset, dy: inset)
+        return CGRect(
+            x: screen.frame.minX + rect.minX,
+            y: screen.frame.minY + rect.minY,
+            width: max(1, rect.width),
+            height: max(1, rect.height)
         )
-    }
-
-    private func toolbarPlacement(
-        for selectionRect: CGRect,
-        hostingView: NSView?,
-        isLiveDrag: Bool,
-        lockEdge: Bool,
-        contentSizeOverride: CGSize?
-    ) -> CaptureUnifiedToolbarPlacement {
-        let globalRect = CGRect(
-            x: screen.frame.minX + selectionRect.minX,
-            y: screen.frame.minY + selectionRect.minY,
-            width: selectionRect.width,
-            height: selectionRect.height
-        )
-        let showsSubbar = session?.showsSubbar ?? false
-        let contentSize = contentSizeOverride ?? intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
-        let mainWidth = session?.measuredMainBarWidth ?? contentSize.width
-
-        return CaptureChromeLayout.unifiedToolbarPlacement(
-            selectionRect: globalRect,
-            visibleFrame: screen.visibleFrame,
-            contentSize: contentSize,
-            shadowPadding: Self.shadowPadding,
-            selectionGap: 10,
-            margin: 12,
-            expandedContentHeight: Self.expandedContentHeight,
-            mainBarWidth: mainWidth,
-            preferredEdge: currentToolbarEdge,
-            edgeHysteresis: isLiveDrag ? Self.dragEdgeHysteresis : 0,
-            lockEdge: lockEdge,
-            horizontalAlignment: .leading
-        )
-    }
-
-    private func measureInnerWidth(hostingView: NSView?) -> CGFloat? {
-        guard let hostingView else { return nil }
-        let fitting = hostingView.fittingSize
-        let innerWidth = fitting.width - Self.shadowPadding.width * 2
-        guard innerWidth > 40 else { return nil }
-        return ceil(innerWidth)
-    }
-
-    private func intrinsicContentSize(hostingView: NSView?, showsSubbar: Bool) -> CGSize {
-        if session?.isConfirmingDiscard == true {
-            let width = measureInnerWidth(hostingView: hostingView) ?? 360
-            return CGSize(width: width, height: Self.mainBarHeight)
-        }
-
-        let mainWidth = session?.measuredMainBarWidth ?? measureInnerWidth(hostingView: hostingView) ?? 343
-        guard showsSubbar else {
-            return CGSize(width: mainWidth, height: Self.mainBarHeight)
-        }
-        let width = max(mainWidth, measureInnerWidth(hostingView: hostingView) ?? mainWidth)
-        return CGSize(width: width, height: Self.expandedContentHeight)
-    }
-
-    internal static func framesApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.01) -> Bool {
-        abs(lhs.origin.x - rhs.origin.x) <= tolerance
-            && abs(lhs.origin.y - rhs.origin.y) <= tolerance
-            && abs(lhs.size.width - rhs.size.width) <= tolerance
-            && abs(lhs.size.height - rhs.size.height) <= tolerance
     }
 
     private func displayScale(for image: CGImage, selectionRect: CGRect) -> CGFloat {
@@ -814,52 +154,10 @@ final class CaptureAllInOneAnnotationOverlay {
             screenRect: selectionRect
         ) ?? 1
     }
-
-    internal func objectOffset(
-        from oldRect: CGRect?,
-        to newRect: CGRect,
-        sourceImage: CGImage,
-        fromCropOrigin oldCropOrigin: CGPoint? = nil,
-        toCropOrigin newCropOrigin: CGPoint? = nil
-    ) -> CGSize {
-        if let oldCropOrigin, let newCropOrigin {
-            return CaptureDisplayGeometry.annotationObjectOffset(
-                fromCropOrigin: oldCropOrigin,
-                toCropOrigin: newCropOrigin
-            )
-        }
-        guard let oldRect else { return .zero }
-        let scale = displayScale(for: sourceImage, selectionRect: oldRect)
-        return CaptureDisplayGeometry.annotationObjectOffset(
-            from: oldRect,
-            to: newRect,
-            displayScale: scale
-        )
-    }
 }
 
-// MARK: - Panel & Hosting Views
-
 private final class AllInOneAnnotationPanel: NSPanel {
-    private let allowsKeyWindow: Bool
-
-    init(
-        contentRect: NSRect,
-        styleMask style: NSWindow.StyleMask,
-        backing backingStoreType: NSWindow.BackingStoreType,
-        defer flag: Bool,
-        allowsKeyWindow: Bool = true
-    ) {
-        self.allowsKeyWindow = allowsKeyWindow
-        super.init(
-            contentRect: contentRect,
-            styleMask: style,
-            backing: backingStoreType,
-            defer: flag
-        )
-    }
-
-    override var canBecomeKey: Bool { allowsKeyWindow }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
@@ -875,267 +173,104 @@ private final class AllInOneCanvasHostingView<Content: View>: NSHostingView<Cont
     }
 }
 
-private final class AllInOneAnnotationToolbarHostingView<Content: View>: NSHostingView<Content> {
-    override var isOpaque: Bool {
-        get { false }
-        set { }
-    }
-
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-// MARK: - High-Frequency Canvas Geometry State
-
-/// Isolates high-frequency selection drag geometry (`sourceImage`, `displayScale`,
-/// `textRegions`) from `AllInOneAnnotationSession` so moving/resizing the selection
-/// does not invalidate `AllInOneUnifiedToolbarView`.
-@MainActor
-final class AllInOneCanvasGeometryState: ObservableObject {
-    /// Stored non-published so direct AppKit live-drag updates (`syncedCanvasDirectly == true`)
-    /// do not fire `objectWillChange` and force redundant SwiftUI body diffs at 60-120Hz.
-    /// SwiftUI updates are driven explicitly via `canvasRefreshTrigger`.
-    var sourceImage: CGImage
-    var displayScale: CGFloat
-    @Published private(set) var rulerZoom: CGFloat = 1
-    @Published private(set) var canvasOrigin: CGPoint = .zero
-    var canvasZoom: CGFloat { displayScale * rulerZoom }
-    @Published var textRegions: [CGRect] = []
-    @Published var canvasRefreshTrigger = 0
-
-    init(sourceImage: CGImage, displayScale: CGFloat) {
-        self.sourceImage = sourceImage
-        self.displayScale = displayScale
-    }
-
-    /// Keep the same source pixel under the pointer. The capture scale stays
-    /// independent of this temporary, clipped view into the frozen image.
-    func zoomRuler(to factor: CGFloat, around point: CGPoint? = nil) {
-        guard factor.isFinite, factor > 0 else { return }
-        let target = min(8, max(1, factor))
-        guard target != rulerZoom else { return }
-        let focus = point ?? CGPoint(
-            x: canvasOrigin.x + CGFloat(sourceImage.width) / (2 * rulerZoom),
-            y: canvasOrigin.y + CGFloat(sourceImage.height) / (2 * rulerZoom)
-        )
-        guard focus.x.isFinite, focus.y.isFinite else { return }
-        let shift = 1 - rulerZoom / target
-        rulerZoom = target
-        panRuler(by: CGSize(
-            width: (focus.x - canvasOrigin.x) * shift,
-            height: (focus.y - canvasOrigin.y) * shift
-        ))
-    }
-
-    func panRuler(by delta: CGSize) {
-        guard delta.width.isFinite, delta.height.isFinite else { return }
-        let limit = 1 - 1 / rulerZoom
-        let origin = CGPoint(
-            x: min(CGFloat(sourceImage.width) * limit, max(0, canvasOrigin.x + delta.width)),
-            y: min(CGFloat(sourceImage.height) * limit, max(0, canvasOrigin.y + delta.height))
-        )
-        if origin != canvasOrigin { canvasOrigin = origin }
-    }
-
-    func magnifyRuler(by delta: CGFloat, at point: CGPoint) {
-        let focus = CGPoint(x: point.x / canvasZoom, y: point.y / canvasZoom)
-        zoomRuler(to: rulerZoom * (1 + delta), around: focus)
-    }
-
-    func scrollRuler(_ event: CanvasScrollEvent) {
-        let step: CGFloat = event.hasPreciseDeltas ? 1 : 10
-        if event.commandHeld {
-            guard !event.isMomentum else { return }
-            magnifyRuler(by: event.deltaY * step / 100, at: event.locationInView)
-        } else if rulerZoom > 1 {
-            panRuler(by: CGSize(width: -event.deltaX * step / canvasZoom, height: -event.deltaY * step / canvasZoom))
-        }
-    }
-}
-
-// MARK: - Session State
-
 @MainActor
 final class AllInOneAnnotationSession: ObservableObject {
     /// What a rendered image is for. Only images that leave Capso are beautified.
     enum RenderPurpose: CaseIterable {
-        case copy, save, pin, ocr
+        case copy, save, upload, pin, ocr
 
-        var allowsBeautify: Bool { self == .copy || self == .save }
+        var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
-    typealias HighlighterTextRecognizer = HighlighterTextRegionLoader.Recognizer
-
-    static let defaultTextRecognizer: HighlighterTextRecognizer = HighlighterTextRegionLoader.defaultRecognizer
-
-    let canvasGeometry: AllInOneCanvasGeometryState
-
-    var sourceImage: CGImage {
-        get { canvasGeometry.sourceImage }
-        set {
-            canvasGeometry.sourceImage = newValue
-            canvasGeometry.canvasRefreshTrigger &+= 1
-        }
-    }
-
-    var displayScale: CGFloat {
-        get { canvasGeometry.displayScale }
-        set {
-            if abs(canvasGeometry.displayScale - newValue) > 1e-6 {
-                canvasGeometry.displayScale = newValue
-                canvasGeometry.canvasRefreshTrigger &+= 1
-            }
-        }
-    }
-
-    var textRegions: [CGRect] {
-        get { canvasGeometry.textRegions }
-        set {
-            if canvasGeometry.textRegions != newValue {
-                canvasGeometry.textRegions = newValue
-            }
-        }
-    }
-
-    /// `nil` means idle single-row state (dragging inside selection moves it directly).
-    /// Non-nil activates that annotation tool.
-    @Published var activeTool: AnnotationTool?
-    @Published var slotSelections: [AllInOneToolSlot: AnnotationTool]
-    @Published var style: AnnotationStyleState
+    @Published var sourceImage: CGImage
+    @Published var displayScale: CGFloat
+    @Published var currentTool: AnnotationTool
+    @Published var currentColor: AnnotationColor
+    @Published var filled: Bool
+    @Published var textFillEnabled: Bool
+    @Published var textOutlineEnabled: Bool
+    @Published var textStrokeEnabled: Bool
+    @Published var lineWidth: CGFloat
+    @Published var textFontSize: CGFloat
+    @Published var strokePattern: StrokePattern
+    @Published var arrowHead: ArrowHeadStyle
+    @Published var redactionMode: RedactionMode
+    /// Magnification of new loupes.
+    @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
-    @Published private var pendingDiscardAction: DiscardAction?
-    var isConfirmingDiscard: Bool { pendingDiscardAction != nil }
+    let uploadHandle = UploadRegistry.Handle()
+    @Published var isUploading = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
-    @Published var subbarPointsUp = true
-    @Published var mainBarLeadInContent: CGFloat = 0
-    @Published var maxAvailableMainBarWidth: CGFloat?
-    @Published fileprivate(set) var measuredMainBarWidth: CGFloat
-    @Published fileprivate(set) var slotCenters: [AllInOneToolSlot: CGFloat] = [:]
-    @Published fileprivate(set) var moreButtonCenterX: CGFloat?
-    @Published var showsColorPopover = false
-    @Published var showsSizePopover = false
-    @Published var actions: CaptureAllInOneToolbarActions?
-    @Published private(set) var selectedObjectID: ObjectID?
+    @Published var textRegions: [CGRect] = []
     /// Starts from the global setting; changing it affects this capture only.
     @Published var beautifyEnabled: Bool
 
-    var currentColor: AnnotationColor { get { style.color } set { style.color = newValue } }
-    var filled: Bool { get { style.filled } set { style.filled = newValue } }
-    var textFillEnabled: Bool { get { style.textFillEnabled } set { style.textFillEnabled = newValue } }
-    var textOutlineEnabled: Bool { get { style.textOutlineEnabled } set { style.textOutlineEnabled = newValue } }
-    var textStrokeEnabled: Bool { get { style.textStrokeEnabled } set { style.textStrokeEnabled = newValue } }
-    var lineWidth: CGFloat { get { style.lineWidth } set { style.lineWidth = newValue } }
-    var textFontSize: CGFloat { get { style.textFontSize } set { style.textFontSize = newValue } }
-    var strokePattern: StrokePattern { get { style.strokePattern } set { style.strokePattern = newValue } }
-    var arrowHead: ArrowHeadStyle { get { style.arrowHead } set { style.arrowHead = newValue } }
-    var redactionMode: RedactionMode { get { style.redactionMode } set { style.redactionMode = newValue } }
-    /// Magnification of new loupes.
-    var savedLoupeMagnification: CGFloat { style.loupeMagnification }
-
-    private(set) var isInvalidated = false
-    fileprivate var isInteractionEnabled = true {
-        didSet { if !isInteractionEnabled { ruler.suspend() } }
-    }
-    private let settings: AppSettings
-    private let outputScreen: NSScreen?
-    private let ocrLoader: HighlighterTextRegionLoader
-    private enum DiscardAction {
-        case cancel
-        case perform(() -> Void)
-    }
-
-    var hasActiveOCRTaskForTesting: Bool { ocrLoader.hasActiveTask }
-
-    var isColorPopoverPresented = false
-    var isSizePopoverPresented = false
-
-    var isToolbarPopoverPresented: Bool {
-        isColorPopoverPresented || isSizePopoverPresented
-    }
-
-    let colorPanelController = AnnotationColorPanelController()
-    private let exportController = AnnotationExportController()
-
-    var isExporting: Bool {
-        exportController.isExporting
-    }
-
     let document: AnnotationDocument
-    let ruler: PixelRulerSession
     let autoRedactor: AutoRedactor
-    let transitionFromMode: CaptureStageMode?
     var onRequestCanvasFocus: (() -> Void)?
-    var onRequestFocusRestore: (() -> Void)?
-    var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
-    var heldCenterKey: (() -> UInt16?)?
-    var onRequestToolbarLayout: (() -> Void)?
-    var onActiveToolChanged: ((AnnotationTool?) -> Void)?
+    private let settings: AppSettings
 
-    /// Tool forwarded to `AnnotationCanvasView`. When idle (`activeTool == nil`),
-    /// the selection overlay intercepts body drags to move the selection directly.
-    var currentTool: AnnotationTool {
-        activeTool ?? .select
+    private var savedLineWidth: Double {
+        get { UserDefaults.standard.object(forKey: "annotationShapeWidth") as? Double ?? 3 }
+        set { UserDefaults.standard.set(newValue, forKey: "annotationShapeWidth") }
     }
 
-    var activeSlot: AllInOneToolSlot? {
-        guard let activeTool else { return nil }
-        return AllInOneToolSlot.slot(containing: activeTool)
-    }
+    init(
+        sourceImage: CGImage,
+        displayScale: CGFloat,
+        settings: AppSettings = AppSettings(),
+        screen: NSScreen? = nil
+    ) {
+        self.settings = settings
+        self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
+        self.beautifyEnabled = settings.autoBeautifyScreenshots
+        self.sourceImage = sourceImage
+        self.displayScale = displayScale
+        self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
+        self.currentTool = Self.storedTool()
+        self.currentColor = Self.storedColor()
+        self.filled = UserDefaults.standard.bool(forKey: "annotationFilled")
+        self.textFillEnabled = UserDefaults.standard.bool(forKey: "annotationTextFillEnabled")
+        self.textOutlineEnabled = UserDefaults.standard.bool(forKey: "annotationTextOutlineEnabled")
+        self.textStrokeEnabled = Self.storedTextStrokeEnabled()
+        self.lineWidth = Self.storedWidth(for: Self.storedTool())
+        self.textFontSize = Self.storedTextFontSize()
+        self.strokePattern = Self.storedStrokePattern()
+        self.arrowHead = Self.storedArrowHead()
+        self.redactionMode = Self.storedRedactionMode()
+        self.savedLoupeMagnification = Self.storedLoupeMagnification()
 
-    /// True when `.select` is active and styling an existing selected annotation (not switching tools).
-    var isStylingSelectedObject: Bool {
-        activeTool == .select && !isEditingText && document.selectedObject != nil
-    }
-
-    /// The effective tool whose style controls are displayed in the anchored subbar.
-    /// Keeps style controls accessible when selecting an existing annotation or editing text in `.select` mode.
-    var subbarTool: AnnotationTool? {
-        if isEditingText {
-            return .text
+        Task { [weak self] in
+            guard let self else { return }
+            if let regions = try? await OCRProcessFallback.recognize(
+                image: sourceImage,
+                level: .fast,
+                detectURLs: false
+            ) {
+                self.textRegions = regions.map(\.boundingBox)
+            }
         }
-        if activeTool == .select, let selected = document.selectedObject {
-            return Self.tool(for: selected)
-        }
-        guard let activeTool, activeTool != .select else { return nil }
-        return activeTool
     }
 
-    /// Main-bar slot the caret should point at.
-    var subbarAnchorSlot: AllInOneToolSlot {
-        if isEditingText {
-            return .text
-        }
-        if isStylingSelectedObject {
-            return .select
-        }
-        return activeSlot ?? .shape
-    }
-
-    var showsSubbar: Bool {
-        guard !isConfirmingDiscard, let tool = subbarTool else { return false }
-        // In Select mode, Spotlight has no editable style controls so keep the subbar collapsed.
-        if isStylingSelectedObject && tool == .spotlight {
-            return false
-        }
-        return true
-    }
-
-    var isFontSizeMode: Bool {
-        subbarTool == .text || isEditingText
-    }
-
-    /// Solid redaction and Spotlight have no stroke width/size to adjust.
-    var showsSizeSlider: Bool {
-        AnnotationToolbarChrome.showsSizeControl(
-            for: subbarTool ?? currentTool, isFontSizeMode: isFontSizeMode, redactionMode: redactionMode
+    var currentStyle: AnnotationKit.StrokeStyle {
+        AnnotationKit.StrokeStyle(
+            color: currentColor,
+            lineWidth: lineWidth,
+            opacity: currentTool == .highlighter ? 0.35 : 1.0,
+            filled: filled,
+            pattern: strokePattern,
+            arrowHead: arrowHead
         )
     }
 
-    /// Spotlight and pixelate/blur redaction ignore color.
-    var showsColorControls: Bool {
-        let tool = subbarTool ?? currentTool
-        if !isFontSizeMode && tool == .pixelate && redactionMode != .solid { return false }
-        return AnnotationToolbarChrome.showsColorControl(for: tool, isFontSizeMode: isFontSizeMode)
+    var isFontSizeMode: Bool {
+        currentTool == .text || isEditingText
+    }
+
+    /// Solid redaction has no size to adjust.
+    var isSizeSliderEnabled: Bool {
+        isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid)
     }
 
     /// Also offered for a shape picked with the Select tool, so its fill stays editable.
@@ -1155,137 +290,24 @@ final class AllInOneAnnotationSession: ObservableObject {
         isFontSizeMode ? textFontSize : lineWidth
     }
 
-    init(
-        sourceImage: CGImage,
-        displayScale: CGFloat,
-        settings: AppSettings = AppSettings(),
-        screen: NSScreen? = nil,
-        actions: CaptureAllInOneToolbarActions? = nil,
-        initialTool: AnnotationTool? = nil,
-        transitionFromMode: CaptureStageMode? = nil,
-        recognizeTextRegions: @escaping HighlighterTextRecognizer = AllInOneAnnotationSession.defaultTextRecognizer
-    ) {
-        self.settings = settings
-        self.outputScreen = screen
-        self.transitionFromMode = transitionFromMode
-        self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
-        self.beautifyEnabled = settings.autoBeautifyScreenshots
-        let geometry = AllInOneCanvasGeometryState(
-            sourceImage: sourceImage,
-            displayScale: displayScale
-        )
-        self.canvasGeometry = geometry
-        self.actions = actions
-        self.maxAvailableMainBarWidth = screen.map { max(1, $0.visibleFrame.width - 24) }
-        // Initial budget until the attached hosting view measures the localized row.
-        self.measuredMainBarWidth = actions == nil ? 343 : 900
-        let loader = HighlighterTextRegionLoader(recognizer: recognizeTextRegions)
-        loader.onRegionsChanged = { [weak geometry] regions in
-            guard let geometry, geometry.textRegions != regions else { return }
-            geometry.textRegions = regions
-        }
-        loader.bindSourceImage(sourceImage)
-        self.ocrLoader = loader
-        self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
-        self.ruler = PixelRulerSession(document: document, geometry: geometry)
-        self.activeTool = initialTool
-        self.slotSelections = Self.storedSlotSelections()
-        self.style = AnnotationStyleState.load(
-            for: initialTool ?? .rectangle,
-            widthFallbacks: .allInOne
-        )
-        ruler.onEdit = { [weak self] in self?.markChanged() }
-        ruler.acceptsCanvasInput = { [weak self] tool in
-            guard let self else { return false }
-            return self.isInteractionEnabled && !self.isInvalidated && !self.isExporting
-                && !self.isConfirmingDiscard && self.currentTool == tool
-        }
-        if initialTool == .ruler { slotSelections[.vector] = .ruler }
-
-        if initialTool == .highlighter {
-            loader.loadIfNeeded(for: sourceImage, tool: .highlighter)
-        }
-    }
-
-    var currentStyle: AnnotationKit.StrokeStyle {
-        style.strokeStyle(for: subbarTool ?? currentTool)
-    }
-
     func setSliderValue(_ value: CGFloat) {
-        let targetTool = subbarTool ?? currentTool
         if isFontSizeMode {
-            let clamped = min(120, max(12, value))
-            textFontSize = clamped
-            persistWidth(clamped, for: .text)
+            textFontSize = value
+            persistWidth(value, for: .text)
             if !isEditingText, let text = document.selectedObject as? TextObject {
-                resize(text, toFontSize: clamped)
+                resize(text, toFontSize: value)
             }
-            updateSelectedStyle()
         } else {
-            let range = AnnotationToolbarChrome.sizeRange(for: targetTool, isFontSizeMode: false)
-            let clamped = min(range.upperBound, max(range.lowerBound, value))
-            lineWidth = clamped
-            persistWidth(clamped, for: targetTool)
+            lineWidth = value
+            persistWidth(value, for: currentTool)
             updateSelectedStyle()
         }
     }
 
-    func stepSize(by delta: CGFloat) {
-        setSliderValue(sliderValue + delta)
-    }
-
-    /// Handles mouse-wheel deltas over the numeric size chip.
-    func handleSizeScroll(deltaY: CGFloat) {
-        guard abs(deltaY) > 0.01 else { return }
-        let targetTool = subbarTool ?? currentTool
-        let step = AnnotationToolbarChrome.sizeStep(for: targetTool, isFontSizeMode: isFontSizeMode)
-        let direction: CGFloat = deltaY > 0 ? 1 : -1
-        stepSize(by: direction * step)
-    }
-
-    func thicknessPresets(for tool: AnnotationTool) -> [CGFloat] {
-        switch tool {
-        case .pixelate: return [8, 14, 24]
-        case .highlighter: return [14, 24, 40]
-        case .counter: return [16, 22, 30]
-        default: return [2, 4, 8]
-        }
-    }
-
-    func closestPresetIndex(for tool: AnnotationTool) -> Int {
-        let presets = thicknessPresets(for: tool)
-        var bestIndex = 0
-        var bestDistance = CGFloat.greatestFiniteMagnitude
-        for (index, preset) in presets.enumerated() {
-            let distance = abs(lineWidth - preset)
-            if distance < bestDistance {
-                bestDistance = distance
-                bestIndex = index
-            }
-        }
-        return bestIndex
-    }
-
-    // MARK: Style Mutators
-
-    private func mutateStyle(_ update: (inout AnnotationStyleState) -> Void) {
-        let old = style
-        update(&style)
-        AnnotationStyleDefaults.saveStyleChanges(from: old, to: style)
+    func setArrowHead(_ style: ArrowHeadStyle) {
+        arrowHead = style
+        UserDefaults.standard.set(style.rawValue, forKey: "annotationArrowHead")
         updateSelectedStyle()
-    }
-
-    func setColor(_ color: AnnotationColor) { mutateStyle { $0.color = color } }
-    func toggleFilled() { mutateStyle { $0.filled.toggle() } }
-    func setStrokePattern(_ pattern: StrokePattern) { mutateStyle { $0.strokePattern = pattern } }
-    func setArrowHead(_ arrowHead: ArrowHeadStyle) { mutateStyle { $0.arrowHead = arrowHead } }
-    func toggleTextFill() { mutateStyle { $0.textFillEnabled.toggle() } }
-    func toggleTextOutline() { mutateStyle { $0.textOutlineEnabled.toggle() } }
-    func toggleTextStroke() { mutateStyle { $0.textStrokeEnabled.toggle() } }
-
-    func setRedactionMode(_ mode: RedactionMode) {
-        mutateStyle { $0.redactionMode = mode }
-        onRequestToolbarLayout?()
     }
 
     /// The selected loupe's own magnification, else the one for new loupes.
@@ -1294,8 +316,10 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func setLoupeMagnification(_ magnification: CGFloat) {
-        style.loupeMagnification = magnification
-        AnnotationStyleDefaults.saveLoupeMagnification(magnification)
+        savedLoupeMagnification = magnification
+        UserDefaults.standard.set(
+            Double(magnification), forKey: AnnotationToolbarLoupeMagnificationControl.storageKey
+        )
         guard let loupe = document.selectedObject as? LoupeObject else { return }
         loupe.magnification = magnification
         markChanged()
@@ -1316,252 +340,66 @@ final class AllInOneAnnotationSession: ObservableObject {
         refreshTrigger += 1
     }
 
-    func showElevatedColorPanel() {
-        colorPanelController.show(
-            initialColor: currentColor.nsColor,
-            level: CaptureAllInOneToolbarWindow.colorPanelLevel
-        ) { [weak self] nsColor in
-            self?.setColor(AnnotationColor(nsColor: nsColor))
-        }
+    var textFillColor: AnnotationColor? {
+        textFillEnabled ? .black : nil
     }
 
-    func detachColorPanel(orderOutIfElevated: Bool = false) {
-        colorPanelController.detach(orderOutIfElevated: orderOutIfElevated)
+    var textOutlineColor: AnnotationColor? {
+        textOutlineEnabled ? .white : nil
     }
 
-    var textFillColor: AnnotationColor? { style.textFillColor }
-    var textOutlineColor: AnnotationColor? { style.textOutlineColor }
-    var textGlyphStrokeColor: AnnotationColor? { style.textGlyphStrokeColor }
-
-    func displayedTool(for slot: AllInOneToolSlot) -> AnnotationTool {
-        slotSelections[slot] ?? slot.defaultTool
+    var textGlyphStrokeColor: AnnotationColor? {
+        textStrokeEnabled ? .white : nil
     }
 
-    /// Tapping an inactive slot activates its remembered tool.
-    /// Re-tapping the currently active slot deactivates and collapses the subbar.
-    func tapSlot(_ slot: AllInOneToolSlot) {
-        if activeSlot == slot {
-            deactivateTool()
-            return
-        }
-        let targetTool = displayedTool(for: slot)
-        switchTool(targetTool)
-    }
-
-    /// Selecting a sibling tool inside the subbar keeps the slot active and remembers the choice.
-    func selectSubtool(_ tool: AnnotationTool) {
-        switchTool(tool)
-    }
-
-    private func clearSelectionIfNeeded() {
-        let hadSelection = document.selectedObjectID != nil || selectedObjectID != nil
-        document.clearSelection()
-        selectedObjectID = nil
-        if hadSelection {
-            refreshTrigger &+= 1
-        }
-    }
-
-    func selectCaptureMode(_ mode: CaptureStageMode) {
-        guard let actions, !isExporting, !isConfirmingDiscard else { return }
-        switch mode {
-        case .still: return
-        case .scroll: actions.onLongCapture(.scrolling)
-        case .subtitles:
-            guard actions.canCaptureSubtitles else { return }
-            actions.onLongCapture(.subtitles)
-        }
-    }
-
-    func requestDiscardConfirmation(onConfirm: (() -> Void)? = nil) {
-        guard !isConfirmingDiscard else { return }
-        ruler.suspend()
-        showsColorPopover = false
-        showsSizePopover = false
-        detachColorPanel(orderOutIfElevated: true)
-        pendingDiscardAction = onConfirm.map(DiscardAction.perform) ?? .cancel
-        onRequestToolbarLayout?()
-    }
-
-    func dismissDiscardConfirmation() {
-        guard isConfirmingDiscard else { return }
-        pendingDiscardAction = nil
-        if activeTool == .ruler { ruler.resume() }
-        onRequestToolbarLayout?()
-        onRequestCanvasFocus?()
-    }
-
-    func confirmDiscardAction() {
-        guard let action = pendingDiscardAction else { return }
-        pendingDiscardAction = nil
-        switch action {
-        case .cancel: actions?.onCancel()
-        case .perform(let perform): perform()
-        }
-        guard !isInvalidated else { return }
-        onRequestToolbarLayout?()
-        onRequestCanvasFocus?()
-    }
-
-    func openInStudio() {
-        guard let onOpenStudio = actions?.onOpenStudio, canStartOutput() else { return }
-        pendingDiscardAction = nil
-        showsColorPopover = false
-        showsSizePopover = false
-        detachColorPanel(orderOutIfElevated: true)
-        if isEditingText {
-            commitEditingTrigger += 1
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let handoff = self.actions?.onOpenStudio, self.canStartOutput() else { return }
-                handoff(self.sourceImage, self.document)
-            }
-        } else {
-            onOpenStudio(sourceImage, document)
-        }
-    }
-
-    func deactivateTool() {
-        if let activeTool, activeTool != .text, activeTool != .select {
-            persistWidth(lineWidth, for: activeTool)
-        }
-        if isEditingText {
-            commitEditingTrigger += 1
-        }
-        clearSelectionIfNeeded()
-        ruler.reset()
-        canvasGeometry.zoomRuler(to: 1)
-        showsColorPopover = false
-        showsSizePopover = false
-        detachColorPanel(orderOutIfElevated: true)
-        ocrLoader.loadIfNeeded(for: sourceImage, tool: .select)
-        activeTool = nil
-        onActiveToolChanged?(nil)
-        onRequestToolbarLayout?()
-    }
-
-    func switchTool(_ newTool: AnnotationTool) {
-        clearSelectionIfNeeded()
-        if newTool != .ruler {
-            ruler.reset()
-            canvasGeometry.zoomRuler(to: 1)
-        } else {
-            ruler.resume()
-        }
-        if let previous = activeTool, previous != .text, previous != .select {
-            persistWidth(lineWidth, for: previous)
-        }
-        let slot = AllInOneToolSlot.slot(containing: newTool)
-        if slot.isGrouped {
-            slotSelections[slot] = newTool
-            if newTool != .ruler {
-                UserDefaults.standard.set(newTool.rawValue, forKey: slot.defaultsKey)
-            }
-        }
-        activeTool = newTool
-        if newTool != .ruler {
-            style.lineWidth = AnnotationStyleDefaults.loadWidth(for: newTool, fallbacks: .allInOne)
-            AnnotationStyleDefaults.saveTool(newTool)
-        }
-        ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
-        onActiveToolChanged?(newTool)
-        onRequestToolbarLayout?()
-        onRequestCanvasFocus?()
-    }
-
-    func confirmRuler() {
-        guard !isExporting, !isConfirmingDiscard, !isEditingText, !ruler.isInteracting else { return }
-        if ruler.selected != nil {
-            switchTool(.ruler)
-        } else if activeTool == .ruler, ruler.commit() {
-            markChanged()
-            onRequestCanvasFocus?()
-        }
-    }
-
-    func handleTextEditingStarted(fontSize: CGFloat, hasFill: Bool, hasOutline: Bool, hasStroke: Bool) {
-        isEditingText = true
-        style.textFillEnabled = hasFill
-        style.textOutlineEnabled = hasOutline
-        style.textStrokeEnabled = hasStroke
-        if style.textFontSize != fontSize {
-            style.textFontSize = fontSize
-        }
-        onRequestToolbarLayout?()
-    }
-
-    func handleTextEditingEnded() {
-        isEditingText = false
-        persistWidth(textFontSize, for: .text)
-        onRequestToolbarLayout?()
-    }
-
-    func replaceSourceImage(
-        _ image: CGImage,
-        displayScale: CGFloat,
-        objectOffset: CGSize = .zero,
-        isLiveDrag: Bool = false,
-        syncedCanvasDirectly: Bool = false
-    ) {
-        canvasGeometry.zoomRuler(to: 1)
-        ocrLoader.bindSourceImage(image)
-        // A moved selection replaces the crop before Studio can detach it from the frozen display.
-        let previous = canvasGeometry.sourceImage
-        if previous !== image {
-            for case let redaction as PixelateObject in document.objects {
-                redaction.releaseCachedSourceImage(previous)
-            }
-        }
-        canvasGeometry.sourceImage = image
-        if abs(canvasGeometry.displayScale - displayScale) > 1e-6 {
-            canvasGeometry.displayScale = displayScale
-        }
+    func replaceSourceImage(_ image: CGImage, displayScale: CGFloat, objectOffset: CGSize = .zero) {
+        sourceImage = image
+        self.displayScale = displayScale
         document.updateImageSizePreservingObjects(
             size: CGSize(width: image.width, height: image.height),
             objectOffset: objectOffset
         )
-        if ruler.selected?.bounds.isNull == true {
-            clearSelectionIfNeeded()
-            onRequestToolbarLayout?()
-        }
-        ruler.reset()
-        if !syncedCanvasDirectly {
-            canvasGeometry.canvasRefreshTrigger &+= 1
-        }
-        if !isLiveDrag, activeTool == .highlighter {
-            ocrLoader.loadIfNeeded(for: image, tool: .highlighter)
-        }
+        refreshTrigger += 1
     }
 
-    func finishSelectionInteraction() {
-        if activeTool == .highlighter {
-            ocrLoader.loadIfNeeded(for: sourceImage, tool: .highlighter)
+    func switchTool(_ newTool: AnnotationTool) {
+        document.clearSelection()
+        if currentTool != .text {
+            persistWidth(lineWidth, for: currentTool)
         }
+        currentTool = newTool
+        lineWidth = Self.storedWidth(for: newTool)
+        UserDefaults.standard.set(newTool.rawValue, forKey: "annotationLastTool")
+        onRequestCanvasFocus?()
     }
 
     func updateSelectedStyle() {
-        guard let obj = document.selectedObject else { return }
-        style.apply(to: obj, for: subbarTool ?? currentTool, applyTextFontSize: true)
-        refreshTrigger += 1
-    }
-
-    func markChanged() {
-        ruler.syncSelection()
-        let previousSelected = selectedObjectID
-        let currentSelected = document.selectedObjectID
-        selectedObjectID = currentSelected
-
-        if activeTool == .select, let obj = document.selectedObject, !(obj is RulerObject) {
-            style.sync(from: obj)
+        if let obj = document.selectedObject {
+            if let pixelate = obj as? PixelateObject {
+                pixelate.blockSize = lineWidth
+                pixelate.mode = redactionMode
+                pixelate.style = currentStyle
+            } else if let counter = obj as? CounterObject {
+                counter.radius = lineWidth
+                counter.style = AnnotationKit.StrokeStyle(
+                    color: currentColor,
+                    lineWidth: lineWidth,
+                    filled: filled
+                )
+            } else if let text = obj as? TextObject {
+                text.fillColor = textFillColor
+                text.outlineColor = textOutlineColor
+                text.glyphStrokeColor = textGlyphStrokeColor
+                text.style = currentStyle
+            } else {
+                obj.style = currentStyle
+            }
+            refreshTrigger += 1
         }
-        if currentSelected != previousSelected {
-            onRequestToolbarLayout?()
-        }
-        refreshTrigger += 1
     }
 
     /// Covers sensitive data in the capture, using the current redaction style.
     func autoRedact() {
-        guard !isInvalidated, !isExporting else { return }
         autoRedactor.run(
             // The scan is canceled when the session ends, so the fallback is never scanned.
             image: { [weak self, sourceImage] in self?.sourceImage ?? sourceImage },
@@ -1572,149 +410,115 @@ final class AllInOneAnnotationSession: ObservableObject {
         )
     }
 
-    static func tool(for object: any AnnotationObject) -> AnnotationTool {
-        AnnotationStyleState.tool(for: object)
-    }
-
-    func invalidate() {
-        isInvalidated = true
-        ruler.reset()
-        pendingDiscardAction = nil
-        autoRedactor.cancel()
-        ocrLoader.cancel()
-        exportController.invalidate()
-    }
-
-    private struct AllInOneRenderSnapshot: Sendable {
-        let sourceImage: CGImage
-        let objects: [any AnnotationObject]
-        let beautifySettings: BeautifySettings?
-    }
-
-    private func currentExportEditRevision() -> AnnotationExportEditRevision<Bool> {
-        AnnotationExportEditRevision(
-            sourceImage: sourceImage,
-            document: document,
-            editRevision: refreshTrigger,
-            extra: beautifyEnabled
-        )
-    }
-
     func renderedOutputImage(for purpose: RenderPurpose) -> CGImage? {
-        guard !isInvalidated, !autoRedactor.isRunning else { return nil }
-        return Self.renderOutputImage(from: makeRenderSnapshot(for: purpose))
+        export(for: purpose, includeAnnotations: false)?.renderedImage
     }
 
-    func canStartOutput() -> Bool {
-        guard !isInvalidated, !isExporting else { return false }
-        guard !autoRedactor.isRunning else {
-            showOutputWarning(String(localized: "Wait for Auto-Redact to finish."))
-            return false
+    private func export(for purpose: RenderPurpose, includeAnnotations: Bool) -> AnnotationExport? {
+        AnnotationRenderer.export(sourceImage: sourceImage, objects: document.objects,
+                                  includeAnnotations: includeAnnotations) { annotated in
+            guard purpose.allowsBeautify, beautifyEnabled else { return annotated }
+            var style = BeautifySettings.saved(settings: settings)
+            style.isEnabled = true
+            return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
         }
-        return true
     }
 
-    private func showOutputWarning(_ message: String) {
-        ToastPresenter.shared.show(
-            message: message, icon: "exclamationmark.triangle.fill", iconColor: .recoveryWarning,
-            screen: outputScreen, level: CaptureAllInOneToolbarWindow.colorPanelLevel,
-            ignoresMouseEvents: true, autoDismissAfter: 4
-        )
-    }
-
-    private func makeRenderSnapshot(for purpose: RenderPurpose) -> AllInOneRenderSnapshot {
-        let beautify: BeautifySettings? = if purpose.allowsBeautify, beautifyEnabled {
-            {
-                var style = BeautifySettings.saved(settings: settings)
-                style.isEnabled = true
-                return style.resolvedForBackgroundRendering()
-            }()
-        } else {
-            nil
+    func renderImage(for purpose: RenderPurpose, includeAnnotations: Bool, afterCommit completion: @escaping (AnnotationExport?) -> Void) {
+        commitEditingTrigger += 1
+        DispatchQueue.main.async { [weak self] in
+            completion(self?.export(for: purpose, includeAnnotations: includeAnnotations))
         }
-        return AllInOneRenderSnapshot(
-            sourceImage: sourceImage,
-            objects: document.objects.map { $0.copyForRendering() },
-            beautifySettings: beautify
-        )
     }
 
-    private nonisolated static func renderOutputImage(from snapshot: AllInOneRenderSnapshot) -> CGImage? {
-        if let style = snapshot.beautifySettings {
-            let size = CGSize(width: snapshot.sourceImage.width, height: snapshot.sourceImage.height)
-            guard BeautifyRenderPlan.fitsNaturalOutput(contentSize: size, settings: style) else { return nil }
-        }
-        guard !Task.isCancelled, let annotated = AnnotationRenderer.render(
-            sourceImage: snapshot.sourceImage,
-            objects: snapshot.objects
-        ), !Task.isCancelled else { return nil }
-        guard let beautify = snapshot.beautifySettings else { return annotated }
-        return BeautifyRenderer.render(image: annotated, settings: beautify)
-    }
-
-    func renderImage(
-        for purpose: RenderPurpose = .pin,
-        afterCommit completion: @escaping (CGImage?) -> Void
-    ) {
-        guard !isInvalidated, !isExporting else { return }
-        guard canStartOutput() else {
-            completion(nil)
-            return
-        }
-        exportController.export(
-            beforeCommit: {
-                self.ruler.suspend()
-                self.commitEditingTrigger += 1
-            },
-            makeSnapshot: { self.makeRenderSnapshot(for: purpose) },
-            captureEditGuard: { [weak self] in
-                let snapshotRevision = self?.currentExportEditRevision()
-                return { self?.autoRedactor.isRunning == false && self?.currentExportEditRevision() == snapshotRevision }
-            },
-            render: { snapshot in Self.renderOutputImage(from: snapshot) },
-            completion: { [weak self] image in
-                if image == nil, let self {
-                    let message = purpose.allowsBeautify && self.beautifyEnabled
-                        ? String(localized: "Could not apply Beautify. Turn it off or reduce the selection.")
-                        : String(localized: "Could not encode the screenshot.")
-                    self.showOutputWarning(message)
-                }
-                completion(image)
-            }
-        )
+    func markChanged() {
+        refreshTrigger += 1
     }
 
     func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
-        guard tool != .ruler else { return }
-        AnnotationStyleDefaults.saveWidth(width, for: tool, ignoreSelect: true)
+        switch tool {
+        case .pixelate:
+            UserDefaults.standard.set(Double(width), forKey: "annotationBlockSize")
+        case .counter:
+            UserDefaults.standard.set(Double(width), forKey: "annotationCounterSize")
+        case .highlighter:
+            UserDefaults.standard.set(Double(width), forKey: "annotationHighlighterWidth")
+        case .text:
+            UserDefaults.standard.set(Double(width), forKey: "annotationTextFontSize")
+        default:
+            savedLineWidth = Double(width)
+        }
     }
 
-    private static func storedSlotSelections() -> [AllInOneToolSlot: AnnotationTool] {
-        var result: [AllInOneToolSlot: AnnotationTool] = [:]
-        for slot in AllInOneToolSlot.allCases {
-            if slot.isGrouped,
-               let raw = UserDefaults.standard.string(forKey: slot.defaultsKey),
-               let tool = AnnotationTool(rawValue: raw),
-               slot.members.contains(tool) {
-                result[slot] = tool
-            } else {
-                result[slot] = slot.defaultTool
-            }
+    private static func storedTool() -> AnnotationTool {
+        if let raw = UserDefaults.standard.string(forKey: "annotationLastTool"),
+           let tool = AnnotationTool(rawValue: raw) {
+            return tool
         }
-        return result
+        return .arrow
+    }
+
+    private static func storedColor() -> AnnotationColor {
+        if let raw = UserDefaults.standard.string(forKey: "annotationLastColor"),
+           let color = AnnotationColor(rawValue: raw) {
+            return color
+        }
+        return .red
+    }
+
+    private static func storedStrokePattern() -> StrokePattern {
+        if let raw = UserDefaults.standard.string(forKey: "annotationStrokePattern"),
+           let pattern = StrokePattern(rawValue: raw) {
+            return pattern
+        }
+        return .solid
+    }
+
+    private static func storedArrowHead() -> ArrowHeadStyle {
+        UserDefaults.standard.string(forKey: "annotationArrowHead").flatMap(ArrowHeadStyle.init) ?? .standard
+    }
+
+    private static func storedRedactionMode() -> RedactionMode {
+        let value = UserDefaults.standard.integer(forKey: "annotationRedactionMode")
+        return RedactionMode(rawValue: value) ?? .pixelate
+    }
+
+    private static func storedLoupeMagnification() -> CGFloat {
+        (UserDefaults.standard.object(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey) as? Double)
+            .map { CGFloat($0) } ?? LoupeObject.defaultMagnification
+    }
+
+    private static func storedTextStrokeEnabled() -> Bool {
+        UserDefaults.standard.object(forKey: "annotationTextStrokeEnabled") as? Bool ?? true
+    }
+
+    private static func storedTextFontSize() -> CGFloat {
+        CGFloat(UserDefaults.standard.object(forKey: "annotationTextFontSize") as? Double ?? 48)
+    }
+
+    private static func storedWidth(for tool: AnnotationTool) -> CGFloat {
+        switch tool {
+        case .pixelate:
+            return CGFloat(UserDefaults.standard.object(forKey: "annotationBlockSize") as? Double ?? 12)
+        case .counter:
+            return CGFloat(UserDefaults.standard.object(forKey: "annotationCounterSize") as? Double ?? 20)
+        case .highlighter:
+            return CGFloat(UserDefaults.standard.object(forKey: "annotationHighlighterWidth") as? Double ?? 20)
+        case .text:
+            return storedTextFontSize()
+        default:
+            return CGFloat(UserDefaults.standard.object(forKey: "annotationShapeWidth") as? Double ?? 3)
+        }
     }
 }
 
-// MARK: - Canvas View
-
 private struct AllInOneAnnotationCanvasView: View {
     @ObservedObject var session: AllInOneAnnotationSession
-    @ObservedObject var canvasGeometry: AllInOneCanvasGeometryState
 
     var body: some View {
         AnnotationCanvasView(
             document: session.document,
-            sourceImage: canvasGeometry.sourceImage,
+            sourceImage: session.sourceImage,
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.redactionMode,
@@ -1723,1379 +527,36 @@ private struct AllInOneAnnotationCanvasView: View {
             textFillColor: session.textFillColor,
             textOutlineColor: session.textOutlineColor,
             textGlyphStrokeColor: session.textGlyphStrokeColor,
-            zoomScale: canvasGeometry.canvasZoom,
-            canvasOrigin: canvasGeometry.canvasOrigin,
-            refreshTrigger: session.refreshTrigger &+ canvasGeometry.canvasRefreshTrigger,
-            textRegions: canvasGeometry.textRegions,
+            zoomScale: session.displayScale,
+            refreshTrigger: session.refreshTrigger,
+            textRegions: session.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
-            isInteractionDisabled: session.isExporting || session.isConfirmingDiscard,
-            usesTransparentBackdrop: true,
-            rulerSession: session.ruler,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
+                session.document.clearSelection()
                 session.switchTool(.select)
             },
             onTextEditingStarted: { fontSize, hasFill, hasOutline, hasStroke in
-                session.handleTextEditingStarted(
-                    fontSize: fontSize,
-                    hasFill: hasFill,
-                    hasOutline: hasOutline,
-                    hasStroke: hasStroke
-                )
+                session.isEditingText = true
+                session.textFillEnabled = hasFill
+                session.textOutlineEnabled = hasOutline
+                session.textStrokeEnabled = hasStroke
+                if session.textFontSize != fontSize {
+                    session.textFontSize = fontSize
+                }
             },
             onTextEditingEnded: {
-                session.handleTextEditingEnded()
-            },
-            onMagnify: { session.ruler.magnify(by: $0, at: $1) },
-            onScroll: { session.ruler.scroll($0) }
+                session.isEditingText = false
+                session.persistWidth(session.textFontSize, for: .text)
+            }
         )
-        .background(Color.clear)
-        .allowsHitTesting(!session.isExporting && !session.isConfirmingDiscard)
         .annotationToolShortcuts(
             currentTool: Binding(
                 get: { session.currentTool },
                 set: { session.switchTool($0) }
             ),
-            isEnabled: !session.isEditingText && !session.isExporting && !session.isConfirmingDiscard,
-            shouldHandleWindow: session.shouldHandleShortcutWindow,
-            heldCenterKey: session.heldCenterKey
+            isEnabled: !session.isEditingText
         )
-    }
-}
-
-// MARK: - Caret Bubble Shape & Slot Geometry Keys
-
-private struct ToolSlotCenterPreferenceKey: PreferenceKey {
-    static let defaultValue: [AllInOneToolSlot: CGFloat] = [:]
-    static func reduce(value: inout [AllInOneToolSlot: CGFloat], nextValue: () -> [AllInOneToolSlot: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-/// Seamless rounded capsule with an integrated triangular caret pointing up or down.
-/// Computes the caret X coordinate synchronously from `rect.width` in `path(in:)` so
-/// tool switches never clip or lag behind a stale `@State subbarWidth`.
-private struct CaretBubbleShape: Shape {
-    var cornerRadius: CGFloat = 11
-    var mainBarWidth: CGFloat
-    var mainBarLeadInContent: CGFloat
-    var anchorXInMainBar: CGFloat
-    var caretWidth: CGFloat = 12
-    var caretHeight: CGFloat = 6
-    var pointsUp: Bool
-
-    func path(in rect: CGRect) -> Path {
-        let containerWidth = max(mainBarWidth, rect.width)
-        let clampedLead = min(max(0, mainBarLeadInContent), max(0, containerWidth - mainBarWidth))
-        let horizontal = CaptureChromeLayout.subbarHorizontalLayout(
-            containerWidth: containerWidth,
-            mainBarWidth: mainBarWidth,
-            subbarWidth: rect.width,
-            anchorXInMainBar: anchorXInMainBar,
-            mainBarLeftInContainer: clampedLead,
-            caretInset: 18
-        )
-        let caretX = horizontal.caretXInSubbar
-
-        let r = min(cornerRadius, (rect.height - caretHeight) / 2, rect.width / 2)
-        let topY = pointsUp ? rect.minY + caretHeight : rect.minY
-        let bottomY = pointsUp ? rect.maxY : rect.maxY - caretHeight
-        let halfCaret = caretWidth / 2
-        let minTipX = rect.minX + r + halfCaret + 2
-        let maxTipX = max(minTipX, rect.maxX - r - halfCaret - 2)
-        let tipX = min(max(caretX, minTipX), maxTipX)
-
-        var path = Path()
-
-        path.move(to: CGPoint(x: rect.minX + r, y: topY))
-
-        if pointsUp {
-            path.addLine(to: CGPoint(x: tipX - halfCaret, y: topY))
-            path.addLine(to: CGPoint(x: tipX, y: rect.minY))
-            path.addLine(to: CGPoint(x: tipX + halfCaret, y: topY))
-        }
-
-        path.addLine(to: CGPoint(x: rect.maxX - r, y: topY))
-        path.addArc(
-            center: CGPoint(x: rect.maxX - r, y: topY + r),
-            radius: r,
-            startAngle: .degrees(-90),
-            endAngle: .degrees(0),
-            clockwise: false
-        )
-
-        path.addLine(to: CGPoint(x: rect.maxX, y: bottomY - r))
-        path.addArc(
-            center: CGPoint(x: rect.maxX - r, y: bottomY - r),
-            radius: r,
-            startAngle: .degrees(0),
-            endAngle: .degrees(90),
-            clockwise: false
-        )
-
-        if !pointsUp {
-            path.addLine(to: CGPoint(x: tipX + halfCaret, y: bottomY))
-            path.addLine(to: CGPoint(x: tipX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: tipX - halfCaret, y: bottomY))
-        }
-
-        path.addLine(to: CGPoint(x: rect.minX + r, y: bottomY))
-        path.addArc(
-            center: CGPoint(x: rect.minX + r, y: bottomY - r),
-            radius: r,
-            startAngle: .degrees(90),
-            endAngle: .degrees(180),
-            clockwise: false
-        )
-
-        path.addLine(to: CGPoint(x: rect.minX, y: topY + r))
-        path.addArc(
-            center: CGPoint(x: rect.minX + r, y: topY + r),
-            radius: r,
-            startAngle: .degrees(180),
-            endAngle: .degrees(270),
-            clockwise: false
-        )
-
-        path.closeSubpath()
-        return path
-    }
-}
-
-private struct GroupedCornerTriangle: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
-}
-
-// MARK: - Hover Scroll Monitor for Size Chip
-
-@MainActor
-private final class SizeChipScrollMonitor: ObservableObject {
-    nonisolated(unsafe) private var monitor: Any?
-    var isHovering = false
-    var onScroll: ((CGFloat) -> Void)?
-
-    deinit {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-        }
-    }
-
-    func setHovering(_ hovering: Bool, onScroll: @escaping (CGFloat) -> Void) {
-        self.onScroll = onScroll
-        isHovering = hovering
-        if hovering {
-            installIfNeeded()
-        } else {
-            uninstall()
-        }
-    }
-
-    private func installIfNeeded() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            guard let self, self.isHovering else { return event }
-            let delta = event.scrollingDeltaY
-            if abs(delta) > 0.01 {
-                self.onScroll?(delta)
-                return nil
-            }
-            return event
-        }
-    }
-
-    func uninstall() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
-            self.monitor = nil
-        }
-    }
-}
-
-/// Single-pass deterministic layout for the unified main bar + optional caret subbar.
-/// Anchors `mainBarView` to the top (when `subbarPointsUp`) or bottom (when `!subbarPointsUp`)
-/// and aligns both rows horizontally without any multi-frame `@State`/`.onGeometryChange` loop.
-private struct AnchoredToolbarStackLayout: Layout {
-    let spacing: CGFloat
-    let subbarPointsUp: Bool
-    let mainBarLeadInContent: CGFloat
-    let anchorXInMainBar: CGFloat
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        guard let mainSubview = subviews.first else { return .zero }
-        let mainSize = mainSubview.sizeThatFits(.unspecified)
-        guard subviews.count > 1 else {
-            return mainSize
-        }
-        let subbarSize = subviews[1].sizeThatFits(.unspecified)
-        return CGSize(
-            width: max(mainSize.width, subbarSize.width),
-            height: mainSize.height + spacing + subbarSize.height
-        )
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard let mainSubview = subviews.first else { return }
-        let mainSize = mainSubview.sizeThatFits(.unspecified)
-        let clampedLead = min(max(0, mainBarLeadInContent), max(0, bounds.width - mainSize.width))
-        let mainX = bounds.minX + clampedLead
-
-        if subviews.count == 1 {
-            let mainY = subbarPointsUp ? bounds.minY : (bounds.maxY - mainSize.height)
-            mainSubview.place(
-                at: CGPoint(x: mainX, y: mainY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(mainSize)
-            )
-            return
-        }
-
-        let subbarSubview = subviews[1]
-        let subbarSize = subbarSubview.sizeThatFits(.unspecified)
-        let horizontal = CaptureChromeLayout.subbarHorizontalLayout(
-            containerWidth: bounds.width,
-            mainBarWidth: mainSize.width,
-            subbarWidth: subbarSize.width,
-            anchorXInMainBar: anchorXInMainBar,
-            mainBarLeftInContainer: clampedLead,
-            caretInset: 18
-        )
-        let subbarX = bounds.midX + horizontal.subbarOffsetX - subbarSize.width / 2
-
-        if subbarPointsUp {
-            let mainY = bounds.minY
-            let subbarY = mainY + mainSize.height + spacing
-            mainSubview.place(
-                at: CGPoint(x: mainX, y: mainY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(mainSize)
-            )
-            subbarSubview.place(
-                at: CGPoint(x: subbarX, y: subbarY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(subbarSize)
-            )
-        } else {
-            let mainY = bounds.maxY - mainSize.height
-            let subbarY = mainY - spacing - subbarSize.height
-            mainSubview.place(
-                at: CGPoint(x: mainX, y: mainY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(mainSize)
-            )
-            subbarSubview.place(
-                at: CGPoint(x: subbarX, y: subbarY),
-                anchor: .topLeading,
-                proposal: ProposedViewSize(subbarSize)
-            )
-        }
-    }
-}
-
-/// Supplies a finite width ceiling to `ViewThatFits` even when AppKit or
-/// `AnchoredToolbarStackLayout` queries the main bar's unconstrained intrinsic size.
-private struct MainBarConstrainedWidthLayout: Layout {
-    let maxWidth: CGFloat?
-
-    func sizeThatFits(
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) -> CGSize {
-        guard let child = subviews.first else { return .zero }
-        let effectiveProposal = maxWidth.map { ProposedViewSize(width: $0, height: nil) } ?? .unspecified
-        return child.sizeThatFits(effectiveProposal)
-    }
-
-    func placeSubviews(
-        in bounds: CGRect,
-        proposal: ProposedViewSize,
-        subviews: Subviews,
-        cache: inout ()
-    ) {
-        guard let child = subviews.first else { return }
-        child.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
-    }
-}
-
-// MARK: - Unified Main Bar + Anchored Caret Subbar View
-
-struct AllInOneUnifiedToolbarView: View {
-    @ObservedObject var session: AllInOneAnnotationSession
-
-    @State private var showsColorPopover = false
-    @State private var showsSizePopover = false
-    @State private var hexDraft = ""
-    @State private var colorSampler: NSColorSampler?
-    @StateObject private var sizeScrollMonitor = SizeChipScrollMonitor()
-
-    private let mainBarSpaceName = "allInOneMainBar"
-
-    var body: some View {
-        let anchorX = session.slotCenters[session.subbarAnchorSlot] ?? session.moreButtonCenterX
-
-        AnchoredToolbarStackLayout(
-            spacing: CaptureAllInOneAnnotationOverlay.stackSpacing,
-            subbarPointsUp: session.subbarPointsUp,
-            mainBarLeadInContent: session.mainBarLeadInContent,
-            anchorXInMainBar: anchorX ?? 0
-        ) {
-            mainBarView
-
-            if session.showsSubbar, let anchorX {
-                subbarView(anchorXInMainBar: anchorX)
-            }
-        }
-        .padding(.horizontal, CaptureAllInOneAnnotationOverlay.shadowPadding.width)
-        .padding(.vertical, CaptureAllInOneAnnotationOverlay.shadowPadding.height)
-        .frame(
-            maxWidth: .infinity,
-            maxHeight: .infinity,
-            alignment: session.subbarPointsUp ? .topLeading : .bottomLeading
-        )
-        .environment(\.colorScheme, .dark)
-        .floatingHelpDelay(.milliseconds(250))
-        .focusEffectDisabled()
-        .disabled(session.isExporting)
-        .onHover { hovering in
-            if hovering {
-                NSCursor.arrow.set()
-            }
-        }
-        .onDisappear {
-            sizeScrollMonitor.uninstall()
-        }
-        .onChange(of: session.activeTool) { _, tool in
-            if tool == nil {
-                showsColorPopover = false
-                showsSizePopover = false
-            }
-        }
-        .onChange(of: session.showsColorPopover) { _, requested in
-            if showsColorPopover != requested {
-                showsColorPopover = requested
-            }
-        }
-        .onChange(of: showsColorPopover) { _, isPresented in
-            session.isColorPopoverPresented = isPresented
-            if session.showsColorPopover != isPresented {
-                DispatchQueue.main.async { [weak session] in
-                    guard let session, session.isColorPopoverPresented == isPresented else { return }
-                    session.showsColorPopover = isPresented
-                }
-            }
-            if isPresented {
-                hexDraft = session.currentColor.hexRGB
-            } else {
-                session.onRequestFocusRestore?()
-            }
-        }
-        .onChange(of: session.showsSizePopover) { _, requested in
-            if showsSizePopover != requested {
-                showsSizePopover = requested
-            }
-        }
-        .onChange(of: showsSizePopover) { _, isPresented in
-            session.isSizePopoverPresented = isPresented
-            if session.showsSizePopover != isPresented {
-                DispatchQueue.main.async { [weak session] in
-                    guard let session, session.isSizePopoverPresented == isPresented else { return }
-                    session.showsSizePopover = isPresented
-                }
-            }
-            if !isPresented {
-                session.onRequestFocusRestore?()
-            }
-        }
-    }
-
-    // MARK: Main Single-Row Bar
-
-    private var rightTrayMotionKey: String {
-        session.isConfirmingDiscard ? "discard" : "still"
-    }
-
-    private var rightTrayMotionDirection: CaptureStageTransitionDirection {
-        if session.isConfirmingDiscard {
-            return .forward
-        }
-        return .between(from: session.transitionFromMode, to: .still)
-    }
-
-    private var maxInnerMainBarWidth: CGFloat? {
-        session.maxAvailableMainBarWidth.map { max(1, $0 - 16) }
-    }
-
-    private var mainBarView: some View {
-        MainBarConstrainedWidthLayout(maxWidth: maxInnerMainBarWidth) {
-            HStack(spacing: 2) {
-                if let actions = session.actions {
-                    HStack(spacing: 2) {
-                        CaptureStageModeSwitcher(
-                            activeMode: .still,
-                            isEnabled: !session.isExporting && !session.isConfirmingDiscard,
-                            canSelectSubtitles: actions.canCaptureSubtitles,
-                            initialHighlightMode: session.transitionFromMode,
-                            onSelect: session.selectCaptureMode
-                        )
-                        barDivider
-                    }
-                    .fixedSize()
-                    .layoutPriority(2)
-                }
-
-                Group {
-                    if session.isConfirmingDiscard {
-                        ViewThatFits(in: .horizontal) {
-                            discardConfirmationTray(compact: false).fixedSize()
-                            discardConfirmationTray(compact: true).fixedSize()
-                        }
-                    } else {
-                        stillActionTray
-                    }
-                }
-                .captureStageRightTrayMotion(
-                    key: rightTrayMotionKey,
-                    direction: rightTrayMotionDirection,
-                    animateInitialAppear: session.transitionFromMode != nil
-                )
-                .clipped()
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(height: CaptureAllInOneAnnotationOverlay.mainBarHeight)
-        .captureSurface(radius: 13)
-        .coordinateSpace(name: mainBarSpaceName)
-        .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
-            if !centers.isEmpty, centers != session.slotCenters {
-                session.slotCenters = centers
-            }
-        }
-        .onPreferenceChange(MoreButtonCenterPreferenceKey.self) { centerX in
-            if centerX != session.moreButtonCenterX {
-                session.moreButtonCenterX = centerX
-            }
-        }
-    }
-
-    private func discardConfirmationTray(compact: Bool) -> some View {
-        HStack(spacing: compact ? 6 : 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(CapsoPalette.darkWarning)
-            if !compact {
-                Text("Discard your edits?")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-
-            Button {
-                session.dismissDiscardConfirmation()
-            } label: {
-                Text("Keep Editing")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-
-            Button {
-                session.confirmDiscardAction()
-            } label: {
-                Text("Discard")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(CapsoPalette.destructiveRed, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-        }
-        .padding(.horizontal, 4)
-    }
-
-    /// Progressive folding order for the Still HUD dock (`Counter` → `Loupe` → `Pixelate/Spotlight`),
-    /// eliminating any horizontal `ScrollView` fallback while keeping core drawing tools & outputs pinned.
-    struct StillDockFoldConfiguration: Equatable {
-        let visibleSlots: [AllInOneToolSlot]
-        let foldedSlots: [AllInOneToolSlot]
-        let foldsUndoRedo: Bool
-        let compactStudioButton: Bool
-        let foldsOCRAndStudio: Bool
-
-        static let progression: [Self] = [
-            Self(
-                visibleSlots: AllInOneToolSlot.allCases,
-                foldedSlots: [],
-                foldsUndoRedo: false,
-                compactStudioButton: false,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .redact, .loupe, .text],
-                foldedSlots: [.counter],
-                foldsUndoRedo: false,
-                compactStudioButton: false,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .redact, .text],
-                foldedSlots: [.loupe, .counter],
-                foldsUndoRedo: false,
-                compactStudioButton: false,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .text],
-                foldedSlots: [.redact, .loupe, .counter],
-                foldsUndoRedo: false,
-                compactStudioButton: false,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .text],
-                foldedSlots: [.redact, .loupe, .counter],
-                foldsUndoRedo: false,
-                compactStudioButton: true,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .text],
-                foldedSlots: [.redact, .loupe, .counter],
-                foldsUndoRedo: true,
-                compactStudioButton: true,
-                foldsOCRAndStudio: false
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .vector, .brush, .text],
-                foldedSlots: [.redact, .loupe, .counter],
-                foldsUndoRedo: true,
-                compactStudioButton: true,
-                foldsOCRAndStudio: true
-            ),
-            Self(
-                visibleSlots: [.select, .shape, .text],
-                foldedSlots: [.vector, .brush, .redact, .loupe, .counter],
-                foldsUndoRedo: true,
-                compactStudioButton: true,
-                foldsOCRAndStudio: true
-            ),
-        ]
-    }
-
-    private var stillActionTray: some View {
-        HStack(spacing: 2) {
-            ViewThatFits(in: .horizontal) {
-                ForEach(Array(StillDockFoldConfiguration.progression.enumerated()), id: \.offset) { _, config in
-                    stillMiddleToolTray(config: config).fixedSize()
-                }
-            }
-
-            if let actions = session.actions {
-                HStack(spacing: 2) {
-                    barDivider
-
-                    SelectionResultActions(
-                        hasCanvas: true,
-                        returnCopiesImage: session.activeTool != .ruler,
-                        onPin: actions.onPin,
-                        onSave: actions.onSave,
-                        onCancel: {
-                            if session.document.hasUnsavedChanges {
-                                session.requestDiscardConfirmation()
-                            } else {
-                                actions.onCancel()
-                            }
-                        },
-                        onCopy: actions.onCopy
-                    )
-                }
-                .fixedSize()
-                .layoutPriority(2)
-            }
-        }
-    }
-
-    private func stillMiddleToolTray(config: StillDockFoldConfiguration) -> some View {
-        HStack(spacing: 2) {
-            ForEach(config.visibleSlots) { slot in
-                slotButton(slot)
-            }
-
-            if !config.foldsUndoRedo {
-                barDivider
-
-                compactIconButton(
-                    systemName: "arrow.uturn.backward",
-                    help: "Undo",
-                    isEnabled: session.document.canUndo,
-                    action: {
-                        session.document.undo()
-                        session.markChanged()
-                    }
-                )
-                compactIconButton(
-                    systemName: "arrow.uturn.forward",
-                    help: "Redo",
-                    isEnabled: session.document.canRedo,
-                    action: {
-                        session.document.redo()
-                        session.markChanged()
-                    }
-                )
-            }
-
-            if let actions = session.actions {
-                barDivider
-
-                if !config.foldsOCRAndStudio {
-                    compactIconButton(
-                        systemName: "text.viewfinder",
-                        help: "Capture Text (OCR)",
-                        action: actions.onOCR
-                    )
-                }
-
-                moreActionsMenu(actions, config: config)
-
-                if !config.foldsOCRAndStudio, actions.onOpenStudio != nil {
-                    Button {
-                        session.openInStudio()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "macwindow.badge.plus")
-                                .font(.system(size: 12, weight: .semibold))
-                            if !config.compactStudioButton {
-                                Text("Studio")
-                                    .font(.system(size: 12, weight: .semibold))
-                            }
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, config.compactStudioButton ? 7 : 8)
-                        .frame(height: 30)
-                        .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7.5, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                                .stroke(Color.white.opacity(0.22), lineWidth: 0.5)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .focusEffectDisabled()
-                    .floatingHelp("Open in Studio")
-                }
-            }
-        }
-    }
-
-    private func slotButton(_ slot: AllInOneToolSlot) -> some View {
-        let displayed = session.displayedTool(for: slot)
-        let isActive = session.activeSlot == slot
-
-        return Button {
-            session.tapSlot(slot)
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                AnnotationToolGlyph(tool: displayed)
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-
-                if slot.isGrouped {
-                    GroupedCornerTriangle()
-                        .fill(isActive ? Color.white.opacity(0.92) : Color.white.opacity(0.45))
-                        .frame(width: 5, height: 5)
-                        .padding(3)
-                }
-            }
-            .modifier(ActiveChipChrome(isActive: isActive, cornerRadius: 7.5, inactiveFillOpacity: 0.001, strokeWidth: 1))
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .floatingHelp(verbatim: slotHelpTitle(for: slot, displayed: displayed))
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: ToolSlotCenterPreferenceKey.self,
-                    value: [slot: proxy.frame(in: .named(mainBarSpaceName)).midX]
-                )
-            }
-        )
-    }
-
-    private func slotHelpTitle(for slot: AllInOneToolSlot, displayed: AnnotationTool) -> String {
-        if !slot.isGrouped {
-            return displayed.localizedShortcutHelpTitle
-        }
-        return slot.captureMembers.map(\.localizedShortcutHelpTitle).joined(separator: " / ")
-    }
-
-    private func moreActionsMenu(
-        _ actions: CaptureAllInOneToolbarActions,
-        config: StillDockFoldConfiguration
-    ) -> some View {
-        let hasActiveFoldedTool = config.foldedSlots.contains { $0 == session.activeSlot }
-        return toolbarMenu(systemName: "ellipsis", help: "More actions", isActive: hasActiveFoldedTool) {
-            if !config.foldedSlots.isEmpty {
-                ForEach(config.foldedSlots) { slot in
-                    ForEach(slot.captureMembers, id: \.self) { tool in
-                        Button {
-                            session.switchTool(tool)
-                        } label: {
-                            if session.activeTool == tool {
-                                Label(tool.localizedToolName, systemImage: "checkmark")
-                            } else {
-                                Text(tool.localizedToolName)
-                            }
-                        }
-                    }
-                }
-                Divider()
-            }
-
-            if config.foldsUndoRedo {
-                Button("Undo", systemImage: "arrow.uturn.backward") {
-                    session.document.undo()
-                    session.markChanged()
-                }
-                .disabled(!session.document.canUndo)
-                Button("Redo", systemImage: "arrow.uturn.forward") {
-                    session.document.redo()
-                    session.markChanged()
-                }
-                .disabled(!session.document.canRedo)
-                Divider()
-            }
-
-            if config.foldsOCRAndStudio {
-                Button("Capture Text (OCR)", systemImage: "text.viewfinder", action: actions.onOCR)
-                if actions.onOpenStudio != nil {
-                    Button("Open in Studio", systemImage: "macwindow.badge.plus") {
-                        session.openInStudio()
-                    }
-                }
-                Divider()
-            }
-
-            Button("Translate", systemImage: "character.bubble") {
-                actions.onTranslate()
-            }
-            Button("Self-Timer", systemImage: "timer", action: actions.onTimer)
-            Button("Record Selection", systemImage: "video", action: actions.onRecording)
-                .disabled(!actions.canRecordSelection)
-
-            Divider()
-
-            Button("Select Full Screen", systemImage: "display", action: actions.onFullscreen)
-            Button("Capture Window", systemImage: "macwindow", action: actions.onWindow)
-            Button("Change Area", systemImage: "viewfinder", action: actions.onArea)
-
-            if actions.presets.count > 1 {
-                Menu("Capture preset") {
-                    ForEach(actions.presets) { preset in
-                        Button {
-                            actions.onPresetSelected(preset)
-                        } label: {
-                            if preset == actions.activePreset {
-                                Label(preset.localizedDisplayName, systemImage: "checkmark")
-                            } else {
-                                Text(preset.localizedDisplayName)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: MoreButtonCenterPreferenceKey.self,
-                    value: proxy.frame(in: .named(mainBarSpaceName)).midX
-                )
-            }
-        )
-    }
-
-    private func toolbarMenu<Content: View>(
-        systemName: String,
-        help: LocalizedStringResource,
-        isActive: Bool = false,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        Menu(content: content) {
-            mainBarIconFace(systemName, isActive: isActive)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .focusEffectDisabled()
-        .floatingHelp(help)
-    }
-
-    private func mainBarIconFace(_ systemName: String, isActive: Bool = false) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
-            .frame(width: 30, height: 30)
-            .modifier(ActiveChipChrome(isActive: isActive, cornerRadius: 7.5, inactiveFillOpacity: 0.001, strokeWidth: 1))
-    }
-
-    private func compactIconButton(
-        systemName: String,
-        help: LocalizedStringResource,
-        isEnabled: Bool = true,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            mainBarIconFace(systemName)
-                .opacity(isEnabled ? 1 : 0.34)
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .disabled(!isEnabled)
-        .floatingHelp(help)
-    }
-
-    // MARK: Anchored Caret Subbar
-
-    private func subbarView(anchorXInMainBar: CGFloat) -> some View {
-        let shape = CaretBubbleShape(
-            cornerRadius: 11,
-            mainBarWidth: session.measuredMainBarWidth,
-            mainBarLeadInContent: session.mainBarLeadInContent,
-            anchorXInMainBar: anchorXInMainBar,
-            caretWidth: 12,
-            caretHeight: 6,
-            pointsUp: session.subbarPointsUp
-        )
-        let groupedSlot: AllInOneToolSlot? = (!session.isStylingSelectedObject && !session.isEditingText)
-            ? (session.activeSlot?.isGrouped == true ? session.activeSlot : nil)
-            : nil
-        let showsSizeOrRedaction = session.showsSizeSlider || session.subbarTool == .pixelate
-        let showsColor = session.showsColorControls
-
-        return HStack(spacing: 6) {
-            // Show sibling switcher when actively drawing with a grouped slot (not when restyling a selected object).
-            if let slot = groupedSlot {
-                subtoolSwitcher(for: slot)
-            }
-
-            if session.subbarTool == .ruler {
-                if groupedSlot != nil { subbarDivider }
-                PixelRulerControls(
-                    ruler: session.ruler, geometry: session.canvasGeometry,
-                    isMeasuring: session.activeTool == .ruler,
-                    compact: (session.maxAvailableMainBarWidth ?? .infinity) < 760,
-                    onConfirm: { session.confirmRuler() }
-                )
-            }
-
-            if showsSizeOrRedaction {
-                if groupedSlot != nil { subbarDivider }
-                subbarSizeOrRedactionControls
-            }
-
-            if showsColor {
-                if groupedSlot != nil || showsSizeOrRedaction { subbarDivider }
-                subbarColorControls
-            }
-
-            if hasContextualExtras {
-                if groupedSlot != nil || showsSizeOrRedaction || showsColor { subbarDivider }
-                subbarContextualExtras
-            }
-        }
-        .frame(height: 30)
-        .padding(.horizontal, 8)
-        .padding(.top, session.subbarPointsUp ? 12 : 6)
-        .padding(.bottom, session.subbarPointsUp ? 6 : 12)
-        .frame(height: CaptureAllInOneAnnotationOverlay.subbarHeight)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(shape.fill(CapsoPalette.darkHUDFill))
-        .overlay(shape.stroke(CapsoPalette.darkHUDRim, lineWidth: 0.5))
-        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
-    }
-
-    private var subbarDivider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.15))
-            .frame(width: 1, height: 18)
-            .padding(.horizontal, 1)
-    }
-
-    private func subtoolSwitcher(for slot: AllInOneToolSlot) -> some View {
-        HStack(spacing: 2) {
-            ForEach(slot.captureMembers, id: \.self) { tool in
-                let isSelected = session.activeTool == tool
-                Button {
-                    session.selectSubtool(tool)
-                } label: {
-                    HStack(spacing: 3) {
-                        AnnotationToolGlyph(tool: tool)
-                            .scaleEffect(0.84)
-                        if slot != .vector || session.subbarTool != .ruler {
-                            Text(tool.localizedToolName)
-                                .font(.system(size: 11, weight: .semibold))
-                                .lineLimit(1)
-                        }
-                    }
-                    .foregroundStyle(isSelected ? .white : Color.white.opacity(0.72))
-                    .padding(.horizontal, 5)
-                    .frame(height: 24)
-                    .modifier(ActiveChipChrome(isActive: isSelected, cornerRadius: 6, activeFillOpacity: 0.48, activeStrokeOpacity: 0.72, strokeWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .accessibilityLabel(Text(tool.localizedToolName))
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
-            }
-        }
-        .padding(2)
-        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var subbarSizeOrRedactionControls: some View {
-        let tool = session.subbarTool ?? session.currentTool
-        if session.isFontSizeMode {
-            HStack(spacing: 4) {
-                stepChipButton("A-", help: "Decrease Font Size") {
-                    session.stepSize(by: -4)
-                }
-                sizeValueChip(label: "\(Int(session.textFontSize))pt")
-                stepChipButton("A+", help: "Increase Font Size") {
-                    session.stepSize(by: 4)
-                }
-            }
-        } else if tool == .pixelate {
-            HStack(spacing: 6) {
-                AnnotationToolbarRedactionModeControl(selection: Binding(
-                    get: { session.redactionMode },
-                    set: { session.setRedactionMode($0) }
-                ))
-
-                if session.redactionMode != .solid {
-                    threeDotSizeControl(for: .pixelate)
-                    sizeValueChip(label: "\(Int(session.lineWidth))px")
-                }
-
-                AnnotationToolbarAutoRedactButton(
-                    isRunning: session.autoRedactor.isRunning,
-                    action: { session.autoRedact() }
-                )
-            }
-        } else {
-            HStack(spacing: 5) {
-                threeDotSizeControl(for: tool)
-                sizeValueChip(label: "\(Int(session.lineWidth))pt")
-            }
-        }
-    }
-
-    private func threeDotSizeControl(for tool: AnnotationTool) -> some View {
-        let presets = session.thicknessPresets(for: tool)
-        let selectedIdx = session.closestPresetIndex(for: tool)
-        let dotDiameters: [CGFloat] = [5, 8, 12]
-
-        return HStack(spacing: 1) {
-            ForEach(Array(presets.enumerated()), id: \.offset) { index, value in
-                let isSelected = index == selectedIdx
-                Button {
-                    session.setSliderValue(value)
-                } label: {
-                    Circle()
-                        .fill(.white)
-                        .frame(width: dotDiameters[index], height: dotDiameters[index])
-                        .frame(width: 24, height: 24)
-                        .modifier(ActiveChipChrome(isActive: isSelected, cornerRadius: 6, strokeWidth: 0.8))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(for: tool, isFontSizeMode: false, value: value))
-            }
-        }
-    }
-
-    private func stepChipButton(_ title: String, help: LocalizedStringResource, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .frame(height: 24)
-                .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.white.opacity(0.12), lineWidth: 0.5)
-                )
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .floatingHelp(help)
-    }
-
-    private func sizeValueChip(label: String) -> some View {
-        let targetTool = session.subbarTool ?? session.currentTool
-        return Button {
-            showsSizePopover.toggle()
-        } label: {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: 44, height: 24)
-                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .onHover { hovering in
-            sizeScrollMonitor.setHovering(hovering) { [weak session] deltaY in
-                session?.handleSizeScroll(deltaY: deltaY)
-            }
-        }
-        .floatingHelp("Click or scroll to adjust size")
-        .popover(isPresented: $showsSizePopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
-            HStack(spacing: 8) {
-                Slider(
-                    value: Binding(
-                        get: { session.sliderValue },
-                        set: { session.setSliderValue($0) }
-                    ),
-                    in: AnnotationToolbarChrome.sizeRange(for: targetTool, isFontSizeMode: session.isFontSizeMode),
-                    step: AnnotationToolbarChrome.sizeStep(for: targetTool, isFontSizeMode: session.isFontSizeMode)
-                )
-                .frame(width: 120)
-
-                Text(label)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .frame(minWidth: 36, alignment: .trailing)
-            }
-            .padding(10)
-            .focusEffectDisabled()
-            .environment(\.colorScheme, .dark)
-        }
-    }
-
-    private var subbarColorControls: some View {
-        HStack(spacing: 0) {
-            ForEach(AnnotationColor.allCases, id: \.self) { color in
-                let isSelected = session.currentColor == color
-                Button {
-                    applyColor(color)
-                } label: {
-                    Circle()
-                        .fill(Color(cgColor: color.cgColor))
-                        .frame(width: 14, height: 14)
-                        .overlay(Circle().stroke(Color.black.opacity(0.24), lineWidth: 0.5))
-                        .padding(1.5)
-                        .overlay(
-                            Circle()
-                                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 1.6)
-                        )
-                        .frame(minWidth: 24, minHeight: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .accessibilityLabel(color.localizedDisplayName)
-                .floatingHelp(verbatim: color.localizedDisplayName)
-            }
-
-            Button {
-                showsColorPopover.toggle()
-            } label: {
-                Circle()
-                    .fill(
-                        AngularGradient(
-                            colors: [.red, .orange, .yellow, .green, .blue, .purple, .red],
-                            center: .center
-                        )
-                    )
-                    .frame(width: 16, height: 16)
-                    .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1.2))
-                    .frame(minWidth: 24, minHeight: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .floatingHelp("Custom Color / Eyedropper / HEX")
-            .popover(isPresented: $showsColorPopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
-                advancedColorPopover
-            }
-        }
-    }
-
-    private var advancedColorPopover: some View {
-        HStack(spacing: 8) {
-            Button {
-                session.showElevatedColorPanel()
-            } label: {
-                Image(systemName: "paintpalette.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 26)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .floatingHelp("Custom Color")
-
-            Button {
-                let sampler = NSColorSampler()
-                colorSampler = sampler
-                sampler.show { nsColor in
-                    if let nsColor {
-                        applyColor(AnnotationColor(nsColor: nsColor))
-                    }
-                    colorSampler = nil
-                }
-            } label: {
-                Image(systemName: "eyedropper")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 26)
-                    .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .floatingHelp("Pick Color From Screen")
-
-            TextField("#FF3B30", text: $hexDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .frame(width: 72, height: 26)
-                .background(Color.black.opacity(0.30), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 0.5))
-                .onSubmit {
-                    if let parsed = AnnotationColor(rawValue: hexDraft) {
-                        applyColor(parsed)
-                        hexDraft = parsed.hexRGB
-                    } else {
-                        hexDraft = session.currentColor.hexRGB
-                    }
-                }
-
-            Button {
-                AnnotationColorControls.copyHex(session.currentColor)
-            } label: {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 24, height: 26)
-                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .floatingHelp("Copy HEX Color")
-        }
-        .padding(10)
-        .environment(\.colorScheme, .dark)
-    }
-
-    private func applyColor(_ color: AnnotationColor) {
-        session.setColor(color)
-        hexDraft = color.hexRGB
-    }
-
-    private var hasContextualExtras: Bool {
-        if session.isFontSizeMode { return true }
-        if AnnotationToolbarChrome.showsLoupeMagnification(
-            for: session.subbarTool ?? session.currentTool,
-            selectedObject: session.document.selectedObject
-        ) {
-            return true
-        }
-        switch session.subbarTool {
-        case .rectangle, .ellipse, .arrow, .line:
-            return true
-        default:
-            return false
-        }
-    }
-
-    @ViewBuilder
-    private var subbarContextualExtras: some View {
-        let tool = session.subbarTool
-        if session.isFontSizeMode {
-            HStack(spacing: 2) {
-                textEffectPill(
-                    title: String(localized: "Fill"),
-                    isOn: session.textFillEnabled,
-                    help: "Text Fill",
-                    action: { session.toggleTextFill() }
-                )
-                textEffectPill(
-                    title: String(localized: "Outline"),
-                    isOn: session.textOutlineEnabled,
-                    help: "Text Box Outline",
-                    action: { session.toggleTextOutline() }
-                )
-                textEffectPill(
-                    title: String(localized: "Trace"),
-                    isOn: session.textStrokeEnabled,
-                    help: "Text Trace",
-                    action: { session.toggleTextStroke() }
-                )
-            }
-            .padding(2)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        } else if tool == .rectangle || tool == .ellipse {
-            let iconName: String = if tool == .ellipse {
-                session.filled ? "circle.fill" : "circle"
-            } else {
-                session.filled ? "square.fill" : "square"
-            }
-            Button {
-                session.toggleFilled()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: iconName)
-                        .font(.system(size: 12, weight: .semibold))
-                    Text(session.filled ? String(localized: "Filled") : String(localized: "Hollow"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .frame(width: 88, height: 24)
-                .modifier(ActiveChipChrome(isActive: session.filled, cornerRadius: 6.5, inactiveFillOpacity: 0.09, inactiveStrokeOpacity: 0.14, strokeWidth: 0.7))
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .floatingHelp("Fill Shape")
-        } else if AnnotationToolbarChrome.showsLoupeMagnification(
-            for: tool ?? session.currentTool,
-            selectedObject: session.document.selectedObject
-        ) {
-            AnnotationToolbarLoupeMagnificationControl(selection: Binding(
-                get: { session.loupeMagnification },
-                set: { session.setLoupeMagnification($0) }
-            ))
-        } else if tool == .arrow || tool == .line {
-            HStack(spacing: 4) {
-                AnnotationToolbarStrokePatternControl(
-                    selection: Binding(
-                        get: { session.strokePattern },
-                        set: { session.setStrokePattern($0) }
-                    ),
-                    itemWidth: 26
-                )
-
-                if tool == .arrow {
-                    Menu {
-                        ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
-                            Button {
-                                session.setArrowHead(style)
-                            } label: {
-                                HStack {
-                                    Text(style.rawValue.capitalized)
-                                    if session.arrowHead == style {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        ArrowHeadGlyph(style: session.arrowHead)
-                            .foregroundStyle(.white)
-                            .frame(width: 30, height: 24)
-                            .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6.5, style: .continuous))
-                    }
-                    .menuStyle(.button)
-                    .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
-                    .focusEffectDisabled()
-                    .floatingHelp("Arrow Style")
-                }
-            }
-        }
-    }
-
-    private func textEffectPill(
-        title: String,
-        isOn: Bool,
-        help: LocalizedStringResource,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(isOn ? .white : Color.white.opacity(0.72))
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .modifier(ActiveChipChrome(isActive: isOn, cornerRadius: 5.5, activeFillOpacity: 0.48, activeStrokeOpacity: 0.72, strokeWidth: 0.7))
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .floatingHelp(help)
-    }
-
-    private var barDivider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.15))
-            .frame(width: 1, height: 20)
-            .padding(.horizontal, 3)
-    }
-}
-
-private struct MoreButtonCenterPreferenceKey: PreferenceKey {
-    static let defaultValue: CGFloat? = nil
-
-    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-        if let next = nextValue() {
-            value = next
-        }
-    }
-}
-
-struct ActiveChipChrome: ViewModifier {
-    let isActive: Bool
-    let cornerRadius: CGFloat
-    var activeFillOpacity: Double = 0.45
-    var inactiveFillOpacity: Double = 0
-    var activeStrokeOpacity: Double = 0.75
-    var inactiveStrokeOpacity: Double = 0
-    var strokeWidth: CGFloat = 0.8
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        content
-            .background(
-                shape.fill(isActive ? CapsoPalette.darkAccent.opacity(activeFillOpacity) : Color.white.opacity(inactiveFillOpacity))
-            )
-            .overlay(
-                shape.stroke(isActive ? CapsoPalette.darkAccent.opacity(activeStrokeOpacity) : Color.white.opacity(inactiveStrokeOpacity), lineWidth: strokeWidth)
-            )
+        .background(Color.clear)
     }
 }

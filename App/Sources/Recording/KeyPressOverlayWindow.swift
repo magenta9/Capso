@@ -11,14 +11,13 @@ import SharedKit
 /// - Each bezel fades after `fadeDelay` (~2s)
 /// - Resize via AppKit frames only (avoids SwiftUI display-cycle crashes)
 ///
-/// Placement is relative to the active recording frame (display, area, or window)
-/// so the HUD stays inside the capture.
+/// Placement is relative to the active **display/area** recording frame so the HUD
+/// stays inside the capture. Window-target recording is not supported for this overlay.
 @MainActor
 final class KeyPressOverlayWindow: NSPanel {
     private let settings: AppSettings
     /// Capture region in AppKit global coordinates (bottom-left origin).
-    private var recordingFrame: CGRect
-    private var bezels: [KeyPressBezelView] = []
+    private let recordingFrame: CGRect
     private var currentBezel: KeyPressBezelView?
     private let margin: CGFloat = KeyPressOverlayPlacement.defaultMargin
     private let bezelSpacing: CGFloat = 10
@@ -26,12 +25,6 @@ final class KeyPressOverlayWindow: NSPanel {
     private let fadeDelay: TimeInterval = 2.0
     private let fadeDuration: TimeInterval = 0.2
     private let maxBezels = 6
-    private let maxCharactersPerLine = 32
-    private var isPerformingProgrammaticLayout = false
-
-    private var maxBezelWidth: CGFloat {
-        max(120, recordingFrame.width - margin * 2)
-    }
 
     init(settings: AppSettings, recordingFrame: CGRect) {
         self.settings = settings
@@ -64,7 +57,7 @@ final class KeyPressOverlayWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
-        self.sharingType = .readOnly
+        self.sharingType = .readWrite
         self.hidesOnDeactivate = false
         self.ignoresMouseEvents = false
 
@@ -81,11 +74,7 @@ final class KeyPressOverlayWindow: NSPanel {
         )
     }
 
-    nonisolated(unsafe) private var persistOffsetWorkItem: DispatchWorkItem?
-    private var pendingOffset: (x: Double, y: Double)?
-
     deinit {
-        persistOffsetWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -93,37 +82,8 @@ final class KeyPressOverlayWindow: NSPanel {
         orderFrontRegardless()
     }
 
-    func updateRecordingFrame(_ newFrame: CGRect) {
-        guard newFrame.width > 0, newFrame.height > 0, newFrame != recordingFrame else { return }
-        flushPendingOffsetIfNeeded()
-        recordingFrame = newFrame
-        let targetSize = bezels.isEmpty ? KeyPressOverlayPlacement.defaultSize : frame.size
-        let origin = KeyPressOverlayPlacement.origin(
-            savedOffsetX: settings.keyPressOverlayOffsetX,
-            savedOffsetY: settings.keyPressOverlayOffsetY,
-            recordingFrame: recordingFrame,
-            size: targetSize,
-            margin: margin
-        )
-        applyClampedFrame(CGRect(origin: origin, size: targetSize))
-        if !bezels.isEmpty {
-            layoutBezels()
-        } else if let contentView {
-            let contentBounds = NSRect(origin: .zero, size: frame.size)
-            if contentView.frame != contentBounds {
-                contentView.frame = contentBounds
-            }
-        }
-    }
-
     func hideAndClose() {
-        flushPendingOffsetIfNeeded()
         NSObject.cancelPreviousPerformRequests(withTarget: self)
-        for bezel in bezels {
-            bezel.cancelFade()
-        }
-        bezels.removeAll()
-        currentBezel = nil
         orderOut(nil)
         close()
     }
@@ -141,12 +101,10 @@ final class KeyPressOverlayWindow: NSPanel {
             abandonCurrentBezel()
         }
 
-        if let currentBezel,
-           currentBezel.canAppend(text, maxCharacters: maxCharactersPerLine, maxWidth: maxBezelWidth) {
-            currentBezel.append(text, maxWidth: maxBezelWidth)
+        if let currentBezel {
+            currentBezel.append(text)
             currentBezel.scheduleFadeOut(delay: fadeDelay, duration: fadeDuration)
         } else {
-            abandonCurrentBezel()
             addNewBezel(text: text)
         }
         scheduleLineBreak()
@@ -164,29 +122,25 @@ final class KeyPressOverlayWindow: NSPanel {
 
     private func addNewBezel(text: String) {
         guard let contentView else { return }
-        let bezel = KeyPressBezelView(text: text, maxWidth: maxBezelWidth)
+        let bezel = KeyPressBezelView(text: text)
         bezel.onFullyFaded = { [weak self, weak bezel] in
             guard let self, let bezel else { return }
             if self.currentBezel === bezel {
                 self.currentBezel = nil
             }
-            self.bezels.removeAll { $0 === bezel }
             bezel.removeFromSuperview()
             self.layoutBezels()
         }
         contentView.addSubview(bezel)
-        bezels.append(bezel)
         currentBezel = bezel
         bezel.scheduleFadeOut(delay: fadeDelay, duration: fadeDuration)
 
         // Drop oldest if too many.
+        let bezels = contentView.subviews.compactMap { $0 as? KeyPressBezelView }
         if bezels.count > maxBezels {
-            let overflow = bezels.count - maxBezels
-            for old in bezels.prefix(overflow) {
-                old.cancelFade()
+            for old in bezels.prefix(bezels.count - maxBezels) {
                 old.removeFromSuperview()
             }
-            bezels.removeFirst(overflow)
         }
     }
 
@@ -212,6 +166,7 @@ final class KeyPressOverlayWindow: NSPanel {
 
     private func layoutBezels() {
         guard let contentView else { return }
+        let bezels = contentView.subviews.compactMap { $0 as? KeyPressBezelView }
         guard !bezels.isEmpty else {
             let size = KeyPressOverlayPlacement.defaultSize
             applyClampedFrame(CGRect(origin: frame.origin, size: size))
@@ -221,13 +176,10 @@ final class KeyPressOverlayWindow: NSPanel {
         var y: CGFloat = 0
         var maxWidth: CGFloat = 80
         // Stack upward from bottom (KeyCastr grows height as bezels stack).
-        // Read each bezel's cached `measuredSize` instead of re-measuring every keystroke.
         for bezel in bezels {
-            let size = bezel.measuredSize
-            let targetFrame = NSRect(x: 0, y: y, width: size.width, height: size.height)
-            if bezel.frame != targetFrame {
-                bezel.frame = targetFrame
-            }
+            bezel.sizeToFitLabel()
+            let size = bezel.frame.size
+            bezel.frame = NSRect(x: 0, y: y, width: size.width, height: size.height)
             maxWidth = max(maxWidth, size.width)
             y += size.height + bezelSpacing
         }
@@ -236,13 +188,10 @@ final class KeyPressOverlayWindow: NSPanel {
         applyClampedFrame(CGRect(
             x: frame.origin.x,
             y: frame.origin.y,
-            width: min(maxWidth, maxBezelWidth),
+            width: maxWidth,
             height: height
         ))
-        let contentBounds = NSRect(origin: .zero, size: self.frame.size)
-        if contentView.frame != contentBounds {
-            contentView.frame = contentBounds
-        }
+        contentView.frame = NSRect(origin: .zero, size: self.frame.size)
     }
 
     private func applyClampedFrame(_ proposed: CGRect) {
@@ -251,49 +200,23 @@ final class KeyPressOverlayWindow: NSPanel {
             in: recordingFrame,
             margin: margin
         )
-        guard clamped != frame else { return }
-        isPerformingProgrammaticLayout = true
-        defer { isPerformingProgrammaticLayout = false }
-        if clamped.size == frame.size {
-            setFrameOrigin(clamped.origin)
-        } else {
-            setFrame(clamped, display: false)
-        }
+        setFrame(clamped, display: true)
     }
 
     @objc private func handleMoved() {
-        guard !isPerformingProgrammaticLayout else { return }
-        // Hard-clamp after user drag so the HUD cannot leave the capture area.
+        // Hard-clamp after drag so the HUD cannot leave the capture area.
         let clamped = KeyPressOverlayPlacement.clampedFrame(
             frame,
             in: recordingFrame,
             margin: margin
         )
         if clamped != frame {
-            isPerformingProgrammaticLayout = true
-            setFrameOrigin(clamped.origin)
-            isPerformingProgrammaticLayout = false
+            setFrame(clamped, display: true)
         }
         let off = KeyPressOverlayPlacement.offset(
             windowOrigin: clamped.origin,
             recordingFrame: recordingFrame
         )
-        pendingOffset = off
-        persistOffsetWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                self?.flushPendingOffsetIfNeeded()
-            }
-        }
-        persistOffsetWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
-    }
-
-    private func flushPendingOffsetIfNeeded() {
-        persistOffsetWorkItem?.cancel()
-        persistOffsetWorkItem = nil
-        guard let off = pendingOffset else { return }
-        pendingOffset = nil
         settings.keyPressOverlayOffsetX = off.x
         settings.keyPressOverlayOffsetY = off.y
     }
@@ -304,18 +227,11 @@ final class KeyPressOverlayWindow: NSPanel {
 @MainActor
 private final class KeyPressBezelView: NSView {
     var onFullyFaded: (() -> Void)?
-    private(set) var measuredSize: NSSize = .zero
 
     private let label = NSTextField(labelWithString: "")
-    nonisolated(unsafe) private var fadeWorkItem: DispatchWorkItem?
-    private let paddingH: CGFloat = 14
-    private let paddingV: CGFloat = 10
+    private var fadeWorkItem: DispatchWorkItem?
 
-    deinit {
-        fadeWorkItem?.cancel()
-    }
-
-    init(text: String, maxWidth: CGFloat) {
+    init(text: String) {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.withAlphaComponent(0.78).cgColor
@@ -329,50 +245,35 @@ private final class KeyPressBezelView: NSView {
         label.isBezeled = false
         label.isEditable = false
         label.isSelectable = false
-        label.lineBreakMode = .byTruncatingHead
+        label.lineBreakMode = .byClipping
         addSubview(label)
-        recomputeMeasuredSize(maxWidth: maxWidth)
+        sizeToFitLabel()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func canAppend(_ text: String, maxCharacters: Int, maxWidth: CGFloat) -> Bool {
-        let current = label.stringValue
-        guard current.count + text.count <= maxCharacters else { return false }
-        // Leave headroom so appending wraps cleanly onto a new bezel before hitting the capture width.
-        let estimatedCharWidth: CGFloat = 18
-        let estimatedNextWidth = measuredSize.width + CGFloat(text.count) * estimatedCharWidth
-        return estimatedNextWidth <= maxWidth
-    }
-
-    func append(_ text: String, maxWidth: CGFloat) {
+    func append(_ text: String) {
         label.stringValue += text
-        recomputeMeasuredSize(maxWidth: maxWidth)
+        sizeToFitLabel()
+        needsDisplay = true
     }
 
-    private func recomputeMeasuredSize(maxWidth: CGFloat) {
+    func sizeToFitLabel() {
         label.sizeToFit()
-        let fitting = label.frame.size
-        let clampedLabelWidth = min(fitting.width, max(40, maxWidth - paddingH * 2))
+        let paddingH: CGFloat = 14
+        let paddingV: CGFloat = 10
         let size = NSSize(
-            width: clampedLabelWidth + paddingH * 2,
-            height: fitting.height + paddingV * 2
+            width: label.fittingSize.width + paddingH * 2,
+            height: label.fittingSize.height + paddingV * 2
         )
-        measuredSize = size
         setFrameSize(size)
         label.frame = NSRect(
             x: paddingH,
             y: paddingV,
-            width: clampedLabelWidth,
-            height: fitting.height
+            width: label.fittingSize.width,
+            height: label.fittingSize.height
         )
-    }
-
-    func cancelFade() {
-        fadeWorkItem?.cancel()
-        fadeWorkItem = nil
-        onFullyFaded = nil
     }
 
     func scheduleFadeOut(delay: TimeInterval, duration: TimeInterval) {

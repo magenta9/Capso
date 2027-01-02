@@ -1,6 +1,4 @@
 import AppKit
-import CaptureKit
-import Observation
 import SwiftUI
 
 enum RecordingSelectionMode: CaseIterable, Equatable {
@@ -47,27 +45,12 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
 }
 
 @MainActor
-@Observable
-private final class RecordingSelectionModeState {
-    var selectedMode: RecordingSelectionMode
-
-    init(selectedMode: RecordingSelectionMode) {
-        self.selectedMode = selectedMode
-    }
-}
-
-@MainActor
 final class RecordingSelectionModeWindow: NSPanel {
     private let onSelect: (RecordingSelectionMode) -> Void
     private let onCancel: () -> Void
     private let onHover: (Bool) -> Void
     private let canUseLastArea: Bool
-    private let modeState: RecordingSelectionModeState
-    private var selectedMode: RecordingSelectionMode {
-        get { modeState.selectedMode }
-        set { modeState.selectedMode = newValue }
-    }
-    var currentSelectedModeForTesting: RecordingSelectionMode { selectedMode }
+    private var selectedMode: RecordingSelectionMode
 
     init(
         screen: NSScreen,
@@ -81,17 +64,15 @@ final class RecordingSelectionModeWindow: NSPanel {
         self.onCancel = onCancel
         self.onHover = onHover
         self.canUseLastArea = canUseLastArea
-        self.modeState = RecordingSelectionModeState(selectedMode: selectedMode)
+        self.selectedMode = selectedMode
 
+        let size = NSSize(width: 520, height: 68)
         let visible = screen.visibleFrame
-        let initialSize = NSSize(
-            width: min(RecordingCockpitLayout.maxSetupWidth, visible.width - RecordingCockpitLayout.horizontalScreenMargin * 2),
-            height: RecordingCockpitLayout.barHeight
-        )
-        let frame = RecordingCockpitLayout.topCenterFrame(
-            panelSize: initialSize,
-            screenFrame: screen.frame,
-            visibleFrame: visible
+        let frame = NSRect(
+            x: visible.midX - size.width / 2,
+            y: visible.maxY - size.height - 24,
+            width: size.width,
+            height: size.height
         )
 
         super.init(
@@ -101,29 +82,15 @@ final class RecordingSelectionModeWindow: NSPanel {
             defer: false
         )
 
-        applyCapsoTier(.darkHUD)
-        level = OverlayWindowLevel.stageCanvas
+        level = .screenSaver + 1
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
-        sharingType = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
 
-        let host = makeContentView()
-        installContent(host)
-        let measuredWidth = ceil(host.fittingSize.width)
-        let targetFrame = RecordingCockpitLayout.topCenterFrame(
-            panelSize: CGSize(
-                width: max(360, measuredWidth),
-                height: RecordingCockpitLayout.barHeight
-            ),
-            screenFrame: screen.frame,
-            visibleFrame: visible
-        )
-        setFrame(targetFrame, display: false)
-        invalidateShadow()
+        contentView = makeContentView()
     }
 
     override var canBecomeKey: Bool { true }
@@ -131,28 +98,25 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     func show() {
         orderFrontRegardless()
+        makeKey()
+        makeFirstResponder(contentView)
     }
 
     func setSelectedMode(_ mode: RecordingSelectionMode) {
         selectedMode = mode
+        updateContent()
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
-            if !event.isARepeat {
-                EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
-                onCancel()
-            }
+            onCancel()
             return
         }
         if event.keyCode == 49 {
-            if !event.isARepeat {
-                selectMode(selectedMode == .window ? .area : .window)
-            }
+            selectMode(selectedMode == .window ? .area : .window)
             return
         }
         if let action = CaptureOverlayShortcutAction(event: event) {
-            guard !event.isARepeat else { return }
             let mode = RecordingSelectionMode(action: action)
             guard mode != .lastArea || canUseLastArea else {
                 NSSound.beep()
@@ -166,6 +130,7 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     private func selectMode(_ mode: RecordingSelectionMode) {
         selectedMode = mode
+        updateContent()
         onSelect(mode)
     }
 
@@ -177,13 +142,12 @@ final class RecordingSelectionModeWindow: NSPanel {
         onHover(false)
     }
 
-    private func makeContentView() -> NSHostingView<RecordingSelectionModeRail> {
+    private func makeContentView() -> NSView {
         let view = NSHostingView(rootView: RecordingSelectionModeRail(
-            state: modeState,
+            selectedMode: selectedMode,
             canUseLastArea: canUseLastArea,
             onSelect: { [weak self] mode in self?.selectMode(mode) }
         ))
-        view.sizingOptions = []
         view.addTrackingArea(NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -192,55 +156,56 @@ final class RecordingSelectionModeWindow: NSPanel {
         ))
         return view
     }
+
+    private func updateContent() {
+        contentView = makeContentView()
+        makeFirstResponder(contentView)
+    }
 }
 
 private struct RecordingSelectionModeRail: View {
-    let state: RecordingSelectionModeState
+    let selectedMode: RecordingSelectionMode
     let canUseLastArea: Bool
     let onSelect: (RecordingSelectionMode) -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            modes(showTitle: true)
-            modes(showTitle: false)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(height: RecordingCockpitLayout.barHeight)
-        .capsoDarkHUDGlass(cornerRadius: 13, shadowRadius: 0, shadowY: 0)
-    }
-
-    private func modes(showTitle: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(RecordingSelectionMode.allCases, id: \.self) { mode in
-                let selected = state.selectedMode == mode
-                let unavailable = mode == .lastArea && !canUseLastArea
-                Button { onSelect(mode) } label: {
-                    HStack(spacing: 6) {
+                let isSelected = selectedMode == mode
+                let foregroundColor: Color = isSelected ? .white : .primary
+                let shortcutColor: Color = isSelected ? .white.opacity(0.72) : .secondary
+                let backgroundColor: Color = isSelected ? .accentColor : .clear
+
+                Button {
+                    onSelect(mode)
+                } label: {
+                    HStack(spacing: 7) {
                         Image(systemName: mode.systemImage)
                             .font(.system(size: 13, weight: .semibold))
-                        if showTitle {
-                            Text(mode.title).font(.system(size: 12, weight: .medium)).fixedSize()
-                        }
-                        Text(verbatim: mode.shortcut)
-                            .fixedSize()
+                        Text(mode.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        Text(mode.shortcut)
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.72))
+                            .foregroundStyle(shortcutColor)
                     }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 32)
-                    .foregroundStyle(.white)
-                    .background(selected ? CapsoPalette.darkAccent : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .foregroundStyle(foregroundColor)
+                    .background(
+                        backgroundColor,
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
                 .buttonStyle(RecordingModeButtonStyle())
-                .disabled(unavailable)
-                .opacity(unavailable ? 0.42 : 1)
-                .accessibilityLabel(mode.title)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .help(unavailable ? Text("Record an area once to enable Last Area") : Text(mode.title))
+                .disabled(mode == .lastArea && !canUseLastArea)
+                .help(mode == .lastArea && !canUseLastArea ? "Record an area once to enable Last Area" : "")
             }
         }
+        .padding(6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .shadow(color: .black.opacity(0.24), radius: 18, y: 6)
+        .padding(.horizontal, 2)
     }
 }
 
@@ -251,6 +216,6 @@ private struct RecordingModeButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.86 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

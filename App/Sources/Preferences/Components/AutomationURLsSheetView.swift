@@ -19,20 +19,20 @@ struct AutomationURLsSheetView: View {
     @State private var copiedURL: String? = nil
     @State private var copiedAll = false
 
-    static let sections: [AutomationCommandSection] = [
+    private static let allSections: [AutomationCommandSection] = [
         AutomationCommandSection(
             id: "screenshots",
             title: "Screenshots",
             items: [
-                AutomationCommandItem(id: "all-in-one", name: "All-in-One", urlString: "capso://grab/all-in-one"),
+                AutomationCommandItem(id: "all-in-one", name: "Smart Screenshot", urlString: "capso://grab/all-in-one"),
                 AutomationCommandItem(id: "area", name: "Capture Area", urlString: "capso://grab/area"),
                 AutomationCommandItem(id: "fullscreen", name: "Capture Fullscreen", urlString: "capso://grab/fullscreen"),
                 AutomationCommandItem(id: "window", name: "Capture Window", urlString: "capso://grab/window"),
                 AutomationCommandItem(id: "scrolling", name: "Scrolling Capture", urlString: "capso://grab/scrolling"),
-                AutomationCommandItem(id: "subtitles", name: "Subtitle Capture", urlString: "capso://grab/subtitles"),
                 AutomationCommandItem(id: "self-timer", name: "Self-Timer", urlString: "capso://grab/self-timer"),
                 AutomationCommandItem(id: "last-area", name: "Capture Previous Area", urlString: "capso://grab/last-area"),
                 AutomationCommandItem(id: "clipboard", name: "Capture Area to Clipboard", urlString: "capso://grab/clipboard"),
+                AutomationCommandItem(id: "share", name: "Capture and Share to Cloud", urlString: "capso://grab/share"),
                 AutomationCommandItem(id: "annotate", name: "Capture Area & Annotate", urlString: "capso://grab/annotate"),
                 AutomationCommandItem(id: "area-and-pin", name: "Capture Area & Pin", urlString: "capso://grab/area-and-pin")
             ]
@@ -42,7 +42,6 @@ struct AutomationURLsSheetView: View {
             title: "Clipboard",
             items: [
                 AutomationCommandItem(id: "pin", name: "Pin from Clipboard", urlString: "capso://grab/pin"),
-                AutomationCommandItem(id: "toggle-pins", name: "Hide / Show All Pins", urlString: "capso://grab/toggle-pins"),
                 AutomationCommandItem(id: "edit-clipboard", name: "Edit Clipboard Image", urlString: "capso://grab/edit-clipboard"),
                 AutomationCommandItem(id: "open-image", name: "Open Image File", urlString: "capso://grab/open-image")
             ]
@@ -61,7 +60,7 @@ struct AutomationURLsSheetView: View {
             id: "recording",
             title: "Recording",
             items: [
-                AutomationCommandItem(id: "record", name: "Record Area", urlString: "capso://grab/record"),
+                AutomationCommandItem(id: "record", name: "Smart Recording", urlString: "capso://grab/record"),
                 AutomationCommandItem(id: "record-fullscreen", name: "Record Full Screen", urlString: "capso://grab/record-fullscreen")
             ]
         ),
@@ -75,13 +74,23 @@ struct AutomationURLsSheetView: View {
             ]
         ),
         AutomationCommandSection(
-            id: "app-settings",
-            title: "Settings",
+            id: "app-history",
+            title: "History & Settings",
             items: [
+                AutomationCommandItem(id: "history", name: "Screenshot History", urlString: "capso://grab/history"),
                 AutomationCommandItem(id: "preferences", name: "Preferences", urlString: "capso://grab/preferences")
             ]
         )
     ]
+
+    var sections: [AutomationCommandSection] {
+        if CloudShareAvailability.shared.isAvailable { return Self.allSections }
+        return Self.allSections.map { section in
+            AutomationCommandSection(
+                id: section.id, title: section.title, items: section.items.filter { $0.id != "share" }
+            )
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -94,15 +103,15 @@ struct AutomationURLsSheetView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(action: copyAllURLs) {
-                    Label(copiedAll ? "Copied All" : "Copy All", systemImage: copiedAll ? "checkmark" : "doc.on.doc")
+                Button(copiedAll ? "Copied All" : "Copy All") {
+                    copyAllURLs()
                 }
                 .controlSize(.small)
             }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Self.sections) { section in
+                    ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(section.title)
                                 .font(.system(size: 11, weight: .semibold))
@@ -125,7 +134,7 @@ struct AutomationURLsSheetView: View {
 
             HStack {
                 Spacer()
-                Button("Done", systemImage: "checkmark") {
+                Button("Done") {
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)
@@ -174,16 +183,14 @@ struct AutomationURLsSheetView: View {
         }
     }
 
+    var allURLs: String {
+        sections.flatMap(\.items).map(\.urlString).joined(separator: "\n")
+    }
+
     private func copyAllURLs() {
-        var lines: [String] = []
-        for section in Self.sections {
-            for item in section.items {
-                lines.append(item.urlString)
-            }
-        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(lines.joined(separator: "\n"), forType: .string)
+        pasteboard.setString(allURLs, forType: .string)
         copiedAll = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             copiedAll = false

@@ -157,20 +157,19 @@ struct SelectionSnapWindowsTests {
             entry(8, CGRect(x: 50, y: 100, width: 140, height: 60), owner: "Window Server", layer: 101),
             entry(5, CGRect(x: 100, y: 0, width: 300, height: 350)),
         ]
-        let cache = ContentEnumerator.RunningApplicationMetadataCache(
-            ttl: 5, negativeTTL: 2, maxEntries: 16,
-            lookup: { pid in
-                switch pid {
-                case 1: return .init(bundleIdentifier: "com.apple.dock", localizedName: "Dock")
-                case 4, 8: return nil
-                default: return .init(bundleIdentifier: "com.apple.Preview", localizedName: "Preview")
-                }
+        var lookups = 0
+        func lookup(_ pid: pid_t) -> (String?, String?)? {
+            lookups += 1
+            switch pid {
+            case 1: return ("com.apple.dock", "Dock")
+            case 4, 8: return nil
+            default: return ("com.apple.Preview", "Preview")
             }
-        )
-        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, runningAppCache: cache)
+        }
+        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, lookup: lookup)
         #expect(snapshot.selectable.map(\.id) == [4, 5])
-        #expect(snapshot.selectable.map(\.title) == ["Untitled Window", "Preview"])
-        #expect(cache.stats.misses == 4)
+        #expect(snapshot.selectable.map(\.title) == ["Window Server", "Preview"])
+        #expect(lookups == 4)
         let edges = snapshot.edges(in: display, excluding: []).filter { $0.source != .display }
         #expect(edges.count == 4)
         #expect(edges.allSatisfy { $0.source == .window(5) })
@@ -191,24 +190,39 @@ struct SelectionSnapWindowsTests {
             entry(1, display, owner: "", layer: 20),
             entry(3, CGRect(x: -980, y: -140, width: 900, height: 700)),
         ]
-        let cache = ContentEnumerator.RunningApplicationMetadataCache(
-            ttl: 5, negativeTTL: 2, maxEntries: 16,
-            lookup: { pid in
-                switch pid {
-                case 1: return .init(bundleIdentifier: "com.apple.dock", localizedName: "Dock")
-                case 2:
-                    return .init(bundleIdentifier: "com.apple.notificationcenterui", localizedName: "Notification Center")
-                default: return .init(bundleIdentifier: "com.apple.Preview", localizedName: "Preview")
-                }
+        var lookups = 0
+        func lookup(_ pid: pid_t) -> (String?, String?)? {
+            lookups += 1
+            switch pid {
+            case 1: return ("com.apple.dock", "Dock")
+            case 2:
+                return ("com.apple.notificationcenterui", "Notification Center")
+            default: return ("com.apple.Preview", "Preview")
             }
-        )
-        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, runningAppCache: cache)
+        }
+        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, lookup: lookup)
         #expect(snapshot.selectable.map(\.id) == [3])
-        #expect(cache.stats.misses == (sharing == .none ? 2 : 3))
+        #expect(lookups == (sharing == .none ? 2 : 3))
         let edges = snapshot.edges(in: display, excluding: []).filter { $0.source != .display }
         #expect(edges.allSatisfy { $0.source == .window(3) })
         #expect(edges.filter { $0.side == .maxXEdge }.map(\.span) == [160...720, 800...860])
         #expect(edges.filter { $0.side == .minXEdge }.map(\.span) == [160...860])
+    }
+
+    @Test("Excluded capture UI is neither selectable nor an occluder")
+    func excludedCaptureUI() {
+        let display = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let document = CGRect(x: 120, y: 100, width: 500, height: 400)
+        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: [
+            entry(1, display, layer: 10),
+            entry(2, display, sharing: .none),
+            entry(3, document),
+        ], excluding: [1, 2]) { pid in
+            #expect(pid == 3)
+            return ("app.preview", "Preview")
+        }
+        #expect(snapshot.selectable.map(\.id) == [3])
+        #expect(snapshot.edges(in: display, excluding: []).filter { $0.source == .window(3) }.count == 4)
     }
 
     @Test("Injected Dock and unidentified panels occlude the document even when Capso's overlay is excluded")
@@ -241,8 +255,10 @@ struct SelectionSnapWindowsTests {
         let display = CGRect(x: 0, y: 0, width: 600, height: 500)
         let layer = Int(CGWindowLevelForKey(.screenSaverWindow))
         let document = entry(4, CGRect(x: 100, y: 50, width: 400, height: 400))
-        let cache = ContentEnumerator.RunningApplicationMetadataCache { pid in
-            .init(bundleIdentifier: pid == 1 ? "com.apple.dock" : "test.document", localizedName: "App")
+        var lookups = 0
+        func lookup(_ pid: pid_t) -> (String?, String?)? {
+            lookups += 1
+            return (pid == 1 ? "com.apple.dock" : "test.document", "App")
         }
         let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: [
             entry(1, display, owner: sharing == .none ? "Dock" : "", layer: layer, sharing: sharing),
@@ -250,10 +266,10 @@ struct SelectionSnapWindowsTests {
             entry(3, display, layer: layer + 1, sharing: sharing),
             entry(5, display, layer: layer + 1, alpha: 0),
             document,
-        ], runningAppCache: cache)
+        ], lookup: lookup)
 
         #expect(snapshot.selectable.map(\.id) == [4])
-        if sharing == .none { #expect(cache.stats.misses == 1) }
+        if sharing == .none { #expect(lookups == 1) }
         #expect(snapshot.edges(in: display, excluding: []).allSatisfy { $0.source == .display })
         let edges = snapshot.edges(in: display, excluding: [3]).filter { $0.source == .window(4) }
         #expect(edges.filter { $0.side == .minXEdge }.map(\.span) == [50...250, 350...450])
@@ -271,13 +287,14 @@ struct SelectionSnapWindowsTests {
             entry(5, CGRect(x: 100, y: 50, width: 300, height: 400)),
             entry(6, display, sharing: .none),
         ]
-        let cache = ContentEnumerator.RunningApplicationMetadataCache(
-            ttl: 5, negativeTTL: 2, maxEntries: 16,
-            lookup: { _ in .init(bundleIdentifier: "com.apple.Preview", localizedName: "Preview") }
-        )
-        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, runningAppCache: cache)
+        var lookups = 0
+        func lookup(_ pid: pid_t) -> (String?, String?)? {
+            lookups += 1
+            return ("com.apple.Preview", "Preview")
+        }
+        let snapshot = ContentEnumerator.selectionWindowsSnapshot(from: entries, lookup: lookup)
         #expect(snapshot.selectable.map(\.id) == [1, 5])
-        #expect(cache.stats.misses == 2)
+        #expect(lookups == 2)
         let edges = snapshot.edges(in: display, excluding: []).filter { $0.source != .display }
         #expect(edges.allSatisfy { $0.source == .window(1) || $0.source == .window(5) })
         #expect(edges.filter { $0.source == .window(1) }.count == 4)

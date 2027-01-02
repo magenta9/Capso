@@ -2,61 +2,28 @@
 import Combine
 import SwiftUI
 
-enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
+enum PreferencesTab: String, CaseIterable, Sendable {
     case general
     case permissions
     case screenshots
     case recording
-    case delivery
+    case quickAccess
+    case cloudShare
+    case agents
+    case export
     case ocr
     case shortcuts
 
-    // Backward-compatible static aliases for callers that still reference pre-consolidation tabs.
-    static let quickAccess: PreferencesTab = .delivery
-    static let export: PreferencesTab = .screenshots
-
-    var rawValue: String {
-        switch self {
-        case .general: "general"
-        case .permissions: "permissions"
-        case .screenshots: "screenshots"
-        case .recording: "recording"
-        case .delivery: "delivery"
-        case .ocr: "ocr"
-        case .shortcuts: "shortcuts"
-        }
-    }
-
-    init?(rawValue: String) {
-        switch rawValue {
-        case "general":
-            self = .general
-        case "permissions":
-            self = .permissions
-        case "screenshots", "export":
-            self = .screenshots
-        case "recording":
-            self = .recording
-        case "delivery", "deliveryAndCloud", "quickAccess":
-            self = .delivery
-        case "ocr":
-            self = .ocr
-        case "shortcuts":
-            self = .shortcuts
-        default:
-            return nil
-        }
-    }
-
-    var title: LocalizedStringKey { LocalizedStringKey(titleKey) }
-
-    var titleKey: String {
+    var title: String {
         switch self {
         case .general: "General"
         case .permissions: "Permissions"
         case .screenshots: "Screenshots"
         case .recording: "Recording"
-        case .delivery: "Delivery"
+        case .quickAccess: "Quick Access"
+        case .cloudShare: "Cloud Share"
+        case .agents: "AI Agents"
+        case .export: "Export"
         case .ocr: "Text & Translation"
         case .shortcuts: "Shortcuts"
         }
@@ -68,7 +35,10 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
         case .permissions: "lock.shield"
         case .screenshots: "camera"
         case .recording: "record.circle"
-        case .delivery: "tray.and.arrow.down"
+        case .quickAccess: "bolt"
+        case .cloudShare: "icloud"
+        case .agents: "sparkles"
+        case .export: "folder"
         case .ocr: "text.viewfinder"
         case .shortcuts: "keyboard"
         }
@@ -76,112 +46,209 @@ enum PreferencesTab: CaseIterable, Hashable, Sendable, RawRepresentable {
 }
 
 struct PreferencesView: View {
-    @Environment(\.locale) private var locale
-    private let searchCache = SettingsSearch.MatchCache()
-    let navigation: PreferencesNavigation
+    @State private var selectedTab: PreferencesTab
+    @State private var query = ""
+    @State private var searchFocused = false
+    @State private var results: [SettingsSearch.Entry] = []
+    @State private var selection = 0
+    @State private var target: SettingsSearch.Entry?
+    @State private var backHistory: [PreferencesTab] = []
+    @State private var forwardHistory: [PreferencesTab] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
 
     init(viewModel: PreferencesViewModel, updateManager: UpdateManager?, initialTab: PreferencesTab? = nil) {
         self.viewModel = viewModel
         self.updateManager = updateManager
-        navigation = PreferencesNavigation(initialTab: initialTab ?? .general, onSearchStart: viewModel.preflightPermissions)
+        self._selectedTab = State(initialValue: initialTab ?? .general)
     }
 
     var body: some View {
-        Group {
-#if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                splitLayout
-            } else {
-                legacyLayout
+        layout
+            .frame(width: Self.windowWidth, height: 480)
+            .onChange(of: CloudShareAvailability.shared.isAvailable) {
+                if isSearching { search(query) }
             }
-#else
-            legacyLayout
-#endif
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
-            navigation.show(Self.resolveTab(from: notification.object) ?? .screenshots)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
-            if let tab = Self.resolveTab(from: notification.object) {
-                navigation.show(tab)
+            .onReceive(NotificationCenter.default.publisher(for: .openScreenshotSettings)) { notification in
+                show(notification.object as? PreferencesTab ?? .screenshots)
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            viewModel.refreshShortcutAvailability()
-            if navigation.isSearching {
-                viewModel.preflightPermissions()
-            } else if navigation.selectedTab == .permissions {
-                Task { await viewModel.refreshPermissions() }
-            }
-        }
-    }
-
-    private static func resolveTab(from object: Any?) -> PreferencesTab? {
-        if let tab = object as? PreferencesTab {
-            return tab
-        }
-        if let rawValue = object as? String {
-            return PreferencesTab(rawValue: rawValue)
-        }
-        return nil
-    }
-
-#if compiler(>=6.2)
-    @available(macOS 26.0, *)
-    private var splitLayout: some View {
-        NavigationSplitView(columnVisibility: .constant(.all)) {
-            List(selection: Binding<PreferencesTab?>(
-                get: { navigation.isSearching ? nil : navigation.selectedTab },
-                set: { if let tab = $0 { navigation.show(tab) } }
-            )) {
-                ForEach(PreferencesTab.allCases, id: \.self) { tab in
-                    Label(tab.title, systemImage: tab.icon)
-                        .lineLimit(2)
-                        .typeSelectEquivalent(Text(verbatim: ""))
-                        .tag(tab)
+            .onReceive(NotificationCenter.default.publisher(for: .preferencesSwitchTab)) { notification in
+                if let tab = notification.object as? PreferencesTab {
+                    show(tab)
                 }
             }
-            .listStyle(.sidebar)
-            .safeAreaInset(edge: .top, spacing: 0) {
-                searchField
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-            }
-            .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(180)
-        } detail: {
-            content
-                .clipped()
-                .toolbar {
-                    ToolbarItemGroup(placement: .navigation) {
-                        Button("Back", systemImage: "chevron.backward", action: navigation.goBack)
-                            .disabled(!navigation.canGoBack)
-                            .keyboardShortcut("[")
+    }
+
+    static var windowWidth: CGFloat {
+        if #available(macOS 26.0, *) {
+            744
+        } else {
+            680
+        }
+    }
+
+    @ViewBuilder
+    private var layout: some View {
+        if #available(macOS 26.0, *) {
+            // A split view gets the system's own glass sidebar. On macOS 26 the
+            // sidebar only runs up behind the traffic lights when the window has
+            // a toolbar with at least one item, so Back and Forward live there.
+            NavigationSplitView(columnVisibility: .constant(.all)) {
+                sidebarList
+                    .toolbar(removing: .sidebarToggle)
+                    .navigationSplitViewColumnWidth(244)
+            } detail: {
+                detail
+                    // Keeps scrolled rows from showing through the window title.
+                    .clipped()
+                    .toolbar {
+                        ToolbarItemGroup(placement: .navigation) {
+                            Button {
+                                goBack()
+                            } label: {
+                                Label("Back", systemImage: "chevron.left")
+                            }
+                            .disabled(backHistory.isEmpty)
                             .help("Back")
-                        Button("Forward", systemImage: "chevron.forward", action: navigation.goForward)
-                            .disabled(!navigation.canGoForward)
-                            .keyboardShortcut("]")
+                            Button {
+                                goForward()
+                            } label: {
+                                Label("Forward", systemImage: "chevron.right")
+                            }
+                            .disabled(forwardHistory.isEmpty)
                             .help("Forward")
+                        }
                     }
-                }
+            }
+            .navigationTitle(Text("Capso Settings"))
+        } else {
+            HStack(spacing: 0) {
+                sidebarContent
+                Divider()
+                    .background(Color.white.opacity(0.06))
+                detail
+            }
         }
-        .navigationTitle(Text("Capso Settings"))
-    }
-#endif
-
-    var legacyLayout: some View {
-        LegacySettingsLayout(navigation: navigation, searchField: searchField) { content }
     }
 
-    private var searchField: SettingsSearchField {
-        SettingsSearchField(navigation: navigation, results: searchResults)
+    private var detail: some View {
+        content
+            .opacity(isSearching ? 0 : 1)
+            .disabled(isSearching)
+            .allowsHitTesting(!isSearching)
+            .accessibilityHidden(isSearching)
+            .overlay {
+                if isSearching {
+                    SettingsSearchResults(results: results, selection: selection, open: open)
+                }
+            }
     }
 
-    private func searchResults() -> [SettingsSearch.Entry] {
-        SettingsSearch.matches(navigation.query, viewModel: viewModel, updateManager: updateManager,
-                               cache: searchCache, locale: locale)
+    private var isSearching: Bool {
+        query.contains { !$0.isWhitespace }
+    }
+
+    private func search(_ text: String) {
+        query = text
+        selection = 0
+        target = nil
+        results = SettingsSearch.matches(
+            text, includeUpdates: updateManager != nil,
+            sharingAvailable: CloudShareAvailability.shared.isAvailable,
+            timestampEnabled: viewModel.screenshotTimestampEnabled,
+            offlineMode: viewModel.isOfflineModeActive
+        )
+    }
+
+    private func show(_ tab: PreferencesTab) {
+        search("")
+        guard tab != selectedTab else { return }
+        backHistory.append(selectedTab)
+        forwardHistory.removeAll()
+        selectedTab = tab
+    }
+
+    private func goBack() {
+        guard let previous = backHistory.popLast() else { return }
+        search("")
+        forwardHistory.append(selectedTab)
+        selectedTab = previous
+    }
+
+    private func goForward() {
+        guard let next = forwardHistory.popLast() else { return }
+        search("")
+        backHistory.append(selectedTab)
+        selectedTab = next
+    }
+
+    private func open(_ entry: SettingsSearch.Entry) {
+        show(entry.tab)
+        target = entry
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            SettingsSearchField(query: query, isFocused: $searchFocused, search: search) { offset in
+                selection = max(0, min(selection + offset, results.count - 1))
+            } submit: {
+                if results.indices.contains(selection) { open(results[selection]) }
+            }
+            if !query.isEmpty {
+                Button {
+                    search("")
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 30)
+        .preferencesGlassCard()
+        .overlay {
+            if searchFocused {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .padding(.bottom, 6)
+    }
+
+    private var sidebarList: some View {
+        // No row is selected while searching, so clicking the current tab still leaves the search.
+        List(selection: Binding(get: { isSearching ? nil : selectedTab }, set: { if let tab = $0 { show(tab) } })) {
+            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                Label(LocalizedStringKey(tab.title), systemImage: tab.icon)
+                    .lineLimit(2)
+                    .typeSelectEquivalent(Text(verbatim: ""))
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            searchBar
+                .padding(.horizontal, 10)
+        }
+    }
+
+    private var sidebarContent: some View {
+        VStack(spacing: 2) {
+            searchBar
+            ForEach(PreferencesTab.allCases, id: \.self) { tab in
+                SidebarButton(tab: tab, isSelected: selectedTab == tab) {
+                    show(tab)
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .frame(width: 180)
+        .background(Color.white.opacity(0.04))
     }
 
     @ViewBuilder
@@ -200,68 +267,55 @@ struct PreferencesView: View {
     }
 
     private var scrollContent: some View {
-        let searching = navigation.isSearching
-        return SettingsContent(navigation: navigation) {
-            switch navigation.selectedTab {
-            case .general:
-                GeneralSettingsView(viewModel: viewModel, updateManager: updateManager)
-            case .permissions:
-                PermissionSettingsView(viewModel: viewModel)
-            case .screenshots:
-                ScreenshotSettingsView(viewModel: viewModel)
-            case .recording:
-                RecordingSettingsView(viewModel: viewModel)
-            case .delivery:
-                DeliverySettingsView(viewModel: viewModel)
-            case .ocr:
-                TextAndTranslationSettingsView(viewModel: viewModel)
-            case .shortcuts:
-                ShortcutSettingsView(viewModel: viewModel)
-            }
-        }
-        // Keep the current page mounted so clearing a search preserves in-progress edits.
-        .opacity(searching ? 0 : 1)
-        .disabled(searching)
-        .allowsHitTesting(!searching)
-        .accessibilityHidden(searching)
-        .overlay {
-            if searching {
-                SettingsSearchResults(navigation: navigation, updateManager: updateManager, results: searchResults)
-            }
-        }
-    }
-}
-
-private struct LegacySettingsLayout<Detail: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
-    let navigation: PreferencesNavigation
-    let searchField: SettingsSearchField
-    @ViewBuilder let detail: () -> Detail
-
-    var body: some View {
-        HStack(spacing: 0) {
-            sidebarContent
-            Divider()
-                .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
-            detail()
+        ScrollViewReader { proxy in
+            tabContent
+                .environment(\.settingsSearchTarget, target)
+                .task(id: target) {
+                    guard target != nil else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(SettingHighlight.scrollID, anchor: .center)
+                    try? await Task.sleep(for: .milliseconds(1200))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.3)) {
+                        target = nil
+                    }
+                }
         }
     }
 
-    private var sidebarContent: some View {
-        VStack(spacing: 2) {
-            searchField
-                .padding(.bottom, 6)
-            ForEach(PreferencesTab.allCases, id: \.self) { tab in
-                SidebarButton(tab: tab, isSelected: !navigation.isSearching && navigation.selectedTab == tab) {
-                    navigation.show(tab)
+    private var tabContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                switch selectedTab {
+                case .general:
+                    GeneralSettingsView(viewModel: viewModel, updateManager: updateManager)
+                case .permissions:
+                    PermissionSettingsView(viewModel: viewModel)
+                case .screenshots:
+                    ScreenshotSettingsView(viewModel: viewModel)
+                case .recording:
+                    RecordingSettingsView(viewModel: viewModel)
+                case .quickAccess:
+                    QuickAccessSettingsView(viewModel: viewModel)
+                case .cloudShare:
+                    CloudShareSettingsView(viewModel: viewModel)
+                case .agents:
+                    if let service = AppDelegate.shared?.agentService {
+                        AgentSettingsView(viewModel: viewModel, service: service)
+                    }
+                case .export:
+                    ExportSettingsView(viewModel: viewModel)
+                case .ocr:
+                    TextAndTranslationSettingsView(viewModel: viewModel)
+                case .shortcuts:
+                    ShortcutSettingsView(viewModel: viewModel)
                 }
             }
-            Spacer()
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 8)
-        .frame(width: 180)
-        .background(PreferencesGlassPalette.forScheme(colorScheme).sidebarBackground.color)
     }
 }
 
@@ -278,7 +332,7 @@ private struct SidebarButton: View {
                     .frame(width: 20)
                     .font(.system(size: 14))
                     .opacity(isSelected ? 1 : 0.7)
-                Text(tab.title)
+                Text(LocalizedStringKey(tab.title))
                     .font(.system(size: 13))
                 Spacer()
             }

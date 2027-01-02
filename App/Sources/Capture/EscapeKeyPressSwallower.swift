@@ -2,47 +2,40 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Decides which key events belong to a consumed key press that has already been
+/// Decides which key events belong to an Escape press that has already been
 /// handled, so the rest of that press can be dropped.
 struct EscapeKeyPressFilter: Equatable {
     static let escapeKeyCode = UInt16(kVK_Escape)
-    static let phaseTransitionKeyCodes: Set<UInt16> = [
-        UInt16(kVK_Escape),
-        UInt16(kVK_Return),
-        UInt16(kVK_ANSI_KeypadEnter),
-    ]
 
-    private(set) var armedKeyCode: UInt16?
-    var isArmed: Bool { armedKeyCode != nil }
+    private(set) var isArmed = false
 
     /// Starts swallowing the press whose first keyDown was just handled.
-    mutating func arm(keyCode: UInt16 = Self.escapeKeyCode) {
-        armedKeyCode = keyCode
+    mutating func arm() {
+        isArmed = true
     }
 
     mutating func disarm() {
-        armedKeyCode = nil
+        isArmed = false
     }
 
     /// Returns `true` when the event is an autorepeat or the release of the
-    /// handled press. A fresh press of the same key ends swallowing and is let
-    /// through; other keys are never touched.
+    /// handled press. A fresh Escape press ends swallowing and is let through;
+    /// other keys are never touched.
     mutating func shouldSwallow(isKeyDown: Bool, keyCode: UInt16, isRepeat: Bool) -> Bool {
-        guard let armedKeyCode, keyCode == armedKeyCode else { return false }
+        guard isArmed, keyCode == Self.escapeKeyCode else { return false }
         if isKeyDown {
             guard isRepeat else {
-                self.armedKeyCode = nil
+                isArmed = false
                 return false
             }
             return true
         }
-        self.armedKeyCode = nil
+        isArmed = false
         return true
     }
 }
 
-/// Drops the rest of a consumed phase-transition key press (Escape, Return, Enter)
-/// after a capture overlay closes on it.
+/// Drops the rest of an Escape press after a capture overlay closes on it.
 ///
 /// The autorepeats and the keyUp of that press keep coming to Capso after the
 /// overlay is gone. With no Capso window key (or with an unrelated one, such
@@ -52,24 +45,19 @@ struct EscapeKeyPressFilter: Equatable {
 final class EscapeKeyPressSwallower {
     static let shared = EscapeKeyPressSwallower()
 
-    /// How often to check whether the swallowed key is still held, in case the
-    /// keyUp is delivered somewhere else and never reaches Capso.
+    /// How often to check whether Escape is still held, in case the keyUp is
+    /// delivered somewhere else and never reaches Capso.
     private static let releaseCheckInterval: TimeInterval = 1
 
     private var filter = EscapeKeyPressFilter()
     private var monitor: Any?
     private var releaseCheck: DispatchWorkItem?
-    private let isKeyDown: (UInt16) -> Bool
+    private let isEscapeKeyDown: () -> Bool
 
     init(isEscapeKeyDown: @escaping () -> Bool = {
         CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape))
     }) {
-        self.isKeyDown = { keyCode in
-            if keyCode == EscapeKeyPressFilter.escapeKeyCode {
-                return isEscapeKeyDown()
-            }
-            return CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(keyCode))
-        }
+        self.isEscapeKeyDown = isEscapeKeyDown
     }
 
     var isSwallowing: Bool { filter.isArmed }
@@ -77,20 +65,10 @@ final class EscapeKeyPressSwallower {
     /// Call when `event` is the Escape keyDown that closed an overlay.
     /// Anything else is ignored.
     func swallowRemainder(of event: NSEvent?) {
-        swallowRemainder(of: event, matching: [EscapeKeyPressFilter.escapeKeyCode])
-    }
-
-    /// Call when `event` is a phase-transition keyDown (`Escape`, `Return`, or
-    /// `Enter`) that closed or transitioned an overlay.
-    func swallowPhaseTransitionRemainder(of event: NSEvent?) {
-        swallowRemainder(of: event, matching: EscapeKeyPressFilter.phaseTransitionKeyCodes)
-    }
-
-    private func swallowRemainder(of event: NSEvent?, matching keyCodes: Set<UInt16>) {
         guard let event,
               event.type == .keyDown,
-              keyCodes.contains(event.keyCode) else { return }
-        filter.arm(keyCode: event.keyCode)
+              event.keyCode == EscapeKeyPressFilter.escapeKeyCode else { return }
+        filter.arm()
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
                 guard let self else { return event }
@@ -118,7 +96,7 @@ final class EscapeKeyPressSwallower {
         releaseCheck?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            if let keyCode = self.filter.armedKeyCode, self.isKeyDown(keyCode) {
+            if self.filter.isArmed, self.isEscapeKeyDown() {
                 self.scheduleReleaseCheck()
             } else {
                 self.filter.disarm()

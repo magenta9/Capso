@@ -1,4 +1,5 @@
 import Foundation
+import ShareKit
 import SharedKit
 import TranslationKit
 import XCTest
@@ -83,8 +84,10 @@ final class OfflineModeTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         settings.translationProvider = .deepSeek
 
+        let ocrPrewarmer = OCRPrewarmer(settings: settings)
         let offlineCoordinator = TranslationCoordinator(
             settings: settings,
+            ocrPrewarmer: ocrPrewarmer,
             networkPolicy: NetworkPolicy(isOffline: true)
         )
         XCTAssertEqual(offlineCoordinator.effectiveTranslationProvider, .apple)
@@ -92,8 +95,61 @@ final class OfflineModeTests: XCTestCase {
 
         let onlineCoordinator = TranslationCoordinator(
             settings: settings,
+            ocrPrewarmer: ocrPrewarmer,
             networkPolicy: NetworkPolicy(isOffline: false)
         )
         XCTAssertEqual(onlineCoordinator.effectiveTranslationProvider, .deepSeek)
+    }
+
+    func testCaptureAreaAndShareInOfflineModeDoesNotOpenCloudShareSettings() {
+        let (settings, defaults, suite) = makeSettings("captureShare")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var openedSettings = false
+        let token = NotificationCenter.default.addObserver(
+            forName: .openScreenshotSettings,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                openedSettings = true
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        let coordinator = CaptureCoordinator(
+            settings: settings,
+            networkPolicy: NetworkPolicy(isOffline: true)
+        )
+        coordinator.captureAreaAndShare()
+
+        XCTAssertFalse(openedSettings)
+        XCTAssertFalse(coordinator.isCaptureSelectionActive)
+    }
+
+    func testHumanizeShareErrorOffline() {
+        XCTAssertEqual(
+            CaptureCoordinator.humanizeShareError(.offline),
+            String(localized: "Cloud Share is disabled in Offline Mode.")
+        )
+    }
+
+    func testCloudShareTesterFailsClosedWhenOffline() async {
+        let result = await CloudShareTester.runTest(
+            provider: .r2,
+            urlPrefix: "https://cdn.example.com",
+            bucket: "capso",
+            fields: ["accountID": "acct"],
+            accessKey: "AK",
+            secretKey: "SK",
+            networkPolicy: NetworkPolicy(isOffline: true)
+        )
+
+        switch result {
+        case .success:
+            XCTFail("Expected .failure(.offline)")
+        case .failure(let error):
+            XCTAssertEqual(error, .offline)
+        }
     }
 }

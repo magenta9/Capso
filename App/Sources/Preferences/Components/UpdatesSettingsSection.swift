@@ -27,13 +27,17 @@ struct UpdatesSettingsSection: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                 }
-                SettingToggleRow(
-                    .checkAutomatically,
-                    showDivider: updateManager.isOffline,
-                    isOn: $updateManager.automaticallyChecksForUpdates,
-                    isDisabled: updateManager.isOffline
-                )
-                SettingRow(.updateFrequency, showDivider: true) {
+                SettingRow(
+                    label: "Automatically Check for Updates",
+                    sublabel: "Look for new versions in the background",
+                    showDivider: updateManager.isOffline
+                ) {
+                    Toggle("", isOn: $updateManager.automaticallyChecksForUpdates)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(updateManager.isOffline)
+                }
+                SettingRow(label: "Check Frequency", showDivider: true) {
                     Picker("", selection: $updateManager.updateCheckFrequency) {
                         Text("Daily").tag(UpdateCheckFrequency.daily)
                         Text("Weekly").tag(UpdateCheckFrequency.weekly)
@@ -42,13 +46,17 @@ struct UpdatesSettingsSection: View {
                     .frame(width: 130)
                     .disabled(updateManager.isOffline || !updateManager.automaticallyChecksForUpdates)
                 }
-                SettingToggleRow(
-                    .installAutomatically,
-                    showDivider: true,
-                    isOn: $updateManager.automaticallyDownloadsUpdates,
-                    isDisabled: updateManager.isOffline || !updateManager.automaticallyChecksForUpdates
-                )
-                SettingRow(.checkForUpdates, showDivider: true) {
+                SettingRow(
+                    label: "Automatically Install Updates",
+                    sublabel: "Install updates in the background when available",
+                    showDivider: true
+                ) {
+                    Toggle("", isOn: $updateManager.automaticallyDownloadsUpdates)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .disabled(updateManager.isOffline || !updateManager.automaticallyChecksForUpdates)
+                }
+                SettingRow(label: "Check for Updates", sublabel: "Look for a new version now", showDivider: true) {
                     CheckForUpdatesView(updateManager: updateManager)
                 }
             }

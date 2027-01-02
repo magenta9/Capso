@@ -8,9 +8,6 @@ let package = Package(
     products: [
         .library(name: "SharedKit", targets: ["SharedKit"]),
     ],
-    dependencies: [
-        .package(path: "../CapsoTestSupport"),
-    ],
     targets: [
         .target(
             name: "SharedKit",
@@ -18,7 +15,7 @@ let package = Package(
         ),
         .testTarget(
             name: "SharedKitTests",
-            dependencies: ["SharedKit", "CapsoTestSupport"]
+            dependencies: ["SharedKit"]
         ),
     ]
 )

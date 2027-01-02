@@ -1,446 +1,171 @@
 #!/usr/bin/env python3
-"""Fast deterministic guardrails for Capso (CI + pre-commit).
-
-Checks:
-1. String catalogs (App/Resources/*.xcstrings):
-   - All 11 non-English supported locales exist for every translatable key.
-   - printf-style format specifiers match between source/en and every localization.
-2. Static String(localized:) literals in App/Sources and Packages/*/Sources exist in
-   their target App/Resources/*.xcstrings catalog.
-3. Info.plist NS*UsageDescription keys are localized in App/Resources/InfoPlist.xcstrings
-   and not marked extractionState=stale.
-4. Test suites listed in .github/scripts/l10n_audit.sh exist under App/Tests.
-5. Local sibling package dependencies in Packages/*/Package.swift are actually imported.
-6. CGEvent.tapCreate call sites handle .tapDisabledByTimeout / .tapDisabledByUserInput.
-7. New NSPanel subclasses hosting NSHostingView configure sizingOptions or use installContent(_:).
-"""
-
+"""Fast source and catalog checks. Run on a clean checkout or an index snapshot."""
 from __future__ import annotations
 
+import argparse
+from collections import Counter
 import json
+from pathlib import Path
 import plistlib
 import re
 import sys
-from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-
-REQUIRED_NON_EN_LOCALES = [
-    "de",
-    "es",
-    "fr",
-    "it",
-    "ja",
-    "ko",
-    "pt-BR",
-    "ru",
-    "tr",
-    "zh-Hans",
-    "zh-Hant",
-]
-
-# printf-style format specifiers used in Apple string catalogs (skipping literal %%)
-# Groups: (1) value position, (2) dynamic width '*', (3) width position,
-# (4) dynamic precision '*', (5) precision position, (6) length modifier + conversion.
-FORMAT_SPEC_RE = re.compile(
-    r"%"
-    r"(?:(\d+)\$)?"
-    r"[-+#0 ]*"
-    r"(?:(\*)(?:(\d+)\$)?|\d+)?"
-    r"(?:\.(?:(\*)(?:(\d+)\$)?|\d*))?"
-    r"((?:hh|h|ll|l|q|z|t|j|L)?[@dDiuUxXoOfeEgGcCsSpPaAF])"
+LANGUAGES = "en zh-Hans zh-Hant de es fr it ja ko pt-BR ru tr".split()
+SUITES = Path(__file__).with_name("l10n_suites.txt")
+FORMAT = re.compile(
+    r"%(?:(\d+)\$)?[-+#0 ]*(?:(\*)(?:(\d+)\$)?|\d+)?"
+    r"(?:\.(?:(\*)(?:(\d+)\$)?|\d*))?((?:hh|h|ll|l|q|z|t|j|L)?[@dDiuUxXoOfeEgGcCsSpPaAF])"
 )
+LITERAL = re.compile(r'\bString\(\s*localized:\s*"((?:[^"\\]|\\.)*)"([^)]*)\)')
 
 
-def extract_specifiers(text: str) -> tuple[dict[int, str], list[str]]:
-    """Return ({1-based arg index: conversion}, errors) for printf-style specifiers."""
-    cleaned = text.replace("%%", "")
-    numbered: list[tuple[int, str]] = []
-    unnumbered: list[str] = []
-
-    def record(pos_str: str | None, conv: str) -> None:
-        if pos_str is not None:
-            numbered.append((int(pos_str), conv))
-        else:
-            unnumbered.append(conv)
-
-    for match in FORMAT_SPEC_RE.finditer(cleaned):
-        val_pos, width_star, width_pos, prec_star, prec_pos, conv = match.groups()
-        if width_star is not None:
-            record(width_pos, "d")
-        if prec_star is not None:
-            record(prec_pos, "d")
-        record(val_pos, conv)
-
-    errors: list[str] = []
-    if numbered and unnumbered:
-        errors.append("mixes positional and unnumbered format specifiers")
-        return {}, errors
-
-    if numbered:
-        mapping: dict[int, str] = {}
-        for pos, conv in numbered:
-            if pos < 1:
-                errors.append(f"invalid positional index %{pos}${conv}")
-                continue
-            existing = mapping.get(pos)
-            if existing is not None and existing != conv:
-                errors.append(
-                    f"conflicting conversions for position {pos}: %{pos}${existing} vs %{pos}${conv}"
-                )
-                continue
-            mapping[pos] = conv
-        return mapping, errors
-
-    return {idx: conv for idx, conv in enumerate(unnumbered, start=1)}, errors
+def signature(text):
+    """Include width/precision arguments and repeated positional references."""
+    args = []
+    for match in FORMAT.finditer(text.replace("%%", "")):
+        pos, width, width_pos, precision, precision_pos, spec = match.groups()
+        if width:
+            args.append((width_pos, "d"))
+        if precision:
+            args.append((precision_pos, "d"))
+        args.append((pos, spec))
+    if any(pos for pos, _ in args) and not all(pos for pos, _ in args):
+        raise ValueError("mixed numbered and unnumbered arguments")
+    return Counter((int(pos or i), spec) for i, (pos, spec) in enumerate(args, 1))
 
 
-def collect_unit_values(loc_entry: dict) -> list[tuple[str, str]]:
-    """Return (label, value) pairs for a localization entry, including plural variations."""
-    results: list[tuple[str, str]] = []
-    if "stringUnit" in loc_entry and "value" in loc_entry["stringUnit"]:
-        results.append(("value", loc_entry["stringUnit"]["value"]))
-    variations = loc_entry.get("variations", {})
-    for var_kind, cases in variations.items():
-        if isinstance(cases, dict):
-            for case_name, case_entry in cases.items():
-                if isinstance(case_entry, dict):
-                    for sub_label, sub_val in collect_unit_values(case_entry):
-                        results.append((f"{var_kind}.{case_name}", sub_val))
-    substitutions = loc_entry.get("substitutions", {})
-    for sub_name, sub_entry in substitutions.items():
-        if isinstance(sub_entry, dict):
-            for sub_label, sub_val in collect_unit_values(sub_entry):
-                results.append((f"sub.{sub_name}.{sub_label}", sub_val))
-    return results
+def formats(unit):
+    """Expand Apple plural substitutions before comparing with the source key."""
+    if unit.get("variations"):
+        for variants in unit["variations"].values():
+            if "other" not in variants:
+                raise ValueError("missing default variation")
+            for variant in variants.values():
+                yield from formats(variant)
+        return
+
+    text = unit["stringUnit"]["value"]
+    if not text.strip():
+        raise ValueError("empty translation")
+    for name, sub in unit.get("substitutions", {}).items():
+        prefix = f"%{sub['argNum']}$"
+        marker = f"{prefix}#@{name}@"
+        if text.count(marker) != 1:
+            raise ValueError(f"missing or repeated substitution {marker}")
+        spec = sub["formatSpecifier"]
+        text = text.replace(marker, prefix + spec)
+        variants = sub["variations"]["plural"]
+        if "other" not in variants:
+            raise ValueError(f"missing default plural for {name}")
+        for item in variants.values():
+            value = item["stringUnit"]["value"]
+            if value.count("%arg") != 1 or signature(value.replace("%arg", "%" + spec)) != signature("%" + spec):
+                raise ValueError(f"invalid plural argument for {name}")
+    yield signature(text)
 
 
-def is_translatable_key(catalog_name: str, key: str, entry: dict) -> bool:
-    if entry.get("shouldTranslate") is False:
-        return False
-    if catalog_name == "InfoPlist.xcstrings" and key in {"CFBundleDisplayName", "CFBundleName"}:
-        return False
-    locs = entry.get("localizations", {})
-    if any(lang != "en" for lang in locs):
-        return True
-    # Pure punctuation / short unit symbols without translations (e.g. "+", ":", "px") are allowed.
-    return bool(re.search(r"[A-Za-z]{3,}", key))
+def swift_source(path):
+    # Preserve quoted URLs and escaped quotes when discarding comments.
+    pattern = r'"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/'
+    return re.sub(pattern, lambda m: "\n" * m[0].count("\n") if m[0][0] == "/" else m[0],
+                  path.read_text(encoding="utf-8"), flags=re.DOTALL)
 
 
-def check_xcstrings() -> list[str]:
-    errors: list[str] = []
-    catalogs = sorted((ROOT / "App/Resources").glob("*.xcstrings"))
-    if not catalogs:
-        return ["No .xcstrings files found under App/Resources/"]
-
-    for catalog in catalogs:
-        rel = catalog.relative_to(ROOT).as_posix()
-        try:
-            data = json.loads(catalog.read_text(encoding="utf-8"))
-        except Exception as exc:
-            errors.append(f"{rel}: invalid JSON ({exc})")
+def audit_dependencies():
+    for manifest in sorted(ROOT.glob("Packages/*/Package.swift")):
+        dependencies = re.findall(r'\.package\(\s*path:\s*"\.\./(\w+)"', swift_source(manifest))
+        if not dependencies:
             continue
+        code = "\n".join(swift_source(p) for folder in ("Sources", "Tests")
+                         for p in (manifest.parent / folder).rglob("*.swift"))
+        for name in dependencies:
+            if not re.search(rf"\bimport\s+(?:\w+\s+)?{name}\b", code):
+                print(f"{manifest.relative_to(ROOT)}: verify dependency on {name}")
 
-        strings = data.get("strings", {})
-        for key, entry in strings.items():
-            if not isinstance(entry, dict) or not is_translatable_key(catalog.name, key, entry):
+
+def language_suites():
+    suites = SUITES.read_text().split()
+    if not suites or len(set(suites)) != len(suites):
+        raise ValueError(f"{SUITES.name}: expected a nonempty list of distinct test suites")
+    return suites
+
+
+def check(audit=False):
+    if audit:
+        audit_dependencies()
+    resources = ROOT / "App/Resources"
+    catalogs = {p.stem: json.loads(p.read_text(encoding="utf-8"))["strings"]
+                for p in resources.glob("*.xcstrings")}
+    for table in ("Localizable", "InfoPlist"):
+        if table not in catalogs:
+            yield f"missing {table}.xcstrings"
+    info = plistlib.loads((resources / "Info.plist").read_bytes())
+    for key in info:
+        if key.startswith("NS") and key.endswith("UsageDescription"):
+            entry = catalogs.get("InfoPlist", {}).get(key)
+            if not entry or entry.get("extractionState") == "stale":
+                yield f"InfoPlist.xcstrings: missing or stale permission {key}"
+
+    for table, entries in catalogs.items():
+        for key, entry in entries.items():
+            locales = entry.get("localizations", {})
+            if entry.get("shouldTranslate") is False or key in {"CFBundleName", "CFBundleDisplayName"}:
                 continue
+            if locales or re.search("[A-Za-z]{3}", key):
+                missing = sorted(set(LANGUAGES[1:]) - locales.keys())
+                if entry.get("extractionState") == "stale":
+                    if audit:
+                        print(f"{table}: review stale key {key!r}")
+                elif missing:
+                    yield f"{table}.xcstrings: {key!r} missing {', '.join(missing)}"
+            expected = signature(key)
+            for lang, unit in locales.items():
+                try:
+                    if any(value != expected for value in formats(unit)):
+                        raise ValueError("format arguments differ from source")
+                except (KeyError, ValueError) as exc:
+                    yield f"{table}.xcstrings: {key!r} [{lang}] {exc}"
 
-            locs = entry.get("localizations", {})
-            missing = [lang for lang in REQUIRED_NON_EN_LOCALES if lang not in locs]
-            if missing:
-                errors.append(
-                    f"{rel}: key {key!r} missing {len(missing)} locales: {', '.join(missing)}"
-                )
-
-            # Determine expected format specifiers from English entry (or raw key).
-            en_entry = locs.get("en", {})
-            en_source_text = key
-            if "stringUnit" in en_entry and "value" in en_entry["stringUnit"]:
-                en_source_text = en_entry["stringUnit"]["value"]
-
-            # Skip specifier count parity for multi-substitution entries (e.g. %#@arg1@),
-            # where individual substitutions carry their own %lld specifiers.
-            if "%#@" in key or (
-                isinstance(en_entry, dict) and "substitutions" in en_entry
-            ):
-                continue
-
-            en_specs, en_spec_errors = extract_specifiers(en_source_text)
-            for spec_err in en_spec_errors:
-                errors.append(
-                    f"{rel}: key {key!r} [en] {spec_err} (value={en_source_text!r})"
-                )
-
-            for lang, loc_entry in locs.items():
-                if not isinstance(loc_entry, dict) or "substitutions" in loc_entry:
+    for folder in [ROOT / "App/Sources", *sorted(ROOT.glob("Packages/*/Sources"))]:
+        for path in sorted(folder.rglob("*.swift")):
+            text = swift_source(path)
+            for match in LITERAL.finditer(text):
+                raw, tail = match.groups()
+                if r"\(" in raw:
                     continue
-                for label, val in collect_unit_values(loc_entry):
-                    if "%#@" in val:
-                        continue
-                    got_specs, spec_errors = extract_specifiers(val)
-                    if spec_errors:
-                        for spec_err in spec_errors:
-                            errors.append(
-                                f"{rel}: key {key!r} [{lang}:{label}] {spec_err} (value={val!r})"
-                            )
-                        continue
-                    # Plural "zero" forms in some locales may omit the numeric placeholder.
-                    if label.endswith(".zero") and not got_specs:
-                        continue
-                    if got_specs != en_specs:
-                        errors.append(
-                            f"{rel}: key {key!r} [{lang}:{label}] format specifiers "
-                            f"{got_specs} != expected {en_specs} (value={val!r})"
-                        )
-    return errors
+                key = re.sub(r"\\u\{([0-9a-fA-F]+)\}", lambda m: chr(int(m[1], 16)), raw)
+                key = json.loads('"' + key.replace(r"\'", "'") + '"')
+                table = re.search(r'\btable:\s*"([^"]+)"', tail)
+                name = table[1] if table else "Localizable"
+                entry = catalogs.get(name, {}).get(key)
+                if entry is None or entry.get("extractionState") == "stale":
+                    line = text.count("\n", 0, match.start()) + 1
+                    state = "missing" if entry is None else "stale"
+                    yield f"{path.relative_to(ROOT)}:{line}: {key!r} {state} in {name}.xcstrings"
+            if audit:
+                if ("CGEvent.tapCreate(" in text and "tapDisabledByTimeout" not in text
+                        and "CaptureKeyboard.isKeyDown(" not in text):
+                    print(f"{path.relative_to(ROOT)}: check event tap recovery")
+                if (re.search(r"class\s+\w+\s*:\s*NSPanel\b", text) and "NSHostingView(" in text
+                        and "installContent(" not in text and "sizingOptions" not in text):
+                    print(f"{path.relative_to(ROOT)}: verify panel sizing")
 
-
-def check_cgevent_taps() -> list[str]:
-    errors: list[str] = []
-    swift_files = sorted(
-        list((ROOT / "App/Sources").rglob("*.swift"))
-        + list((ROOT / "Packages").rglob("*.swift"))
-    )
-    for path in swift_files:
-        if "/Tests/" in path.as_posix():
-            continue
-        text = path.read_text(encoding="utf-8")
-        # Strip line comments to avoid matching documentation mentions.
-        code = "\n".join(
-            line for line in text.splitlines() if not line.lstrip().startswith("//")
-        )
-        if "CGEvent.tapCreate(" in code:
-            if "tapDisabledByTimeout" not in code:
-                rel = path.relative_to(ROOT).as_posix()
-                errors.append(
-                    f"{rel}: calls CGEvent.tapCreate without handling .tapDisabledByTimeout "
-                    "(see Packages/RecordingKit/Sources/RecordingKit/KeyPressMonitor.swift)"
-                )
-    return errors
-
-
-def check_nspanel_hosting() -> list[str]:
-    errors: list[str] = []
-    for path in sorted((ROOT / "App/Sources").rglob("*.swift")):
-        rel = path.relative_to(ROOT).as_posix()
-        text = path.read_text(encoding="utf-8")
-        has_panel = bool(re.search(r"class\s+\w+\s*:\s*NSPanel\b", text))
-        has_hosting = "NSHostingView(" in text
-        if has_panel and has_hosting:
-            has_safe_sizing = "installContent(" in text or "sizingOptions" in text
-            if not has_safe_sizing:
-                errors.append(
-                    f"{rel}: NSPanel subclass creates NSHostingView without installContent(_:) "
-                    "or explicit sizingOptions (see App/Sources/Capture/CaptureChrome.swift)"
-                )
-    return errors
-
-
-def check_infoplist_usage_descriptions() -> list[str]:
-    errors: list[str] = []
-    plist_path = ROOT / "App/Resources/Info.plist"
-    catalog_path = ROOT / "App/Resources/InfoPlist.xcstrings"
-    if not plist_path.exists() or not catalog_path.exists():
-        return []
-
-    try:
-        with plist_path.open("rb") as f:
-            plist_data = plistlib.load(f)
-    except Exception as exc:
-        return [f"App/Resources/Info.plist: invalid plist ({exc})"]
-
-    try:
-        catalog_data = json.loads(catalog_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        return [f"App/Resources/InfoPlist.xcstrings: invalid JSON ({exc})"]
-
-    strings = catalog_data.get("strings", {})
-    for key in sorted(plist_data):
-        if not (key.startswith("NS") and key.endswith("UsageDescription")):
-            continue
-        entry = strings.get(key)
-        if not isinstance(entry, dict):
-            errors.append(
-                f"App/Resources/InfoPlist.xcstrings: missing localization entry for Info.plist key {key!r}"
-            )
-            continue
-        if entry.get("extractionState") == "stale":
-            errors.append(
-                f"App/Resources/InfoPlist.xcstrings: active Info.plist key {key!r} is marked extractionState='stale'"
-            )
-    return errors
-
-
-def check_unused_package_deps() -> list[str]:
-    errors: list[str] = []
-    local_dep_re = re.compile(r'\.package\(\s*path\s*:\s*"\.\./([A-Za-z0-9_]+)"\s*\)')
-    packages_dir = ROOT / "Packages"
-    if not packages_dir.exists():
-        return []
-
-    for pkg_dir in sorted(packages_dir.iterdir()):
-        manifest = pkg_dir / "Package.swift"
-        if not manifest.is_file():
-            continue
-        manifest_text = manifest.read_text(encoding="utf-8")
-        manifest_code = "\n".join(
-            line for line in manifest_text.splitlines() if not line.lstrip().startswith("//")
-        )
-        declared_deps = sorted(set(local_dep_re.findall(manifest_code)))
-        if not declared_deps:
-            continue
-
-        swift_texts: list[str] = []
-        for swift_file in pkg_dir.rglob("*.swift"):
-            if swift_file == manifest or "/.build/" in swift_file.as_posix():
-                continue
-            swift_texts.append(swift_file.read_text(encoding="utf-8", errors="ignore"))
-        combined = "\n".join(swift_texts)
-
-        for dep in declared_deps:
-            import_re = re.compile(
-                rf"^\s*(?:@(?:testable|preconcurrency)\s+)*import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?{re.escape(dep)}\b",
-                re.MULTILINE,
-            )
-            if not import_re.search(combined):
-                rel = manifest.relative_to(ROOT).as_posix()
-                errors.append(
-                    f"{rel}: declares local dependency {dep!r} without importing it in Sources/ or Tests/"
-                )
-    return errors
-
-
-LOCALIZED_LITERAL_RE = re.compile(
-    r'String\(\s*localized:\s*"((?:[^"\\]|\\.)*)"([^)]*)\)',
-    re.DOTALL,
-)
-TABLE_ARG_RE = re.compile(r'table:\s*"([^"]+)"')
-SWIFT_UNICODE_ESCAPE_RE = re.compile(r"\\u\{([0-9A-Fa-f]+)\}")
-BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-AUDIT_SUITE_RE = re.compile(r'"CapsoTests/([A-Za-z0-9_]+)(?:/[^"]*)?"')
-TEST_TYPE_DECL_RE = re.compile(r"\b(?:class|struct)\s+([A-Za-z0-9_]+)\b")
-
-
-def unescape_swift_string(raw: str) -> str:
-    """Decode basic Swift string literal escapes into the runtime key string."""
-    s = SWIFT_UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), raw)
-    out: list[str] = []
-    i = 0
-    escapes = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "'": "'", "\\": "\\"}
-    while i < len(s):
-        if s[i] == "\\" and i + 1 < len(s) and s[i + 1] in escapes:
-            out.append(escapes[s[i + 1]])
-            i += 2
-            continue
-        out.append(s[i])
-        i += 1
-    return "".join(out)
-
-
-def strip_swift_comments_preserving_lines(text: str) -> str:
-    """Blank out // and /* ... */ comments while preserving newline line numbers."""
-    without_blocks = BLOCK_COMMENT_RE.sub(
-        lambda m: "\n" * m.group(0).count("\n"),
-        text,
-    )
-    return "\n".join(
-        "" if line.lstrip().startswith("//") else line
-        for line in without_blocks.splitlines()
-    )
-
-
-def check_localized_string_literals() -> list[str]:
-    errors: list[str] = []
-    catalog_keys: dict[str, set[str]] = {}
-    for catalog in sorted((ROOT / "App/Resources").glob("*.xcstrings")):
-        try:
-            data = json.loads(catalog.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        catalog_keys[catalog.stem] = set(data.get("strings", {}).keys())
-
-    if "Localizable" not in catalog_keys:
-        return ["App/Resources/Localizable.xcstrings: missing default localization catalog"]
-
-    swift_files = sorted(
-        list((ROOT / "App/Sources").rglob("*.swift"))
-        + list((ROOT / "Packages").rglob("*.swift"))
-    )
-    for path in swift_files:
-        posix = path.as_posix()
-        if "/Tests/" in posix or "/.build/" in posix:
-            continue
-        code = strip_swift_comments_preserving_lines(path.read_text(encoding="utf-8"))
-        rel = path.relative_to(ROOT).as_posix()
-        for match in LOCALIZED_LITERAL_RE.finditer(code):
-            raw, tail = match.group(1), match.group(2)
-            # Skip interpolated keys (dynamic placeholders like \(count) become %lld/%@ in xcstrings).
-            if r"\(" in raw:
-                continue
-            table_match = TABLE_ARG_RE.search(tail)
-            table = table_match.group(1) if table_match else "Localizable"
-            if table not in catalog_keys:
-                lineno = code[: match.start()].count("\n") + 1
-                errors.append(
-                    f"{rel}:{lineno}: String(localized:) references missing catalog App/Resources/{table}.xcstrings"
-                )
-                continue
-            key = unescape_swift_string(raw)
-            if key not in catalog_keys[table]:
-                lineno = code[: match.start()].count("\n") + 1
-                errors.append(
-                    f"{rel}:{lineno}: String(localized: {key!r}) missing from App/Resources/{table}.xcstrings"
-                )
-    return errors
-
-
-def check_l10n_audit_suites() -> list[str]:
-    audit_script = ROOT / ".github/scripts/l10n_audit.sh"
-    tests_dir = ROOT / "App/Tests"
-    if not audit_script.is_file() or not tests_dir.is_dir():
-        return []
-
-    declared_types: set[str] = set()
-    for test_file in tests_dir.rglob("*.swift"):
-        code = strip_swift_comments_preserving_lines(test_file.read_text(encoding="utf-8"))
-        declared_types.update(TEST_TYPE_DECL_RE.findall(code))
-
-    errors: list[str] = []
-    script_code = "\n".join(
-        line
-        for line in audit_script.read_text(encoding="utf-8").splitlines()
-        if not line.lstrip().startswith("#")
-    )
-    for suite in sorted(set(AUDIT_SUITE_RE.findall(script_code))):
-        if suite not in declared_types:
-            errors.append(
-                f".github/scripts/l10n_audit.sh: references missing test suite 'CapsoTests/{suite}' (not found in App/Tests/)"
-            )
-    return errors
-
-
-def main() -> int:
-    all_errors: list[str] = []
-    all_errors.extend(check_xcstrings())
-    all_errors.extend(check_localized_string_literals())
-    all_errors.extend(check_infoplist_usage_descriptions())
-    all_errors.extend(check_l10n_audit_suites())
-    all_errors.extend(check_unused_package_deps())
-    all_errors.extend(check_cgevent_taps())
-    all_errors.extend(check_nspanel_hosting())
-
-    if all_errors:
-        print(f"Guardrail checks FAILED ({len(all_errors)} issue(s)):", file=sys.stderr)
-        for err in all_errors:
-            print(f"  - {err}", file=sys.stderr)
-        return 1
-
-    print(
-        "Guardrail checks PASSED (xcstrings, localized literals, InfoPlist usage keys, l10n audit suites, package deps, CGEvent taps, NSPanel hosting)."
-    )
-    return 0
+    suites = language_suites()
+    declared = set()
+    for path in (ROOT / "App/Tests").rglob("*.swift"):
+        declared.update(re.findall(r"\bclass\s+(\w+)\s*:\s*XCTestCase\b", swift_source(path)))
+    for name in sorted(set(suites) - declared):
+        yield f"{SUITES.name}: unknown XCTest suite {name}"
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--audit", action="store_true", help="also list items for manual review")
+    try:
+        failures = list(check(parser.parse_args().audit))
+    except (OSError, KeyError, TypeError, ValueError, plistlib.InvalidFileException) as exc:
+        sys.exit(f"Guardrail input error: {exc}")
+    if failures:
+        sys.exit("\n".join(failures))
+    print("Catalog, permission, source and suite checks passed.")

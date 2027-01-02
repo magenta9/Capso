@@ -1,25 +1,7 @@
-## Agent skills
+# Working on Capso
 
-### Issue tracker
-
-Issues and specs live in GitHub Issues (`magenta9/Capso`) via the `gh` CLI. See `docs/agents/issue-tracker.md`.
-
-### Pull requests
-
-Target `magenta9/Capso` (`origin`) only — never open PRs against `lzhgus/Capso` (`upstream`) or call `pull_request_create` (it ignores the fork base). Create via `gh pr create` and link with `link_pull_request`; see `docs/agents/issue-tracker.md`.
-
-### Build & tests
-
-Generate `Capso.xcodeproj` with `xcodegen` and run local Swift/Xcode tests with Xcode `DEVELOPER_DIR` and ad-hoc signing; static guardrails run via `.github/scripts/check_guardrails.py`. See `docs/agents/build-and-test.md`.
-
-### UI & design system
-
-Before changing macOS surfaces, chrome, or Stitch boards, read `.stitch/DESIGN.md`; verify Stitch boards and local HTML prototypes with `scripts/verify_stitch_boards.py`.
-
-### Code review
-
-Apply every rule in `CODING_STANDARDS.md` during diff and PR review.
-
-### Domain docs
-
-Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+- This fork uses [magenta9/Capso](https://github.com/magenta9/Capso) for GitHub Issues and pull requests. Confirm the target remote before writing. Compare upstream changes against [lzhgus/Capso](https://github.com/lzhgus/Capso).
+- Start with [the vocabulary](GLOSSARY.md), [review checklist](CODING_STANDARDS.md) and relevant [architecture decisions](docs/adr/). Keep fork changes small and separable from upstream syncs.
+- Edit `project.yml` and the Swift sources. XcodeGen creates the project. The [build and test guide](docs/agents/build-and-test.md) covers the optional hook, package tests, isolated App tests and language checks.
+- Run `python3 -B .github/scripts/verify.py quick` plus tests for the changed paths. Record failures, skipped cases and hardware constraints. Use synthetic captures and test stores.
+- Preserve the installed app, personal capture library, preferences and cloud credentials during verification. Release signing and distribution are separate operations.

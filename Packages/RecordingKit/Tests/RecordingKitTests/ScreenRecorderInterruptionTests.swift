@@ -1,4 +1,3 @@
-import CapsoTestSupport
 import Testing
 import Foundation
 @testable import RecordingKit
@@ -7,6 +6,26 @@ import Foundation
 @MainActor
 struct ScreenRecorderInterruptionTests {
     private struct StreamStopped: Error {}
+
+    @Test func stopDuringPreparationCancelsOnlyThatStart() {
+        let recorder = ScreenRecorder()
+        recorder.state = .preparing
+        recorder.cancelPreparation()
+        recorder.handleStreamStopped(error: StreamStopped())
+        guard let error = recorder.error, case RecordingError.cancelled = error else {
+            Issue.record("A late stream failure displaced the user's cancellation")
+            return
+        }
+    }
+
+    @Test("A stop during startup prevents activation without trying to finalize an idle writer")
+    func interruptionWhilePreparing() {
+        let recorder = ScreenRecorder()
+        recorder.state = .preparing
+        recorder.onStreamInterrupted = { _ in Issue.record("Startup errors belong to the caller of startRecording") }
+        recorder.handleStreamStopped(error: StreamStopped())
+        #expect(recorder.error is StreamStopped)
+    }
 
     @Test("Stream stop while idle is ignored")
     func streamStopWhileIdleIsIgnored() {
@@ -18,6 +37,18 @@ struct ScreenRecorderInterruptionTests {
 
         #expect(interruptions == 0)
         #expect(recorder.state == .idle)
+    }
+
+    @Test("An encoder failure followed by a stream stop notifies the owner only once")
+    func writerAndStreamStopTogether() {
+        let recorder = ScreenRecorder()
+        recorder.state = .recording
+        var interruptions = 0
+        recorder.onStreamInterrupted = { _ in interruptions += 1 }
+        recorder.handleWriterFailure(StreamStopped())
+        #expect(interruptions == 1)
+        recorder.handleStreamStopped(error: StreamStopped())
+        #expect(interruptions == 1)
     }
 
     @Test("Stream stop while recording notifies the owner once")
@@ -70,32 +101,77 @@ struct ScreenRecorderInterruptionTests {
         recorder.handleStreamStopped(error: StreamStopped())
         #expect(interruptions == 1)
     }
+}
 
-    @Test("Stopping with no captured frames removes the temporary output file")
-    func stopWithNoFramesDeletesTempFile() async throws {
-        try await withTemporaryDirectory(prefix: "capso-empty-stop") { dir in
-            let recorder = ScreenRecorder()
-            let tempFile = dir.url(named: "empty.mov")
-            let config = RecordingConfig(
-                target: .window(windowID: 1), profile: .init(format: .mp4, resolution: .original, fps: 30),
-                captureSystemAudio: false, captureMicrophone: false, showCursor: true
-            )
-            try recorder.writer.setup(outputURL: tempFile, config: config, videoWidth: 160, videoHeight: 120)
-            #expect(FileManager.default.fileExists(atPath: tempFile.path))
+@Suite("Agent recording stop deadlines")
+@MainActor
+struct AgentRecordingStopTests {
+    private let source = AgentRecordingSource(agentName: "Atlas", appName: "Canvas",
+                                               bundleID: "test.canvas", windowTitle: "Drawing")
 
-            recorder.state = .recording
-            recorder.outputFileURL = tempFile
-
-            do {
-                _ = try await recorder.stopRecording()
-                Issue.record("Expected stopRecording to throw noFramesCaptured")
-            } catch RecordingError.noFramesCaptured {
-                // Expected.
-            }
-
-            #expect(!FileManager.default.fileExists(atPath: tempFile.path))
-            #expect(recorder.outputFileURL == nil)
-            #expect(recorder.state == .idle)
+    @Test("No callback from the stream still seals the movie and ignores a late callback")
+    func stopTimeout() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: file)
         }
+        try Data([1]).write(to: file)
+        InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
+        let result = RecordingResult(fileURL: file, duration: 2, format: .video, size: .zero)
+        var late: AgentRecordingStop.Completion?
+        var writes = 0
+        let movie = try await AgentRecordingStop.finish(result, hasFrames: true, limit: .milliseconds(30),
+            defaults: defaults, stopStream: { late = $0 }, finishWriter: { done in
+                writes += 1
+                done(.sealed)
+            })
+        #expect(movie.stopInterrupted)
+        #expect(InterruptedRecording.prepareAgentRecovery(defaults: defaults).map(\.videoURL) == [file])
+        InterruptedRecording.forget(file, defaults: defaults)
+        // The previous stream answers twice, during the next stop and after its writer completes.
+        InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
+        let next = try await AgentRecordingStop.finish(result, hasFrames: true, defaults: defaults,
+            stopStream: { done in late?(false); done(true) }, finishWriter: { $0(.sealed) })
+        late?(true)
+        await Task.yield()
+        #expect(!next.stopInterrupted)
+        #expect(writes == 1)
+    }
+
+    @Test("Writer timeout and writer failure leave recovery intact", arguments: [true, false])
+    func unsealedMovie(missingCallback: Bool) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: file)
+        }
+        try Data([2]).write(to: file)
+        InterruptedRecording.mark(file, agentSource: source, defaults: defaults)
+        let result = RecordingResult(fileURL: file, duration: 2, format: .video, size: .zero)
+        var late: AgentRecordingStop.WriterCompletion?
+        let start = ContinuousClock.now
+        do {
+            _ = try await AgentRecordingStop.finish(result, hasFrames: true, limit: .milliseconds(30),
+                defaults: defaults, stopStream: { _ in }, finishWriter: { done in
+                    late = done
+                    if !missingCallback { done(.unfinished) }
+                })
+            Issue.record("Unsealed movie returned")
+        } catch let error as UnfinishedAgentRecording {
+            #expect(error.fileURL == file)
+        }
+        #expect(ContinuousClock.now - start < .seconds(2))
+        let other = file.appendingPathExtension("next")
+        InterruptedRecording.mark(other, defaults: defaults)
+        late?(.sealed)
+        await Task.yield()
+        #expect(defaults.string(forKey: InterruptedRecording.key) == other.path)
+        #expect(InterruptedRecording.pendingAgentRecordings(defaults: defaults).map(\.videoURL) == [file])
+        #expect(try Data(contentsOf: file) == Data([2]))
     }
 }

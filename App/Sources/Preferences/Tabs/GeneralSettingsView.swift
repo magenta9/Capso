@@ -6,7 +6,7 @@ import KeyboardShortcuts
 import SharedKit
 
 struct GeneralSettingsView: View {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(InterfaceLanguage.self) private var interfaceLanguage
     @Bindable var viewModel: PreferencesViewModel
     let updateManager: UpdateManager?
     @State private var showHideMenuBarConfirmation = false
@@ -31,34 +31,54 @@ struct GeneralSettingsView: View {
             Text("General")
                 .font(.system(size: 20, weight: .bold))
 
-            languageGroup
+            SettingGroup(title: "Language") {
+                SettingCard {
+                    SettingRow(label: "Interface Language") {
+                        Picker("", selection: Binding(
+                            get: { interfaceLanguage.selection },
+                            set: { interfaceLanguage.select($0) }
+                        )) {
+                            Text("System Default").tag(nil as String?)
+                            ForEach(InterfaceLanguage.options, id: \.code) { language in
+                                Text(verbatim: language.name).tag(language.code)
+                            }
+                        }
+                        .frame(width: 220, alignment: .trailing)
+                    }
+                    if interfaceLanguage.requiresRelaunch {
+                        relaunchBanner
+                    }
+                }
+            }
 
             SettingGroup(title: "Startup") {
                 SettingCard {
-                    SettingRow(.launchAtLogin) {
+                    SettingRow(label: "Launch at Login", sublabel: "Start Capso when you log in") {
                         LaunchAtLogin.Toggle { Text("") }
                             .toggleStyle(.switch)
                             .controlSize(.small)
-                            .labelsHidden()
-                            .accessibilityLabel(Text("Launch at Login"))
                     }
-                    SettingToggleRow(
-                        .showMenuBarIcon,
-                        showDivider: true,
-                        isOn: menuBarToggleBinding
-                    )
+                    SettingRow(label: "Show Menu Bar Icon", sublabel: "Hide for a minimalist menu bar — shortcuts still work", showDivider: true) {
+                        Toggle("", isOn: menuBarToggleBinding)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                 }
             }
 
             SettingGroup(title: "Menu Bar Icon Click") {
                 SettingCard {
-                    SettingRow(.menuBarLeftClickAction) {
+                    SettingRow(label: "Left Click", sublabel: "What a click on the menu bar icon does") {
                         MenuBarClickActionPicker(selection: $viewModel.menuBarLeftClickAction)
                     }
-                    SettingRow(.menuBarRightClickAction, showDivider: true) {
+                    SettingRow(
+                        label: "Right Click",
+                        sublabel: "Also applies to Control-click. Option-click always shows the menu.",
+                        showDivider: true
+                    ) {
                         MenuBarClickActionPicker(selection: $viewModel.menuBarRightClickAction)
                     }
-                    SettingRow(.menuBarItems, showDivider: true) {
+                    SettingRow(label: "Menu Bar Items", showDivider: true) {
                         Button("Customize…") {
                             showingMenuBarItems = true
                         }
@@ -70,11 +90,19 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Automation") {
                 SettingCard {
-                    SettingToggleRow(
-                        .automationURLsEnabled,
-                        isOn: $viewModel.automationURLsEnabled
-                    )
-                    SettingRow(.supportedURLs, showDivider: true) {
+                    SettingRow(
+                        label: "Automation URLs",
+                        sublabel: "Allow Alfred, Raycast, Shortcuts, and other apps to trigger captures"
+                    ) {
+                        Toggle("", isOn: $viewModel.automationURLsEnabled)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(
+                        label: "Supported URLs",
+                        sublabel: "View all commands for Raycast, Alfred, and Shortcuts",
+                        showDivider: true
+                    ) {
                         Button("View Commands…") {
                             showingAutomationURLs = true
                         }
@@ -85,42 +113,29 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "Sound") {
                 SettingCard {
-                    SettingToggleRow(
-                        .playShutterSound,
-                        isOn: $viewModel.playShutterSound
-                    )
+                    SettingRow(label: "Shutter Sound", sublabel: "Play sound after capture") {
+                        Toggle("", isOn: $viewModel.playShutterSound)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                 }
             }
 
             SettingGroup(title: "Privacy") {
                 SettingCard {
-                    SettingToggleRow(
-                        .offlineMode,
+                    SettingRow(
+                        label: "Offline Mode",
                         sublabel: viewModel.isOfflineModeManaged
                             ? "Managed by your organization"
-                            : nil,
-                        isOn: $viewModel.offlineMode,
-                        isDisabled: viewModel.isOfflineModeManaged
-                    )
-                    if viewModel.offlineModeRequiresRelaunch {
-                        Divider()
-                            .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
-                        HStack(spacing: 10) {
-                            Image(systemName: "arrow.clockwise.circle")
-                                .font(.system(size: 13))
-                                .foregroundStyle(.secondary)
-                            Text("Restart Capso for this change to take effect")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Relaunch") {
-                                AppDelegate.shared?.relaunchApplication()
-                            }
+                            : "Disable update checks, Cloud Share, and online translation"
+                    ) {
+                        Toggle("", isOn: $viewModel.offlineMode)
+                            .toggleStyle(.switch)
                             .controlSize(.small)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .settingsTarget(.item(.offlineRelaunch))
+                            .disabled(viewModel.isOfflineModeManaged)
+                    }
+                    if viewModel.offlineModeRequiresRelaunch {
+                        relaunchBanner
                     }
                 }
             }
@@ -129,18 +144,38 @@ struct GeneralSettingsView: View {
                 UpdatesSettingsSection(updateManager: updateManager)
             }
 
+            SettingGroup(title: "History") {
+                SettingCard {
+                    SettingRow(label: "Save to History", sublabel: "Keep captures on this Mac, even when you only copy them. Agent access and cloud sharing are separate settings.") {
+                        Toggle("", isOn: $viewModel.historyEnabled)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(label: "Keep History", sublabel: "Older local captures are removed automatically, except those in PDF collections.", showDivider: true) {
+                        Picker("", selection: $viewModel.historyRetention) {
+                            Text("1 Week").tag("oneWeek")
+                            Text("2 Weeks").tag("twoWeeks")
+                            Text("1 Month").tag("oneMonth")
+                            Text("Unlimited").tag("unlimited")
+                        }
+                        .frame(width: 130)
+                    }
+                }
+            }
+
             SettingGroup(title: "Diagnostics") {
                 SettingCard {
-                    SettingToggleRow(
-                        .diagnosticLoggingEnabled,
-                        isOn: $viewModel.diagnosticLoggingEnabled
-                    )
-                    SettingRow(.diagnosticLogs, showDivider: true) {
+                    SettingRow(label: "Diagnostic Logging", sublabel: "Write local troubleshooting logs when enabled") {
+                        Toggle("", isOn: $viewModel.diagnosticLoggingEnabled)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(label: "Diagnostic Logs", sublabel: "Open Capso's local log folder", showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "folder") {
                             openDiagnosticLogs()
                         }
                     }
-                    SettingRow(.crashReports, showDivider: true) {
+                    SettingRow(label: "Crash Reports", sublabel: "Open macOS DiagnosticReports", showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "doc.text.magnifyingglass") {
                             openCrashReports()
                         }
@@ -150,28 +185,28 @@ struct GeneralSettingsView: View {
 
             SettingGroup(title: "About") {
                 SettingCard {
-                    SettingRow(.version) {
+                    SettingRow(label: "Version") {
                         Text(viewModel.appVersion)
                             .font(.system(size: 12))
                             .foregroundStyle(.tertiary)
                             .fontDesign(.monospaced)
                     }
-                    SettingRow(.reportBug, showDivider: true) {
+                    SettingRow(label: "Report a Bug", sublabel: "Found something broken?", showDivider: true) {
                         ExternalLinkButton(title: "Report", icon: "ladybug") {
                             openURL("https://github.com/lzhgus/Capso/issues/new?template=bug_report.yml&labels=bug")
                         }
                     }
-                    SettingRow(.requestFeature, showDivider: true) {
+                    SettingRow(label: "Request a Feature", sublabel: "Have an idea?", showDivider: true) {
                         ExternalLinkButton(title: "Request", icon: "lightbulb") {
                             openURL("https://github.com/lzhgus/Capso/issues/new?template=feature_request.yml&labels=enhancement")
                         }
                     }
-                    SettingRow(.sourceCode, showDivider: true) {
+                    SettingRow(label: "Source Code", sublabel: "View on GitHub", showDivider: true) {
                         ExternalLinkButton(title: "Open", icon: "chevron.left.forwardslash.chevron.right") {
                             openURL("https://github.com/lzhgus/Capso")
                         }
                     }
-                    SettingRow(.followOnX, showDivider: true) {
+                    SettingRow(label: "Follow on X", sublabel: "Updates from @lzhgus", showDivider: true) {
                         ExternalLinkButton(title: "Follow", icon: "at") {
                             openURL("https://x.com/lzhgus")
                         }
@@ -197,40 +232,25 @@ struct GeneralSettingsView: View {
         }
     }
 
-    private var languageGroup: some View {
-        let language = viewModel.interfaceLanguage
-        return SettingGroup(title: "Language") {
-            SettingCard {
-                SettingRow(.interfaceLanguage) {
-                    Picker("Interface Language", selection: Binding(
-                        get: { language.selection },
-                        set: { language.select($0) }
-                    )) {
-                        Text("System Default").tag(nil as String?)
-                        ForEach(InterfaceLanguage.options, id: \.code) { option in
-                            Text(verbatim: option.name).tag(option.code)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 220)
-                }
-                if language.requiresRelaunch {
-                    Label("Restart Capso for this change to take effect", systemImage: "arrow.clockwise.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
-                }
+    @ViewBuilder
+    private var relaunchBanner: some View {
+        Divider()
+            .background(Color.white.opacity(0.06))
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+            Text("Restart Capso for this change to take effect")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Relaunch") {
+                AppDelegate.shared?.relaunchApplication()
             }
+            .controlSize(.small)
         }
-        .onAppear { language.refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
-            language.refresh()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)) { _ in
-            language.refresh()
-        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
     }
 
     private var hideMenuBarMessage: String {
@@ -263,27 +283,14 @@ struct GeneralSettingsView: View {
     }
 }
 
-struct MenuBarClickActionPicker: View {
-    /// The retired library click action still falls back to the menu. Recent
-    /// screenshots have a separate, configurable item in that menu.
-    static let configurableActions: [MenuBarClickAction] = MenuBarClickAction.allCases.filter {
-        $0 != .showMenu && $0 != .screenshotHistory
-    }
-
+private struct MenuBarClickActionPicker: View {
     @Binding var selection: MenuBarClickAction
 
-    private var sanitizedSelection: Binding<MenuBarClickAction> {
-        Binding(
-            get: { selection == .screenshotHistory ? .showMenu : selection },
-            set: { selection = $0 }
-        )
-    }
-
     var body: some View {
-        Picker("", selection: sanitizedSelection) {
+        Picker("", selection: $selection) {
             Text(MenuBarClickAction.showMenu.localizedTitle).tag(MenuBarClickAction.showMenu)
             Divider()
-            ForEach(Self.configurableActions, id: \.self) { action in
+            ForEach(MenuBarClickAction.allCases.filter { $0 != .showMenu }, id: \.self) { action in
                 Text(action.localizedTitle).tag(action)
             }
         }

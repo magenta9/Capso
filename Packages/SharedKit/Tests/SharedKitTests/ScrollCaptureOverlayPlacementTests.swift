@@ -69,21 +69,8 @@ struct ScrollCaptureOverlayPlacementTests {
         #expect(frame.maxX <= visibleFrame.maxX)
     }
 
-    @Test("Subtitle controls avoid the bottom of a full-height video but prefer empty space outside it")
-    func subtitleControlsAvoidSubtitles() {
-        let full = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: visibleFrame, visibleFrame: visibleFrame, preferTopInside: true
-        )
-        #expect(full.maxY == visibleFrame.maxY - ScrollCaptureOverlayPlacement.defaultMargin)
-        let selection = visibleFrame.insetBy(dx: 120, dy: 110)
-        let windowed = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: selection, visibleFrame: visibleFrame, preferTopInside: true
-        )
-        #expect(windowed.maxY < selection.minY)
-    }
-
-    @Test("Preview prefers the right side of the selection at 252pt width")
-    func previewPrefersRight() {
+    @Test("Preview prefers the left side of the selection")
+    func previewPrefersLeft() {
         let selection = CGRect(x: 400, y: 200, width: 600, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
@@ -91,46 +78,25 @@ struct ScrollCaptureOverlayPlacementTests {
             visibleFrame: visibleFrame
         )
 
-        #expect(frame == CGRect(x: 1_012, y: 250, width: 252, height: 400))
+        #expect(frame == CGRect(x: 208, y: 250, width: 180, height: 400))
     }
 
-    @Test("Preview falls back to the left when the right side is blocked")
-    func previewFallsBackToLeft() {
-        let selection = CGRect(x: 800, y: 200, width: 600, height: 500)
+    @Test("Preview falls back to the right when the left side is blocked")
+    func previewFallsBackToRight() {
+        let selection = CGRect(x: 20, y: 200, width: 600, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
             selectionRect: selection,
             visibleFrame: visibleFrame
         )
 
-        #expect(frame?.origin.x == 536)
-        #expect(frame?.width == 252)
+        #expect(frame?.origin.x == 632)
+        #expect(frame?.width == 180)
     }
 
-    @Test("Preview clamps to 240pt on narrow displays or tight side margins before collapsing")
-    func previewClampsTo240OnNarrowSpaceAndDisplay() {
-        // Tight right gap of exactly 240pt on a 1440px display clamps 252 -> 240 on the right.
-        let tightRightSelection = CGRect(x: 100, y: 200, width: 1_080, height: 500)
-        let clampedRight = ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: tightRightSelection,
-            visibleFrame: visibleFrame
-        )
-        #expect(clampedRight == CGRect(x: 1_192, y: 250, width: 240, height: 400))
-
-        // Narrow display (< 1280pt wide) uses 240pt width even with spare side margin.
-        let narrowDisplay = CGRect(x: 0, y: 70, width: 1_100, height: 700)
-        let narrowSelection = CGRect(x: 100, y: 150, width: 500, height: 400)
-        let narrowPreview = ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: narrowSelection,
-            visibleFrame: narrowDisplay
-        )
-        #expect(narrowPreview?.origin.x == 612)
-        #expect(narrowPreview?.width == 240)
-    }
-
-    @Test("Preview auto-collapses to nil when neither side fits 240pt")
+    @Test("Preview is omitted when neither side fits")
     func previewOmittedWhenNoSideFits() {
-        let selection = CGRect(x: 120, y: 200, width: 1_160, height: 500)
+        let selection = CGRect(x: 8, y: 200, width: 1_424, height: 500)
 
         let frame = ScrollCaptureOverlayPlacement.previewFrame(
             selectionRect: selection,
@@ -138,111 +104,5 @@ struct ScrollCaptureOverlayPlacementTests {
         )
 
         #expect(frame == nil)
-    }
-
-    @Test("The preview beside a short selection clears the controls above or below it", arguments: [85, 360])
-    func shortSelection(y: Int) throws {
-        let selection = CGRect(x: 620, y: y, width: 120, height: 48)
-        let controls = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: selection, visibleFrame: visibleFrame,
-            controlsSize: CGSize(width: 600, height: 70)
-        )
-        let preview = try #require(ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: selection, visibleFrame: visibleFrame, avoiding: controls, minimumHeight: 216
-        ))
-        #expect(preview.height == 216)
-        #expect(visibleFrame.contains(preview))
-        #expect(!preview.intersects(controls))
-        #expect(!preview.intersects(selection))
-    }
-
-    @Test("Opt-in preview fits on a small secondary display at 240pt width", arguments: [true, false])
-    func fullScreenPreview(preferTop: Bool) throws {
-        let screen = CGRect(x: -480, y: -180, width: 480, height: 350)
-        let controls = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: screen, visibleFrame: screen,
-            controlsSize: CGSize(width: 420, height: 70), preferTopInside: preferTop
-        )
-        let preview = try #require(ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: screen, visibleFrame: screen, avoiding: controls, allowInset: true
-        ))
-        #expect(screen.contains(preview))
-        #expect(preview.width == 240)
-        #expect(preview.height == 252)
-        #expect(!preview.intersects(controls))
-    }
-
-    @Test("The preview stays hidden when the controls use all available space")
-    func noPreviewSpace() {
-        #expect(ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: visibleFrame, visibleFrame: visibleFrame, avoiding: visibleFrame, allowInset: true
-        ) == nil)
-        #expect(ScrollCaptureOverlayPlacement.previewFrame(
-            selectionRect: .zero, visibleFrame: .zero, allowInset: true
-        ) == nil)
-    }
-
-    @Test("Leading alignment pins controls minX to selection minX across width changes and clamps at screen edges")
-    func controlsLeadingAlignmentMatchesSelectionMinX() {
-        let selection = CGRect(x: 240, y: 300, width: 640, height: 360)
-        let readyFrame = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: selection,
-            visibleFrame: visibleFrame,
-            controlsSize: CGSize(width: 440, height: 44),
-            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-            horizontalAlignment: .leading
-        )
-        let capturingFrame = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: selection,
-            visibleFrame: visibleFrame,
-            controlsSize: CGSize(width: 360, height: 44),
-            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-            horizontalAlignment: .leading
-        )
-
-        #expect(readyFrame.minX == selection.minX)
-        #expect(capturingFrame.minX == selection.minX)
-        #expect(readyFrame.maxY == selection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
-        #expect(capturingFrame.maxY == readyFrame.maxY)
-
-        let rightEdgeSelection = CGRect(x: 1_200, y: 300, width: 200, height: 300)
-        let clamped = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: rightEdgeSelection,
-            visibleFrame: visibleFrame,
-            controlsSize: CGSize(width: 440, height: 44),
-            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-            horizontalAlignment: .leading
-        )
-        #expect(clamped.maxX == visibleFrame.maxX - ScrollCaptureOverlayPlacement.unifiedDockMargin)
-    }
-
-    @Test("Unified dock decision height flips above across the 66-117pt below-selection band to match Still")
-    func unifiedDockDecisionHeightMatchesStillIn66To117ptBand() {
-        let dockSize = CGSize(width: 440, height: 44)
-        for belowSpace: CGFloat in [66, 90, 117] {
-            let selection = CGRect(x: 240, y: visibleFrame.minY + belowSpace, width: 640, height: 320)
-            let frame = ScrollCaptureOverlayPlacement.controlsFrame(
-                selectionRect: selection,
-                visibleFrame: visibleFrame,
-                controlsSize: dockSize,
-                margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-                horizontalAlignment: .leading,
-                verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
-            )
-            #expect(frame.minY == selection.maxY + ScrollCaptureOverlayPlacement.defaultControlsGap)
-            #expect(frame.minX == selection.minX)
-        }
-
-        let belowThresholdSelection = CGRect(x: 240, y: visibleFrame.minY + 118, width: 640, height: 320)
-        let belowFrame = ScrollCaptureOverlayPlacement.controlsFrame(
-            selectionRect: belowThresholdSelection,
-            visibleFrame: visibleFrame,
-            controlsSize: dockSize,
-            margin: ScrollCaptureOverlayPlacement.unifiedDockMargin,
-            horizontalAlignment: .leading,
-            verticalDecisionHeight: ScrollCaptureOverlayPlacement.unifiedDockDecisionHeight
-        )
-        #expect(belowFrame.maxY == belowThresholdSelection.minY - ScrollCaptureOverlayPlacement.defaultControlsGap)
-        #expect(belowFrame.minX == belowThresholdSelection.minX)
     }
 }

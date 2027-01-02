@@ -16,24 +16,18 @@ public enum ImagePixelScale {
 
     /// The scale an image file declares through its DPI, or 1 when it declares none.
     public static func ofImageFile(at url: URL) -> CGFloat {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return 1 }
-        return ofImageSource(source)
-    }
-
-    static func ofImageSource(_ source: CGImageSource) -> CGFloat {
-        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let dpi = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue else {
             return 1
         }
-        let scale = normalized(CGFloat(dpi) / standardDPI)
-        return scale.isFinite && scale > 0 ? scale : 1
+        return normalized(CGFloat(dpi) / standardDPI)
     }
 
     /// Rounds away float noise and falls back to 1 for anything unusable.
     public static func normalized(_ scale: CGFloat) -> CGFloat {
+        guard scale.isFinite, scale > 0 else { return 1 }
         let rounded = (scale * 100).rounded() / 100
-        // Cache keys must stay stable when rounded again, even at the limits of CGFloat precision.
-        guard rounded.isFinite, rounded > 0, rounded.ulp < 0.005 else { return 1 }
         return abs(rounded - 1) < 0.01 ? 1 : rounded
     }
 

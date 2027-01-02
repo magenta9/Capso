@@ -24,35 +24,12 @@ public enum DiskSpace {
 
     /// Free space on whichever is fuller: the volume a recording is written to,
     /// or the one it is exported to afterwards.
+    @MainActor
     public static func availableBytesForRecording(
         exportingTo exportDirectory: URL?,
-        availableBytes: @escaping @Sendable (URL) -> Int64? = availableBytes(at:)
-    ) async -> Int64? {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: minimumAvailableBytes(
-                    recordingDirectory: ScreenRecorder.recordingDirectory,
-                    exportDirectory: exportDirectory,
-                    availableBytes: availableBytes
-                ))
-            }
-        }
-    }
-
-    /// Recheck the frozen automatic-save destination after the writer finishes.
-    public static func availableBytesForExport(
-        at directory: URL,
-        availableBytes: @escaping @Sendable (URL) -> Int64? = availableBytes(at:)
-    ) async -> Int64? {
-        await Task.detached(priority: .userInitiated) { availableBytes(directory) }.value
-    }
-
-    static func minimumAvailableBytes(
-        recordingDirectory: URL,
-        exportDirectory: URL?,
-        availableBytes: (URL) -> Int64?
+        availableBytes: (URL) -> Int64? = availableBytes(at:)
     ) -> Int64? {
-        [exportDirectory, recordingDirectory]
+        [exportDirectory, ScreenRecorder.recordingDirectory]
             .compactMap { $0 }
             .compactMap(availableBytes)
             .min()

@@ -1,39 +1,71 @@
 import Foundation
 import CoreGraphics
-import os
 
 // MARK: - Enums
 
-public enum ScreenshotFormat: String, CaseIterable, Sendable { case png, jpeg }
-public enum ScreenshotClipboardFormat: String, CaseIterable, Sendable { case png, jpeg, tiff }
-public enum ScreenshotClipboardContent: String, CaseIterable, Sendable { case image, filePath }
-public enum SelectionSnappingMode: String, CaseIterable, Sendable { case off, windows, windowsAndContent }
+public enum ScreenshotFormat: String, CaseIterable, Sendable {
+    case png
+    case jpeg
+}
+
+public enum ScreenshotClipboardFormat: String, CaseIterable, Sendable {
+    case png
+    case jpeg
+    case tiff
+}
+
+public enum ScreenshotClipboardContent: String, CaseIterable, Sendable {
+    case image
+    case filePath
+}
+
+public enum OCRResultMode: String, CaseIterable, Sendable {
+    case copy, review, visual
+}
+
+public enum SelectionSnappingMode: String, CaseIterable, Sendable {
+    case off, windows, windowsAndContent
+}
 
 /// The still-image format screenshots are written in.
 public enum ScreenshotOutputFormat: String, CaseIterable, Sendable {
-    case png, jpeg, heic
+    case png
+    case jpeg
+    case heic
 
     public static let qualityPercentRange: ClosedRange<Int> = 30...100
 
     public init?(_ fileFormat: FileFormat) {
         switch fileFormat {
-        case .png: self = .png
-        case .jpeg: self = .jpeg
-        case .heic: self = .heic
-        case .mp4, .gif, .mov: return nil
+        case .png:
+            self = .png
+        case .jpeg:
+            self = .jpeg
+        case .heic:
+            self = .heic
+        case .mp4, .gif, .mov:
+            return nil
         }
     }
 
     public var fileFormat: FileFormat {
         switch self {
-        case .png: .png
-        case .jpeg: .jpeg
-        case .heic: .heic
+        case .png:
+            return .png
+        case .jpeg:
+            return .jpeg
+        case .heic:
+            return .heic
         }
     }
 
-    public var isLossy: Bool { self != .png }
-    public var mimeType: String { fileFormat.contentType.preferredMIMEType ?? "image/png" }
+    public var isLossy: Bool {
+        self != .png
+    }
+
+    public var mimeType: String {
+        fileFormat.contentType.preferredMIMEType ?? "image/png"
+    }
 
     /// False when this Mac has no encoder for the format, as on Intel models lacking HEVC.
     public var isAvailable: Bool {
@@ -55,23 +87,64 @@ public struct ScreenshotOutputOptions: Equatable, Sendable {
 /// Superseded by `ScreenshotOutputFormat` plus a quality percentage; retained to migrate
 /// defaults written by 1.0.1 and earlier and kept in sync for downgrade compatibility.
 public enum ScreenshotOutputPreset: String, CaseIterable, Sendable {
-    case losslessPNG, standardJPEG, compactJPEG
+    case losslessPNG
+    case standardJPEG
+    case compactJPEG
 
-    public var fileFormat: FileFormat { self == .losslessPNG ? .png : .jpeg }
-    public var jpegQuality: Double? {
+    public var fileFormat: FileFormat {
         switch self {
-        case .losslessPNG: nil
-        case .standardJPEG: 0.85
-        case .compactJPEG: 0.70
+        case .losslessPNG:
+            return .png
+        case .standardJPEG, .compactJPEG:
+            return .jpeg
         }
     }
-    var outputFormat: ScreenshotOutputFormat { self == .losslessPNG ? .png : .jpeg }
-    var qualityPercent: Int { self == .compactJPEG ? 70 : 85 }
+
+    public var jpegQuality: Double? {
+        switch self {
+        case .losslessPNG:
+            return nil
+        case .standardJPEG:
+            return 0.85
+        case .compactJPEG:
+            return 0.70
+        }
+    }
+
+    var outputFormat: ScreenshotOutputFormat {
+        switch self {
+        case .losslessPNG:
+            return .png
+        case .standardJPEG, .compactJPEG:
+            return .jpeg
+        }
+    }
+
+    var qualityPercent: Int {
+        switch self {
+        case .losslessPNG, .standardJPEG:
+            return 85
+        case .compactJPEG:
+            return 70
+        }
+    }
 }
 
-public enum QuickAccessCardSize: String, CaseIterable, Sendable { case small, `default` }
-public enum QuickAccessPosition: String, CaseIterable, Sendable { case bottomLeft, centerScreen, bottomRight }
-public enum RecordingFormat: String, CaseIterable, Sendable { case mp4, gif }
+public enum QuickAccessCardSize: String, CaseIterable, Sendable {
+    case small
+    case `default`
+}
+
+public enum QuickAccessPosition: String, CaseIterable, Sendable {
+    case bottomLeft
+    case centerScreen
+    case bottomRight
+}
+
+public enum RecordingFormat: String, CaseIterable, Codable, Sendable {
+    case mp4
+    case gif
+}
 
 /// What Save does when annotating a file opened from disk (vs. a fresh capture).
 public enum OpenedImageSaveBehavior: String, CaseIterable, Sendable {
@@ -83,44 +156,122 @@ public enum OpenedImageSaveBehavior: String, CaseIterable, Sendable {
     case copy
 }
 
-public enum TranslationCardPosition: String, CaseIterable, Sendable { case belowSelection, centerScreen, rememberLast }
-public enum TranslationAutoDismiss: String, CaseIterable, Sendable { case manual, clickOutside, afterDelay }
+public enum TranslationCardPosition: String, CaseIterable, Sendable {
+    case belowSelection
+    case centerScreen
+    case rememberLast
+}
+
+public enum TranslationAutoDismiss: String, CaseIterable, Sendable {
+    case manual
+    case clickOutside
+    case afterDelay
+}
 
 public enum TranslationProviderKind: String, CaseIterable, Sendable {
-    case apple, openAICompatible, deepSeek, openRouter, deepL, googleCloud, custom
+    case apple
+    case openAICompatible
+    case deepSeek
+    case openRouter
+    case deepL
+    case googleCloud
+    case custom
 
-    public var displayName: String { descriptor.displayName }
-    public var defaultEndpoint: String { descriptor.defaultEndpoint }
-    public var defaultModel: String { descriptor.defaultModel }
-    public var requiresAPIKey: Bool { descriptor.showsAPIKey }
-    public var supportsModel: Bool { descriptor.supportsModel }
-    public var supportsEndpoint: Bool { descriptor.supportsEndpoint }
-    public var supportsStreaming: Bool { descriptor.supportsStreaming }
-    public var connectionSummary: String { descriptor.connectionSummary }
+    public var displayName: String {
+        descriptor.displayName
+    }
 
-    /// DeepL uses an empty default until its API key determines the plan.
-    public func resolvedEndpoint(_ configured: String) -> String {
-        guard supportsEndpoint else { return "" }
-        let endpoint = configured.trimmingCharacters(in: .whitespacesAndNewlines)
-        return endpoint.isEmpty ? defaultEndpoint : endpoint
+    public var defaultEndpoint: String {
+        descriptor.defaultEndpoint
+    }
+
+    public var defaultModel: String {
+        descriptor.defaultModel
+    }
+
+    public var requiresAPIKey: Bool {
+        descriptor.showsAPIKey
+    }
+
+    public var supportsModel: Bool {
+        descriptor.supportsModel
+    }
+
+    public var supportsEndpoint: Bool {
+        descriptor.supportsEndpoint
+    }
+
+    public var supportsStreaming: Bool {
+        descriptor.supportsStreaming
+    }
+
+    public var connectionSummary: String {
+        descriptor.connectionSummary
     }
 
     private var descriptor: TranslationProviderDescriptor {
         switch self {
         case .apple:
-            .init(displayName: "Apple Translation", connectionSummary: "On-device · High-fidelity when available")
+            return TranslationProviderDescriptor(
+                displayName: "Apple Translation",
+                connectionSummary: "On-device · High-fidelity when available"
+            )
         case .openAICompatible:
-            .init(displayName: "OpenAI", defaultEndpoint: "https://api.openai.com/v1/chat/completions", defaultModel: "gpt-4o-mini", showsAPIKey: true, supportsModel: true, supportsEndpoint: true, supportsStreaming: true, connectionSummary: "Cloud API · Streaming")
+            return TranslationProviderDescriptor(
+                displayName: "OpenAI",
+                defaultEndpoint: "https://api.openai.com/v1/chat/completions",
+                defaultModel: "gpt-4o-mini",
+                showsAPIKey: true,
+                supportsModel: true,
+                supportsEndpoint: true,
+                supportsStreaming: true,
+                connectionSummary: "Cloud API · Streaming"
+            )
         case .deepSeek:
-            .init(displayName: "DeepSeek", defaultEndpoint: "https://api.deepseek.com/chat/completions", defaultModel: "deepseek-v4-flash", showsAPIKey: true, supportsModel: true, supportsEndpoint: true, supportsStreaming: true, connectionSummary: "Cloud API · Streaming")
+            return TranslationProviderDescriptor(
+                displayName: "DeepSeek",
+                defaultEndpoint: "https://api.deepseek.com/chat/completions",
+                defaultModel: "deepseek-v4-flash",
+                showsAPIKey: true,
+                supportsModel: true,
+                supportsEndpoint: true,
+                supportsStreaming: true,
+                connectionSummary: "Cloud API · Streaming"
+            )
         case .openRouter:
-            .init(displayName: "OpenRouter", defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions", defaultModel: "openrouter/auto", showsAPIKey: true, supportsModel: true, supportsEndpoint: true, supportsStreaming: true, connectionSummary: "Cloud API · Streaming")
+            return TranslationProviderDescriptor(
+                displayName: "OpenRouter",
+                defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+                defaultModel: "openrouter/auto",
+                showsAPIKey: true,
+                supportsModel: true,
+                supportsEndpoint: true,
+                supportsStreaming: true,
+                connectionSummary: "Cloud API · Streaming"
+            )
         case .deepL:
-            .init(displayName: "DeepL", showsAPIKey: true, supportsEndpoint: true, connectionSummary: "Cloud API · Complete response")
+            return TranslationProviderDescriptor(
+                displayName: "DeepL",
+                showsAPIKey: true,
+                supportsEndpoint: true,
+                connectionSummary: "Cloud API · Complete response"
+            )
         case .googleCloud:
-            .init(displayName: "Google Cloud", defaultEndpoint: "https://translation.googleapis.com/language/translate/v2", showsAPIKey: true, supportsEndpoint: true, connectionSummary: "Cloud API · Complete response")
+            return TranslationProviderDescriptor(
+                displayName: "Google Cloud",
+                defaultEndpoint: "https://translation.googleapis.com/language/translate/v2",
+                showsAPIKey: true,
+                supportsEndpoint: true,
+                connectionSummary: "Cloud API · Complete response"
+            )
         case .custom:
-            .init(displayName: "Custom", showsAPIKey: true, supportsModel: true, supportsEndpoint: true, connectionSummary: "Configured endpoint · Complete response")
+            return TranslationProviderDescriptor(
+                displayName: "Custom",
+                showsAPIKey: true,
+                supportsModel: true,
+                supportsEndpoint: true,
+                connectionSummary: "Configured endpoint · Complete response"
+            )
         }
     }
 }
@@ -136,234 +287,136 @@ private struct TranslationProviderDescriptor {
     let connectionSummary: String
 }
 
-public enum ExportQuality: String, CaseIterable, Sendable { case maximum, social, web }
+public enum ExportQuality: String, CaseIterable, Sendable {
+    case maximum
+    case social
+    case web
+}
+
+public enum VideoCodec: String, CaseIterable, Sendable {
+    case h264
+    case hevc
+
+    public var displayName: String {
+        switch self {
+        case .h264: "H.264"
+        case .hevc: "HEVC (H.265)"
+        }
+    }
+}
 
 public enum CameraShape: String, CaseIterable, Sendable {
-    case circle, square, landscape, portrait
+    case circle
+    case square     // 1:1 with rounded corners
+    case landscape  // 16:9
+    case portrait   // 9:16
 
     /// Aspect ratio (width / height) for this shape.
     public var aspectRatio: CGFloat {
         switch self {
-        case .circle, .square: 1.0
-        case .landscape: 16.0 / 9.0
-        case .portrait: 9.0 / 16.0
+        case .circle, .square: return 1.0
+        case .landscape: return 16.0 / 9.0
+        case .portrait: return 9.0 / 16.0
         }
     }
 }
 
 /// The most recent capture, persisted so the user can replay it via the
-/// "Capture Previous Area" global shortcut (window mode intentionally excluded).
+/// "Capture Previous Area" global shortcut. Each case carries the
+/// `CGDirectDisplayID` of the display the capture targeted.
+///
+/// Window mode is intentionally excluded. A saved `CGWindowID` is fragile:
+/// the underlying window can move (Stage Manager, full-screen toggle,
+/// virtual desktop), be reassigned to a different window after close, or
+/// have its rendered size changed by the system out from under us. Replay
+/// would silently produce a result that doesn't match the original capture.
+/// Replay is limited to area and fullscreen, which are anchored to display
+/// geometry rather than to a particular live window instance.
 public enum StoredCaptureSelection: Codable, Sendable, Equatable {
     case area(x: Double, y: Double, width: Double, height: Double, screenID: UInt32)
     case fullscreen(screenID: UInt32)
 
     /// Convenience constructor flattening a `CGRect` into the case's fields.
     public static func area(rect: CGRect, screenID: UInt32) -> StoredCaptureSelection {
-        .area(x: Double(rect.origin.x), y: Double(rect.origin.y), width: Double(rect.size.width), height: Double(rect.size.height), screenID: screenID)
+        .area(
+            x: Double(rect.origin.x),
+            y: Double(rect.origin.y),
+            width: Double(rect.size.width),
+            height: Double(rect.size.height),
+            screenID: screenID
+        )
     }
 }
 
 public enum CameraSize: String, CaseIterable, Sendable {
-    case small, medium, large
+    case small   // 100pt shorter dimension
+    case medium  // 150pt
+    case large   // 220pt
 
     /// Length of the shorter dimension in points.
     public var shorterDimension: CGFloat {
         switch self {
-        case .small: 100
-        case .medium: 150
-        case .large: 220
+        case .small: return 100
+        case .medium: return 150
+        case .large: return 220
         }
     }
 }
 
 // MARK: - AppSettings
 
-/// Holds every user-configurable setting with sensible defaults backed by `UserDefaults`.
+/// Holds every user-configurable setting with sensible defaults.
+/// Backed by `UserDefaults` so all settings are persisted automatically.
+/// Pass a custom `UserDefaults` suite (e.g. `UserDefaults(suiteName: "test")`) in tests
+/// to avoid polluting real user preferences.
 public final class AppSettings: @unchecked Sendable {
     private let defaults: UserDefaults
 
-    /// Thread-safe, notification-invalidated decode cache for JSON-encoded `Codable`
-    /// preferences (`CFPreferences` already caches primitives in-process).
-    private struct CachedOptional: Sendable { let value: (any Sendable)? }
-    private struct CodableCacheState: Sendable {
-        var generation: UInt64 = 0
-        var entries: [String: CachedOptional] = [:]
-        mutating func invalidateAll() { generation &+= 1; entries.removeAll(keepingCapacity: true) }
-        mutating func invalidate(_ key: String) { generation &+= 1; entries.removeValue(forKey: key) }
-    }
-
-    private static let defaultDesktopURL: URL =
-        FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first!
-
-    private let codableCache = OSAllocatedUnfairLock(initialState: CodableCacheState())
-    private nonisolated(unsafe) let defaultsChangeObserver: NSObjectProtocol
-
-    @propertyWrapper
-    public struct Setting<Value: Sendable>: Sendable {
-        private let key: String
-        private let defaultValue: Value
-        private let range: ClosedRange<Int>?
-        private let notification: Notification.Name?
-        private let read: @Sendable (AppSettings, Self) -> Value
-        private let write: @Sendable (AppSettings, Self, Value) -> Void
-
-        @available(*, unavailable, message: "Use on AppSettings instance properties")
-        public var wrappedValue: Value {
-            get { fatalError() }
-            set { fatalError() }
-        }
-
-        public static subscript(
-            _enclosingInstance instance: AppSettings,
-            wrapped wrappedKeyPath: ReferenceWritableKeyPath<AppSettings, Value>,
-            storage storageKeyPath: ReferenceWritableKeyPath<AppSettings, Self>
-        ) -> Value {
-            get { let s = instance[keyPath: storageKeyPath]; return s.read(instance, s) }
-            set { let s = instance[keyPath: storageKeyPath]; s.write(instance, s, newValue) }
-        }
-
-        private init(
-            _ key: String,
-            default defaultValue: Value,
-            range: ClosedRange<Int>? = nil,
-            notify notification: Notification.Name? = nil,
-            read: @escaping @Sendable (AppSettings, Self) -> Value,
-            write: @escaping @Sendable (AppSettings, Self, Value) -> Void
-        ) {
-            self.key = key; self.defaultValue = defaultValue
-            self.range = range; self.notification = notification
-            self.read = read; self.write = write
-        }
-
-        private static func boolWriter(notify: Notification.Name?) -> @Sendable (AppSettings, Self, Bool) -> Void where Value == Bool {
-            if notify != nil {
-                return { s, p, v in
-                    guard p.read(s, p) != v else { return }
-                    s.defaults.set(v, forKey: p.key)
-                    if let name = p.notification { NotificationCenter.default.post(name: name, object: s) }
-                }
-            }
-            return { s, p, v in s.defaults.set(v, forKey: p.key) }
-        }
-
-        init(_ key: String, default defaultValue: Bool, notify: Notification.Name? = nil) where Value == Bool {
-            self.init(
-                key, default: defaultValue, notify: notify,
-                read: { s, p in s.defaults.object(forKey: p.key) as? Bool ?? p.defaultValue },
-                write: Self.boolWriter(notify: notify)
-            )
-        }
-
-        init(coerced key: String, notify: Notification.Name? = nil) where Value == Bool {
-            self.init(
-                key, default: false, notify: notify,
-                read: { s, p in s.defaults.bool(forKey: p.key) },
-                write: Self.boolWriter(notify: notify)
-            )
-        }
-
-        init(_ key: String, default defaultValue: Int, range: ClosedRange<Int>? = nil) where Value == Int {
-            let clamp: @Sendable (Int, ClosedRange<Int>?) -> Int = { v, r in
-                guard let r else { return v }
-                return min(max(v, r.lowerBound), r.upperBound)
-            }
-            self.init(
-                key, default: defaultValue, range: range,
-                read: { s, p in clamp(s.defaults.object(forKey: p.key) as? Int ?? p.defaultValue, p.range) },
-                write: { s, p, v in s.defaults.set(clamp(v, p.range), forKey: p.key) }
-            )
-        }
-
-        init(_ key: String, default defaultValue: Double, range: ClosedRange<Double>? = nil) where Value == Double {
-            let clamp: @Sendable (Double) -> Double = { v in
-                guard let range else { return v }
-                guard v.isFinite else { return defaultValue }
-                return min(max(v, range.lowerBound), range.upperBound)
-            }
-            self.init(
-                key, default: defaultValue,
-                read: { s, p in clamp(s.defaults.object(forKey: p.key) as? Double ?? p.defaultValue) },
-                write: { s, p, v in s.defaults.set(clamp(v), forKey: p.key) }
-            )
-        }
-
-        init(_ key: String) where Value == Double? {
-            self.init(
-                key, default: nil,
-                read: { s, p in s.defaults.object(forKey: p.key) != nil ? s.defaults.double(forKey: p.key) : nil },
-                write: { s, p, v in if let v { s.defaults.set(v, forKey: p.key) } else { s.defaults.removeObject(forKey: p.key) } }
-            )
-        }
-
-        init(_ key: String, default defaultValue: String) where Value == String {
-            self.init(key, default: defaultValue, read: { s, p in s.defaults.string(forKey: p.key) ?? p.defaultValue }, write: { s, p, v in s.defaults.set(v, forKey: p.key) })
-        }
-
-        init(_ key: String) where Value == String? {
-            self.init(key, default: nil, read: { s, p in s.defaults.string(forKey: p.key) }, write: { s, p, v in s.defaults.set(v, forKey: p.key) })
-        }
-
-        init(_ key: String) where Value == Data? {
-            self.init(key, default: nil, read: { s, p in s.defaults.data(forKey: p.key) }, write: { s, p, v in s.defaults.set(v, forKey: p.key) })
-        }
-
-        init(_ key: String, default defaultValue: Value) where Value: RawRepresentable, Value.RawValue == String {
-            self.init(
-                key, default: defaultValue,
-                read: { s, p in s.defaults.string(forKey: p.key).flatMap(Value.init(rawValue:)) ?? p.defaultValue },
-                write: { s, p, v in s.defaults.set(v.rawValue, forKey: p.key) }
-            )
-        }
-
-        init<T: Codable & Sendable>(codable key: String) where Value == T? {
-            self.init(key, default: nil, read: { s, p in s.codable(T.self, forKey: p.key) }, write: { s, p, v in s.setCodable(v, forKey: p.key) })
-        }
-
-        init(codable key: String, default defaultValue: Value) where Value: Codable {
-            self.init(key, default: defaultValue, read: { s, p in s.codable(Value.self, forKey: p.key) ?? p.defaultValue }, write: { s, p, v in s.setCodable(v, forKey: p.key) })
-        }
-    }
-
-    // MARK: Internal Helpers
-
-    private func codable<T: Decodable & Sendable>(_ type: T.Type, forKey key: String) -> T? {
-        let lookup: (hit: Bool, value: T?, generation: UInt64) = codableCache.withLock { state in
-            if let entry = state.entries[key] { return (true, entry.value as? T, state.generation) }
-            return (false, nil, state.generation)
-        }
-        if lookup.hit { return lookup.value }
-        let decoded: T? = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
-        codableCache.withLock { state in
-            if state.generation == lookup.generation {
-                state.entries[key] = CachedOptional(value: decoded)
-            }
-        }
-        return decoded
-    }
-
-    private func setCodable<T: Encodable & Sendable>(_ value: T?, forKey key: String) {
-        codableCache.withLock { $0.invalidate(key) }
-        if let value, let data = try? JSONEncoder().encode(value) {
-            defaults.set(data, forKey: key)
-        } else {
-            defaults.removeObject(forKey: key)
-        }
-        codableCache.withLock { $0.invalidate(key) }
-    }
-
-    private func coercedOptionalInt(_ key: String) -> Int? {
-        defaults.object(forKey: key) != nil ? defaults.integer(forKey: key) : nil
-    }
-
     // MARK: General
-    public static let menuBarOptionalItemsMigratedV1Key = "menuBarOptionalItemsMigratedV1"
-    @Setting("playShutterSound", default: true) public var playShutterSound: Bool
-    @Setting("showMenuBarIcon", default: true) public var showMenuBarIcon: Bool
-    @Setting("menuBarLeftClickAction", default: .showMenu) public var menuBarLeftClickAction: MenuBarClickAction
-    @Setting("menuBarRightClickAction", default: .showMenu) public var menuBarRightClickAction: MenuBarClickAction
-    @Setting("diagnosticLoggingEnabled", default: false) public var diagnosticLoggingEnabled: Bool
-    @Setting("automationURLsEnabled", default: false) public var automationURLsEnabled: Bool
-    @Setting(coerced: "automationURLsAsked") public var automationURLsAsked: Bool
+    public var startAtLogin: Bool {
+        get { defaults.object(forKey: "startAtLogin") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "startAtLogin") }
+    }
+
+    public var playShutterSound: Bool {
+        get { defaults.object(forKey: "playShutterSound") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "playShutterSound") }
+    }
+
+    public var showMenuBarIcon: Bool {
+        get { defaults.object(forKey: "showMenuBarIcon") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showMenuBarIcon") }
+    }
+
+    /// What a left click on the menu bar icon does. Shows the menu by default.
+    public var menuBarLeftClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarLeftClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarLeftClickAction") }
+    }
+
+    /// What a right click (or Control-click) on the menu bar icon does.
+    /// Shows the menu by default.
+    public var menuBarRightClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarRightClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarRightClickAction") }
+    }
+
+    public var diagnosticLoggingEnabled: Bool {
+        get { defaults.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "diagnosticLoggingEnabled") }
+    }
+
+    public var automationURLsEnabled: Bool {
+        get { defaults.object(forKey: "automationURLsEnabled") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "automationURLsEnabled") }
+    }
+
+    /// Whether the user has already answered the prompt shown the first time
+    /// another app sends a `capso://` command while Automation URLs are off.
+    public var automationURLsAsked: Bool {
+        get { defaults.bool(forKey: "automationURLsAsked") }
+        set { defaults.set(newValue, forKey: "automationURLsAsked") }
+    }
 
     public var offlineMode: Bool {
         get { defaults.bool(forKey: NetworkPolicy.defaultsKey) }
@@ -378,7 +431,14 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Export
-    @Setting("screenshotFormat", default: .png) public var screenshotFormat: ScreenshotFormat
+    public var screenshotFormat: ScreenshotFormat {
+        get {
+            guard let raw = defaults.string(forKey: "screenshotFormat"),
+                  let value = ScreenshotFormat(rawValue: raw) else { return .png }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "screenshotFormat") }
+    }
 
     public var screenshotOutputFormat: ScreenshotOutputFormat {
         get {
@@ -390,7 +450,7 @@ public final class AppSettings: @unchecked Sendable {
         }
         set {
             let qualityPercent = screenshotOutputQualityPercent
-            if defaults.object(forKey: "screenshotOutputQualityPercent") as? Int == nil {
+            if defaults.object(forKey: "screenshotOutputQualityPercent") == nil {
                 defaults.set(qualityPercent, forKey: "screenshotOutputQualityPercent")
             }
             defaults.set(newValue.rawValue, forKey: "screenshotOutputFormat")
@@ -409,12 +469,18 @@ public final class AppSettings: @unchecked Sendable {
         set {
             let qualityPercent = Self.clampedQualityPercent(newValue)
             defaults.set(qualityPercent, forKey: "screenshotOutputQualityPercent")
-            writeLegacyOutputPreset(format: screenshotOutputFormat, qualityPercent: qualityPercent)
+            writeLegacyOutputPreset(
+                format: screenshotOutputFormat,
+                qualityPercent: qualityPercent
+            )
         }
     }
 
     public var screenshotOutputOptions: ScreenshotOutputOptions {
-        ScreenshotOutputOptions(format: screenshotOutputFormat, quality: Double(screenshotOutputQualityPercent) / 100)
+        ScreenshotOutputOptions(
+            format: screenshotOutputFormat,
+            quality: Double(screenshotOutputQualityPercent) / 100
+        )
     }
 
     /// Never returns a format this Mac cannot encode, so the setting can't silently
@@ -425,7 +491,9 @@ public final class AppSettings: @unchecked Sendable {
         isAvailable: (ScreenshotOutputFormat) -> Bool
     ) -> ScreenshotOutputFormat {
         if let stored {
-            guard let value = ScreenshotOutputFormat(rawValue: stored), isAvailable(value) else { return .png }
+            guard let value = ScreenshotOutputFormat(rawValue: stored), isAvailable(value) else {
+                return .png
+            }
             return value
         }
         let migrated = legacy?.outputFormat ?? .png
@@ -433,22 +501,42 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     private static let defaultOutputQualityPercent = 85
-    /// The midpoint between the two lossy presets supported by 1.0.1 and earlier.
-    private static let standardJPEGDowngradeQualityThreshold = (
-        ScreenshotOutputPreset.compactJPEG.qualityPercent + ScreenshotOutputPreset.standardJPEG.qualityPercent + 1
-    ) / 2
 
     private static func clampedQualityPercent(_ value: Int) -> Int {
-        min(max(value, ScreenshotOutputFormat.qualityPercentRange.lowerBound), ScreenshotOutputFormat.qualityPercentRange.upperBound)
+        min(
+            max(value, ScreenshotOutputFormat.qualityPercentRange.lowerBound),
+            ScreenshotOutputFormat.qualityPercentRange.upperBound
+        )
     }
 
-    private func writeLegacyOutputPreset(format: ScreenshotOutputFormat, qualityPercent: Int) {
-        let preset: ScreenshotOutputPreset = format == .png
-            ? .losslessPNG
-            : (qualityPercent < Self.standardJPEGDowngradeQualityThreshold ? .compactJPEG : .standardJPEG)
-        defaults.set(preset.rawValue, forKey: "screenshotOutputPreset")
+    private static func downgradeOutputPreset(
+        format: ScreenshotOutputFormat,
+        qualityPercent: Int
+    ) -> ScreenshotOutputPreset {
+        guard format != .png else { return .losslessPNG }
+        return qualityPercent < standardJPEGDowngradeQualityThreshold
+            ? .compactJPEG
+            : .standardJPEG
     }
 
+    /// The midpoint between the two lossy presets supported by 1.0.1 and earlier.
+    private static let standardJPEGDowngradeQualityThreshold = (
+        ScreenshotOutputPreset.compactJPEG.qualityPercent
+            + ScreenshotOutputPreset.standardJPEG.qualityPercent
+            + 1
+    ) / 2
+
+    private func writeLegacyOutputPreset(
+        format: ScreenshotOutputFormat,
+        qualityPercent: Int
+    ) {
+        defaults.set(
+            Self.downgradeOutputPreset(format: format, qualityPercent: qualityPercent).rawValue,
+            forKey: "screenshotOutputPreset"
+        )
+    }
+
+    /// Defaults written by 1.0.1 and earlier, also maintained as a downgrade projection.
     private var legacyOutputPreset: ScreenshotOutputPreset? {
         if let raw = defaults.string(forKey: "screenshotOutputPreset"),
            let preset = ScreenshotOutputPreset(rawValue: raw) {
@@ -457,94 +545,137 @@ public final class AppSettings: @unchecked Sendable {
         return screenshotFormat == .jpeg ? .standardJPEG : nil
     }
 
-    public static let teleprompterOpacityRange: ClosedRange<Double> = 0.30...1.0
-    public static let defaultTeleprompterOpacity: Double = 0.78
-
-    @Setting("recordingFormat", default: .mp4) public var recordingFormat: RecordingFormat
-
-    public var recordingVideoCodec: VideoCodec {
+    public var recordingFormat: RecordingFormat {
         get {
-            Self.resolvedRecordingVideoCodec(
-                stored: defaults.string(forKey: "recordingVideoCodec"),
-                legacy: defaults.string(forKey: "videoExportCodec"),
-                isHEVCSupported: VideoCodec.hevc.isHardwareSupported
-            )
+            guard let raw = defaults.string(forKey: "recordingFormat"),
+                  let value = RecordingFormat(rawValue: raw) else { return .mp4 }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "recordingFormat") }
+    }
+
+    public var exportQuality: ExportQuality {
+        get {
+            guard let raw = defaults.string(forKey: "exportQuality"),
+                  let value = ExportQuality(rawValue: raw) else { return .maximum }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "exportQuality") }
+    }
+
+    public var videoExportCodec: VideoCodec {
+        get {
+            // The old recording preference superseded any earlier export choice.
+            defaults.string(forKey: "recordingVideoCodec").flatMap(VideoCodec.init(rawValue:))
+                ?? defaults.string(forKey: "videoExportCodec").flatMap(VideoCodec.init(rawValue:))
+                ?? .h264
         }
         set {
-            let resolved = (newValue == .hevc && !VideoCodec.hevc.isHardwareSupported) ? .h264 : newValue
-            defaults.set(resolved.rawValue, forKey: "recordingVideoCodec")
+            defaults.set(newValue.rawValue, forKey: "videoExportCodec")
+            defaults.removeObject(forKey: "recordingVideoCodec")
         }
     }
 
-    static func resolvedRecordingVideoCodec(
-        stored: String?,
-        legacy: String?,
-        isHEVCSupported: @autoclosure () -> Bool
-    ) -> VideoCodec {
-        let raw = stored ?? legacy
-        guard let raw, let codec = VideoCodec(rawValue: raw) else { return .h264 }
-        return (codec == .hevc && !isHEVCSupported()) ? .h264 : codec
+    // MARK: Quick Access
+    public var quickAccessCardSize: QuickAccessCardSize {
+        get {
+            guard let raw = defaults.string(forKey: "quickAccessCardSize"),
+                  let value = QuickAccessCardSize(rawValue: raw) else { return .default }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "quickAccessCardSize") }
     }
 
-    @Setting("teleprompterText", default: "") public var teleprompterText: String
-    @Setting("teleprompterFontSize", default: 24.0) public var teleprompterFontSize: Double
-    @Setting("teleprompterSpeed", default: 40.0) public var teleprompterSpeed: Double
-    @Setting("teleprompterOpacity", default: AppSettings.defaultTeleprompterOpacity, range: AppSettings.teleprompterOpacityRange) public var teleprompterOpacity: Double
+    public var quickAccessPosition: QuickAccessPosition {
+        get {
+            guard let raw = defaults.string(forKey: "quickAccessPosition"),
+                  let value = QuickAccessPosition(rawValue: raw) else { return .bottomLeft }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "quickAccessPosition") }
+    }
+
+    public var quickAccessFollowsPointer: Bool {
+        get { defaults.bool(forKey: "quickAccessFollowsPointer") }
+        set {
+            guard quickAccessFollowsPointer != newValue else { return }
+            defaults.set(newValue, forKey: "quickAccessFollowsPointer")
+            NotificationCenter.default.post(name: .quickAccessPointerFollowingChanged, object: self)
+        }
+    }
+
+    /// Two-finger trackpad swipes over a preview. Default `true`.
+    public var quickAccessSwipeGestures: Bool {
+        get { defaults.object(forKey: "quickAccessSwipeGestures") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "quickAccessSwipeGestures") }
+    }
+
+    /// Close the preview once its file has been dropped into another app. Default `true`.
+    public var quickAccessCloseAfterDrag: Bool {
+        get { defaults.object(forKey: "quickAccessCloseAfterDrag") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "quickAccessCloseAfterDrag") }
+    }
+
+    public var quickAccessAutoClose: Bool {
+        get { defaults.object(forKey: "quickAccessAutoClose") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "quickAccessAutoClose") }
+    }
+
+    public var quickAccessAutoCloseInterval: Int {
+        get { defaults.object(forKey: "quickAccessAutoCloseInterval") as? Int ?? 5 }
+        set { defaults.set(newValue, forKey: "quickAccessAutoCloseInterval") }
+    }
+
+    // MARK: Recording
+    public static let supportedRecordingFPS = RecordingFormat.mp4.frameRates
 
     public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
-        let initial: RecordingResolution = switch (format, exportQuality) {
-        case (.mp4, .maximum): .original
-        case (.mp4, .social): .hd1080
-        case (.mp4, .web): .hd720
-        case (.gif, .maximum): .gif1920
-        case (.gif, .social): .gif1080
-        case (.gif, .web): .gif720
+        let fallback: (RecordingResolution, Int)
+        switch (format, exportQuality) {
+        case (.mp4, .maximum): fallback = (.original, recordingFPS)
+        case (.mp4, .social): fallback = (.hd1080, recordingFPS)
+        case (.mp4, .web): fallback = (.hd720, recordingFPS)
+        case (.gif, .maximum): fallback = (.gif1920, 25)
+        case (.gif, .social): fallback = (.gif1080, 20)
+        case (.gif, .web): fallback = (.gif720, 15)
         }
-        let stored = defaults.string(forKey: "recordingResolution.\(format.rawValue)")
-        let storedFPS = coercedOptionalInt("recordingFPS.\(format.rawValue)")
-            ?? (format == .mp4 ? coercedOptionalInt("recordingFPS") : nil)
-            ?? 0
+        let key = format.rawValue
+        let resolution = defaults.string(forKey: "recordingResolution." + key).flatMap(RecordingResolution.init(rawValue:))
+        let fps = format == .mp4 ? recordingFPS : defaults.integer(forKey: "recordingFPS." + key)
+        let completion = defaults.string(forKey: "recordingCompletion." + key).flatMap(RecordingCompletion.init(rawValue:))
+        let legacyAction = defaults.string(forKey: "recordingCompletion").flatMap(RecordingCompletion.init(rawValue:))
         return RecordingProfile(
-            format: format,
-            resolution: stored.flatMap(RecordingResolution.init(rawValue:)) ?? initial,
-            fps: storedFPS
+            format: format, resolution: resolution.flatMap { format.resolutions.contains($0) ? $0 : nil } ?? fallback.0,
+            fps: format.frameRates.contains(fps) ? fps : fallback.1,
+            completion: completion ?? legacyAction ?? (defaults.bool(forKey: "openEditorAfterRecording") ? .editor : .preview)
         )
     }
 
-    public func saveRecordingProfile(_ profile: RecordingProfile) {
-        recordingFormat = profile.format
-        defaults.set(profile.resolution.rawValue, forKey: "recordingResolution.\(profile.format.rawValue)")
-        defaults.set(profile.fps, forKey: "recordingFPS.\(profile.format.rawValue)")
-        if profile.format == .mp4 {
-            defaults.set(Self.validRecordingFPS(profile.fps), forKey: "recordingFPS")
+    public func setRecordingProfile(_ profile: RecordingProfile) {
+        let format = profile.format
+        let key = format.rawValue
+        recordingFormat = format
+        if format.resolutions.contains(profile.resolution) {
+            defaults.set(profile.resolution.rawValue, forKey: "recordingResolution." + key)
         }
+        if format == .mp4 {
+            recordingFPS = profile.fps
+        } else if format.frameRates.contains(profile.fps) {
+            defaults.set(profile.fps, forKey: "recordingFPS." + key)
+        }
+        defaults.set(profile.completion.rawValue, forKey: "recordingCompletion." + key)
     }
 
-    @Setting("recordingSystemAudioEnabled", default: true) public var recordingSystemAudioEnabled: Bool
-    @Setting("exportQuality", default: .maximum) public var exportQuality: ExportQuality
-
-    // MARK: Quick Access
-    @Setting("quickAccessCardSize", default: .default) public var quickAccessCardSize: QuickAccessCardSize
-    @Setting("quickAccessPosition", default: .bottomLeft) public var quickAccessPosition: QuickAccessPosition
-    @Setting(coerced: "quickAccessFollowsPointer", notify: .quickAccessPointerFollowingChanged) public var quickAccessFollowsPointer: Bool
-    @Setting("quickAccessSwipeGestures", default: true) public var quickAccessSwipeGestures: Bool
-    @Setting("quickAccessCloseAfterDrag", default: true) public var quickAccessCloseAfterDrag: Bool
-    @Setting("quickAccessAutoClose", default: false) public var quickAccessAutoClose: Bool
-    @Setting("quickAccessAutoCloseInterval", default: 5) public var quickAccessAutoCloseInterval: Int
-
-    // MARK: Recording
-    public static let supportedRecordingFPS = [30, 60]
-
-    /// Frames per second for video recordings. Default `30`, synchronized with `recordingFPS.mp4`.
+    /// Frames per second for video recordings. Default `30`.
     public var recordingFPS: Int {
         get {
-            if let mp4FPS = coercedOptionalInt("recordingFPS.mp4") { return Self.validRecordingFPS(mp4FPS) }
-            return Self.validRecordingFPS(coercedOptionalInt("recordingFPS") ?? 0)
+            let key = defaults.object(forKey: "recordingFPS.mp4") == nil ? "recordingFPS" : "recordingFPS.mp4"
+            return Self.validRecordingFPS(defaults.integer(forKey: key))
         }
         set {
-            let valid = Self.validRecordingFPS(newValue)
-            defaults.set(valid, forKey: "recordingFPS")
-            defaults.set(valid, forKey: "recordingFPS.mp4")
+            let fps = Self.validRecordingFPS(newValue)
+            defaults.set(fps, forKey: "recordingFPS")
+            defaults.set(fps, forKey: "recordingFPS.mp4")
         }
     }
 
@@ -552,75 +683,364 @@ public final class AppSettings: @unchecked Sendable {
         supportedRecordingFPS.contains(fps) ? fps : 30
     }
 
-    @Setting("showCursor", default: true) public var showCursor: Bool
-    @Setting("highlightClicks", default: true) public var highlightClicks: Bool
-    @Setting("showKeyPressesWhileRecording", default: false) public var showKeyPressesWhileRecording: Bool
-    @Setting("keyPressOverlayOffsetX") public var keyPressOverlayOffsetX: Double?
-    @Setting("keyPressOverlayOffsetY") public var keyPressOverlayOffsetY: Double?
-    @Setting("showCountdown", default: true) public var showCountdown: Bool
-    @Setting("rememberLastRecordingArea", default: false) public var rememberLastRecordingArea: Bool
-    @Setting(codable: "lastRecordingArea") public var lastRecordingArea: StoredCaptureSelection?
-    @Setting("recordingMicEnabled", default: false) public var recordingMicEnabled: Bool
-    @Setting("recordingMicDeviceID") public var recordingMicDeviceID: String?
-    @Setting("warnAboutMutedMicrophone", default: true) public var warnAboutMutedMicrophone: Bool
-    @Setting(coerced: "hideDesktopIconsWhileRecording") public var hideDesktopIconsWhileRecording: Bool
-    @Setting("warnAboutLowDiskSpace", default: true) public var warnAboutLowDiskSpace: Bool
-
-    public var recordingCompletion: RecordingCompletion {
-        get {
-            defaults.string(forKey: "recordingCompletion").flatMap(RecordingCompletion.init(rawValue:))
-                ?? .preview
-        }
-        set { defaults.set(newValue.rawValue, forKey: "recordingCompletion") }
+    public var showCursor: Bool {
+        get { defaults.object(forKey: "showCursor") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showCursor") }
     }
 
-    @Setting("recordingAutoCopy", default: false) public var recordingAutoCopy: Bool
+    public var highlightClicks: Bool {
+        get { defaults.object(forKey: "highlightClicks") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "highlightClicks") }
+    }
+
+    /// When `true`, show a KeyCastr-style keystroke overlay while recording.
+    /// Opt-in (default off). Requires Input Monitoring permission.
+    public var showKeyPressesWhileRecording: Bool {
+        get { defaults.object(forKey: "showKeyPressesWhileRecording") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "showKeyPressesWhileRecording") }
+    }
+
+    /// Last dragged offset of the key-press overlay from the recording frame origin
+    /// (AppKit bottom-left). `nil` means default bottom-leading placement inside the capture.
+    public var keyPressOverlayOffsetX: Double? {
+        get {
+            guard defaults.object(forKey: "keyPressOverlayOffsetX") != nil else { return nil }
+            return defaults.double(forKey: "keyPressOverlayOffsetX")
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: "keyPressOverlayOffsetX")
+            } else {
+                defaults.removeObject(forKey: "keyPressOverlayOffsetX")
+            }
+        }
+    }
+
+    public var keyPressOverlayOffsetY: Double? {
+        get {
+            guard defaults.object(forKey: "keyPressOverlayOffsetY") != nil else { return nil }
+            return defaults.double(forKey: "keyPressOverlayOffsetY")
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: "keyPressOverlayOffsetY")
+            } else {
+                defaults.removeObject(forKey: "keyPressOverlayOffsetY")
+            }
+        }
+    }
+
+    public var cursorSmoothing: Bool {
+        get { defaults.object(forKey: "cursorSmoothing") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "cursorSmoothing") }
+    }
+
+    public var dimScreenWhileRecording: Bool {
+        get { defaults.object(forKey: "dimScreenWhileRecording") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "dimScreenWhileRecording") }
+    }
+
+    public var showCountdown: Bool {
+        get { defaults.object(forKey: "showCountdown") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showCountdown") }
+    }
+
+    /// Whether Record Area last showed window selection, so it opens there again.
+    public var recordingSelectsWindow: Bool {
+        get { defaults.bool(forKey: "recordingSelectsWindow") }
+        set { defaults.set(newValue, forKey: "recordingSelectsWindow") }
+    }
+
+    public var rememberLastRecordingArea: Bool {
+        get { defaults.object(forKey: "rememberLastRecordingArea") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "rememberLastRecordingArea") }
+    }
+
+    public var lastRecordingArea: StoredCaptureSelection? {
+        get {
+            guard let data = defaults.data(forKey: "lastRecordingArea"),
+                  let value = try? JSONDecoder().decode(StoredCaptureSelection.self, from: data) else {
+                return nil
+            }
+            return value
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "lastRecordingArea")
+            } else {
+                defaults.removeObject(forKey: "lastRecordingArea")
+            }
+        }
+    }
+
+    public var recordingSystemAudioEnabled: Bool {
+        get { defaults.object(forKey: "recordingSystemAudioEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "recordingSystemAudioEnabled") }
+    }
+
+    /// Whether the microphone was enabled in the recording toolbar the last
+    /// time the user changed it. Restored the next time the toolbar opens so
+    /// long recordings don't silently start without audio. Default `false`.
+    public var recordingMicEnabled: Bool {
+        get { defaults.object(forKey: "recordingMicEnabled") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordingMicEnabled") }
+    }
+
+    /// `AVCaptureDevice.uniqueID` of the microphone last picked in the
+    /// recording toolbar, or `nil` when none was picked.
+    public var recordingMicDeviceID: String? {
+        get { defaults.string(forKey: "recordingMicDeviceID") }
+        set { defaults.set(newValue, forKey: "recordingMicDeviceID") }
+    }
+
+    /// Warn during a recording when the microphone picks up nothing. Default `true`.
+    public var warnAboutMutedMicrophone: Bool {
+        get { defaults.object(forKey: "warnAboutMutedMicrophone") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "warnAboutMutedMicrophone") }
+    }
+
+    /// Cover desktop icons with the wallpaper while recording. Default `false`.
+    public var hideDesktopIconsWhileRecording: Bool {
+        get { defaults.bool(forKey: "hideDesktopIconsWhileRecording") }
+        set { defaults.set(newValue, forKey: "hideDesktopIconsWhileRecording") }
+    }
+
+    /// Warn before recording when the disk is almost full. Default `true`.
+    public var warnAboutLowDiskSpace: Bool {
+        get { defaults.object(forKey: "warnAboutLowDiskSpace") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "warnAboutLowDiskSpace") }
+    }
+
+    /// When `true`, the recording editor opens after every recording stops.
+    /// When `false` (default), the quick-preview flow is used instead.
+    /// Default is `false` to preserve existing behaviour for existing users.
+    public var openEditorAfterRecording: Bool {
+        get { recordingProfile(for: recordingFormat).completion == .editor }
+        set {
+            defaults.set(newValue, forKey: "openEditorAfterRecording")
+            let completion: RecordingCompletion = newValue ? .editor : .preview
+            defaults.set(completion.rawValue, forKey: "recordingCompletion." + recordingFormat.rawValue)
+        }
+    }
+
+    /// When `true`, the finished recording is exported to the selected MP4/GIF
+    /// format and placed on the pasteboard as a file URL.
+    /// Default is `false` so existing recording workflows remain unchanged.
+    public var recordingAutoCopy: Bool {
+        get { defaults.object(forKey: "recordingAutoCopy") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordingAutoCopy") }
+    }
 
     // MARK: Camera
-    @Setting("cameraShape", default: .circle) public var cameraShape: CameraShape
-    @Setting("cameraSize", default: .medium) public var cameraSize: CameraSize
-    @Setting("cameraMirror", default: true) public var cameraMirror: Bool
-    @Setting("cameraCustomSizePt", default: 0) public var cameraCustomSizePt: Double
-    @Setting("cameraPiPFadeOnHover", default: false, notify: .cameraPiPHoverOptionsChanged) public var cameraPiPFadeOnHover: Bool
-    @Setting("cameraPiPClickThrough", default: false, notify: .cameraPiPHoverOptionsChanged) public var cameraPiPClickThrough: Bool
+    public var cameraShape: CameraShape {
+        get {
+            guard let raw = defaults.string(forKey: "cameraShape"),
+                  let value = CameraShape(rawValue: raw) else { return .circle }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "cameraShape") }
+    }
+
+    public var cameraSize: CameraSize {
+        get {
+            guard let raw = defaults.string(forKey: "cameraSize"),
+                  let value = CameraSize(rawValue: raw) else { return .medium }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "cameraSize") }
+    }
+
+    public var cameraMirror: Bool {
+        get { defaults.object(forKey: "cameraMirror") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "cameraMirror") }
+    }
+
+    /// Custom size (shorter dimension in points). 0 means use the cameraSize preset.
+    /// Set when the user drags the corner resize handle.
+    public var cameraCustomSizePt: Double {
+        get { defaults.object(forKey: "cameraCustomSizePt") as? Double ?? 0 }
+        set { defaults.set(newValue, forKey: "cameraCustomSizePt") }
+    }
+
+    /// When `true`, the camera PiP becomes nearly transparent while the pointer is over it
+    /// (so content behind it is readable without moving the window). Idle stays fully solid.
+    /// Presentation / fullscreen mode always stays opaque. Off by default.
+    /// Recorded output matches on-screen opacity.
+    public var cameraPiPFadeOnHover: Bool {
+        get { defaults.object(forKey: "cameraPiPFadeOnHover") as? Bool ?? false }
+        set {
+            guard cameraPiPFadeOnHover != newValue else { return }
+            defaults.set(newValue, forKey: "cameraPiPFadeOnHover")
+            NotificationCenter.default.post(name: .cameraPiPHoverOptionsChanged, object: self)
+        }
+    }
+
+    /// When `true`, mouse clicks pass through the small camera PiP to whatever is behind it
+    /// while the pointer is over it. Independent of fade-on-hover. Off by default.
+    /// Never applies in fullscreen / presentation mode (PiP stays interactive there).
+    public var cameraPiPClickThrough: Bool {
+        get { defaults.object(forKey: "cameraPiPClickThrough") as? Bool ?? false }
+        set {
+            guard cameraPiPClickThrough != newValue else { return }
+            defaults.set(newValue, forKey: "cameraPiPClickThrough")
+            NotificationCenter.default.post(name: .cameraPiPHoverOptionsChanged, object: self)
+        }
+    }
 
     // MARK: Annotation toolbar
+
+    /// UserDefaults key for the tools hidden from the Annotate window toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: none).
+    /// Read and written via `@AppStorage` and `ToolbarItemLayout`, so every
+    /// toolbar updates live.
     public static let annotationHiddenToolsKey = "annotationHiddenTools"
+
+    /// UserDefaults key for the order of the Annotate window toolbar tools,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: default
+    /// order). Tools missing from the list are appended in default order; see
+    /// `ToolbarItemLayout`.
     public static let annotationToolOrderKey = "annotationToolOrder"
 
     // MARK: Screenshots
-    @Setting(coerced: "quickScreenshot") public var quickScreenshot: Bool
-    @Setting("dimScreenWhileSelecting", default: true) public var dimScreenWhileSelecting: Bool
-    @Setting("selectionSnapping", default: .windowsAndContent) public var selectionSnapping: SelectionSnappingMode
-    @Setting("screenshotShowPreview", default: true) public var screenshotShowPreview: Bool
-    @Setting("openEditorAfterCapture", default: false) public var openEditorAfterCapture: Bool
-    @Setting("screenshotAutoCopy", default: false) public var screenshotAutoCopy: Bool
-    @Setting("screenshotClipboardFormat", default: .png) public var screenshotClipboardFormat: ScreenshotClipboardFormat
-    @Setting("screenshotClipboardContent", default: .image) public var screenshotClipboardContent: ScreenshotClipboardContent
-    @Setting("screenshotAutoSave", default: false) public var screenshotAutoSave: Bool
-    @Setting("screenshotMonthlyFolders", default: false) public var screenshotMonthlyFolders: Bool
+    public var quickScreenshot: Bool {
+        get { defaults.bool(forKey: "quickScreenshot") }
+        set { defaults.set(newValue, forKey: "quickScreenshot") }
+    }
+
+    public var dimScreenWhileSelecting: Bool {
+        get { defaults.object(forKey: "dimScreenWhileSelecting") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "dimScreenWhileSelecting") }
+    }
+
+    public var selectionSnapping: SelectionSnappingMode {
+        get { defaults.string(forKey: "selectionSnapping").flatMap(SelectionSnappingMode.init(rawValue:)) ?? .windowsAndContent }
+        set { defaults.set(newValue.rawValue, forKey: "selectionSnapping") }
+    }
+
+    public var screenshotShowPreview: Bool {
+        get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "screenshotShowPreview") }
+    }
+
+    /// When `true`, every regular screenshot opens in the annotation editor
+    /// instead of the usual flow, like Capture Area & Annotate: Quick Access,
+    /// auto-copy, auto-save and cloud auto-upload are skipped, and the user
+    /// copies or saves from the editor. Captures started through a `capso://`
+    /// URL are not affected. Default is `false` to preserve existing behaviour.
+    public var openEditorAfterCapture: Bool {
+        get { defaults.object(forKey: "openEditorAfterCapture") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "openEditorAfterCapture") }
+    }
+
+    public var screenshotAutoCopy: Bool {
+        get { defaults.object(forKey: "screenshotAutoCopy") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "screenshotAutoCopy") }
+    }
+
+    public var screenshotClipboardFormat: ScreenshotClipboardFormat {
+        get {
+            guard let raw = defaults.string(forKey: "screenshotClipboardFormat"),
+                  let value = ScreenshotClipboardFormat(rawValue: raw) else { return .png }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "screenshotClipboardFormat") }
+    }
+
+    public var screenshotClipboardContent: ScreenshotClipboardContent {
+        get {
+            guard let raw = defaults.string(forKey: "screenshotClipboardContent"),
+                  let value = ScreenshotClipboardContent(rawValue: raw) else { return .image }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "screenshotClipboardContent") }
+    }
+
+    public var screenshotAutoSave: Bool {
+        get { defaults.object(forKey: "screenshotAutoSave") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "screenshotAutoSave") }
+    }
+
+    public var screenshotMonthlyFolders: Bool {
+        get { defaults.object(forKey: "screenshotMonthlyFolders") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "screenshotMonthlyFolders") }
+    }
 
     public var screenshotFilenameTemplate: String {
         get {
             let raw = defaults.string(forKey: "screenshotFilenameTemplate") ?? FileNaming.defaultScreenshotTemplate
-            return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? FileNaming.defaultScreenshotTemplate : raw
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? FileNaming.defaultScreenshotTemplate
+                : raw
         }
         set { defaults.set(newValue, forKey: "screenshotFilenameTemplate") }
     }
 
-    @Setting("screenshotShowsCursor", default: false) public var screenshotShowsCursor: Bool
-    @Setting("autoBeautifyScreenshots", default: false) public var autoBeautifyScreenshots: Bool
-    @Setting("beautifyStyle") public var beautifyStyle: Data?
-    @Setting("screenshotTimestampEnabled", default: false) public var screenshotTimestampEnabled: Bool
-    @Setting("screenshotTimestampPosition", default: .bottomRight) public var screenshotTimestampPosition: ScreenshotTimestampPosition
-    @Setting("screenshotTimestampFormat", default: .dateTime) public var screenshotTimestampFormat: ScreenshotTimestampFormat
-
-    public var screenshotTimestampColorHex: String {
-        get { ScreenshotTimestampOptions.normalizedColorHex(defaults.string(forKey: "screenshotTimestampColorHex") ?? "#FFFFFF") ?? "#FFFFFF" }
-        set { defaults.set(ScreenshotTimestampOptions.normalizedColorHex(newValue) ?? "#FFFFFF", forKey: "screenshotTimestampColorHex") }
+    public var screenshotShowsCursor: Bool {
+        get { defaults.object(forKey: "screenshotShowsCursor") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "screenshotShowsCursor") }
     }
 
-    @Setting("screenshotTimestampFontSize", default: 14, range: ScreenshotTimestampOptions.fontSizeRange) public var screenshotTimestampFontSize: Int
+    public var autoBeautifyScreenshots: Bool {
+        get { defaults.object(forKey: "autoBeautifyScreenshots") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "autoBeautifyScreenshots") }
+    }
+
+    /// The editor's last Beautify style, applied by `autoBeautifyScreenshots`.
+    public var beautifyStyle: Data? {
+        get { defaults.data(forKey: "beautifyStyle") }
+        set { defaults.set(newValue, forKey: "beautifyStyle") }
+    }
+
+    public var screenshotTimestampEnabled: Bool {
+        get { defaults.object(forKey: "screenshotTimestampEnabled") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "screenshotTimestampEnabled") }
+    }
+
+    public var screenshotTimestampPosition: ScreenshotTimestampPosition {
+        get {
+            guard let raw = defaults.string(forKey: "screenshotTimestampPosition"),
+                  let value = ScreenshotTimestampPosition(rawValue: raw) else { return .bottomRight }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "screenshotTimestampPosition") }
+    }
+
+    public var screenshotTimestampFormat: ScreenshotTimestampFormat {
+        get {
+            guard let raw = defaults.string(forKey: "screenshotTimestampFormat"),
+                  let value = ScreenshotTimestampFormat(rawValue: raw) else { return .dateTime }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "screenshotTimestampFormat") }
+    }
+
+    public var screenshotTimestampColorHex: String {
+        get {
+            let raw = defaults.string(forKey: "screenshotTimestampColorHex") ?? "#FFFFFF"
+            return ScreenshotTimestampOptions.normalizedColorHex(raw) ?? "#FFFFFF"
+        }
+        set {
+            let normalized = ScreenshotTimestampOptions.normalizedColorHex(newValue) ?? "#FFFFFF"
+            defaults.set(normalized, forKey: "screenshotTimestampColorHex")
+        }
+    }
+
+    public var screenshotTimestampFontSize: Int {
+        get {
+            let raw = defaults.object(forKey: "screenshotTimestampFontSize") as? Int ?? 14
+            return min(
+                max(raw, ScreenshotTimestampOptions.fontSizeRange.lowerBound),
+                ScreenshotTimestampOptions.fontSizeRange.upperBound
+            )
+        }
+        set {
+            let clamped = min(
+                max(newValue, ScreenshotTimestampOptions.fontSizeRange.lowerBound),
+                ScreenshotTimestampOptions.fontSizeRange.upperBound
+            )
+            defaults.set(clamped, forKey: "screenshotTimestampFontSize")
+        }
+    }
 
     public var screenshotTimestampOptions: ScreenshotTimestampOptions {
         ScreenshotTimestampOptions(
@@ -632,20 +1052,76 @@ public final class AppSettings: @unchecked Sendable {
         )
     }
 
-    @Setting("captureWindowShadow", default: true) public var captureWindowShadow: Bool
-    @Setting("showMagnifier", default: true) public var showMagnifier: Bool
-    @Setting("magnifierColorFormat", default: "hex") public var magnifierColorFormat: String
-    @Setting(codable: "lastCaptureSelection") public var lastCaptureSelection: StoredCaptureSelection?
+    public var captureWindowShadow: Bool {
+        get { defaults.object(forKey: "captureWindowShadow") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "captureWindowShadow") }
+    }
+
+    public var showMagnifier: Bool {
+        get { defaults.object(forKey: "showMagnifier") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "showMagnifier") }
+    }
+
+    /// Raw value of CaptureKit's `MagnifierColorFormat`.
+    public var magnifierColorFormat: String {
+        get { defaults.string(forKey: "magnifierColorFormat") ?? "hex" }
+        set { defaults.set(newValue, forKey: "magnifierColorFormat") }
+    }
+
+    public var lastCaptureSelection: StoredCaptureSelection? {
+        get {
+            guard let data = defaults.data(forKey: "lastCaptureSelection"),
+                  let value = try? JSONDecoder().decode(StoredCaptureSelection.self, from: data) else {
+                return nil
+            }
+            return value
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "lastCaptureSelection")
+            } else {
+                defaults.removeObject(forKey: "lastCaptureSelection")
+            }
+        }
+    }
 
     // MARK: Self-Timer
+
+    /// Allowed range for the self-timer duration in seconds. Anything stored
+    /// outside this range is clamped on read so the UI / countdown loop
+    /// never has to defend against zero or absurd values.
     public static let selfTimerDurationRange: ClosedRange<Int> = 1...60
 
-    @Setting("selfTimerDuration", default: 5, range: AppSettings.selfTimerDurationRange) public var selfTimerDurationSeconds: Int
-    @Setting("selfTimerPlayTickSound", default: true) public var selfTimerPlayTickSound: Bool
+    /// Default countdown duration in seconds. The setter clamps into
+    /// `selfTimerDurationRange`. Stored as `Int` (raw seconds) so users can
+    /// pick any value in range — the previous 3/5/10 enum values still
+    /// round-trip cleanly because they're plain ints.
+    public var selfTimerDurationSeconds: Int {
+        get {
+            let raw = defaults.object(forKey: "selfTimerDuration") as? Int ?? 5
+            return min(max(raw, Self.selfTimerDurationRange.lowerBound), Self.selfTimerDurationRange.upperBound)
+        }
+        set {
+            let clamped = min(max(newValue, Self.selfTimerDurationRange.lowerBound), Self.selfTimerDurationRange.upperBound)
+            defaults.set(clamped, forKey: "selfTimerDuration")
+        }
+    }
 
+    /// Play a per-second tick sound during the self-timer countdown.
+    /// Independent of `playShutterSound`: some users want the shutter
+    /// sound but find the ticking distracting (or vice versa).
+    public var selfTimerPlayTickSound: Bool {
+        get { defaults.object(forKey: "selfTimerPlayTickSound") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "selfTimerPlayTickSound") }
+    }
+
+    /// Last screen position of the Self-Timer HUD. `nil` means "use the
+    /// default top-center placement of the active screen". Persisted as
+    /// `[Double]` (x, y) — only written when the user drags the HUD.
     public var selfTimerHUDPosition: CGPoint? {
         get {
-            guard let arr = defaults.array(forKey: "selfTimerHUDPosition") as? [Double], arr.count == 2 else { return nil }
+            guard let arr = defaults.array(forKey: "selfTimerHUDPosition") as? [Double],
+                  arr.count == 2 else { return nil }
             return CGPoint(x: arr[0], y: arr[1])
         }
         set {
@@ -658,59 +1134,65 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Capture Presets
-    @Setting("capturePresetsEnabled", default: true) public var capturePresetsEnabled: Bool
+
+    public var capturePresetsEnabled: Bool {
+        get { defaults.object(forKey: "capturePresetsEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "capturePresetsEnabled") }
+    }
 
     public var capturePreset: CapturePreset {
-        get { codable(CapturePreset.self, forKey: "capturePreset") ?? .freeform }
-        set {
-            defaults.removeObject(forKey: "capturePresetCustomIndex")
-            setCodable(newValue, forKey: "capturePreset")
-        }
-    }
-
-    @Setting(codable: "customCapturePresets", default: []) public var customCapturePresets: [CapturePreset]
-
-    public func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
-        var presets = customCapturePresets
-        guard presets.indices.contains(index), presets[index] == preset else { return }
-        let selected = capturePresetChoice
-        presets.remove(at: index)
-        customCapturePresets = presets
-
-        guard let selectedIndex = selected.customIndex, selectedIndex >= index else { return }
-        if selectedIndex == index {
-            capturePresetChoice = visiblePresetChoices.first { $0.preset == preset } ?? .freeform
-        } else {
-            capturePresetChoice = .init(preset: selected.preset, customIndex: selectedIndex - 1)
-        }
-    }
-
-    @Setting(codable: "hiddenBuiltinPresets", default: []) public var hiddenBuiltinPresets: Set<CapturePreset>
-
-    public var visiblePresetChoices: [CapturePreset.Choice] {
-        let hidden = hiddenBuiltinPresets
-        return CapturePreset.allBuiltins.filter { !hidden.contains($0) }.map { .init(preset: $0, customIndex: nil) }
-            + customCapturePresets.enumerated().map { .init(preset: $0.element, customIndex: $0.offset) }
-    }
-
-    /// Keep the original value for older settings. The index disambiguates identical menu items.
-    public var capturePresetChoice: CapturePreset.Choice {
         get {
-            let preset = capturePreset
-            let choices = visiblePresetChoices.filter { $0.preset == preset }
-            if let index = defaults.object(forKey: "capturePresetCustomIndex") as? Int,
-               let custom = choices.first(where: { $0.customIndex == index }) ?? choices.first(where: { !$0.isBuiltIn }) {
-                return custom
+            guard let data = defaults.data(forKey: "capturePreset"),
+                  let value = try? JSONDecoder().decode(CapturePreset.self, from: data) else {
+                return .freeform
             }
-            return choices.first ?? .init(preset: preset, customIndex: nil)
+            return value
         }
         set {
-            defaults.set(newValue.customIndex, forKey: "capturePresetCustomIndex")
-            setCodable(newValue.preset, forKey: "capturePreset")
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "capturePreset")
+            }
         }
+    }
+
+    public var customCapturePresets: [CapturePreset] {
+        get {
+            guard let data = defaults.data(forKey: "customCapturePresets"),
+                  let value = try? JSONDecoder().decode([CapturePreset].self, from: data) else {
+                return []
+            }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "customCapturePresets")
+            }
+        }
+    }
+
+    public var hiddenBuiltinPresets: Set<CapturePreset> {
+        get {
+            guard let data = defaults.data(forKey: "hiddenBuiltinPresets"),
+                  let value = try? JSONDecoder().decode(Set<CapturePreset>.self, from: data) else {
+                return []
+            }
+            return value
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "hiddenBuiltinPresets")
+            }
+        }
+    }
+
+    /// All visible presets in display order: visible built-ins then custom.
+    public var visiblePresets: [CapturePreset] {
+        let builtins = CapturePreset.allBuiltins.filter { !hiddenBuiltinPresets.contains($0) }
+        return builtins + customCapturePresets
     }
 
     /// Extra key that, with Shift, grows a 1:1 selection from the click center.
+    /// Shift itself is not stored and cannot be changed.
     public var squareCenterLockShortcut: SquareCenterLockShortcut {
         get {
             SquareCenterLockShortcut(
@@ -724,20 +1206,80 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: History
+    /// Store the opt-in time as the switch itself. Re-enabling starts a new visibility window.
+    public var agentHistoryStart: Date? {
+        defaults.object(forKey: "agentHistoryStart") as? Date
+    }
+
+    public var aiAgentsEnabled: Bool {
+        get { agentHistoryStart != nil }
+        set {
+            guard newValue != aiAgentsEnabled else { return }
+            if newValue {
+                defaults.set(Date(), forKey: "agentHistoryStart")
+            } else {
+                defaults.removeObject(forKey: "agentHistoryStart")
+            }
+        }
+    }
+
+    public var historyEnabled: Bool {
+        get { defaults.object(forKey: "historyEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "historyEnabled") }
+    }
+
+    /// Raw string value matching HistoryRetention enum in HistoryKit.
+    public var historyRetention: String {
+        get { defaults.string(forKey: "historyRetention") ?? "oneMonth" }
+        set { defaults.set(newValue, forKey: "historyRetention") }
+    }
+
     // MARK: OCR
-    @Setting("ocrKeepLineBreaks", default: true) public var ocrKeepLineBreaks: Bool
-    @Setting("ocrDetectLinks", default: true) public var ocrDetectLinks: Bool
-    @Setting("ocrPrewarmSystemBuild") public var ocrPrewarmSystemBuild: String?
-    @Setting("ocrOnboardingShown", default: false) public var ocrOnboardingShown: Bool
+    public var ocrResultMode: OCRResultMode {
+        get { defaults.string(forKey: "ocrResultMode").flatMap(OCRResultMode.init(rawValue:)) ?? .review }
+        set { defaults.set(newValue.rawValue, forKey: "ocrResultMode") }
+    }
+
+    public var ocrKeepLineBreaks: Bool {
+        get { defaults.object(forKey: "ocrKeepLineBreaks") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "ocrKeepLineBreaks") }
+    }
+
+    public var ocrDetectLinks: Bool {
+        get { defaults.object(forKey: "ocrDetectLinks") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "ocrDetectLinks") }
+    }
+
+    public var ocrPrimaryLanguage: String? {
+        get { defaults.string(forKey: "ocrPrimaryLanguage") }
+        set { defaults.set(newValue, forKey: "ocrPrimaryLanguage") }
+    }
+
+    public var ocrPrewarmSystemBuild: String? {
+        get { defaults.string(forKey: "ocrPrewarmSystemBuild") }
+        set { defaults.set(newValue, forKey: "ocrPrewarmSystemBuild") }
+    }
+
+    public var ocrOnboardingShown: Bool {
+        get { defaults.object(forKey: "ocrOnboardingShown") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "ocrOnboardingShown") }
+    }
 
     // MARK: Translation
     public var translationTargetLanguage: String {
-        get { defaults.string(forKey: "translationTargetLanguage") ?? Self.systemDefaultLanguage(in: defaults) }
+        get {
+            defaults.string(forKey: "translationTargetLanguage") ?? systemDefaultLanguage()
+        }
         set { defaults.set(newValue, forKey: "translationTargetLanguage") }
     }
 
     public var translationProvider: TranslationProviderKind {
-        get { defaults.string(forKey: "translationProvider").flatMap(TranslationProviderKind.init(rawValue:)) ?? .apple }
+        get {
+            guard let raw = defaults.string(forKey: "translationProvider"),
+                  let provider = TranslationProviderKind(rawValue: raw) else { return .apple }
+            return provider
+        }
         set {
             migrateLegacyTranslationProviderSettingsIfNeeded()
             defaults.set(newValue.rawValue, forKey: "translationProvider")
@@ -745,104 +1287,102 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     public var translationProviderModel: String {
-        get { translationProviderField("model", default: translationProvider.defaultModel) }
-        set { setTranslationProviderField(newValue, for: "model") }
+        get {
+            migrateLegacyTranslationProviderSettingsIfNeeded()
+            return defaults.string(forKey: translationProviderSettingKey("model"))
+                ?? translationProvider.defaultModel
+        }
+        set {
+            migrateLegacyTranslationProviderSettingsIfNeeded()
+            defaults.set(newValue, forKey: translationProviderSettingKey("model"))
+        }
     }
 
     public var translationProviderEndpoint: String {
-        get { translationProviderField("endpoint", default: translationProvider.defaultEndpoint) }
-        set { setTranslationProviderField(newValue, for: "endpoint") }
-    }
-
-    private static let providerMigrationKey = "translationProviderSettingsMigrated"
-
-    /// Resolve the same value as the first real read, without migrating settings for a label.
-    public var translationProviderEndpointForDisplay: String {
-        if !defaults.bool(forKey: Self.providerMigrationKey),
-           let legacy = defaults.string(forKey: "translationProviderEndpoint") {
-            return legacy
+        get {
+            migrateLegacyTranslationProviderSettingsIfNeeded()
+            return defaults.string(forKey: translationProviderSettingKey("endpoint"))
+                ?? translationProvider.defaultEndpoint
         }
-        return defaults.string(forKey: translationProviderSettingKey("endpoint")) ?? translationProvider.defaultEndpoint
+        set {
+            migrateLegacyTranslationProviderSettingsIfNeeded()
+            defaults.set(newValue, forKey: translationProviderSettingKey("endpoint"))
+        }
     }
 
     private func translationProviderSettingKey(_ field: String) -> String {
         "translationProvider.\(translationProvider.rawValue).\(field)"
     }
 
-    private func translationProviderField(_ field: String, default fallback: String) -> String {
-        migrateLegacyTranslationProviderSettingsIfNeeded()
-        return defaults.string(forKey: translationProviderSettingKey(field)) ?? fallback
-    }
-
-    private func setTranslationProviderField(_ value: String, for field: String) {
-        migrateLegacyTranslationProviderSettingsIfNeeded()
-        defaults.set(value, forKey: translationProviderSettingKey(field))
-    }
-
     private func migrateLegacyTranslationProviderSettingsIfNeeded() {
-        guard !defaults.bool(forKey: Self.providerMigrationKey) else { return }
+        let migrationKey = "translationProviderSettingsMigrated"
+        guard !defaults.bool(forKey: migrationKey) else { return }
+
         if let model = defaults.string(forKey: "translationProviderModel") {
             defaults.set(model, forKey: translationProviderSettingKey("model"))
         }
         if let endpoint = defaults.string(forKey: "translationProviderEndpoint") {
             defaults.set(endpoint, forKey: translationProviderSettingKey("endpoint"))
         }
-        defaults.set(true, forKey: Self.providerMigrationKey)
+        defaults.set(true, forKey: migrationKey)
     }
 
-    @Setting("translationAutoCopy", default: true) public var translationAutoCopy: Bool
-    @Setting("translationShowOriginal", default: true) public var translationShowOriginal: Bool
-    @Setting("translationCardPosition", default: .centerScreen) public var translationCardPosition: TranslationCardPosition
-    @Setting("translationAutoDismiss", default: .manual) public var translationAutoDismiss: TranslationAutoDismiss
-    @Setting("translationAutoDismissDelay", default: 10) public var translationAutoDismissDelay: TimeInterval
-    @Setting("translationOnboardingShown", default: false) public var translationOnboardingShown: Bool
-
-    public static let translationKeychainService = "com.awesomemacapps.capso.translation"
-
-    public static func translationAPIKey(
-        for provider: TranslationProviderKind,
-        keychainService: String = translationKeychainService
-    ) -> String? {
-        try? KeychainHelper(service: keychainService).get(account: provider.rawValue)
+    public var translationAutoCopy: Bool {
+        get { defaults.object(forKey: "translationAutoCopy") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "translationAutoCopy") }
     }
 
-    public func translationAPIKey(for provider: TranslationProviderKind) -> String? {
-        Self.translationAPIKey(for: provider)
+    public var translationShowOriginal: Bool {
+        get { defaults.object(forKey: "translationShowOriginal") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "translationShowOriginal") }
+    }
+
+    public var translationCardPosition: TranslationCardPosition {
+        get {
+            guard let raw = defaults.string(forKey: "translationCardPosition"),
+                  let value = TranslationCardPosition(rawValue: raw) else { return .centerScreen }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "translationCardPosition") }
+    }
+
+    public var translationAutoDismiss: TranslationAutoDismiss {
+        get {
+            guard let raw = defaults.string(forKey: "translationAutoDismiss"),
+                  let value = TranslationAutoDismiss(rawValue: raw) else { return .manual }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "translationAutoDismiss") }
+    }
+
+    public var translationAutoDismissDelay: TimeInterval {
+        get { defaults.object(forKey: "translationAutoDismissDelay") as? TimeInterval ?? 10 }
+        set { defaults.set(newValue, forKey: "translationAutoDismissDelay") }
+    }
+
+    public var translationOnboardingShown: Bool {
+        get { defaults.object(forKey: "translationOnboardingShown") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "translationOnboardingShown") }
     }
 
     public func translationAPIKey() -> String? {
-        translationAPIKey(for: translationProvider)
-    }
-
-    public static func setTranslationAPIKey(
-        _ value: String?,
-        for provider: TranslationProviderKind,
-        keychainService: String = translationKeychainService
-    ) throws {
-        let keychain = KeychainHelper(service: keychainService)
-        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
-            try keychain.delete(account: provider.rawValue)
-        } else {
-            try keychain.set(trimmed, account: provider.rawValue)
-        }
-    }
-
-    public func setTranslationAPIKey(_ value: String?, for provider: TranslationProviderKind) throws {
-        try Self.setTranslationAPIKey(value, for: provider)
+        try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
+            .get(account: translationProvider.rawValue)
     }
 
     public func setTranslationAPIKey(_ value: String?) throws {
-        try setTranslationAPIKey(value, for: translationProvider)
+        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.translation")
+        let account = translationProvider.rawValue
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty {
+            try keychain.delete(account: account)
+        } else {
+            try keychain.set(trimmed, account: account)
+        }
     }
 
-    private static let traditionalChineseRegions: Set<String> = ["TW", "HK", "MO"]
-    private static let supportedSystemLanguages: Set<String> = [
-        "ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko", "nl", "pl", "ru", "tr", "uk"
-    ]
-
-    private static func systemDefaultLanguage(in defaults: UserDefaults) -> String {
-        // Locale.current follows the app's interface override. Keep the unset target tied to macOS.
+    private func systemDefaultLanguage() -> String {
+        // The app's AppleLanguages override also affects Locale.current.
         let system = defaults.persistentDomain(forName: UserDefaults.globalDomain)
         let language = (system?["AppleLanguages"] as? [String])?.first { !$0.isEmpty }
         let identifier = language ?? system?["AppleLocale"] as? String
@@ -851,82 +1391,156 @@ public final class AppSettings: @unchecked Sendable {
         if code == "zh" {
             let script = locale.language.script?.identifier
             let region = locale.region?.identifier
+            let traditionalRegions: Set<String> = ["TW", "HK", "MO"]
             let isTraditional = script == "Hant"
-                || (script == nil && region.map(traditionalChineseRegions.contains) == true)
+                || (script == nil && region.map(traditionalRegions.contains) == true)
             return isTraditional ? "zh-Hant" : "zh-Hans"
         }
         if code == "pt" { return "pt-BR" }
-        return supportedSystemLanguages.contains(code) ? code : "en"
+        let supported: Set<String> = [
+            "ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko",
+            "nl", "pl", "ru", "tr", "uk"
+        ]
+        return supported.contains(code) ? code : "en"
+    }
+
+    // MARK: Licensing
+    public var isProUnlocked: Bool {
+        get { defaults.object(forKey: "isProUnlocked") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "isProUnlocked") }
+    }
+
+    public var trialStartDate: Double {
+        get { defaults.object(forKey: "trialStartDate") as? Double ?? 0 }
+        set { defaults.set(newValue, forKey: "trialStartDate") }
     }
 
     // MARK: Export Location
-    public var exportLocation: URL { defaults.url(forKey: "exportLocation") ?? Self.defaultDesktopURL }
-    public func setExportLocation(_ url: URL) { defaults.set(url, forKey: "exportLocation") }
 
-    /// UserDefaults stores file URLs as paths, sometimes relative to the home directory.
-    /// Recording always expects a directory, so avoid probing a potentially offline volume.
-    public var recordingExportDirectory: URL {
-        guard let path = defaults.object(forKey: "exportLocation") as? String,
-              path.hasPrefix("/") || path == "~" || path.hasPrefix("~/"),
-              !path.utf8.contains(0) else { return Self.defaultDesktopURL }
-        return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+    public var exportLocation: URL {
+        if let custom = defaults.url(forKey: "exportLocation") {
+            return custom
+        }
+        return FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first!
     }
 
-    @Setting("openedImageSaveBehavior", default: .ask) public var openedImageSaveBehavior: OpenedImageSaveBehavior
+    public func setExportLocation(_ url: URL) {
+        defaults.set(url, forKey: "exportLocation")
+    }
+
+    public var openedImageSaveBehavior: OpenedImageSaveBehavior {
+        get {
+            guard let raw = defaults.string(forKey: "openedImageSaveBehavior"),
+                  let value = OpenedImageSaveBehavior(rawValue: raw) else { return .ask }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "openedImageSaveBehavior") }
+    }
+
+    // MARK: Cloud Share
+
+    public var cloudShareProvider: String? {
+        get { defaults.string(forKey: "cloudShareProvider") }
+        set { defaults.set(newValue, forKey: "cloudShareProvider") }
+    }
+
+    public var cloudShareURLPrefix: String? {
+        get { defaults.string(forKey: "cloudShareURLPrefix") }
+        set { defaults.set(newValue, forKey: "cloudShareURLPrefix") }
+    }
+
+    public var cloudShareAccountID: String? {
+        get { defaults.string(forKey: "cloudShareAccountID") }
+        set { defaults.set(newValue, forKey: "cloudShareAccountID") }
+    }
+
+    public var cloudShareBucket: String? {
+        get { defaults.string(forKey: "cloudShareBucket") }
+        set { defaults.set(newValue, forKey: "cloudShareBucket") }
+    }
+
+    public var cloudShareRegion: String? {
+        get { defaults.string(forKey: "cloudShareRegion") }
+        set { defaults.set(newValue, forKey: "cloudShareRegion") }
+    }
+
+    public var cloudShareEndpoint: String? {
+        get { defaults.string(forKey: "cloudShareEndpoint") }
+        set { defaults.set(newValue, forKey: "cloudShareEndpoint") }
+    }
+
+    public var cloudSharePathPrefix: String? {
+        get { defaults.string(forKey: "cloudSharePathPrefix") }
+        set { defaults.set(newValue, forKey: "cloudSharePathPrefix") }
+    }
+
+    public var cloudShareAutoUploadEnabled: Bool {
+        get { defaults.object(forKey: "cloudShareAutoUploadEnabled") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "cloudShareAutoUploadEnabled") }
+    }
+
+    /// Copy the share link as soon as an upload starts instead of when it finishes.
+    public var cloudShareCopyLinkWhenUploadStarts: Bool {
+        get { defaults.bool(forKey: "cloudShareCopyLinkWhenUploadStarts") }
+        set { defaults.set(newValue, forKey: "cloudShareCopyLinkWhenUploadStarts") }
+    }
+
+    public var isCloudShareConfigured: Bool {
+        guard
+            let provider = cloudShareProvider,
+            cloudShareURLPrefix != nil,
+            cloudShareBucket != nil
+        else {
+            return false
+        }
+
+        switch provider {
+        case "r2":
+            return cloudShareAccountID != nil
+        case "s3", "tencentCOS", "aliyunOSS":
+            return cloudShareRegion != nil
+        default:
+            return false
+        }
+    }
+
+    // MARK: Computed
+
+    public var isTrialActive: Bool {
+        guard !isProUnlocked else { return false }
+        guard trialStartDate > 0 else { return false }
+        let start = Date(timeIntervalSince1970: trialStartDate)
+        let daysSinceStart = Calendar.current.dateComponents([.day], from: start, to: Date()).day ?? 0
+        return daysSinceStart < 7
+    }
+
+    public var trialDaysRemaining: Int {
+        guard isTrialActive else { return 0 }
+        let start = Date(timeIntervalSince1970: trialStartDate)
+        let daysSinceStart = Calendar.current.dateComponents([.day], from: start, to: Date()).day ?? 0
+        return max(0, 7 - daysSinceStart)
+    }
+
+    public var hasProAccess: Bool {
+        isProUnlocked || isTrialActive
+    }
+
+    public func startTrial() {
+        if trialStartDate == 0 {
+            trialStartDate = Date().timeIntervalSince1970
+        }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let cache = self.codableCache
-        // Observe with `object: nil` so distinct `UserDefaults(suiteName:)` handles pointing at
-        // the same suite invalidate cached Codable reads without leaking values across suites.
-        self.defaultsChangeObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: nil,
-            queue: nil
-        ) { _ in
-            cache.withLock { $0.invalidateAll() }
-        }
     }
-
-    deinit { NotificationCenter.default.removeObserver(defaultsChangeObserver) }
-
-    public func observeDefaultsChanges(
-        _ handler: @escaping @MainActor @Sendable () -> Void
-    ) -> DefaultsObservationToken {
-        let observer = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: defaults,
-            queue: nil
-        ) { _ in
-            if Thread.isMainThread { MainActor.assumeIsolated { handler() } }
-            else { Task { @MainActor in handler() } }
-        }
-        return DefaultsObservationToken(observer: observer)
-    }
-}
-
-/// Self-cancelling handle returned by ``AppSettings/observeDefaultsChanges(_:)``.
-public final class DefaultsObservationToken: @unchecked Sendable {
-    private let lock = NSLock()
-    private var observer: NSObjectProtocol?
-
-    init(observer: NSObjectProtocol) { self.observer = observer }
-
-    public func invalidate() {
-        let token = lock.withLock { () -> NSObjectProtocol? in
-            let existing = observer
-            observer = nil
-            return existing
-        }
-        if let token { NotificationCenter.default.removeObserver(token) }
-    }
-
-    deinit { invalidate() }
 }
 
 // MARK: - Live settings notifications
 
 public extension Notification.Name {
+    /// Posted when `cameraPiPFadeOnHover` or `cameraPiPClickThrough` changes,
+    /// so a live PiP can re-apply opacity / click-through without observing all UserDefaults writes.
     static let cameraPiPHoverOptionsChanged = Notification.Name("cameraPiPHoverOptionsChanged")
     static let quickAccessPointerFollowingChanged = Notification.Name("quickAccessPointerFollowingChanged")
 }

@@ -20,7 +20,7 @@ final class InterfaceLanguage {
 
     init(
         defaults: UserDefaults = .standard,
-        domain: String = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName,
+        domain: String = Bundle.main.bundleIdentifier!,
         globalLanguages: @escaping () -> [String] = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)?["AppleLanguages"] as? [String] ?? []
         },
@@ -29,19 +29,18 @@ final class InterfaceLanguage {
         self.defaults = defaults
         self.domain = domain
         self.globalLanguages = globalLanguages
-        self.launchLanguage = Self.resolve([launchLanguage])
-        refresh()
-    }
-
-    private static func resolve(_ preferences: [String]) -> String {
-        Bundle.preferredLocalizations(from: options.map(\.code), forPreferences: preferences).first ?? "en"
+        self.launchLanguage = launchLanguage
     }
 
     func refresh() {
-        // A normal defaults lookup also sees the system's language list.
-        let override = defaults.persistentDomain(forName: domain)?["AppleLanguages"] as? [String] ?? []
-        selection = override.isEmpty ? nil : Self.resolve(override)
-        requiresRelaunch = (selection ?? Self.resolve(globalLanguages())) != launchLanguage
+        let override = defaults.persistentDomain(forName: domain)?["AppleLanguages"] as? [String]
+        let hasOverride = override?.isEmpty == false
+        let resolved = Bundle.preferredLocalizations(
+            from: Self.options.map(\.code),
+            forPreferences: hasOverride ? override : globalLanguages()
+        ).first ?? "en"
+        selection = hasOverride ? resolved : nil
+        requiresRelaunch = resolved != launchLanguage
     }
 
     func select(_ code: String?) {

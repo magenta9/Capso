@@ -3,7 +3,7 @@ import SharedKit
 import SwiftUI
 
 /// Background style for the Beautify background surrounding the screenshot.
-enum BeautifyBackgroundStyle: String, CaseIterable, Identifiable, Hashable, Sendable {
+enum BeautifyBackgroundStyle: String, CaseIterable, Identifiable, Hashable {
     /// Flat color fill (the original behaviour).
     case solid
     /// A curated two-color diagonal gradient.
@@ -25,15 +25,6 @@ enum BeautifyBackgroundStyle: String, CaseIterable, Identifiable, Hashable, Send
         case .none: "None"
         }
     }
-
-    var localizedTitle: String {
-        switch self {
-        case .solid: String(localized: "Solid")
-        case .gradient: String(localized: "Gradient")
-        case .liquidGlass: String(localized: "Liquid Glass")
-        case .none: String(localized: "None")
-        }
-    }
 }
 
 /// Canvas proportions for the finished image.
@@ -50,17 +41,6 @@ enum BeautifyAspectRatio: String, CaseIterable, Identifiable, Hashable, Codable,
     var label: LocalizedStringKey {
         switch self {
         case .auto: "Auto"
-        case .square: "1:1"
-        case .landscape4x3: "4:3"
-        case .widescreen16x9: "16:9"
-        case .portrait4x5: "4:5"
-        case .vertical9x16: "9:16"
-        }
-    }
-
-    var localizedTitle: String {
-        switch self {
-        case .auto: String(localized: "Auto")
         case .square: "1:1"
         case .landscape4x3: "4:3"
         case .widescreen16x9: "16:9"
@@ -147,7 +127,7 @@ struct BeautifyShadowLayer: Equatable, Sendable {
     }
 }
 
-struct BeautifySettings: Equatable, Sendable {
+struct BeautifySettings {
     var isEnabled = false
     var backgroundStyle: BeautifyBackgroundStyle = .solid
     var backgroundColor: Color = .white
@@ -165,18 +145,6 @@ struct BeautifySettings: Equatable, Sendable {
     /// Room for the ambient shadow, which reaches furthest below the image.
     var shadowInset: CGFloat { shadowEnabled ? ceil(clampedShadowRadius * 1.35) + 8 : 0 }
     var outerInset: CGFloat { clampedPadding + shadowInset }
-
-    /// Resolves dynamic/catalog SwiftUI colors into a concrete sRGB color on `@MainActor`
-    /// so `BeautifyRenderer.render` can safely run off the main actor.
-    @MainActor
-    func resolvedForBackgroundRendering() -> BeautifySettings {
-        var copy = self
-        if backgroundStyle == .solid {
-            let color = NSColor(backgroundColor).usingColorSpace(.sRGB) ?? .white
-            copy.backgroundColor = Color(nsColor: color)
-        }
-        return copy
-    }
 }
 
 /// Where the image sits on the finished canvas, top-left origin. Shared by the preview and the export.
@@ -228,46 +196,6 @@ struct BeautifyLayout: Equatable, Sendable {
     }
 }
 
-/// The layout stays in source pixels. Only the bitmap is reduced, before drawing
-/// backgrounds and shadows. Enlargements still sample the finished artwork.
-struct BeautifyRenderPlan {
-    let bitmapSize: CGSize
-    let outputSize: CGSize
-    let scale: CGSize
-
-    // Allow for the source and destination BGRA buffers and up to six
-    // single-channel mask/blur buffers. Reserve headroom for concurrent
-    // captures, other editors, history and the system on the same Mac.
-    static let workingMemory = ProcessInfo.processInfo.physicalMemory / 8
-    static let sizeError = String(localized: "This image is too large to export. Crop it or reduce the output size.")
-
-    static func fitsBitmapBudget(_ size: CGSize, budget: UInt64 = workingMemory) -> Bool {
-        let width = size.width.rounded(), height = size.height.rounded()
-        return width >= 1 && height >= 1 && width * height * (4 + 4 + 6) <= CGFloat(budget)
-    }
-
-    static func fitsNaturalOutput(
-        contentSize: CGSize, settings: BeautifySettings, balanceRect: CGRect? = nil, budget: UInt64 = workingMemory
-    ) -> Bool {
-        guard fitsBitmapBudget(contentSize, budget: budget) else { return false }
-        guard settings.isEnabled else { return true }
-        // An uncached Auto Balance crop is known only after scanning the composite.
-        // The renderer checks the final frame again before allocating its context.
-        guard let size = settings.autoBalance ? balanceRect?.size : contentSize else { return true }
-        let layout = BeautifyLayout.compute(contentSize: size, settings: settings)
-        return fitsBitmapBudget(layout.canvasSize, budget: budget)
-    }
-
-    init?(canvasSize: CGSize, outputSize: CGSize?, budget: UInt64 = Self.workingMemory) {
-        let target = outputSize.map { CGSize(width: $0.width.rounded(), height: $0.height.rounded()) } ?? canvasSize
-        guard Self.fitsBitmapBudget(target, budget: budget), canvasSize.width.isFinite, canvasSize.height.isFinite,
-              canvasSize.width >= 1, canvasSize.height >= 1 else { return nil }
-        self.outputSize = target
-        bitmapSize = CGSize(width: min(canvasSize.width, target.width), height: min(canvasSize.height, target.height))
-        scale = CGSize(width: bitmapSize.width / canvasSize.width, height: bitmapSize.height / canvasSize.height)
-    }
-}
-
 extension BeautifySettings {
     private struct Style: Codable {
         var backgroundStyle: String
@@ -316,107 +244,5 @@ extension BeautifySettings {
             autoBalance: autoBalance
         )
         settings.beautifyStyle = try? JSONEncoder().encode(style)
-    }
-}
-
-/// Coalesces rapid Beautify slider updates before persisting to `UserDefaults`
-/// and invalidating drag caches, while allowing immediate flush before
-/// closing, exporting, or dragging.
-@MainActor
-final class BeautifyStylePersistenceDebouncer {
-    static let defaultDelayNanoseconds: UInt64 = 250_000_000
-
-    private let delayNanoseconds: UInt64
-    private let persist: (BeautifySettings) -> Void
-    private var pendingSettings: BeautifySettings?
-    private var pendingAfterPersist: (() -> Void)?
-    private var debounceTask: Task<Void, Never>?
-
-    init(
-        delayNanoseconds: UInt64 = BeautifyStylePersistenceDebouncer.defaultDelayNanoseconds,
-        persist: @escaping (BeautifySettings) -> Void = { $0.saveStyle() }
-    ) {
-        self.delayNanoseconds = delayNanoseconds
-        self.persist = persist
-    }
-
-    func schedule(_ settings: BeautifySettings, afterPersist: @escaping () -> Void = {}) {
-        pendingSettings = settings
-        pendingAfterPersist = afterPersist
-        debounceTask?.cancel()
-        let delay = delayNanoseconds
-        debounceTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: delay)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            self?.flush()
-        }
-    }
-
-    func flush() {
-        debounceTask?.cancel()
-        debounceTask = nil
-        guard let settings = pendingSettings else { return }
-        let afterPersist = pendingAfterPersist
-        pendingSettings = nil
-        pendingAfterPersist = nil
-        persist(settings)
-        afterPersist?()
-    }
-}
-
-/// Generates a downsampled static Liquid Glass backdrop texture via SharedKit's
-/// `FrostedBackdropRenderer`, avoiding real-time SwiftUI blur
-/// passes on full-resolution screenshots during zoom and slider interaction.
-enum LiquidGlassPreviewRenderer {
-    static let defaultMaxDimension: CGFloat = 640
-    static let overshoot: CGFloat = 1.15
-    static let saturation: CGFloat = 1.9
-    static let contrast: CGFloat = 0.95
-    static let fullResolutionBlurRadius: CGFloat = 120.0
-
-    static func render(
-        from sourceImage: CGImage,
-        cropRect: CGRect? = nil,
-        maxDimension: CGFloat = defaultMaxDimension
-    ) -> CGImage? {
-        let baseImage = croppedImage(from: sourceImage, cropRect: cropRect) ?? sourceImage
-        let srcW = CGFloat(baseImage.width)
-        let srcH = CGFloat(baseImage.height)
-        guard srcW > 0, srcH > 0, maxDimension > 0 else { return nil }
-
-        let longestEdge = max(srcW, srcH)
-        let previewScale = longestEdge > maxDimension ? (maxDimension / longestEdge) : 1.0
-        // Preserve the crop aspect ratio until the renderer selects its sampling grid.
-        let targetSize = CGSize(width: srcW * previewScale, height: srcH * previewScale)
-        let scaledBlurRadius = max(4.0, fullResolutionBlurRadius * previewScale)
-
-        return FrostedBackdropRenderer.render(
-            from: baseImage,
-            targetSize: targetSize,
-            overshoot: overshoot,
-            saturation: saturation,
-            contrast: contrast,
-            blurRadius: scaledBlurRadius,
-            fullResolutionBlurRadius: fullResolutionBlurRadius
-        )
-    }
-
-    private static func croppedImage(from sourceImage: CGImage, cropRect: CGRect?) -> CGImage? {
-        guard let cropRect else { return nil }
-        let imageBounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
-        let rounded = CGRect(
-            x: cropRect.minX.rounded(),
-            y: cropRect.minY.rounded(),
-            width: cropRect.maxX.rounded() - cropRect.minX.rounded(),
-            height: cropRect.maxY.rounded() - cropRect.minY.rounded()
-        ).intersection(imageBounds)
-        guard !rounded.isEmpty, Int(rounded.width) > 0, Int(rounded.height) > 0 else {
-            return nil
-        }
-        return sourceImage.cropping(to: rounded)
     }
 }

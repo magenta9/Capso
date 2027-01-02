@@ -1,10 +1,5 @@
 <!--
-Thanks for contributing to Capso! A few quick reminders:
-
-- Keep PRs focused — one feature or fix per PR.
-- If you changed project.yml or added/removed source files, run `xcodegen generate`.
-- Make sure the Debug build passes before pushing.
-- For UI changes, please include a screenshot or screen recording (use Capso to capture it!).
+Target magenta9/Capso. See CONTRIBUTING.md and docs/agents/build-and-test.md.
 -->
 
 ## What changed
@@ -17,13 +12,16 @@ Thanks for contributing to Capso! A few quick reminders:
 
 ## Screenshots / recordings
 
-<!-- Drag and drop media here for any UI change. -->
+<!-- Use synthetic content for screenshots and recordings. Remove private data. -->
+
+## Verification
+
+<!-- List commands and outcomes, including skips, display count, session state and languages where relevant. -->
 
 ## Checklist
 
-- [ ] `xcodegen generate` run if `project.yml` or source layout changed
-- [ ] `xcodebuild -project Capso.xcodeproj -scheme Capso -configuration Debug build` passes
-- [ ] Tests for any touched package pass (`swift test --package-path Packages/<Kit>`)
+- [ ] Fast checks and affected package or App tests pass
+- [ ] Changed UI and translations checked in relevant languages and window sizes
 - [ ] No new `TODO` / `FIXME` / debug prints left behind
 - [ ] Code follows Swift 6.0 strict concurrency (`@MainActor`, `Sendable` where needed)
 - [ ] I agree that my contribution is licensed under the MIT License per [CONTRIBUTING.md](../CONTRIBUTING.md#license)

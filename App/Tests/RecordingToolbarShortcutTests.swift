@@ -1,16 +1,10 @@
 import AppKit
-@testable import CameraKit
-import RecordingKit
-import SharedKit
 import XCTest
 @testable import Capso
+import SharedKit
 
 @MainActor
 final class RecordingToolbarShortcutTests: XCTestCase {
-    private let catalog = CaptureDeviceCatalog(notificationCenter: NotificationCenter()) {
-        CaptureDeviceSnapshot(microphones: [], defaultMicrophoneID: nil, cameras: [], camerasIncludingContinuity: [])
-    }
-
     func testReturnStartsVideoRecording() throws {
         let harness = try makeHarness()
         defer { harness.cleanUp() }
@@ -37,112 +31,17 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         XCTAssertEqual(harness.recordedFormats(), [.gif])
     }
 
-    func testReturnAndEscapeArmPhaseTransitionSwallowerAndIgnoreRepeats() throws {
-        let suiteName = "RecordingToolbarShortcutTests.Swallow.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let settings = AppSettings(defaults: defaults)
-        let screen = try XCTUnwrap(NSScreen.main)
-        var recordedFormats: [SharedKit.RecordingFormat] = []
-        var cancelCount = 0
-
-        let window = RecordingCockpitPanel(
-            phase: .setup,
-            selectionRect: CGRect(x: 100, y: 100, width: 640, height: 480),
-            screen: screen,
-            settings: settings,
-            recorder: ScreenRecorder(),
-            deviceCatalog: catalog,
-            onRecord: { recordedFormats.append($0.profile.format) },
-            onCameraToggled: { _, _ in true },
-            onChangeArea: {},
-            onCancel: { cancelCount += 1 },
-            onCameraSettingsChanged: {}
-        )
-        defer {
-            window.close()
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
-        }
-
-        let returnDown = try makeReturnEvent(modifierFlags: [], windowNumber: window.windowNumber)
-        let returnRepeat = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: true,
-            keyCode: 36
-        ))
-        let returnUp = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyUp,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\r",
-            charactersIgnoringModifiers: "\r",
-            isARepeat: false,
-            keyCode: 36
-        ))
-
-        window.keyDown(with: returnDown)
-        XCTAssertEqual(recordedFormats, [.mp4])
-        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(returnRepeat))
-        window.keyDown(with: returnRepeat)
-        XCTAssertEqual(recordedFormats, [.mp4])
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(returnUp))
-        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
-
-        let escDown = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-        let escRepeat = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: true,
-            keyCode: 53
-        ))
-        let escUp = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyUp,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
-            isARepeat: false,
-            keyCode: 53
-        ))
-
-        window.keyDown(with: escDown)
-        XCTAssertEqual(cancelCount, 1)
-        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escRepeat))
-        window.keyDown(with: escRepeat)
-        XCTAssertEqual(cancelCount, 1)
-        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(escUp))
-        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
+    func testReturnRoutedFromAnotherPanelDoesNotStartRecording() throws {
+        let harness = try makeHarness()
+        defer { harness.cleanUp() }
+        let other = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 40, height: 40),
+                            styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
+        other.orderFrontRegardless()
+        defer { other.orderOut(nil) }
+        let event = try makeReturnEvent(modifierFlags: [], windowNumber: other.windowNumber)
+        XCTAssertTrue(event.window === other)
+        harness.window.keyDown(with: event)
+        XCTAssertTrue(harness.recordedFormats().isEmpty)
     }
 
     private func makeHarness() throws -> RecordingToolbarHarness {
@@ -150,15 +49,12 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main)
-        var recordedFormats: [SharedKit.RecordingFormat] = []
+        var recordedFormats: [RecordingFormat] = []
 
-        let window = RecordingCockpitPanel(
-            phase: .setup,
+        let window = RecordingToolbarWindow(
             selectionRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             screen: screen,
             settings: settings,
-            recorder: ScreenRecorder(),
-            deviceCatalog: catalog,
             onRecord: { request in
                 recordedFormats.append(request.profile.format)
             },
@@ -249,9 +145,9 @@ final class CaptureWindowPolicyTests: XCTestCase {
 
 @MainActor
 private struct RecordingToolbarHarness {
-    let window: RecordingCockpitPanel
+    let window: RecordingToolbarWindow
     let suiteName: String
-    let recordedFormats: () -> [SharedKit.RecordingFormat]
+    let recordedFormats: () -> [RecordingFormat]
 
     func cleanUp() {
         window.close()

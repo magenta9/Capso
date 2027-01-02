@@ -9,16 +9,13 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
-    private let readShortcuts: () -> ShortcutAvailability
-    private(set) var shortcutAvailability: ShortcutAvailability
-    @ObservationIgnored private var shortcutObserver: ShortcutDefaultsObserver?
-    @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
-    @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
-    @ObservationIgnored private var lastObservedRecordingVideoCodec: VideoCodec
-    @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
-    @ObservationIgnored private var lastObservedRecordingFPS: Int
-    let networkPolicy: NetworkPolicy
-    let interfaceLanguage = InterfaceLanguage()
+    private let networkPolicy: NetworkPolicy
+
+    private(set) var screenRecordingGranted: Bool = false
+    private(set) var accessibilityGranted: Bool = false
+    private(set) var inputMonitoringGranted: Bool = false
+    private(set) var cameraGranted: Bool = false
+    private(set) var microphoneGranted: Bool = false
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -36,86 +33,34 @@ final class PreferencesViewModel {
     init(
         settings: AppSettings,
         permissionManager: PermissionManager,
-        networkPolicy: NetworkPolicy = .process,
-        shortcutDefaults: UserDefaults = .standard,
-        readShortcuts: @escaping () -> ShortcutAvailability = { ShortcutAvailability() }
+        networkPolicy: NetworkPolicy = .process
     ) {
         self.settings = settings
         self.permissionManager = permissionManager
-        self.readShortcuts = readShortcuts
-        self.shortcutAvailability = readShortcuts()
         self.networkPolicy = networkPolicy
-        self.lastObservedRecordingFormat = settings.recordingFormat
-        self.lastObservedRecordingVideoCodec = settings.recordingVideoCodec
-        self.lastObservedRecordingCompletion = settings.recordingCompletion
-        self.lastObservedRecordingFPS = settings.recordingFPS
-        self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
-            self?.syncExternalRecordingSettings()
-        }
-        self.shortcutObserver = ShortcutDefaultsObserver(defaults: shortcutDefaults) { [weak self] in
-            self?.refreshShortcutAvailability()
-        }
-    }
-
-    func refreshShortcutAvailability() {
-        let current = readShortcuts()
-        if current != shortcutAvailability { shortcutAvailability = current }
-    }
-
-    private func syncExternalRecordingSettings() {
-        let currentFormat = settings.recordingFormat
-        if currentFormat != lastObservedRecordingFormat {
-            withMutation(keyPath: \.recordingFormat) {
-                lastObservedRecordingFormat = currentFormat
-            }
-        }
-        let currentCodec = settings.recordingVideoCodec
-        if currentCodec != lastObservedRecordingVideoCodec {
-            withMutation(keyPath: \.recordingVideoCodec) {
-                lastObservedRecordingVideoCodec = currentCodec
-            }
-        }
-        let currentCompletion = settings.recordingCompletion
-        if currentCompletion != lastObservedRecordingCompletion {
-            withMutation(keyPath: \.recordingCompletion) {
-                lastObservedRecordingCompletion = currentCompletion
-            }
-        }
-        let currentFPS = settings.recordingFPS
-        if currentFPS != lastObservedRecordingFPS {
-            withMutation(keyPath: \.recordingFPS) {
-                lastObservedRecordingFPS = currentFPS
-            }
-        }
-    }
-
-    // MARK: - Observable Forwarding Helpers
-
-    private func read<T>(_ keyPath: KeyPath<PreferencesViewModel, T>, from setting: KeyPath<AppSettings, T>) -> T {
-        access(keyPath: keyPath)
-        return settings[keyPath: setting]
-    }
-
-    private func write<T>(
-        _ keyPath: KeyPath<PreferencesViewModel, T>,
-        to setting: ReferenceWritableKeyPath<AppSettings, T>,
-        value: T
-    ) {
-        withMutation(keyPath: keyPath) {
-            settings[keyPath: setting] = value
-        }
     }
 
     // MARK: General
-
     var playShutterSound: Bool {
-        get { read(\.playShutterSound, from: \.playShutterSound) }
-        set { write(\.playShutterSound, to: \.playShutterSound, value: newValue) }
+        get {
+            access(keyPath: \.playShutterSound)
+            return settings.playShutterSound
+        }
+        set {
+            withMutation(keyPath: \.playShutterSound) {
+                settings.playShutterSound = newValue
+            }
+        }
     }
     var showMenuBarIcon: Bool {
-        get { read(\.showMenuBarIcon, from: \.showMenuBarIcon) }
+        get {
+            access(keyPath: \.showMenuBarIcon)
+            return settings.showMenuBarIcon
+        }
         set {
-            write(\.showMenuBarIcon, to: \.showMenuBarIcon, value: newValue)
+            withMutation(keyPath: \.showMenuBarIcon) {
+                settings.showMenuBarIcon = newValue
+            }
             NotificationCenter.default.post(name: .menuBarVisibilityChanged, object: nil)
         }
     }
@@ -144,12 +89,26 @@ final class PreferencesViewModel {
         }
     }
     var diagnosticLoggingEnabled: Bool {
-        get { read(\.diagnosticLoggingEnabled, from: \.diagnosticLoggingEnabled) }
-        set { write(\.diagnosticLoggingEnabled, to: \.diagnosticLoggingEnabled, value: newValue) }
+        get {
+            access(keyPath: \.diagnosticLoggingEnabled)
+            return settings.diagnosticLoggingEnabled
+        }
+        set {
+            withMutation(keyPath: \.diagnosticLoggingEnabled) {
+                settings.diagnosticLoggingEnabled = newValue
+            }
+        }
     }
     var automationURLsEnabled: Bool {
-        get { read(\.automationURLsEnabled, from: \.automationURLsEnabled) }
-        set { write(\.automationURLsEnabled, to: \.automationURLsEnabled, value: newValue) }
+        get {
+            access(keyPath: \.automationURLsEnabled)
+            return settings.automationURLsEnabled
+        }
+        set {
+            withMutation(keyPath: \.automationURLsEnabled) {
+                settings.automationURLsEnabled = newValue
+            }
+        }
     }
     var offlineMode: Bool {
         get {
@@ -174,216 +133,558 @@ final class PreferencesViewModel {
     }
 
     // MARK: Screenshots
-
     var quickScreenshot: Bool {
-        get { read(\.quickScreenshot, from: \.quickScreenshot) }
-        set { write(\.quickScreenshot, to: \.quickScreenshot, value: newValue) }
+        get {
+            access(keyPath: \.quickScreenshot)
+            return settings.quickScreenshot
+        }
+        set {
+            withMutation(keyPath: \.quickScreenshot) {
+                settings.quickScreenshot = newValue
+            }
+        }
     }
+
     var dimScreenWhileSelecting: Bool {
-        get { read(\.dimScreenWhileSelecting, from: \.dimScreenWhileSelecting) }
-        set { write(\.dimScreenWhileSelecting, to: \.dimScreenWhileSelecting, value: newValue) }
+        get {
+            access(keyPath: \.dimScreenWhileSelecting)
+            return settings.dimScreenWhileSelecting
+        }
+        set {
+            withMutation(keyPath: \.dimScreenWhileSelecting) {
+                settings.dimScreenWhileSelecting = newValue
+            }
+        }
     }
+
     var selectionSnapping: SelectionSnappingMode {
-        get { read(\.selectionSnapping, from: \.selectionSnapping) }
-        set { write(\.selectionSnapping, to: \.selectionSnapping, value: newValue) }
+        get {
+            access(keyPath: \.selectionSnapping)
+            return settings.selectionSnapping
+        }
+        set {
+            withMutation(keyPath: \.selectionSnapping) {
+                settings.selectionSnapping = newValue
+            }
+        }
     }
-    var showMagnifier: Bool {
-        get { read(\.showMagnifier, from: \.showMagnifier) }
-        set { write(\.showMagnifier, to: \.showMagnifier, value: newValue) }
-    }
+
     var screenshotShowPreview: Bool {
-        get { read(\.screenshotShowPreview, from: \.screenshotShowPreview) }
-        set { write(\.screenshotShowPreview, to: \.screenshotShowPreview, value: newValue) }
+        get {
+            access(keyPath: \.screenshotShowPreview)
+            return settings.screenshotShowPreview
+        }
+        set {
+            withMutation(keyPath: \.screenshotShowPreview) {
+                settings.screenshotShowPreview = newValue
+            }
+        }
     }
     var openEditorAfterCapture: Bool {
-        get { read(\.openEditorAfterCapture, from: \.openEditorAfterCapture) }
-        set { write(\.openEditorAfterCapture, to: \.openEditorAfterCapture, value: newValue) }
+        get {
+            access(keyPath: \.openEditorAfterCapture)
+            return settings.openEditorAfterCapture
+        }
+        set {
+            withMutation(keyPath: \.openEditorAfterCapture) {
+                settings.openEditorAfterCapture = newValue
+            }
+        }
     }
     var screenshotAutoCopy: Bool {
-        get { read(\.screenshotAutoCopy, from: \.screenshotAutoCopy) }
-        set { write(\.screenshotAutoCopy, to: \.screenshotAutoCopy, value: newValue) }
+        get {
+            access(keyPath: \.screenshotAutoCopy)
+            return settings.screenshotAutoCopy
+        }
+        set {
+            withMutation(keyPath: \.screenshotAutoCopy) {
+                settings.screenshotAutoCopy = newValue
+            }
+        }
     }
     var screenshotClipboardFormat: ScreenshotClipboardFormat {
-        get { read(\.screenshotClipboardFormat, from: \.screenshotClipboardFormat) }
-        set { write(\.screenshotClipboardFormat, to: \.screenshotClipboardFormat, value: newValue) }
+        get {
+            access(keyPath: \.screenshotClipboardFormat)
+            return settings.screenshotClipboardFormat
+        }
+        set {
+            withMutation(keyPath: \.screenshotClipboardFormat) {
+                settings.screenshotClipboardFormat = newValue
+            }
+        }
     }
     var screenshotClipboardContent: ScreenshotClipboardContent {
-        get { read(\.screenshotClipboardContent, from: \.screenshotClipboardContent) }
-        set { write(\.screenshotClipboardContent, to: \.screenshotClipboardContent, value: newValue) }
+        get {
+            access(keyPath: \.screenshotClipboardContent)
+            return settings.screenshotClipboardContent
+        }
+        set {
+            withMutation(keyPath: \.screenshotClipboardContent) {
+                settings.screenshotClipboardContent = newValue
+            }
+        }
     }
     var screenshotAutoSave: Bool {
-        get { read(\.screenshotAutoSave, from: \.screenshotAutoSave) }
-        set { write(\.screenshotAutoSave, to: \.screenshotAutoSave, value: newValue) }
+        get {
+            access(keyPath: \.screenshotAutoSave)
+            return settings.screenshotAutoSave
+        }
+        set {
+            withMutation(keyPath: \.screenshotAutoSave) {
+                settings.screenshotAutoSave = newValue
+            }
+        }
     }
     var screenshotOutputFormat: ScreenshotOutputFormat {
-        get { read(\.screenshotOutputFormat, from: \.screenshotOutputFormat) }
-        set { write(\.screenshotOutputFormat, to: \.screenshotOutputFormat, value: newValue) }
+        get {
+            access(keyPath: \.screenshotOutputFormat)
+            return settings.screenshotOutputFormat
+        }
+        set {
+            withMutation(keyPath: \.screenshotOutputFormat) {
+                settings.screenshotOutputFormat = newValue
+            }
+        }
     }
     var screenshotOutputQualityPercent: Int {
-        get { read(\.screenshotOutputQualityPercent, from: \.screenshotOutputQualityPercent) }
-        set { write(\.screenshotOutputQualityPercent, to: \.screenshotOutputQualityPercent, value: newValue) }
+        get {
+            access(keyPath: \.screenshotOutputQualityPercent)
+            return settings.screenshotOutputQualityPercent
+        }
+        set {
+            withMutation(keyPath: \.screenshotOutputQualityPercent) {
+                settings.screenshotOutputQualityPercent = newValue
+            }
+        }
     }
     var screenshotMonthlyFolders: Bool {
-        get { read(\.screenshotMonthlyFolders, from: \.screenshotMonthlyFolders) }
-        set { write(\.screenshotMonthlyFolders, to: \.screenshotMonthlyFolders, value: newValue) }
+        get {
+            access(keyPath: \.screenshotMonthlyFolders)
+            return settings.screenshotMonthlyFolders
+        }
+        set {
+            withMutation(keyPath: \.screenshotMonthlyFolders) {
+                settings.screenshotMonthlyFolders = newValue
+            }
+        }
     }
     var screenshotShowsCursor: Bool {
-        get { read(\.screenshotShowsCursor, from: \.screenshotShowsCursor) }
-        set { write(\.screenshotShowsCursor, to: \.screenshotShowsCursor, value: newValue) }
+        get {
+            access(keyPath: \.screenshotShowsCursor)
+            return settings.screenshotShowsCursor
+        }
+        set {
+            withMutation(keyPath: \.screenshotShowsCursor) {
+                settings.screenshotShowsCursor = newValue
+            }
+        }
     }
     var openedImageSaveBehavior: OpenedImageSaveBehavior {
-        get { read(\.openedImageSaveBehavior, from: \.openedImageSaveBehavior) }
-        set { write(\.openedImageSaveBehavior, to: \.openedImageSaveBehavior, value: newValue) }
+        get {
+            access(keyPath: \.openedImageSaveBehavior)
+            return settings.openedImageSaveBehavior
+        }
+        set {
+            withMutation(keyPath: \.openedImageSaveBehavior) {
+                settings.openedImageSaveBehavior = newValue
+            }
+        }
     }
     var autoBeautifyScreenshots: Bool {
-        get { read(\.autoBeautifyScreenshots, from: \.autoBeautifyScreenshots) }
-        set { write(\.autoBeautifyScreenshots, to: \.autoBeautifyScreenshots, value: newValue) }
+        get {
+            access(keyPath: \.autoBeautifyScreenshots)
+            return settings.autoBeautifyScreenshots
+        }
+        set {
+            withMutation(keyPath: \.autoBeautifyScreenshots) {
+                settings.autoBeautifyScreenshots = newValue
+            }
+        }
     }
     var screenshotTimestampEnabled: Bool {
-        get { read(\.screenshotTimestampEnabled, from: \.screenshotTimestampEnabled) }
-        set { write(\.screenshotTimestampEnabled, to: \.screenshotTimestampEnabled, value: newValue) }
+        get {
+            access(keyPath: \.screenshotTimestampEnabled)
+            return settings.screenshotTimestampEnabled
+        }
+        set {
+            withMutation(keyPath: \.screenshotTimestampEnabled) {
+                settings.screenshotTimestampEnabled = newValue
+            }
+        }
     }
     var screenshotTimestampPosition: ScreenshotTimestampPosition {
-        get { read(\.screenshotTimestampPosition, from: \.screenshotTimestampPosition) }
-        set { write(\.screenshotTimestampPosition, to: \.screenshotTimestampPosition, value: newValue) }
+        get {
+            access(keyPath: \.screenshotTimestampPosition)
+            return settings.screenshotTimestampPosition
+        }
+        set {
+            withMutation(keyPath: \.screenshotTimestampPosition) {
+                settings.screenshotTimestampPosition = newValue
+            }
+        }
     }
     var screenshotTimestampFormat: ScreenshotTimestampFormat {
-        get { read(\.screenshotTimestampFormat, from: \.screenshotTimestampFormat) }
-        set { write(\.screenshotTimestampFormat, to: \.screenshotTimestampFormat, value: newValue) }
+        get {
+            access(keyPath: \.screenshotTimestampFormat)
+            return settings.screenshotTimestampFormat
+        }
+        set {
+            withMutation(keyPath: \.screenshotTimestampFormat) {
+                settings.screenshotTimestampFormat = newValue
+            }
+        }
     }
     var screenshotTimestampColorHex: String {
-        get { read(\.screenshotTimestampColorHex, from: \.screenshotTimestampColorHex) }
-        set { write(\.screenshotTimestampColorHex, to: \.screenshotTimestampColorHex, value: newValue) }
+        get {
+            access(keyPath: \.screenshotTimestampColorHex)
+            return settings.screenshotTimestampColorHex
+        }
+        set {
+            withMutation(keyPath: \.screenshotTimestampColorHex) {
+                settings.screenshotTimestampColorHex = newValue
+            }
+        }
     }
     var screenshotTimestampFontSize: Int {
-        get { read(\.screenshotTimestampFontSize, from: \.screenshotTimestampFontSize) }
-        set { write(\.screenshotTimestampFontSize, to: \.screenshotTimestampFontSize, value: newValue) }
+        get {
+            access(keyPath: \.screenshotTimestampFontSize)
+            return settings.screenshotTimestampFontSize
+        }
+        set {
+            withMutation(keyPath: \.screenshotTimestampFontSize) {
+                settings.screenshotTimestampFontSize = newValue
+            }
+        }
     }
     var captureWindowShadow: Bool {
-        get { read(\.captureWindowShadow, from: \.captureWindowShadow) }
-        set { write(\.captureWindowShadow, to: \.captureWindowShadow, value: newValue) }
+        get {
+            access(keyPath: \.captureWindowShadow)
+            return settings.captureWindowShadow
+        }
+        set {
+            withMutation(keyPath: \.captureWindowShadow) {
+                settings.captureWindowShadow = newValue
+            }
+        }
     }
-
+    var showMagnifier: Bool {
+        get {
+            access(keyPath: \.showMagnifier)
+            return settings.showMagnifier
+        }
+        set {
+            withMutation(keyPath: \.showMagnifier) {
+                settings.showMagnifier = newValue
+            }
+        }
+    }
     // MARK: Self-Timer
-
     var selfTimerDurationSeconds: Int {
-        get { read(\.selfTimerDurationSeconds, from: \.selfTimerDurationSeconds) }
-        set { write(\.selfTimerDurationSeconds, to: \.selfTimerDurationSeconds, value: newValue) }
+        get {
+            access(keyPath: \.selfTimerDurationSeconds)
+            return settings.selfTimerDurationSeconds
+        }
+        set {
+            withMutation(keyPath: \.selfTimerDurationSeconds) {
+                settings.selfTimerDurationSeconds = newValue
+            }
+        }
     }
     var selfTimerPlayTickSound: Bool {
-        get { read(\.selfTimerPlayTickSound, from: \.selfTimerPlayTickSound) }
-        set { write(\.selfTimerPlayTickSound, to: \.selfTimerPlayTickSound, value: newValue) }
+        get {
+            access(keyPath: \.selfTimerPlayTickSound)
+            return settings.selfTimerPlayTickSound
+        }
+        set {
+            withMutation(keyPath: \.selfTimerPlayTickSound) {
+                settings.selfTimerPlayTickSound = newValue
+            }
+        }
     }
 
     // MARK: Capture Presets
-
     var capturePresetsEnabled: Bool {
-        get { read(\.capturePresetsEnabled, from: \.capturePresetsEnabled) }
-        set { write(\.capturePresetsEnabled, to: \.capturePresetsEnabled, value: newValue) }
+        get {
+            access(keyPath: \.capturePresetsEnabled)
+            return settings.capturePresetsEnabled
+        }
+        set {
+            withMutation(keyPath: \.capturePresetsEnabled) {
+                settings.capturePresetsEnabled = newValue
+            }
+        }
     }
+    var capturePreset: CapturePreset {
+        get {
+            access(keyPath: \.capturePreset)
+            return settings.capturePreset
+        }
+        set {
+            withMutation(keyPath: \.capturePreset) {
+                settings.capturePreset = newValue
+            }
+        }
+    }
+
     var squareCenterLockShortcut: SquareCenterLockShortcut {
-        get { read(\.squareCenterLockShortcut, from: \.squareCenterLockShortcut) }
-        set { write(\.squareCenterLockShortcut, to: \.squareCenterLockShortcut, value: newValue) }
+        get {
+            access(keyPath: \.squareCenterLockShortcut)
+            return settings.squareCenterLockShortcut
+        }
+        set {
+            withMutation(keyPath: \.squareCenterLockShortcut) {
+                settings.squareCenterLockShortcut = newValue
+            }
+        }
     }
+
     var customCapturePresets: [CapturePreset] {
-        get { read(\.customCapturePresets, from: \.customCapturePresets) }
-        set { write(\.customCapturePresets, to: \.customCapturePresets, value: newValue) }
-    }
-    func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
-        withMutation(keyPath: \.customCapturePresets) {
-            settings.removeCustomCapturePreset(at: index, matching: preset)
+        get {
+            access(keyPath: \.customCapturePresets)
+            return settings.customCapturePresets
+        }
+        set {
+            withMutation(keyPath: \.customCapturePresets) {
+                settings.customCapturePresets = newValue
+            }
         }
     }
     var hiddenBuiltinPresets: Set<CapturePreset> {
-        get { read(\.hiddenBuiltinPresets, from: \.hiddenBuiltinPresets) }
-        set { write(\.hiddenBuiltinPresets, to: \.hiddenBuiltinPresets, value: newValue) }
+        get {
+            access(keyPath: \.hiddenBuiltinPresets)
+            return settings.hiddenBuiltinPresets
+        }
+        set {
+            withMutation(keyPath: \.hiddenBuiltinPresets) {
+                settings.hiddenBuiltinPresets = newValue
+            }
+        }
     }
 
     // MARK: Recording
-
     var recordingFormat: RecordingFormat {
-        get { read(\.recordingFormat, from: \.recordingFormat) }
+        get {
+            access(keyPath: \.recordingFormat)
+            return settings.recordingFormat
+        }
         set {
             withMutation(keyPath: \.recordingFormat) {
-                lastObservedRecordingFormat = newValue
                 settings.recordingFormat = newValue
             }
         }
     }
-    var recordingFPS: Int {
+    var recordingProfile: RecordingProfile {
         get {
-            access(keyPath: \.recordingFPS)
-            return settings.recordingFPS
+            access(keyPath: \.recordingProfile)
+            return settings.recordingProfile(for: recordingFormat)
         }
         set {
-            withMutation(keyPath: \.recordingFPS) {
-                settings.recordingFPS = newValue
-                lastObservedRecordingFPS = settings.recordingFPS
+            withMutation(keyPath: \.recordingProfile) {
+                settings.setRecordingProfile(newValue)
             }
         }
     }
     var showCursor: Bool {
-        get { read(\.showCursor, from: \.showCursor) }
-        set { write(\.showCursor, to: \.showCursor, value: newValue) }
+        get {
+            access(keyPath: \.showCursor)
+            return settings.showCursor
+        }
+        set {
+            withMutation(keyPath: \.showCursor) {
+                settings.showCursor = newValue
+            }
+        }
     }
     var highlightClicks: Bool {
-        get { read(\.highlightClicks, from: \.highlightClicks) }
-        set { write(\.highlightClicks, to: \.highlightClicks, value: newValue) }
+        get {
+            access(keyPath: \.highlightClicks)
+            return settings.highlightClicks
+        }
+        set {
+            withMutation(keyPath: \.highlightClicks) {
+                settings.highlightClicks = newValue
+            }
+        }
     }
     var showKeyPressesWhileRecording: Bool {
-        get { read(\.showKeyPressesWhileRecording, from: \.showKeyPressesWhileRecording) }
-        set { write(\.showKeyPressesWhileRecording, to: \.showKeyPressesWhileRecording, value: newValue) }
+        get {
+            access(keyPath: \.showKeyPressesWhileRecording)
+            return settings.showKeyPressesWhileRecording
+        }
+        set {
+            withMutation(keyPath: \.showKeyPressesWhileRecording) {
+                settings.showKeyPressesWhileRecording = newValue
+            }
+        }
+    }
+    var cursorSmoothing: Bool {
+        get {
+            access(keyPath: \.cursorSmoothing)
+            return settings.cursorSmoothing
+        }
+        set {
+            withMutation(keyPath: \.cursorSmoothing) {
+                settings.cursorSmoothing = newValue
+            }
+        }
     }
     var showCountdown: Bool {
-        get { read(\.showCountdown, from: \.showCountdown) }
-        set { write(\.showCountdown, to: \.showCountdown, value: newValue) }
+        get {
+            access(keyPath: \.showCountdown)
+            return settings.showCountdown
+        }
+        set {
+            withMutation(keyPath: \.showCountdown) {
+                settings.showCountdown = newValue
+            }
+        }
     }
     var hideDesktopIconsWhileRecording: Bool {
-        get { read(\.hideDesktopIconsWhileRecording, from: \.hideDesktopIconsWhileRecording) }
-        set { write(\.hideDesktopIconsWhileRecording, to: \.hideDesktopIconsWhileRecording, value: newValue) }
-    }
-    var recordingCompletion: RecordingCompletion {
-        get { read(\.recordingCompletion, from: \.recordingCompletion) }
+        get {
+            access(keyPath: \.hideDesktopIconsWhileRecording)
+            return settings.hideDesktopIconsWhileRecording
+        }
         set {
-            withMutation(keyPath: \.recordingCompletion) {
-                lastObservedRecordingCompletion = newValue
-                settings.recordingCompletion = newValue
+            withMutation(keyPath: \.hideDesktopIconsWhileRecording) {
+                settings.hideDesktopIconsWhileRecording = newValue
             }
         }
     }
     var recordingAutoCopy: Bool {
-        get { read(\.recordingAutoCopy, from: \.recordingAutoCopy) }
-        set { write(\.recordingAutoCopy, to: \.recordingAutoCopy, value: newValue) }
+        get {
+            access(keyPath: \.recordingAutoCopy)
+            return settings.recordingAutoCopy
+        }
+        set {
+            withMutation(keyPath: \.recordingAutoCopy) {
+                settings.recordingAutoCopy = newValue
+            }
+        }
+    }
+    var dimScreenWhileRecording: Bool {
+        get {
+            access(keyPath: \.dimScreenWhileRecording)
+            return settings.dimScreenWhileRecording
+        }
+        set {
+            withMutation(keyPath: \.dimScreenWhileRecording) {
+                settings.dimScreenWhileRecording = newValue
+            }
+        }
     }
     var rememberLastRecordingArea: Bool {
-        get { read(\.rememberLastRecordingArea, from: \.rememberLastRecordingArea) }
-        set { write(\.rememberLastRecordingArea, to: \.rememberLastRecordingArea, value: newValue) }
+        get {
+            access(keyPath: \.rememberLastRecordingArea)
+            return settings.rememberLastRecordingArea
+        }
+        set {
+            withMutation(keyPath: \.rememberLastRecordingArea) {
+                settings.rememberLastRecordingArea = newValue
+            }
+        }
     }
 
     // MARK: Camera
-
+    var cameraShape: CameraShape {
+        get {
+            access(keyPath: \.cameraShape)
+            return settings.cameraShape
+        }
+        set {
+            withMutation(keyPath: \.cameraShape) {
+                settings.cameraShape = newValue
+            }
+        }
+    }
+    var cameraSize: CameraSize {
+        get {
+            access(keyPath: \.cameraSize)
+            return settings.cameraSize
+        }
+        set {
+            withMutation(keyPath: \.cameraSize) {
+                settings.cameraSize = newValue
+            }
+        }
+    }
+    var cameraMirror: Bool {
+        get {
+            access(keyPath: \.cameraMirror)
+            return settings.cameraMirror
+        }
+        set {
+            withMutation(keyPath: \.cameraMirror) {
+                settings.cameraMirror = newValue
+            }
+        }
+    }
+    var cameraCustomSizePt: Double {
+        get {
+            access(keyPath: \.cameraCustomSizePt)
+            return settings.cameraCustomSizePt
+        }
+        set {
+            withMutation(keyPath: \.cameraCustomSizePt) {
+                settings.cameraCustomSizePt = newValue
+            }
+        }
+    }
     var cameraPiPFadeOnHover: Bool {
-        get { read(\.cameraPiPFadeOnHover, from: \.cameraPiPFadeOnHover) }
-        set { write(\.cameraPiPFadeOnHover, to: \.cameraPiPFadeOnHover, value: newValue) }
+        get {
+            access(keyPath: \.cameraPiPFadeOnHover)
+            return settings.cameraPiPFadeOnHover
+        }
+        set {
+            withMutation(keyPath: \.cameraPiPFadeOnHover) {
+                settings.cameraPiPFadeOnHover = newValue
+            }
+        }
     }
     var cameraPiPClickThrough: Bool {
-        get { read(\.cameraPiPClickThrough, from: \.cameraPiPClickThrough) }
-        set { write(\.cameraPiPClickThrough, to: \.cameraPiPClickThrough, value: newValue) }
+        get {
+            access(keyPath: \.cameraPiPClickThrough)
+            return settings.cameraPiPClickThrough
+        }
+        set {
+            withMutation(keyPath: \.cameraPiPClickThrough) {
+                settings.cameraPiPClickThrough = newValue
+            }
+        }
     }
 
     // MARK: Quick Access
-
     var quickAccessCardSize: QuickAccessCardSize {
-        get { read(\.quickAccessCardSize, from: \.quickAccessCardSize) }
-        set { write(\.quickAccessCardSize, to: \.quickAccessCardSize, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessCardSize)
+            return settings.quickAccessCardSize
+        }
+        set {
+            withMutation(keyPath: \.quickAccessCardSize) {
+                settings.quickAccessCardSize = newValue
+            }
+        }
     }
     var quickAccessPosition: QuickAccessPosition {
-        get { read(\.quickAccessPosition, from: \.quickAccessPosition) }
-        set { write(\.quickAccessPosition, to: \.quickAccessPosition, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessPosition)
+            return settings.quickAccessPosition
+        }
+        set {
+            withMutation(keyPath: \.quickAccessPosition) {
+                settings.quickAccessPosition = newValue
+            }
+        }
     }
     var quickAccessFollowsPointer: Bool {
-        get { read(\.quickAccessFollowsPointer, from: \.quickAccessFollowsPointer) }
-        set { write(\.quickAccessFollowsPointer, to: \.quickAccessFollowsPointer, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessFollowsPointer)
+            return settings.quickAccessFollowsPointer
+        }
+        set {
+            withMutation(keyPath: \.quickAccessFollowsPointer) {
+                settings.quickAccessFollowsPointer = newValue
+            }
+        }
     }
     var quickAccessSwipeGestures: Bool {
         get {
@@ -397,38 +698,65 @@ final class PreferencesViewModel {
         }
     }
     var quickAccessCloseAfterDrag: Bool {
-        get { read(\.quickAccessCloseAfterDrag, from: \.quickAccessCloseAfterDrag) }
-        set { write(\.quickAccessCloseAfterDrag, to: \.quickAccessCloseAfterDrag, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessCloseAfterDrag)
+            return settings.quickAccessCloseAfterDrag
+        }
+        set {
+            withMutation(keyPath: \.quickAccessCloseAfterDrag) {
+                settings.quickAccessCloseAfterDrag = newValue
+            }
+        }
     }
     var quickAccessAutoClose: Bool {
-        get { read(\.quickAccessAutoClose, from: \.quickAccessAutoClose) }
-        set { write(\.quickAccessAutoClose, to: \.quickAccessAutoClose, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessAutoClose)
+            return settings.quickAccessAutoClose
+        }
+        set {
+            withMutation(keyPath: \.quickAccessAutoClose) {
+                settings.quickAccessAutoClose = newValue
+            }
+        }
     }
     var quickAccessAutoCloseInterval: Int {
-        get { read(\.quickAccessAutoCloseInterval, from: \.quickAccessAutoCloseInterval) }
-        set { write(\.quickAccessAutoCloseInterval, to: \.quickAccessAutoCloseInterval, value: newValue) }
+        get {
+            access(keyPath: \.quickAccessAutoCloseInterval)
+            return settings.quickAccessAutoCloseInterval
+        }
+        set {
+            withMutation(keyPath: \.quickAccessAutoCloseInterval) {
+                settings.quickAccessAutoCloseInterval = newValue
+            }
+        }
     }
 
     // MARK: Export
-
     var exportQuality: ExportQuality {
-        get { read(\.exportQuality, from: \.exportQuality) }
-        set { write(\.exportQuality, to: \.exportQuality, value: newValue) }
-    }
-    var recordingVideoCodec: VideoCodec {
         get {
-            access(keyPath: \.recordingVideoCodec)
-            return settings.recordingVideoCodec
+            access(keyPath: \.exportQuality)
+            return settings.exportQuality
         }
         set {
-            withMutation(keyPath: \.recordingVideoCodec) {
-                settings.recordingVideoCodec = newValue
-                lastObservedRecordingVideoCodec = settings.recordingVideoCodec
+            withMutation(keyPath: \.exportQuality) {
+                settings.exportQuality = newValue
+            }
+        }
+    }
+    var videoExportCodec: VideoCodec {
+        get {
+            access(keyPath: \.videoExportCodec)
+            return settings.videoExportCodec
+        }
+        set {
+            withMutation(keyPath: \.videoExportCodec) {
+                settings.videoExportCodec = newValue
             }
         }
     }
     var exportLocation: URL {
-        read(\.exportLocation, from: \.exportLocation)
+        access(keyPath: \.exportLocation)
+        return settings.exportLocation
     }
     func setExportLocation(_ url: URL) {
         withMutation(keyPath: \.exportLocation) {
@@ -436,8 +764,15 @@ final class PreferencesViewModel {
         }
     }
     var screenshotFilenameTemplate: String {
-        get { read(\.screenshotFilenameTemplate, from: \.screenshotFilenameTemplate) }
-        set { write(\.screenshotFilenameTemplate, to: \.screenshotFilenameTemplate, value: newValue) }
+        get {
+            access(keyPath: \.screenshotFilenameTemplate)
+            return settings.screenshotFilenameTemplate
+        }
+        set {
+            withMutation(keyPath: \.screenshotFilenameTemplate) {
+                settings.screenshotFilenameTemplate = newValue
+            }
+        }
     }
     func resetScreenshotFilenameTemplate() {
         screenshotFilenameTemplate = FileNaming.defaultScreenshotTemplate
@@ -454,37 +789,95 @@ final class PreferencesViewModel {
     }
 
     // MARK: OCR
-
+    var ocrResultMode: OCRResultMode {
+        get {
+            access(keyPath: \.ocrResultMode)
+            return settings.ocrResultMode
+        }
+        set {
+            withMutation(keyPath: \.ocrResultMode) {
+                settings.ocrResultMode = newValue
+            }
+        }
+    }
     var ocrKeepLineBreaks: Bool {
-        get { read(\.ocrKeepLineBreaks, from: \.ocrKeepLineBreaks) }
-        set { write(\.ocrKeepLineBreaks, to: \.ocrKeepLineBreaks, value: newValue) }
+        get {
+            access(keyPath: \.ocrKeepLineBreaks)
+            return settings.ocrKeepLineBreaks
+        }
+        set {
+            withMutation(keyPath: \.ocrKeepLineBreaks) {
+                settings.ocrKeepLineBreaks = newValue
+            }
+        }
     }
     var ocrDetectLinks: Bool {
-        get { read(\.ocrDetectLinks, from: \.ocrDetectLinks) }
-        set { write(\.ocrDetectLinks, to: \.ocrDetectLinks, value: newValue) }
+        get {
+            access(keyPath: \.ocrDetectLinks)
+            return settings.ocrDetectLinks
+        }
+        set {
+            withMutation(keyPath: \.ocrDetectLinks) {
+                settings.ocrDetectLinks = newValue
+            }
+        }
+    }
+    var ocrPrimaryLanguage: String? {
+        get {
+            access(keyPath: \.ocrPrimaryLanguage)
+            return settings.ocrPrimaryLanguage
+        }
+        set {
+            withMutation(keyPath: \.ocrPrimaryLanguage) {
+                settings.ocrPrimaryLanguage = newValue
+            }
+        }
     }
 
     // MARK: Translation
-
     var translationTargetLanguage: String {
-        get { read(\.translationTargetLanguage, from: \.translationTargetLanguage) }
-        set { write(\.translationTargetLanguage, to: \.translationTargetLanguage, value: newValue) }
+        get {
+            access(keyPath: \.translationTargetLanguage)
+            return settings.translationTargetLanguage
+        }
+        set {
+            withMutation(keyPath: \.translationTargetLanguage) {
+                settings.translationTargetLanguage = newValue
+            }
+        }
     }
     var translationProvider: TranslationProviderKind {
-        get { read(\.translationProvider, from: \.translationProvider) }
-        set { write(\.translationProvider, to: \.translationProvider, value: newValue) }
+        get {
+            access(keyPath: \.translationProvider)
+            return settings.translationProvider
+        }
+        set {
+            withMutation(keyPath: \.translationProvider) {
+                settings.translationProvider = newValue
+            }
+        }
     }
     var translationProviderModel: String {
-        get { read(\.translationProviderModel, from: \.translationProviderModel) }
-        set { write(\.translationProviderModel, to: \.translationProviderModel, value: newValue) }
+        get {
+            access(keyPath: \.translationProviderModel)
+            return settings.translationProviderModel
+        }
+        set {
+            withMutation(keyPath: \.translationProviderModel) {
+                settings.translationProviderModel = newValue
+            }
+        }
     }
     var translationProviderEndpoint: String {
-        get { read(\.translationProviderEndpoint, from: \.translationProviderEndpoint) }
-        set { write(\.translationProviderEndpoint, to: \.translationProviderEndpoint, value: newValue) }
-    }
-    var translationConnectionSummary: String {
-        let endpoint = read(\.translationProviderEndpoint, from: \.translationProviderEndpointForDisplay)
-        return TranslationConnection(translationProvider, endpoint: endpoint).summary
+        get {
+            access(keyPath: \.translationProviderEndpoint)
+            return settings.translationProviderEndpoint
+        }
+        set {
+            withMutation(keyPath: \.translationProviderEndpoint) {
+                settings.translationProviderEndpoint = newValue
+            }
+        }
     }
     func translationAPIKey() -> String {
         settings.translationAPIKey() ?? ""
@@ -493,131 +886,240 @@ final class PreferencesViewModel {
         try settings.setTranslationAPIKey(value)
     }
     func testTranslationProviderConnection() async throws {
-        let provider = settings.translationProvider
-        let config = TranslationProviderConfiguration(
-            apiKey: settings.translationAPIKey() ?? "",
-            endpoint: settings.translationProviderEndpoint,
-            model: settings.translationProviderModel
-        )
-        let target = settings.translationTargetLanguage
-        try await testTranslationProviderConnection(
-            provider: provider,
-            config: config,
-            targetLanguage: target
-        )
-    }
-
-    typealias ProviderTranslator = @Sendable (
-        String,
-        String,
-        TranslationProviderKind,
-        TranslationProviderConfiguration,
-        NetworkPolicy
-    ) async throws -> ProviderTranslationResult
-
-    func testTranslationProviderConnection(
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration,
-        targetLanguage: String,
-        translator: ProviderTranslator = { text, target, provider, config, policy in
-            try await ProviderTranslationService.translate(
-                text: text,
-                target: target,
-                provider: provider,
-                config: config,
-                networkPolicy: policy
-            )
-        }
-    ) async throws {
         guard !networkPolicy.isOffline else {
             throw ProviderTranslationError.offline
         }
+        let provider = settings.translationProvider
         guard provider != .apple else { return }
-        let result = try await translator(
-            "hello",
-            targetLanguage,
-            provider,
-            config,
-            networkPolicy
+        let result = try await ProviderTranslationService.translate(
+            text: "hello",
+            target: settings.translationTargetLanguage,
+            provider: provider,
+            config: TranslationProviderConfiguration(
+                apiKey: settings.translationAPIKey() ?? "",
+                endpoint: settings.translationProviderEndpoint,
+                model: settings.translationProviderModel
+            ),
+            networkPolicy: networkPolicy
         )
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ProviderTranslationError.badResponse
         }
     }
     var translationAutoCopy: Bool {
-        get { read(\.translationAutoCopy, from: \.translationAutoCopy) }
-        set { write(\.translationAutoCopy, to: \.translationAutoCopy, value: newValue) }
+        get {
+            access(keyPath: \.translationAutoCopy)
+            return settings.translationAutoCopy
+        }
+        set {
+            withMutation(keyPath: \.translationAutoCopy) {
+                settings.translationAutoCopy = newValue
+            }
+        }
     }
     var translationShowOriginal: Bool {
-        get { read(\.translationShowOriginal, from: \.translationShowOriginal) }
-        set { write(\.translationShowOriginal, to: \.translationShowOriginal, value: newValue) }
+        get {
+            access(keyPath: \.translationShowOriginal)
+            return settings.translationShowOriginal
+        }
+        set {
+            withMutation(keyPath: \.translationShowOriginal) {
+                settings.translationShowOriginal = newValue
+            }
+        }
     }
     var translationAutoDismiss: TranslationAutoDismiss {
-        get { read(\.translationAutoDismiss, from: \.translationAutoDismiss) }
-        set { write(\.translationAutoDismiss, to: \.translationAutoDismiss, value: newValue) }
+        get {
+            access(keyPath: \.translationAutoDismiss)
+            return settings.translationAutoDismiss
+        }
+        set {
+            withMutation(keyPath: \.translationAutoDismiss) {
+                settings.translationAutoDismiss = newValue
+            }
+        }
     }
 
     // MARK: Permissions
-
-    func permissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus {
-        permissionManager.status(for: kind)
-    }
-
-    func knownPermissionStatus(for kind: PermissionKind) -> PermissionAuthorizationStatus? {
-        permissionManager.knownStatus(for: kind)
-    }
-
-    func preflightPermissions() {
-        permissionManager.preflightPermissions()
-    }
-
     func refreshPermissions() async {
         await permissionManager.refreshAll()
+        updatePermissionSnapshot()
     }
 
     func requestPermission(_ kind: PermissionKind) async {
-        await permissionManager.requestOrOpenSettings(for: kind)
+        switch kind {
+        case .screenRecording:
+            permissionManager.openSettings(for: kind)
+        case .accessibility:
+            permissionManager.requestAccessibilityPermission()
+            permissionManager.openSettings(for: kind)
+        case .inputMonitoring:
+            _ = permissionManager.requestInputMonitoringPermission()
+            permissionManager.openSettings(for: kind)
+        case .camera:
+            await permissionManager.requestCameraPermission()
+        case .microphone:
+            await permissionManager.requestMicrophonePermission()
+        }
+        updatePermissionSnapshot()
     }
 
     func openPermissionSettings(_ kind: PermissionKind) {
         permissionManager.openSettings(for: kind)
     }
 
+    private func updatePermissionSnapshot() {
+        screenRecordingGranted = permissionManager.screenRecordingGranted
+        accessibilityGranted = permissionManager.accessibilityGranted
+        inputMonitoringGranted = permissionManager.inputMonitoringGranted
+        cameraGranted = permissionManager.cameraGranted
+        microphoneGranted = permissionManager.microphoneGranted
+    }
+
+    // MARK: Cloud Share
+    var isCloudShareConfigured: Bool {
+        access(keyPath: \.isCloudShareConfigured)
+        return settings.isCloudShareConfigured
+    }
+    var cloudShareProvider: String? {
+        get {
+            access(keyPath: \.cloudShareProvider)
+            return settings.cloudShareProvider
+        }
+        set {
+            withMutation(keyPath: \.cloudShareProvider) {
+                withMutation(keyPath: \.isCloudShareConfigured) {
+                    settings.cloudShareProvider = newValue
+                }
+            }
+        }
+    }
+    var cloudShareURLPrefix: String? {
+        get {
+            access(keyPath: \.cloudShareURLPrefix)
+            return settings.cloudShareURLPrefix
+        }
+        set {
+            withMutation(keyPath: \.cloudShareURLPrefix) {
+                withMutation(keyPath: \.isCloudShareConfigured) {
+                    settings.cloudShareURLPrefix = newValue
+                }
+            }
+        }
+    }
+    var cloudShareAccountID: String? {
+        get {
+            access(keyPath: \.cloudShareAccountID)
+            return settings.cloudShareAccountID
+        }
+        set {
+            withMutation(keyPath: \.cloudShareAccountID) {
+                withMutation(keyPath: \.isCloudShareConfigured) {
+                    settings.cloudShareAccountID = newValue
+                }
+            }
+        }
+    }
+    var cloudShareBucket: String? {
+        get {
+            access(keyPath: \.cloudShareBucket)
+            return settings.cloudShareBucket
+        }
+        set {
+            withMutation(keyPath: \.cloudShareBucket) {
+                withMutation(keyPath: \.isCloudShareConfigured) {
+                    settings.cloudShareBucket = newValue
+                }
+            }
+        }
+    }
+    var cloudShareRegion: String? {
+        get {
+            access(keyPath: \.cloudShareRegion)
+            return settings.cloudShareRegion
+        }
+        set {
+            withMutation(keyPath: \.cloudShareRegion) {
+                withMutation(keyPath: \.isCloudShareConfigured) {
+                    settings.cloudShareRegion = newValue
+                }
+            }
+        }
+    }
+    var cloudShareEndpoint: String? {
+        get {
+            access(keyPath: \.cloudShareEndpoint)
+            return settings.cloudShareEndpoint
+        }
+        set {
+            withMutation(keyPath: \.cloudShareEndpoint) {
+                settings.cloudShareEndpoint = newValue
+            }
+        }
+    }
+    var cloudSharePathPrefix: String? {
+        get {
+            access(keyPath: \.cloudSharePathPrefix)
+            return settings.cloudSharePathPrefix
+        }
+        set {
+            withMutation(keyPath: \.cloudSharePathPrefix) {
+                settings.cloudSharePathPrefix = newValue
+            }
+        }
+    }
+    var cloudShareCopyLinkWhenUploadStarts: Bool {
+        get {
+            access(keyPath: \.cloudShareCopyLinkWhenUploadStarts)
+            return settings.cloudShareCopyLinkWhenUploadStarts
+        }
+        set {
+            withMutation(keyPath: \.cloudShareCopyLinkWhenUploadStarts) {
+                settings.cloudShareCopyLinkWhenUploadStarts = newValue
+            }
+        }
+    }
+    var cloudShareAutoUploadEnabled: Bool {
+        get {
+            access(keyPath: \.cloudShareAutoUploadEnabled)
+            return settings.cloudShareAutoUploadEnabled
+        }
+        set {
+            withMutation(keyPath: \.cloudShareAutoUploadEnabled) {
+                settings.cloudShareAutoUploadEnabled = newValue
+            }
+        }
+    }
+
     // MARK: Version
+    // MARK: History
+    var historyEnabled: Bool {
+        get {
+            access(keyPath: \.historyEnabled)
+            return settings.historyEnabled
+        }
+        set {
+            withMutation(keyPath: \.historyEnabled) {
+                settings.historyEnabled = newValue
+            }
+        }
+    }
+
+    var historyRetention: String {
+        get {
+            access(keyPath: \.historyRetention)
+            return settings.historyRetention
+        }
+        set {
+            withMutation(keyPath: \.historyRetention) {
+                settings.historyRetention = newValue
+            }
+        }
+    }
 
     var appVersion: String {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
         return "\(version) (\(build))"
-    }
-}
-
-// KeyboardShortcuts 3.1 stores each binding separately. Its own notifications omit
-// external writes, while UserDefaults.didChangeNotification omits the changed key.
-private final class ShortcutDefaultsObserver: NSObject {
-    private let defaults: UserDefaults
-    private let keys = SettingsSearch.shortcutNames.map { "KeyboardShortcuts_" + $0.rawValue }
-    private let onChange: @MainActor @Sendable () -> Void
-
-    init(defaults: UserDefaults, onChange: @escaping @MainActor @Sendable () -> Void) {
-        self.defaults = defaults
-        self.onChange = onChange
-        super.init()
-        for key in keys {
-            defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
-        }
-    }
-
-    override func observeValue(
-        forKeyPath keyPath: String?, of object: Any?,
-        change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?
-    ) {
-        let onChange = self.onChange
-        if Thread.isMainThread { MainActor.assumeIsolated { onChange() } }
-        else { Task { @MainActor in onChange() } }
-    }
-
-    deinit {
-        for key in keys { defaults.removeObserver(self, forKeyPath: key) }
     }
 }

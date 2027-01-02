@@ -29,7 +29,7 @@ public struct SensitiveMatch: Equatable, Sendable {
 }
 
 /// A piece of sensitive text within an image.
-public struct SensitiveRegion: Codable, Equatable, Sendable {
+public struct SensitiveRegion: Equatable, Sendable {
     public let kind: SensitiveDataKind
     public let matchedText: String
     /// Bounding box in image coordinates (top-left origin, pixel dimensions).
@@ -40,35 +40,6 @@ public struct SensitiveRegion: Codable, Equatable, Sendable {
         self.matchedText = matchedText
         self.boundingBox = boundingBox
     }
-
-    // A complete retry can independently refine an earlier observation. Keep
-    // its exact identity across the helper's Codable boundary, never just a suffix.
-    fileprivate struct Source: Codable, Hashable, Sendable {
-        let kind: SensitiveDataKind
-        let text: String
-        let box: CGRect
-    }
-
-    fileprivate var source: Source { Source(kind: kind, text: matchedText, box: boundingBox) }
-    fileprivate var refinedFrom: [Source]?
-
-    public static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
-
-    fileprivate func refining(_ original: Self) -> Self {
-        var result = self
-        result.refinedFrom = (refinedFrom ?? []) + (original.refinedFrom ?? []) + [original.source]
-        return result
-    }
-
-    fileprivate func covering(_ other: Self) -> Self {
-        var result = Self(
-            kind: kind,
-            matchedText: matchedText.count >= other.matchedText.count ? matchedText : other.matchedText,
-            boundingBox: boundingBox.union(other.boundingBox)
-        )
-        result.refinedFrom = refinedFrom
-        return result
-    }
 }
 
 /// Finds personal data and credentials in text and images, entirely on device.
@@ -78,47 +49,20 @@ public enum SensitiveDataDetector {
 
     /// Returns non-overlapping matches in text order. Overlapping finds become one
     /// match, labeled with the kind that starts first (the longest one on a tie).
-    public static func detectMatches(in text: String) -> [SensitiveMatch] {
-        guard !text.isEmpty else { return [] }
-
-        let features = scanFeatures(in: text)
-        if !features.mayMatchAnyRule {
-            return []
-        }
-
-        let fullRange = NSRange(location: 0, length: text.utf16.count)
+    public static func detectMatches(in text: String, kinds: Set<SensitiveDataKind>? = nil) -> [SensitiveMatch] {
+        let fullRange = NSRange(text.startIndex..., in: text)
         var found: [(kind: SensitiveDataKind, range: Range<String.Index>)] = []
-
-        for ruleIndex in rules.indices {
-            guard features.mayMatch(ruleIndex: ruleIndex) else { continue }
-            let rule = rules[ruleIndex]
-            let matches = rule.regex.matches(in: text, range: fullRange)
-            guard !matches.isEmpty else { continue }
-            for result in matches {
+        // Filter before merging overlaps so an excluded kind cannot swallow a selected match.
+        for rule in rules where kinds?.contains(rule.kind) ?? true {
+            for result in rule.regex.matches(in: text, range: fullRange) {
                 // A rule with capture groups redacts the group that matched, not the whole match.
-                var nsRange = result.range
-                let groupCount = result.numberOfRanges
-                if groupCount > 1 {
-                    for groupIdx in 1..<groupCount {
-                        let candidate = result.range(at: groupIdx)
-                        if candidate.location != NSNotFound {
-                            nsRange = candidate
-                            break
-                        }
-                    }
-                }
+                let groups = (1..<max(1, result.numberOfRanges)).map(result.range(at:))
+                let nsRange = groups.first { $0.location != NSNotFound } ?? result.range
                 guard let range = Range(nsRange, in: text), !range.isEmpty,
                       rule.isValid(text[range]) else { continue }
                 found.append((rule.kind, range))
             }
         }
-
-        guard !found.isEmpty else { return [] }
-        if found.count == 1 {
-            let item = found[0]
-            return [SensitiveMatch(kind: item.kind, matchedText: String(text[item.range]), range: item.range)]
-        }
-
         found.sort {
             $0.range.lowerBound != $1.range.lowerBound
                 ? $0.range.lowerBound < $1.range.lowerBound
@@ -126,7 +70,6 @@ public enum SensitiveDataDetector {
         }
 
         var merged: [(kind: SensitiveDataKind, range: Range<String.Index>)] = []
-        merged.reserveCapacity(found.count)
         for item in found {
             if let last = merged.last, item.range.lowerBound < last.range.upperBound {
                 let end = max(last.range.upperBound, item.range.upperBound)
@@ -136,256 +79,6 @@ public enum SensitiveDataDetector {
             }
         }
         return merged.map { SensitiveMatch(kind: $0.kind, matchedText: String(text[$0.range]), range: $0.range) }
-    }
-
-    private struct TextFeatures {
-        var utf8Count: Int = 0
-        var digitCount: Int = 0
-        var dashCount: Int = 0
-        var dotCount: Int = 0
-        var spaceCount: Int = 0
-        var hasAt: Bool = false
-        var hasPlus: Bool = false
-        var hasLParen: Bool = false
-        var hasZero: Bool = false
-        var hasOne: Bool = false
-        var hasKeyValSep: Bool = false
-        var maybeNonASCIIDigit: Bool = false
-        var hasAWSLead: Bool = false
-        var hasBearer: Bool = false
-        var hasEyJ: Bool = false
-        var hasSecretPrefix: Bool = false
-        var hasKeyValKeyword: Bool = false
-
-        @inline(__always)
-        var mayMatchAnyRule: Bool {
-            hasAt
-                || digitCount >= 4
-                || maybeNonASCIIDigit
-                || hasAWSLead
-                || hasBearer
-                || hasEyJ
-                || hasSecretPrefix
-                || (hasKeyValSep && hasKeyValKeyword)
-        }
-
-        @inline(__always)
-        func mayMatch(ruleIndex: Int) -> Bool {
-            switch ruleIndex {
-            case 0: // email
-                return hasAt && dotCount >= 1 && utf8Count >= 6
-            case 1: // phone intl
-                return hasPlus && (digitCount >= 8 || maybeNonASCIIDigit)
-            case 2: // phone NA
-                return (digitCount >= 10 || maybeNonASCIIDigit)
-                    && (spaceCount > 0 || dotCount > 0 || dashCount > 0 || hasLParen)
-            case 3: // phone trunk
-                return (hasZero || maybeNonASCIIDigit)
-                    && (digitCount >= 8 || maybeNonASCIIDigit)
-                    && (dashCount > 0 || spaceCount > 0)
-            case 4: // phone China
-                return (hasOne || maybeNonASCIIDigit)
-                    && (digitCount >= 11 || maybeNonASCIIDigit)
-                    && (dashCount > 0 || spaceCount > 0)
-            case 5: // ssn
-                return (digitCount >= 9 || maybeNonASCIIDigit) && dashCount >= 2
-            case 6: // CC 4-4-4-4
-                return (digitCount >= 16 || maybeNonASCIIDigit) && (dashCount >= 3 || spaceCount >= 3)
-            case 7: // CC 4-4-4-4-1..3
-                return (digitCount >= 17 || maybeNonASCIIDigit) && (dashCount >= 4 || spaceCount >= 4)
-            case 8: // CC 4-6-4..5
-                return (digitCount >= 14 || maybeNonASCIIDigit) && (dashCount >= 2 || spaceCount >= 2)
-            case 9: // CC 13-19
-                return digitCount >= 13 || maybeNonASCIIDigit
-            case 10: // IPv4
-                return (digitCount >= 4 || maybeNonASCIIDigit) && dotCount >= 3
-            case 11: // AWS key
-                return utf8Count >= 20 && hasAWSLead
-            case 12: // Bearer
-                return utf8Count >= 8 && hasBearer
-            case 13: // JWT
-                return utf8Count >= 35 && dotCount >= 2 && hasEyJ
-            case 14: // API secret prefix (shortest match: xox[baprs]- + 10 chars = 15 bytes)
-                return utf8Count >= 15 && hasSecretPrefix
-            case 15: // Key-value secret
-                return hasKeyValSep && hasKeyValKeyword
-            default:
-                return true
-            }
-        }
-    }
-
-    private static func scanFeatures(in text: String) -> TextFeatures {
-        if let features = text.utf8.withContiguousStorageIfAvailable({ scanUTF8Buffer($0) }) {
-            return features
-        }
-        var copy = text
-        return copy.withUTF8 { scanUTF8Buffer($0) }
-    }
-
-    @inline(__always)
-    private static func asciiLower(_ b: UInt8) -> UInt8 {
-        (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
-    }
-
-    private static func scanUTF8Buffer(_ buf: UnsafeBufferPointer<UInt8>) -> TextFeatures {
-        var f = TextFeatures()
-        let n = buf.count
-        f.utf8Count = n
-        guard n > 0, let base = buf.baseAddress else { return f }
-
-        var i = 0
-        while i < n {
-            let b = base[i]
-            if b < 0x80 {
-                if b >= 0x30 && b <= 0x39 {
-                    f.digitCount &+= 1
-                    if b == 0x30 { f.hasZero = true }
-                    else if b == 0x31 { f.hasOne = true }
-                } else {
-                    switch b {
-                    case 0x40: // '@'
-                        f.hasAt = true
-                    case 0x2B: // '+'
-                        f.hasPlus = true
-                    case 0x2D: // '-'
-                        f.dashCount &+= 1
-                    case 0x2E: // '.'
-                        f.dotCount &+= 1
-                    case 0x20: // ' '
-                        f.spaceCount &+= 1
-                    case 0x28: // '('
-                        f.hasLParen = true
-                    case 0x3A, 0x3D: // ':', '='
-                        f.hasKeyValSep = true
-                    case 0x41: // 'A' -> AKIA/ABIA/ACCA/ASIA or AIza
-                        if i + 3 < n {
-                            let b1 = base[i + 1], b2 = base[i + 2], b3 = base[i + 3]
-                            if b3 == 0x41 && ((b2 == 0x49 && (b1 == 0x4B || b1 == 0x42 || b1 == 0x53)) || (b1 == 0x43 && b2 == 0x43)) {
-                                f.hasAWSLead = true
-                            } else if b1 == 0x49 && b2 == 0x7A && b3 == 0x61 {
-                                f.hasSecretPrefix = true
-                            }
-                        }
-                    case 0x65: // 'e' -> eyJ
-                        if !f.hasEyJ && i + 2 < n && base[i + 1] == 0x79 && base[i + 2] == 0x4A {
-                            f.hasEyJ = true
-                        }
-                    case 0x42, 0x62: // 'B'/'b' -> bearer (case-insensitive)
-                        if !f.hasBearer && i + 5 < n
-                            && asciiLower(base[i + 1]) == 0x65
-                            && asciiLower(base[i + 2]) == 0x61
-                            && asciiLower(base[i + 3]) == 0x72
-                            && asciiLower(base[i + 4]) == 0x65
-                            && asciiLower(base[i + 5]) == 0x72 {
-                            f.hasBearer = true
-                        }
-                    case 0x73: // 's' -> sk-
-                        if !f.hasSecretPrefix && i + 2 < n && base[i + 1] == 0x6B && base[i + 2] == 0x2D {
-                            f.hasSecretPrefix = true
-                        }
-                    case 0x67: // 'g' -> gh[pousr]_ or github_pat_
-                        if !f.hasSecretPrefix && i + 3 < n && base[i + 1] == 0x68 {
-                            let b2 = base[i + 2], b3 = base[i + 3]
-                            if b3 == 0x5F && (b2 == 0x70 || b2 == 0x6F || b2 == 0x75 || b2 == 0x73 || b2 == 0x72) {
-                                f.hasSecretPrefix = true
-                            }
-                        } else if !f.hasSecretPrefix && i + 10 < n
-                            && base[i + 1] == 0x69 && base[i + 2] == 0x74 && base[i + 3] == 0x68
-                            && base[i + 4] == 0x75 && base[i + 5] == 0x62 && base[i + 6] == 0x5F
-                            && base[i + 7] == 0x70 && base[i + 8] == 0x61 && base[i + 9] == 0x74
-                            && base[i + 10] == 0x5F {
-                            f.hasSecretPrefix = true
-                        }
-                    case 0x78: // 'x' -> xox[baprs]-
-                        if !f.hasSecretPrefix && i + 4 < n
-                            && base[i + 1] == 0x6F && base[i + 2] == 0x78 && base[i + 4] == 0x2D {
-                            let b3 = base[i + 3]
-                            if b3 == 0x62 || b3 == 0x61 || b3 == 0x70 || b3 == 0x72 || b3 == 0x73 {
-                                f.hasSecretPrefix = true
-                            }
-                        }
-                    default:
-                        break
-                    }
-                }
-                i &+= 1
-            } else if b >= 0xE2 && b <= 0xE9 {
-                // U+2000..U+9FFF (General Punctuation, Symbols, Hiragana, Katakana, CJK Ideographs):
-                // contains zero Unicode decimal digits (Nd).
-                i &+= 3
-            } else if b == 0xEF && i + 2 < n {
-                let b1 = base[i + 1], b2 = base[i + 2]
-                if b1 == 0xBC {
-                    if b2 == 0x9A { // '：' (U+FF1A)
-                        f.hasKeyValSep = true
-                    } else if b2 >= 0x90 && b2 <= 0x99 { // fullwidth digits '０'-'９'
-                        f.maybeNonASCIIDigit = true
-                    }
-                }
-                i &+= 3
-            } else if b == 0xC2 || b == 0xC3 {
-                // Latin-1 Supplement (U+0080..U+00FF): contains zero Unicode decimal digits (Nd).
-                i &+= 2
-            } else if b >= 0xEA && b <= 0xED {
-                // U+A000..U+DFFF: Hangul syllables (U+AC00..U+D7AF) have zero decimal digits.
-                if b == 0xEB || b == 0xEC || (b == 0xEA && i + 1 < n && base[i + 1] >= 0xB0)
-                    || (b == 0xED && i + 1 < n && base[i + 1] <= 0x9E) {
-                    i &+= 3
-                } else {
-                    f.maybeNonASCIIDigit = true
-                    i &+= 3
-                }
-            } else {
-                // Other non-ASCII UTF-8 sequence — conservatively allow digit rules.
-                f.maybeNonASCIIDigit = true
-                if b < 0xE0 { i &+= 2 }
-                else if b < 0xF0 { i &+= 3 }
-                else { i &+= 4 }
-            }
-        }
-
-        // Only scan for key-value secret keywords when a separator (':', '=', '：') is present.
-        if f.hasKeyValSep {
-            f.hasKeyValKeyword = containsKeyValKeyword(base: base, count: n)
-        }
-        return f
-    }
-
-    private static func containsKeyValKeyword(base: UnsafePointer<UInt8>, count n: Int) -> Bool {
-        // Matches case-insensitive "pass", "secret", "token", or "key" (covers all rule 15 branches).
-        var i = 0
-        while i + 2 < n {
-            let b = asciiLower(base[i])
-            if b == 0x6B { // 'k' -> "key"
-                if asciiLower(base[i + 1]) == 0x65 && asciiLower(base[i + 2]) == 0x79 {
-                    return true
-                }
-            } else if b == 0x70 && i + 3 < n { // 'p' -> "pass"
-                if asciiLower(base[i + 1]) == 0x61
-                    && asciiLower(base[i + 2]) == 0x73
-                    && asciiLower(base[i + 3]) == 0x73 {
-                    return true
-                }
-            } else if b == 0x73 && i + 5 < n { // 's' -> "secret"
-                if asciiLower(base[i + 1]) == 0x65
-                    && asciiLower(base[i + 2]) == 0x63
-                    && asciiLower(base[i + 3]) == 0x72
-                    && asciiLower(base[i + 4]) == 0x65
-                    && asciiLower(base[i + 5]) == 0x74 {
-                    return true
-                }
-            } else if b == 0x74 && i + 4 < n { // 't' -> "token"
-                if asciiLower(base[i + 1]) == 0x6F
-                    && asciiLower(base[i + 2]) == 0x6B
-                    && asciiLower(base[i + 3]) == 0x65
-                    && asciiLower(base[i + 4]) == 0x6E {
-                    return true
-                }
-            }
-            i &+= 1
-        }
-        return false
     }
 
     private struct Rule: Sendable {
@@ -457,646 +150,156 @@ public enum SensitiveDataDetector {
     /// Luhn checksum plus a plausible first digit, which rules out timestamps
     /// ("1700000000000") and compact dates ("20240115123045").
     private static func isCardNumber(_ text: Substring) -> Bool {
-        // Fast zero-allocation UTF-8 path for ASCII card numbers (99.99% of inputs).
-        var count = 0
-        var firstDigit = -1
-        var secondDigit = -1
-        var luhnSumEven = 0 // sum assuming total digit count is even (rightmost digit at index count-1)
-        var luhnSumOdd = 0  // sum assuming total digit count is odd
-        var hasNonASCII = false
-
-        for byte in text.utf8 {
-            if byte >= 0x30 && byte <= 0x39 {
-                let d = Int(byte &- 0x30)
-                if count == 0 { firstDigit = d }
-                else if count == 1 { secondDigit = d }
-                let doubled = d &* 2
-                let adjusted = doubled > 9 ? doubled &- 9 : doubled
-                if (count & 1) == 0 {
-                    luhnSumEven &+= adjusted
-                    luhnSumOdd &+= d
-                } else {
-                    luhnSumEven &+= d
-                    luhnSumOdd &+= adjusted
-                }
-                count &+= 1
-            } else if byte >= 0x80 {
-                hasNonASCII = true
-                break
-            }
-        }
-
-        if hasNonASCII {
-            let digits = text.compactMap(\.wholeNumberValue)
-            guard (13...19).contains(digits.count),
-                  (3...6).contains(digits[0]) || (digits[0] == 2 && (2...7).contains(digits[1])) else {
-                return false
-            }
-            return passesLuhn(digits)
-        }
-
-        guard (13...19).contains(count),
-              (3...6).contains(firstDigit) || (firstDigit == 2 && (2...7).contains(secondDigit)) else {
+        let digits = text.compactMap(\.wholeNumberValue)
+        guard (13...19).contains(digits.count),
+              (3...6).contains(digits[0]) || (digits[0] == 2 && (2...7).contains(digits[1])) else {
             return false
         }
-        let sum = (count & 1) == 0 ? luhnSumEven : luhnSumOdd
-        return sum % 10 == 0
+        return passesLuhn(digits)
     }
 
     static func passesLuhn(_ digits: [Int]) -> Bool {
-        var sum = 0
-        var shouldDouble = false
-        for digit in digits.reversed() {
-            if shouldDouble {
-                let doubled = digit * 2
-                sum += doubled > 9 ? doubled - 9 : doubled
-            } else {
-                sum += digit
-            }
-            shouldDouble.toggle()
+        let sum = digits.reversed().enumerated().reduce(0) { sum, item in
+            guard item.offset % 2 == 1 else { return sum + item.element }
+            let doubled = item.element * 2
+            return sum + (doubled > 9 ? doubled - 9 : doubled)
         }
         return sum % 10 == 0
     }
 
     // MARK: - Images
 
-    /// Cached immutable CoreText system UI font attributes for `estimatedBox` layout.
-    /// `CTFont` and `CFDictionary` are immutable and thread-safe across queues.
-    private nonisolated(unsafe) static let estimatedBoxCFAttributes: CFDictionary? = {
-        guard let font = CTFontCreateUIFontForLanguage(.system, 12, nil) else { return nil }
-        let dict: [CFString: Any] = [kCTFontAttributeName: font]
-        return dict as CFDictionary
-    }()
-
-    /// Precomputed advance widths for ASCII code points 0..<128 in the 12pt system UI font.
-    /// Avoids creating CoreText `CTLine` objects for pure-ASCII lines (emails, IPs, keys, etc.).
-    private static let asciiAdvanceWidths: [CGFloat] = {
-        var widths = [CGFloat](repeating: 0, count: 128)
-        guard let font = CTFontCreateUIFontForLanguage(.system, 12, nil) else { return widths }
-        var chars = (0..<128).map { UniChar($0) }
-        var glyphs = [CGGlyph](repeating: 0, count: 128)
-        var advances = [CGSize](repeating: .zero, count: 128)
-        CTFontGetGlyphsForCharacters(font, &chars, &glyphs, 128)
-        CTFontGetAdvancesForGlyphs(font, .horizontal, &glyphs, &advances, 128)
-        for i in 0..<128 {
-            widths[i] = advances[i].width
-        }
-        return widths
-    }()
-
-    /// A retry can add matches or reproduce and refine a known observation.
+    /// Recognizes text in `image` and returns a box around each sensitive substring.
     public static func detectRegions(
         in image: CGImage,
         languages: [String]? = nil,
-        level: RecognitionLevel = .accurate,
-        recover: @Sendable (any Error) async throws -> [SensitiveRegion] = { throw $0 }
+        level: RecognitionLevel = .accurate
     ) async throws -> [SensitiveRegion] {
-        // Language correction would "fix" keys and addresses into words.
-        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
-            image: image,
-            options: .init(
-                includeText: false, includeBarcodes: false, includeSensitiveData: true, detectURLs: false,
-                languages: languages, level: level, usesLanguageCorrection: false
-            )
-        )
-        return try await resolveRegions(from: partial, recover: recover)
+        try await scan(in: image, languages: languages, level: level).regions
     }
 
-    static func resolveRegions(
-        from partial: VisionImagePartialAnalysisResult,
-        recover: @Sendable (any Error) async throws -> [SensitiveRegion]
-    ) async throws -> [SensitiveRegion] {
-        try Task.checkCancellation()
-        let original = partial.result.sensitiveRegions
-        guard let failure = partial.textError else { return original }
-        if failure is CancellationError { throw failure }
-        do {
-            let additional = try await recover(failure)
-            try Task.checkCancellation()
-            let confirmed = Set(additional.flatMap { [$0.source] + ($0.refinedFrom ?? []) })
-            return mergeDuplicates(original.filter { !confirmed.contains($0.source) } + additional)
-        } catch {
-            try Task.checkCancellation()
-            guard !original.isEmpty, !(error is CancellationError) else { throw error }
-            return mergeDuplicates(original)
+    public struct Scan: Sendable {
+        public let regions: [SensitiveRegion]
+        public let isComplete: Bool
+
+        public init(regions: [SensitiveRegion], isComplete: Bool = true) {
+            self.regions = regions
+            self.isComplete = isComplete
         }
     }
 
-    /// Extracts exact-box sensitive regions directly from live `VNRecognizedTextObservation`s
-    /// using `VNRecognizedText.boundingBox(for:)` (falling back to glyph-width estimation only
-    /// if Vision does not return a substring box).
-    public static func detectRegions(
-        from observations: [VNRecognizedTextObservation],
-        imageSize: CGSize
-    ) -> [SensitiveRegion] {
-        let bounds = CGRect(origin: .zero, size: imageSize)
-        return detectRegions(from: observations.map { RecognizedLine(observation: $0, tile: bounds) }, imageSize: imageSize)
-    }
-
-    static func detectRegions(
-        from whole: [RecognizedLine], tiles: TiledTextRequest.Reading? = nil,
-        imageSize: CGSize, recordRefinements: Bool = false
-    ) -> [SensitiveRegion] {
-        let first = matches(in: whole, imageSize: imageSize)
-        guard let tiles else { return mergeDuplicates(first.map(\.region)) }
-        return reconcile(
-            first, deferred: matches(in: tiles.deferred, imageSize: imageSize),
-            with: matches(in: tiles.lines, imageSize: imageSize),
-            interrupted: tiles.error != nil, recordRefinements: recordRefinements
-        )
-    }
-
-    static func reconcile(
-        _ first: [ObservedMatch], deferred: [ObservedMatch], with details: [ObservedMatch],
-        interrupted: Bool, recordRefinements: Bool
-    ) -> [SensitiveRegion] {
-        var regions = details.map(\.region)
-        // A retry needs the individual whole-image boxes. An edge field can
-        // already have a reliable replacement before a later tile fails.
-        var retained = interrupted ? first.map(\.region) : []
-        for originals in interrupted ? [deferred] : [first, deferred] {
-            for source in originals {
-                // Pair fields in both directions, independently for each pass.
-                let candidates = details.indices.filter { source.overlaps(details[$0]) }
-                guard candidates.count == 1, let index = candidates.first,
-                      originals.lazy.filter({ details[index].overlaps($0) }).prefix(2).count == 1 else {
-                    retained.append(source.region)
-                    continue
-                }
-                if details[index].canRefine(source) {
-                    if recordRefinements { regions[index] = regions[index].refining(source.region) }
-                } else if interrupted {
-                    retained.append(source.region)
-                } else {
-                    // Fast reads and different spellings can miss either end.
-                    regions[index] = regions[index].covering(source.region)
-                }
+    public static func scan(
+        in image: CGImage, languages: [String]? = nil, level: RecognitionLevel = .accurate
+    ) async throws -> Scan {
+        try await TextRecognizer.withFastFallback(
+            level: level,
+            allowsFastFallback: TextRecognizer.fastReadsPreferredLanguages
+        ) { level in
+            // Language correction would "fix" keys and addresses into words.
+            try await TextRecognizer.performRequest(
+                image: image, languages: languages, level: level, usesLanguageCorrection: false
+            ) { reading in
+                scan(reading, in: image, languages: languages, level: level)
             }
         }
-        return interrupted ? retained + regions : mergeDuplicates(regions + retained)
     }
 
-    struct ObservedMatch {
-        let region: SensitiveRegion
-        let line: RecognizedLine
-        let hasExactBox: Bool
-
-        func canRefine(_ other: Self) -> Bool {
-            line.level == .accurate && hasExactBox && other.hasExactBox && region.matchedText == other.region.matchedText
-        }
-
-        func overlaps(_ other: Self) -> Bool {
-            let a = region.boundingBox, b = other.region.boundingBox
-            let overlap = a.intersection(b)
-            return region.kind == other.region.kind && !overlap.isEmpty && overlap.width >= min(a.width, b.width) / 2
-                && overlap.height >= min(a.height, b.height) / 2 && line.overlaps(other.line)
-        }
-    }
-
-    private static func matches(in lines: [RecognizedLine], imageSize: CGSize) -> [ObservedMatch] {
-        var result: [ObservedMatch] = []
-        for line in lines {
-            guard let candidate = line.observation.topCandidates(1).first else { continue }
-            let matches = detectMatches(in: candidate.string)
-            guard !matches.isEmpty else { continue }
+    static func scan(
+        _ reading: TiledTextRequest.Reading, in image: CGImage, languages: [String]?, level: RecognitionLevel
+    ) -> Scan {
+        let imageSize = CGSize(width: image.width, height: image.height)
+        func matches(_ line: RecognizedLine) -> [SensitiveRegion] {
+            guard let candidate = line.observation.topCandidates(1).first else { return [] }
             let lineBox = line.box
-            var cachedLayout: LineLayout?
-            for match in matches {
-                let exactBox = (try? candidate.boundingBox(for: match.range)).map { line.pixelRect($0.boundingBox) }
-                let box: CGRect
-                if let exactBox {
-                    box = exactBox
-                } else {
-                    let layout = cachedLayout ?? makeLineLayout(for: candidate.string)
-                    cachedLayout = layout
-                    box = estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox, layout: layout)
+            return detectMatches(in: candidate.string).map { match in
+                let exactBox = (try? candidate.boundingBox(for: match.range)).map {
+                    line.pixelRect($0.boundingBox)
                 }
-                result.append(ObservedMatch(
-                    region: region(for: match, box: box, imageSize: imageSize), line: line,
-                    hasExactBox: exactBox?.isEmpty == false
-                ))
+                let initial = region(
+                    for: match,
+                    box: exactBox ?? estimatedBox(for: match.range, in: candidate.string, lineBox: lineBox),
+                    imageSize: imageSize
+                )
+                guard match.kind == .email, level == .accurate else { return initial }
+                let prefix = candidate.string[..<match.range.lowerBound].trimmingCharacters(in: .whitespaces)
+                return verifyEmailBoundary(initial, prefix: prefix, in: image, languages: languages)
             }
         }
-        return result
-    }
-
-    private static let horizontalPadding: CGFloat = 4
-
-    /// Without language correction Vision can join adjacent words to an email.
-    /// Require both a visible word gap and a second reading that only adds spaces.
-    /// An uncertain boundary keeps the original, wider mask.
-    static func verifyEmailBoundaries(
-        _ regions: [SensitiveRegion], in image: CGImage, cancellation: VisionRequestCancellationState = .init(),
-        read: (CGImage) throws -> [VNRecognizedTextObservation]
-    ) throws -> [SensitiveRegion] {
-        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-        // Crops here share the same source color space and Vision options. Reuse
-        // only observations, since each row has its own location and word gaps.
-        var recent: [(crop: SpacingCrop, observations: [VNRecognizedTextObservation])] = []
-        func observations(for crop: CGImage) throws -> [VNRecognizedTextObservation] {
-            let key = regions.count > 1 ? SpacingCrop(crop) : nil
-            if let key, let hit = recent.first(where: { $0.crop.matches(key) }) { return hit.observations }
-            let observations = try read(crop)
-            if let key, !observations.isEmpty {
-                if recent.count == 8 { recent.removeFirst() }
-                recent.append((key, observations))
-            }
-            return observations
-        }
-
-        return try regions.map { region in
-            if cancellation.isCancelled { throw CancellationError() }
-            guard region.kind == .email else { return region }
-            let box = region.boundingBox
-            let gaps = wordGaps(in: image, box: box)
-            guard !gaps.words.isEmpty || gaps.leftPadding != nil || gaps.rightPadding != nil else { return region }
-            let tile = box.insetBy(dx: -3 * box.height, dy: -box.height).intersection(bounds)
-            guard let crop = image.cropping(to: tile) else { return region }
-            for observation in try observations(for: crop) {
-                let line = RecognizedLine(observation: observation, tile: tile)
-                guard line.box.contains(CGPoint(x: box.midX, y: box.midY)),
-                      let candidate = observation.topCandidates(1).first,
-                      candidate.string.filter({ !$0.isWhitespace }).contains(region.matchedText) else { continue }
-                for match in detectMatches(in: candidate.string) where match.kind == .email {
-                    guard region.matchedText.contains(match.matchedText),
-                          let word = try? candidate.boundingBox(for: match.range), !word.boundingBox.isEmpty else { continue }
-                    let corrected = line.pixelRect(word.boundingBox)
-                    var left = box.minX, right = box.maxX
-                    // With the same complete address, trim only padding that
-                    // crosses a blank gap confirmed in both readings.
-                    if region.matchedText == match.matchedText {
-                        if let gap = gaps.leftPadding, gap.contains(corrected.minX),
-                           candidate.string[..<match.range.lowerBound].last?.isWhitespace == true {
-                            left = gap.lowerBound
-                        }
-                        if let gap = gaps.rightPadding, gap.contains(corrected.maxX),
-                           candidate.string[match.range.upperBound...].first?.isWhitespace == true {
-                            right = gap.upperBound
-                        }
-                        if left == box.minX, right == box.maxX { continue }
-                    }
-                    if !region.matchedText.hasPrefix(match.matchedText) {
-                        guard let gap = gaps.words.first(where: { $0.contains(corrected.minX) }) else { continue }
-                        left = gap.upperBound - horizontalPadding
-                    }
-                    if !region.matchedText.hasSuffix(match.matchedText) {
-                        guard let gap = gaps.words.first(where: { $0.contains(corrected.maxX) }) else { continue }
-                        right = gap.lowerBound + horizontalPadding
-                    }
-                    guard right > left else { continue }
-                    let mask = CGRect(x: left, y: box.minY, width: right - left, height: box.height)
-                    let verified = SensitiveRegion(kind: .email, matchedText: match.matchedText, boundingBox: mask)
-                    return verified.refining(region)
-                }
-            }
-            return region
-        }
-    }
-
-    private struct SpacingCrop {
-        let image: CGImage
-        let pixels: Data
-
-        init?(_ crop: CGImage) {
-            // Compare the entire raw span, including any gaps between rows.
-            // Eight entries at 512 KiB each bound retained pixel data to 4 MiB.
-            guard crop.bitsPerComponent == 8, crop.bitsPerPixel == 32, crop.colorSpace?.model == .rgb,
-                  crop.height > 0, crop.bytesPerRow <= 512 * 1024 / crop.height,
-                  let data = crop.dataProvider?.data,
-                  CFDataGetLength(data) == (crop.height - 1) * crop.bytesPerRow + crop.width * 4 else { return nil }
-            image = crop
-            pixels = data as Data
-        }
-
-        func matches(_ other: Self) -> Bool {
-            image.width == other.image.width && image.height == other.image.height &&
-                image.bytesPerRow == other.image.bytesPerRow && pixels == other.pixels &&
-                isOpaque && other.isOpaque
-        }
-
-        // The provider can omit a separate image mask. Check full opacity only
-        // after an exact byte match, without rounding a high-precision mask to 8 bits.
-        private var isOpaque: Bool {
-            let info = CGImageAlphaInfo.premultipliedLast.rawValue |
-                CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-            guard let space = image.colorSpace, let context = CGContext(
-                data: nil, width: image.width, height: image.height, bitsPerComponent: 32,
-                bytesPerRow: image.width * 16, space: space, bitmapInfo: info
-            ), let data = context.data else { return false }
-            let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            context.clear(bounds)
-            context.draw(image, in: bounds)
-            let pixels = data.bindMemory(to: SIMD4<Float>.self, capacity: image.width * image.height)
-            return UnsafeBufferPointer(start: pixels, count: image.width * image.height).allSatisfy { $0.w == 1 }
-        }
-    }
-
-    private struct WordGaps {
-        var words: [ClosedRange<CGFloat>] = []
-        var leftPadding: ClosedRange<CGFloat>?
-        var rightPadding: ClosedRange<CGFloat>?
-    }
-
-    /// Only count uninterrupted background columns inside the word. Use a small
-    /// crop so this check never decodes another full-sized screenshot buffer.
-    private static func wordGaps(in image: CGImage, box: CGRect) -> WordGaps {
-        let width = Int(box.width), height = Int(box.height)
-        var gaps = WordGaps()
-        guard width > 0, height > 0, width <= 2000, height <= 200, let crop = image.cropping(to: box),
-              let context = CGContext(
-                  data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ), let data = context.data else { return gaps }
-        context.draw(crop, in: CGRect(origin: .zero, size: box.size))
-        let pixels = data.bindMemory(to: UInt32.self, capacity: width * height)
-        let background = pixels[0]
-        let minimum = max(6, Int(ceil(box.height / 3)))
-        let padding = Int(horizontalPadding)
-        var start = 0
-        for x in 0..<width {
-            if (0..<height).allSatisfy({ pixels[$0 * width + x] == background }) { continue }
-            if start > 0, x - start >= padding {
-                let gap = (box.minX + CGFloat(start))...(box.minX + CGFloat(x))
-                if x - start >= minimum { gaps.words.append(gap) }
-                if start < padding, box.minX > 0 { gaps.leftPadding = gap }
-                if x > width - padding, box.maxX < CGFloat(image.width) { gaps.rightPadding = gap }
-            }
-            start = x + 1
-        }
-        return gaps
+        // A tile can read only a valid suffix of an address. Merge both
+        // passes by area so neither can uncover pixels found by the other.
+        let regions = reading.lines.flatMap(matches) + reading.fallback.flatMap(matches)
+        return Scan(regions: mergeDuplicates(regions), isComplete: reading.tileError == nil)
     }
 
     /// Same as `detectRegions(in:)` for text that was already recognized. The position
     /// of each match within its line is estimated.
     public static func detectRegions(from textRegions: [TextRegion], imageSize: CGSize) -> [SensitiveRegion] {
-        var result: [SensitiveRegion] = []
-        for line in textRegions {
-            let matches = detectMatches(in: line.text)
-            guard !matches.isEmpty else { continue }
-            let layout = makeLineLayout(for: line.text)
-            for match in matches {
-                result.append(
-                    region(
-                        for: match,
-                        box: estimatedBox(for: match.range, in: line.text, lineBox: line.boundingBox, layout: layout),
-                        imageSize: imageSize
-                    )
+        mergeDuplicates(textRegions.flatMap { line in
+            detectMatches(in: line.text).map { match in
+                region(
+                    for: match,
+                    box: estimatedBox(for: match.range, in: line.text, lineBox: line.boundingBox),
+                    imageSize: imageSize
                 )
             }
-        }
-        return mergeDuplicates(result)
+        })
     }
 
+    static let horizontalPadding: CGFloat = 4
+
     /// Adds a margin so glyph edges stay covered, on whole pixels within the image.
-    private static func region(for match: SensitiveMatch, box: CGRect, imageSize: CGSize) -> SensitiveRegion {
+    static func region(for match: SensitiveMatch, box: CGRect, imageSize: CGSize) -> SensitiveRegion {
         let padded = box.insetBy(dx: -horizontalPadding, dy: -2).integral
             .intersection(CGRect(origin: .zero, size: imageSize))
         return SensitiveRegion(kind: match.kind, matchedText: match.matchedText, boundingBox: padded)
-    }
-
-    private enum LineLayout {
-        /// Prefix sums of ASCII glyph advances (`prefixWidths[k]` = advance width of first `k` bytes).
-        case ascii(prefixWidths: [CGFloat])
-        /// CoreText line layout for strings containing non-ASCII characters (CJK, diacritics, emoji).
-        case coreText(utf16Length: CGFloat, ctLine: CTLine, totalWidth: CGFloat)
-    }
-
-    private static func makeLineLayout(for text: String) -> LineLayout {
-        let advances = asciiAdvanceWidths
-        var isASCII = true
-        for b in text.utf8 where b >= 0x80 {
-            isASCII = false
-            break
-        }
-        if isASCII {
-            let count = text.utf8.count
-            var prefix = [CGFloat](repeating: 0, count: count + 1)
-            var sum: CGFloat = 0
-            var idx = 0
-            for b in text.utf8 {
-                sum += advances[Int(b)]
-                idx &+= 1
-                prefix[idx] = sum
-            }
-            return .ascii(prefixWidths: prefix)
-        }
-        let utf16Count = text.utf16.count
-        let attrStr = CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, estimatedBoxCFAttributes)!
-        let line = CTLineCreateWithAttributedString(attrStr)
-        let width = CTLineGetOffsetForStringIndex(line, utf16Count, nil)
-        return .coreText(utf16Length: CGFloat(utf16Count), ctLine: line, totalWidth: width)
     }
 
     /// The part of `lineBox` holding `range`. Covers both the position by character count
     /// (right for monospaced text) and by typical glyph widths (right for proportional
     /// and mixed-width text), because the font is unknown and showing too much is worse.
     static func estimatedBox(for range: Range<String.Index>, in text: String, lineBox: CGRect) -> CGRect {
-        guard !text.isEmpty else { return lineBox }
-        return estimatedBox(for: range, in: text, lineBox: lineBox, layout: makeLineLayout(for: text))
-    }
+        let utf16 = NSRange(range, in: text)
+        let length = CGFloat(text.utf16.count)
+        guard length > 0 else { return lineBox }
+        var start = CGFloat(utf16.lowerBound) / length
+        var end = CGFloat(utf16.upperBound) / length
 
-    private static func estimatedBox(
-        for range: Range<String.Index>,
-        in text: String,
-        lineBox: CGRect,
-        layout: LineLayout
-    ) -> CGRect {
-        switch layout {
-        case .ascii(let prefixWidths):
-            let length = prefixWidths.count - 1
-            guard length > 0 else { return lineBox }
-            let lower = text.utf8.distance(from: text.startIndex, to: range.lowerBound)
-            let upper = text.utf8.distance(from: text.startIndex, to: range.upperBound)
-            let invLen = 1.0 / CGFloat(length)
-            var start = CGFloat(lower) * invLen
-            var end = CGFloat(upper) * invLen
-            let totalWidth = prefixWidths[length]
-            if totalWidth > 0 {
-                start = min(start, prefixWidths[lower] / totalWidth)
-                end = max(end, prefixWidths[upper] / totalWidth)
-            }
-            return CGRect(
-                x: lineBox.minX + start * lineBox.width,
-                y: lineBox.minY,
-                width: (end - start) * lineBox.width,
-                height: lineBox.height
-            )
-        case .coreText(let utf16Length, let ctLine, let totalWidth):
-            guard utf16Length > 0 else { return lineBox }
-            let utf16 = NSRange(range, in: text)
-            var start = CGFloat(utf16.lowerBound) / utf16Length
-            var end = CGFloat(utf16.upperBound) / utf16Length
-            if totalWidth > 0 {
-                start = min(start, CTLineGetOffsetForStringIndex(ctLine, utf16.lowerBound, nil) / totalWidth)
-                end = max(end, CTLineGetOffsetForStringIndex(ctLine, utf16.upperBound, nil) / totalWidth)
-            }
-            return CGRect(
-                x: lineBox.minX + start * lineBox.width,
-                y: lineBox.minY,
-                width: (end - start) * lineBox.width,
-                height: lineBox.height
-            )
+        let font = CTFontCreateUIFontForLanguage(.system, 12, nil)
+        let attributes = font.map { [NSAttributedString.Key(kCTFontAttributeName as String): $0] }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        let width = CTLineGetOffsetForStringIndex(line, text.utf16.count, nil)
+        if width > 0 {
+            start = min(start, CTLineGetOffsetForStringIndex(line, utf16.lowerBound, nil) / width)
+            end = max(end, CTLineGetOffsetForStringIndex(line, utf16.upperBound, nil) / width)
         }
+        return CGRect(
+            x: lineBox.minX + start * lineBox.width,
+            y: lineBox.minY,
+            width: (end - start) * lineBox.width,
+            height: lineBox.height
+        )
     }
 
     /// Joins boxes that cover nearly the same area. Neighbors that only touch stay separate.
     static func mergeDuplicates(_ regions: [SensitiveRegion]) -> [SensitiveRegion] {
-        guard regions.count > 1 else {
-            return regions.filter { !$0.boundingBox.isEmpty }
-        }
-
-        // For small inputs, direct linear scan has zero hashing overhead.
-        if regions.count <= 32 {
-            var merged: [SensitiveRegion] = []
-            merged.reserveCapacity(regions.count)
-            for region in regions where !region.boundingBox.isEmpty {
-                let box = region.boundingBox
-                let boxArea = box.width * box.height
-                let duplicate = merged.firstIndex {
-                    let existing = $0.boundingBox
-                    let overlap = existing.intersection(box)
-                    guard !overlap.isNull else { return false }
-                    let smaller = min(existing.width * existing.height, boxArea)
-                    return overlap.width * overlap.height >= smaller * 0.8
-                }
-                if let duplicate {
-                    let existing = merged[duplicate]
-                    merged[duplicate] = SensitiveRegion(
-                        kind: existing.kind,
-                        matchedText: existing.matchedText,
-                        boundingBox: existing.boundingBox.union(box)
-                    )
-                } else {
-                    merged.append(region)
-                }
-            }
-            return merged
-        }
-
-        // Spatial hash grid for O(N) duplicate merging while preserving exact firstIndex semantics.
-        let cellW: CGFloat = 128
-        let cellH: CGFloat = 64
-        let maxCellsPerBox = 16
-
-        @inline(__always)
-        func cellKey(_ cx: Int32, _ cy: Int32) -> Int64 {
-            (Int64(cx) << 32) | Int64(UInt32(bitPattern: cy))
-        }
-
-        @inline(__always)
-        func cellBounds(for rect: CGRect) -> (minX: Int32, maxX: Int32, minY: Int32, maxY: Int32) {
-            let minX = Int32(clamping: Int64(floor(rect.minX / cellW)))
-            let maxX = Int32(clamping: Int64(floor(rect.maxX / cellW)))
-            let minY = Int32(clamping: Int64(floor(rect.minY / cellH)))
-            let maxY = Int32(clamping: Int64(floor(rect.maxY / cellH)))
-            return (minX, maxX, minY, maxY)
-        }
-
         var merged: [SensitiveRegion] = []
-        merged.reserveCapacity(regions.count)
-        var grid: [Int64: [Int]] = [:]
-        grid.reserveCapacity(regions.count)
-        var oversized: [Int] = []
-        var isOversized: [Bool] = []
-        isOversized.reserveCapacity(regions.count)
-
-        func registerIndex(_ idx: Int, box: CGRect) {
-            let bounds = cellBounds(for: box)
-            let spanX = Int64(bounds.maxX) - Int64(bounds.minX) + 1
-            let spanY = Int64(bounds.maxY) - Int64(bounds.minY) + 1
-            if spanX * spanY > Int64(maxCellsPerBox) {
-                if !isOversized[idx] {
-                    isOversized[idx] = true
-                    oversized.append(idx)
-                }
-                return
-            }
-            var cy = bounds.minY
-            while cy <= bounds.maxY {
-                var cx = bounds.minX
-                while cx <= bounds.maxX {
-                    let key = cellKey(cx, cy)
-                    if grid[key]?.last != idx {
-                        grid[key, default: []].append(idx)
-                    }
-                    cx &+= 1
-                }
-                cy &+= 1
-            }
-        }
-
         for region in regions where !region.boundingBox.isEmpty {
             let box = region.boundingBox
-            let boxArea = box.width * box.height
-            let bounds = cellBounds(for: box)
-            let spanX = Int64(bounds.maxX) - Int64(bounds.minX) + 1
-            let spanY = Int64(bounds.maxY) - Int64(bounds.minY) + 1
-
-            var bestDuplicate = Int.max
-
-            if spanX * spanY > Int64(maxCellsPerBox) {
-                // Rare oversized box: scan existing merged boxes directly.
-                for idx in merged.indices {
-                    let existing = merged[idx].boundingBox
-                    let overlap = existing.intersection(box)
-                    if !overlap.isNull {
-                        let smaller = min(existing.width * existing.height, boxArea)
-                        if overlap.width * overlap.height >= smaller * 0.8 {
-                            bestDuplicate = idx
-                            break
-                        }
-                    }
-                }
-            } else {
-                for idx in oversized where idx < bestDuplicate {
-                    let existing = merged[idx].boundingBox
-                    let overlap = existing.intersection(box)
-                    if !overlap.isNull {
-                        let smaller = min(existing.width * existing.height, boxArea)
-                        if overlap.width * overlap.height >= smaller * 0.8 {
-                            bestDuplicate = idx
-                        }
-                    }
-                }
-                var cy = bounds.minY
-                while cy <= bounds.maxY {
-                    var cx = bounds.minX
-                    while cx <= bounds.maxX {
-                        if let bucket = grid[cellKey(cx, cy)] {
-                            for idx in bucket {
-                                if idx >= bestDuplicate { continue }
-                                let existing = merged[idx].boundingBox
-                                let overlap = existing.intersection(box)
-                                if !overlap.isNull {
-                                    let smaller = min(existing.width * existing.height, boxArea)
-                                    if overlap.width * overlap.height >= smaller * 0.8 {
-                                        bestDuplicate = idx
-                                    }
-                                }
-                            }
-                        }
-                        cx &+= 1
-                    }
-                    cy &+= 1
-                }
+            let duplicate = merged.firstIndex {
+                let overlap = $0.boundingBox.intersection(box)
+                let smaller = min($0.boundingBox.width * $0.boundingBox.height, box.width * box.height)
+                return !overlap.isNull && overlap.width * overlap.height >= smaller * 0.8
             }
-
-            if bestDuplicate < Int.max {
-                let existing = merged[bestDuplicate]
-                let updatedBox = existing.boundingBox.union(box)
-                merged[bestDuplicate] = SensitiveRegion(
+            if let duplicate {
+                let existing = merged[duplicate]
+                merged[duplicate] = SensitiveRegion(
                     kind: existing.kind,
-                    matchedText: existing.matchedText,
-                    boundingBox: updatedBox
+                    matchedText: existing.kind == region.kind && region.matchedText.count > existing.matchedText.count
+                        ? region.matchedText : existing.matchedText,
+                    boundingBox: existing.boundingBox.union(box)
                 )
-                if updatedBox != existing.boundingBox {
-                    registerIndex(bestDuplicate, box: updatedBox)
-                }
             } else {
-                let newIdx = merged.count
                 merged.append(region)
-                isOversized.append(false)
-                registerIndex(newIdx, box: box)
             }
         }
         return merged

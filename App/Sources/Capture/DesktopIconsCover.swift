@@ -1,5 +1,4 @@
 import AppKit
-import QuartzCore
 @preconcurrency import ScreenCaptureKit
 
 /// Hides desktop icons by covering them with each screen's wallpaper. The cover
@@ -7,27 +6,14 @@ import QuartzCore
 /// and shows up in screenshots and recordings like the real desktop would.
 @MainActor
 final class DesktopIconsCover {
-    typealias WallpaperProvider = @MainActor ([NSScreen]) async -> [CGImage?]
-
     /// Turned on from the menu bar or an automation URL.
     private(set) var isHiddenManually = false
     /// Turned on for the length of a recording.
     private var isHiddenForRecording = false
-    private var isShowing = false
     private var windows: [NSWindow] = []
     private var observers: [NSObjectProtocol] = []
-    private var rebuildGeneration: UInt64 = 0
-    private var rebuildTask: Task<Void, Never>?
-    private let wallpaperProvider: WallpaperProvider
 
     var areIconsHidden: Bool { isHiddenManually || isHiddenForRecording }
-    var windowsForTesting: [NSWindow] { windows }
-
-    init(wallpaperProvider: WallpaperProvider? = nil) {
-        self.wallpaperProvider = wallpaperProvider ?? { screens in
-            await Self.wallpaperImages(for: screens)
-        }
-    }
 
     func setHiddenManually(_ hidden: Bool) {
         isHiddenManually = hidden
@@ -39,113 +25,55 @@ final class DesktopIconsCover {
         update()
     }
 
-    /// Updates recording hide state and, when enabling, waits for wallpaper
-    /// capture and cover window presentation to finish before returning.
-    func setHiddenForRecordingAndWait(_ hidden: Bool) async {
-        isHiddenForRecording = hidden
-        update()
-        guard hidden else { return }
-        while areIconsHidden, !Task.isCancelled, let task = rebuildTask {
-            await task.value
-        }
-    }
-
-    /// Triggers a window rebuild (used internally and in tests to verify
-    /// seamless replacement across Space / display changes).
-    @discardableResult
-    func rebuildWindowsNowForTesting() -> Task<Void, Never>? {
-        guard isShowing else { return nil }
-        return rebuildWindows()
-    }
-
     private func update() {
         if areIconsHidden {
-            if !isShowing { show() }
+            if windows.isEmpty { show() }
         } else {
-            if isShowing || !windows.isEmpty { hide() }
+            hide()
         }
     }
 
     private func show() {
-        guard !isShowing else { return }
-        isShowing = true
+        rebuildWindows()
         let workspace = NSWorkspace.shared.notificationCenter
         observers = [
             workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { _ = self?.rebuildWindows() }
+                MainActor.assumeIsolated { self?.rebuildWindows() }
             },
             NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { _ = self?.rebuildWindows() }
+                MainActor.assumeIsolated { self?.rebuildWindows() }
             },
         ]
-        _ = rebuildWindows()
     }
 
     private func hide() {
-        isShowing = false
-        rebuildGeneration &+= 1
-        rebuildTask?.cancel()
-        rebuildTask = nil
         observers.forEach {
             NSWorkspace.shared.notificationCenter.removeObserver($0)
             NotificationCenter.default.removeObserver($0)
         }
         observers = []
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
         windows.forEach { $0.orderOut(nil) }
-        CATransaction.commit()
         windows = []
     }
 
-    @discardableResult
-    private func rebuildWindows() -> Task<Void, Never> {
-        rebuildGeneration &+= 1
-        let generation = rebuildGeneration
-        rebuildTask?.cancel()
-
-        // Capture replacement wallpapers BEFORE ordering out any existing cover
-        // windows so desktop icons never flash back between Space/display changes.
+    private func rebuildWindows() {
+        windows.forEach { $0.orderOut(nil) }
         let screens = NSScreen.screens
-        let task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            let images = await self.wallpaperProvider(screens)
-            guard !Task.isCancelled, self.rebuildGeneration == generation, self.areIconsHidden else {
-                if self.rebuildGeneration == generation {
-                    self.rebuildTask = nil
-                }
-                return
-            }
+        windows = screens.map(makeWindow(for:))
+        windows.forEach { $0.orderFrontRegardless() }
 
-            let oldWindows = self.windows
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let newWindows = zip(screens, images).map { screen, image -> NSWindow in
-                let window = self.makeWindow(for: screen)
+        let current = windows
+        Task { [weak self] in
+            let images = await Self.wallpaperImages(for: screens)
+            guard let self, self.windows == current else { return }
+            for (window, image) in zip(current, images) {
                 if let image {
                     window.contentView?.layer?.contents = image
                     window.contentView?.layer?.contentsGravity = .resizeAspectFill
-                    window.contentView?.layer?.contentsScale = screen.backingScaleFactor
-                    window.alphaValue = 1
-                    window.displayIfNeeded()
-                    window.orderFrontRegardless()
-                } else {
-                    // Keep alpha at 0 when wallpaper capture fails so we never flash solid gray.
-                    window.alphaValue = 0
                 }
-                return window
+                window.alphaValue = 1
             }
-            for oldWindow in oldWindows {
-                oldWindow.orderOut(nil)
-            }
-            CATransaction.commit()
-            CATransaction.flush()
-
-            self.windows = newWindows
-            self.rebuildTask = nil
         }
-        rebuildTask = task
-        return task
     }
 
     /// Captures the system's own wallpaper window for each screen, which works
@@ -159,51 +87,25 @@ final class DesktopIconsCover {
         let desktopLevel = Int(CGWindowLevelForKey(.desktopWindow))
         let owners: Set<String> = ["com.apple.dock", "com.apple.WindowManager"]
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        struct CaptureJob: Sendable {
-            let index: Int
-            let window: SCWindow
-            let pixelWidth: Int
-            let pixelHeight: Int
-        }
-        var jobs: [CaptureJob] = []
-        jobs.reserveCapacity(screens.count)
-        for (index, screen) in screens.enumerated() {
+        var images: [CGImage?] = []
+        for screen in screens {
             let f = screen.frame
             let globalFrame = CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
             guard let window = content.windows.first(where: {
                 $0.windowLayer <= desktopLevel && $0.frame == globalFrame
                     && owners.contains($0.owningApplication?.bundleIdentifier ?? "")
             }) else {
+                images.append(nil)
                 continue
             }
-            jobs.append(CaptureJob(
-                index: index,
-                window: window,
-                pixelWidth: Int(f.width * screen.backingScaleFactor),
-                pixelHeight: Int(f.height * screen.backingScaleFactor)
+            let config = SCStreamConfiguration()
+            config.width = Int(f.width * screen.backingScaleFactor)
+            config.height = Int(f.height * screen.backingScaleFactor)
+            config.showsCursor = false
+            images.append(try? await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: window),
+                configuration: config
             ))
-        }
-
-        var images: [CGImage?] = Array(repeating: nil, count: screens.count)
-        guard !jobs.isEmpty else { return images }
-
-        await withTaskGroup(of: (Int, CGImage?).self) { group in
-            for job in jobs {
-                group.addTask {
-                    let config = SCStreamConfiguration()
-                    config.width = job.pixelWidth
-                    config.height = job.pixelHeight
-                    config.showsCursor = false
-                    let captured = try? await SCScreenshotManager.captureImage(
-                        contentFilter: SCContentFilter(desktopIndependentWindow: job.window),
-                        configuration: config
-                    )
-                    return (job.index, captured)
-                }
-            }
-            for await (index, image) in group {
-                images[index] = image
-            }
         }
         return images
     }

@@ -1,40 +1,25 @@
-import Darwin
 import Foundation
-import os
-import Synchronization
 
 private func capsoUncaughtExceptionHandler(_ exception: NSException) {
-    DiagnosticLogger.handleUncaughtException(exception)
+    guard UserDefaults.standard.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false else {
+        return
+    }
+
+    DiagnosticLogger.append(
+        """
+        Uncaught NSException
+        name=\(exception.name.rawValue)
+        reason=\(exception.reason ?? "nil")
+        callStack=\(exception.callStackSymbols.joined(separator: "\n"))
+        """,
+        category: "Crash"
+    )
 }
 
 public enum DiagnosticLogger {
     public static let maxLogBytes = 1_000_000
 
-    /// One-shot lock-free atomic guard ensuring the uncaught exception handler
-    /// executes at most once even if logging itself triggers a nested NSException.
-    private static let uncaughtExceptionHandlingStarted = Atomic<Bool>(false)
-
-    private static let queueKey = DispatchSpecificKey<UInt8>()
-    private static let queue: DispatchQueue = {
-        let queue = DispatchQueue(label: "com.awesomemacapps.capso.diagnostic-logger", qos: .utility)
-        queue.setSpecific(key: queueKey, value: 1)
-        return queue
-    }()
-
-    private struct PendingEntry: Sendable {
-        let recordedAt: TimeInterval
-        let category: String
-        let message: String
-        let fileURL: URL
-        let maxBytes: Int
-    }
-
-    private struct PendingQueueState: Sendable {
-        var entries: [PendingEntry] = []
-        var drainScheduled = false
-    }
-
-    private static let pendingState = OSAllocatedUnfairLock(initialState: PendingQueueState())
+    private static let queue = DispatchQueue(label: "com.awesomemacapps.capso.diagnostic-logger")
 
     public static var logDirectory: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -59,62 +44,14 @@ public enum DiagnosticLogger {
         NSSetUncaughtExceptionHandler(capsoUncaughtExceptionHandler)
     }
 
-    static func handleUncaughtException(
-        _ exception: NSException,
-        isLoggingEnabled: () -> Bool = {
-            UserDefaults.standard.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false
-        },
-        writeCrash: (String) -> Void = { message in
-            DiagnosticLogger.appendSynchronouslyForCrash(message, category: "Crash")
-        }
-    ) {
-        let alreadyHandling = uncaughtExceptionHandlingStarted.exchange(
-            true,
-            ordering: .acquiringAndReleasing
-        )
-        guard !alreadyHandling else { return }
-
-        guard isLoggingEnabled() else { return }
-
-        writeCrash(
-            """
-            Uncaught NSException
-            name=\(exception.name.rawValue)
-            reason=\(exception.reason ?? "nil")
-            callStack=\(exception.callStackSymbols.joined(separator: "\n"))
-            """
-        )
-    }
-
-    /// Resets the one-shot uncaught exception re-entrancy guard for unit tests.
-    static func resetUncaughtExceptionGuardForTesting() {
-        uncaughtExceptionHandlingStarted.store(false, ordering: .releasing)
-    }
-
     public static func append(
         _ message: String,
         category: String = "App",
         fileURL: URL = DiagnosticLogger.logFileURL
     ) {
-        let entry = PendingEntry(
-            recordedAt: Date().timeIntervalSince1970,
-            category: category,
-            message: message,
-            fileURL: fileURL,
-            maxBytes: maxLogBytes
-        )
-        let shouldSchedule: Bool = pendingState.withLock { state in
-            state.entries.append(entry)
-            if !state.drainScheduled {
-                state.drainScheduled = true
-                return true
-            }
-            return false
-        }
-        if shouldSchedule {
-            queue.async {
-                drainPendingOnQueue()
-            }
+        queue.sync {
+            let line = "\(timestamp()) [\(category)] \(message)\n"
+            write(line, to: fileURL)
         }
     }
 
@@ -127,51 +64,9 @@ public enum DiagnosticLogger {
         append("\(context): \(error.localizedDescription)", category: category, fileURL: fileURL)
     }
 
-    /// Waits for all previously enqueued asynchronous log writes to finish.
-    /// Safe against re-entrant calls from inside the logger queue.
-    public static func flush() {
-        guard !isOnLoggerQueue else { return }
-        queue.sync {
-            drainPendingOnQueue()
-        }
-    }
-
-    /// Synchronously writes a diagnostic record on crash/exception paths while
-    /// guarding against deadlock if the exception originated on the logger queue.
-    static func appendSynchronouslyForCrash(
-        _ message: String,
-        category: String = "Crash",
-        fileURL: URL = DiagnosticLogger.logFileURL,
-        maxBytes: Int = DiagnosticLogger.maxLogBytes
-    ) {
-        let entry = PendingEntry(
-            recordedAt: Date().timeIntervalSince1970,
-            category: category,
-            message: message,
-            fileURL: fileURL,
-            maxBytes: maxBytes
-        )
-        let performWrite = {
-            drainPendingOnQueue()
-            writeBatch([entry])
-        }
-        if isOnLoggerQueue {
-            performWrite()
-        } else {
-            queue.sync(execute: performWrite)
-        }
-    }
-
-    /// Test helper allowing execution on the logger's serial queue to verify
-    /// re-entrancy guards without crashing the process.
-    static func performOnLoggerQueueForTesting(_ work: @escaping @Sendable () -> Void) {
-        queue.sync(execute: work)
-    }
-
     @discardableResult
     public static func prepareLogFile(at fileURL: URL = DiagnosticLogger.logFileURL) -> URL {
-        let prepare = { () -> URL in
-            drainPendingOnQueue()
+        queue.sync {
             let fm = FileManager.default
             do {
                 try fm.createDirectory(
@@ -186,156 +81,77 @@ public enum DiagnosticLogger {
             }
             return fileURL
         }
-        return isOnLoggerQueue ? prepare() : queue.sync(execute: prepare)
     }
 
-    private static var isOnLoggerQueue: Bool {
-        DispatchQueue.getSpecific(key: queueKey) != nil
-    }
+    public static func recentCrashReportURLs(limit: Int = 10) -> [URL] {
+        let fm = FileManager.default
+        let matches = diagnosticReportDirectories.flatMap { directory -> [URL] in
+            guard let urls = try? fm.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: [.contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return [] }
 
-    private static func drainPendingOnQueue() {
-        while true {
-            let batch: [PendingEntry] = pendingState.withLock { state in
-                if state.entries.isEmpty {
-                    state.drainScheduled = false
-                    return []
-                }
-                let taken = state.entries
-                state.entries.removeAll(keepingCapacity: true)
-                return taken
+            return urls.filter { url in
+                let name = url.lastPathComponent.lowercased()
+                let ext = url.pathExtension.lowercased()
+                return (name.contains("capso") || name.contains("com.awesomemacapps.capso"))
+                    && ["crash", "ips", "diag"].contains(ext)
             }
-            guard !batch.isEmpty else { return }
-            writeBatch(batch)
         }
+
+        return matches.sorted { lhs, rhs in
+            modificationDate(lhs) > modificationDate(rhs)
+        }
+        .prefix(limit)
+        .map { $0 }
     }
 
-    private static func writeBatch(_ batch: [PendingEntry]) {
-        var buffer: [UInt8] = []
-        buffer.reserveCapacity(min(batch.count * 128, 262_144))
-
-        var index = 0
-        while index < batch.count {
-            let first = batch[index]
-            let targetURL = first.fileURL
-            let targetPath = targetURL.path
-            let maxBytes = first.maxBytes
-
-            var groupEnd = index + 1
-            while groupEnd < batch.count,
-                  batch[groupEnd].fileURL == targetURL,
-                  batch[groupEnd].maxBytes == maxBytes {
-                groupEnd += 1
-            }
-
-            writeGroup(
-                batch[index..<groupEnd],
-                fileURL: targetURL,
-                path: targetPath,
-                maxBytes: maxBytes,
-                buffer: &buffer
+    private static func write(_ line: String, to fileURL: URL) {
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
             )
-            index = groupEnd
-        }
-    }
-
-    private static func writeGroup(
-        _ entries: ArraySlice<PendingEntry>,
-        fileURL: URL,
-        path: String,
-        maxBytes: Int,
-        buffer: inout [UInt8]
-    ) {
-        var st = stat()
-        var currentSize: Int = 0
-        if stat(path, &st) == 0 {
-            currentSize = Int(st.st_size)
-        }
-
-        // Rotate upfront if the existing file already exceeds maxBytes.
-        if currentSize > maxBytes {
-            rotate(fileURL: fileURL, path: path)
-            currentSize = 0
-        }
-
-        var fd = openForAppend(path: path, fileURL: fileURL)
-        guard fd >= 0 else { return }
-        defer { if fd >= 0 { close(fd) } }
-
-        buffer.removeAll(keepingCapacity: true)
-
-        for entry in entries {
-            if currentSize > maxBytes {
-                if !buffer.isEmpty {
-                    writeAll(fd: fd, buffer: buffer)
-                    buffer.removeAll(keepingCapacity: true)
-                }
-                close(fd)
-                rotate(fileURL: fileURL, path: path)
-                currentSize = 0
-                fd = openForAppend(path: path, fileURL: fileURL)
-                guard fd >= 0 else { return }
+            rotateIfNeeded(fileURL: fileURL)
+            let data = Data(line.utf8)
+            if fm.fileExists(atPath: fileURL.path),
+               let handle = try? FileHandle(forWritingTo: fileURL) {
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } else {
+                try data.write(to: fileURL, options: [.atomic])
             }
-
-            let lineStart = buffer.count
-            FastDateFormatting.appendUTCISO8601Milliseconds(entry.recordedAt, to: &buffer)
-            buffer.append(0x20) // ' '
-            buffer.append(0x5B) // '['
-            buffer.append(contentsOf: entry.category.utf8)
-            buffer.append(0x5D) // ']'
-            buffer.append(0x20) // ' '
-            buffer.append(contentsOf: entry.message.utf8)
-            buffer.append(0x0A) // '\n'
-            currentSize += (buffer.count - lineStart)
-        }
-
-        if !buffer.isEmpty {
-            writeAll(fd: fd, buffer: buffer)
+        } catch {
+            // Diagnostic logging must never affect app behavior.
         }
     }
 
-    private static func openForAppend(path: String, fileURL: URL) -> Int32 {
-        var fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-        if fd >= 0 {
-            return fd
-        }
-        if errno == ENOENT {
-            do {
-                try FileManager.default.createDirectory(
-                    at: fileURL.deletingLastPathComponent(),
-                    withIntermediateDirectories: true
-                )
-            } catch {
-                return -1
-            }
-            fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-        }
-        return fd
+    private static func timestamp() -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: Date())
     }
 
-    private static func writeAll(fd: Int32, buffer: [UInt8]) {
-        buffer.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            var written = 0
-            let total = raw.count
-            while written < total {
-                let n = Darwin.write(fd, base.advanced(by: written), total - written)
-                if n > 0 {
-                    written += n
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
+    private static func rotateIfNeeded(fileURL: URL) {
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
+              let size = attrs[.size] as? NSNumber,
+              size.intValue > maxLogBytes else {
+            return
         }
-    }
 
-    private static func rotate(fileURL: URL, path: String) {
-        let rotatedPath = fileURL.deletingPathExtension()
+        let rotated = fileURL.deletingPathExtension()
             .appendingPathExtension("old")
             .appendingPathExtension(fileURL.pathExtension)
-            .path
-        _ = unlink(rotatedPath)
-        _ = rename(path, rotatedPath)
+        try? fm.removeItem(at: rotated)
+        try? fm.moveItem(at: fileURL, to: rotated)
+    }
+
+    private static func modificationDate(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+            ?? .distantPast
     }
 }

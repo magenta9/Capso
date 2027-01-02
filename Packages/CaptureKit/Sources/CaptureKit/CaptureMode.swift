@@ -8,12 +8,12 @@ public enum CaptureMode: String, Sendable {
     case fullscreen
     case window
     case scrolling
-    case subtitles
 }
 
 public struct CaptureResult: Sendable {
     public let image: CGImage
     public let mode: CaptureMode
+    public let longCaptureSource: LongCaptureSource?
     public let captureRect: CGRect
     public let windowName: String?
     public let appName: String?
@@ -35,10 +35,12 @@ public struct CaptureResult: Sendable {
         appBundleIdentifier: String? = nil,
         timestamp: Date = Date(),
         displayID: CGDirectDisplayID = CGMainDisplayID(),
-        pixelScale: CGFloat? = nil
+        pixelScale: CGFloat? = nil,
+        longCaptureSource: LongCaptureSource? = nil
     ) {
         self.image = image
         self.mode = mode
+        self.longCaptureSource = mode == .scrolling ? .scrolling : longCaptureSource
         self.captureRect = captureRect
         self.windowName = windowName
         self.appName = appName

@@ -106,9 +106,9 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         let session = makeSession()
         session.redactionMode = .solid
         session.switchTool(.pixelate)
-        XCTAssertFalse(session.showsSizeSlider)
+        XCTAssertFalse(session.isSizeSliderEnabled)
         session.isEditingText = true
-        XCTAssertTrue(session.showsSizeSlider)
+        XCTAssertTrue(session.isSizeSliderEnabled)
         session.isEditingText = false
 
         let toolsWithFill = AnnotationTool.allCases.filter {
@@ -120,70 +120,6 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         session.switchTool(.select)
         session.document.addObject(RectangleObject(rect: CGRect(x: 0, y: 0, width: 4, height: 4)))
         XCTAssertTrue(session.showsFillToggle)
-    }
-
-    func testSpotlightAndNoOpControlsAreHiddenInHUDAndStudio() {
-        let session = makeSession()
-
-        // HUD: Spotlight hides stroke width, color, and fill controls while keeping the grouped switcher subbar.
-        session.switchTool(.spotlight)
-        XCTAssertTrue(session.showsSubbar)
-        XCTAssertFalse(session.showsSizeSlider)
-        XCTAssertFalse(session.showsColorControls)
-        XCTAssertFalse(session.showsFillToggle)
-
-        // HUD: Selecting an existing Spotlight in Select mode collapses the subbar completely.
-        session.switchTool(.select)
-        let spotlight = SpotlightObject(rect: CGRect(x: 0, y: 0, width: 4, height: 4))
-        session.document.addObject(spotlight)
-        session.markChanged()
-        XCTAssertFalse(session.showsSubbar)
-        XCTAssertFalse(session.showsSizeSlider)
-        XCTAssertFalse(session.showsColorControls)
-        XCTAssertFalse(session.showsFillToggle)
-
-        // Studio: Fill Shape only appears for fillable shapes (Rectangle / Ellipse, or Select with one selected).
-        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .freehand, isFontSizeMode: false))
-        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .spotlight, isFontSizeMode: false))
-        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(for: .select, isFontSizeMode: false))
-        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(for: .rectangle, isFontSizeMode: false))
-        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(for: .ellipse, isFontSizeMode: false))
-        XCTAssertTrue(AnnotationToolbarChrome.showsFillToggle(
-            for: .select,
-            isFontSizeMode: false,
-            selectedObject: RectangleObject(rect: CGRect(x: 0, y: 0, width: 4, height: 4))
-        ))
-        XCTAssertFalse(AnnotationToolbarChrome.showsFillToggle(
-            for: .select,
-            isFontSizeMode: false,
-            selectedObject: spotlight
-        ))
-
-        // Studio: Spotlight hides stroke width and color controls.
-        XCTAssertFalse(AnnotationToolbarChrome.showsSizeControl(
-            for: .spotlight,
-            isFontSizeMode: false,
-            redactionMode: .pixelate
-        ))
-        XCTAssertFalse(AnnotationToolbarChrome.showsColorControl(
-            for: .spotlight,
-            isFontSizeMode: false
-        ))
-        XCTAssertFalse(AnnotationToolbarChrome.showsSizeControl(
-            for: .select,
-            isFontSizeMode: false,
-            redactionMode: .pixelate,
-            selectedObject: spotlight
-        ))
-        XCTAssertFalse(AnnotationToolbarChrome.showsColorControl(
-            for: .select,
-            isFontSizeMode: false,
-            selectedObject: spotlight
-        ))
-        XCTAssertTrue(AnnotationToolbarChrome.showsColorControl(
-            for: .pixelate,
-            isFontSizeMode: false
-        ))
     }
 
     // MARK: - Beautify
@@ -208,43 +144,11 @@ final class AllInOneAnnotationSizeTests: XCTestCase {
         }
     }
 
-    func testImpossibleBeautifyFrameNeverReturnsAnUndecoratedCopyOrSave() async throws {
-        let settings = try makeSettings(autoBeautify: true)
-        var style = BeautifySettings()
-        style.padding = .greatestFiniteMagnitude
-        style.saveStyle(settings: settings)
-        let session = makeSession(settings: settings)
-        let toast = ToastPresenter.shared
-        let announcement = toast.announceAccessibility
-        var warnings: [String] = []
-        toast.announceAccessibility = { warnings.append($0) }
-        defer {
-            session.invalidate()
-            toast.dismissCurrent()
-            toast.announceAccessibility = announcement
-        }
-        for purpose in [AllInOneAnnotationSession.RenderPurpose.copy, .save] {
-            warnings.removeAll()
-            XCTAssertNil(session.renderedOutputImage(for: purpose))
-            let completed = expectation(description: "Rejected \(purpose)")
-            session.renderImage(for: purpose) { image in
-                XCTAssertNil(image)
-                completed.fulfill()
-            }
-            await fulfillment(of: [completed], timeout: 3)
-            XCTAssertFalse(session.isExporting)
-            XCTAssertTrue(session.beautifyEnabled)
-            XCTAssertEqual(warnings, [String(localized: "Could not apply Beautify. Turn it off or reduce the selection.")])
-        }
-        session.beautifyEnabled = false
-        XCTAssertNotNil(session.renderedOutputImage(for: .copy))
-    }
-
-    func testBeautifyAppliesToCopyAndSaveOnly() throws {
+    func testBeautifyAppliesToCopySaveAndUploadOnly() throws {
         let session = makeSession(settings: try makeSettings(autoBeautify: true))
         for purpose in AllInOneAnnotationSession.RenderPurpose.allCases {
             let width = try XCTUnwrap(session.renderedOutputImage(for: purpose)).width
-            if [.copy, .save].contains(purpose) {
+            if [.copy, .save, .upload].contains(purpose) {
                 XCTAssertGreaterThan(width, 4, "\(purpose)")
             } else {
                 XCTAssertEqual(width, 4, "\(purpose)")

@@ -1,0 +1,380 @@
+import EditorKit
+import HistoryKit
+import SharedKit
+import XCTest
+@testable import Capso
+
+@MainActor
+final class EditorProjectPersistenceTests: XCTestCase {
+    private var dir: URL!
+    private var video: URL!
+    private var manifestURL: URL!
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-project-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        video = dir.appendingPathComponent("rec.mov")
+        manifestURL = dir.appendingPathComponent("entry/project.json")
+        try Data("video".utf8).write(to: video)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func makeCoordinator(
+        target: EditorCoordinator.ProjectPersistenceTarget? = nil
+    ) -> EditorCoordinator {
+        EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: video,
+                videoDuration: 60,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                audioTracks: [
+                    AudioTrackMix(id: 0, label: "System Audio"),
+                    AudioTrackMix(id: 1, label: "Microphone"),
+                ],
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+            outputFormat: .mp4,
+            persistenceTarget: target
+        )
+    }
+
+    private func makeHistoryCoordinator() -> EditorCoordinator {
+        makeCoordinator(target: .historyManifest(manifestURL))
+    }
+
+    private func loadHistoryManifest() throws -> CapsoProjectManifest {
+        try CapsoProjectBundle.loadManifest(
+            from: manifestURL, rebindingVideoURL: video, cursorTelemetryURL: nil
+        )
+    }
+
+    private func edit(_ coordinator: EditorCoordinator) {
+        coordinator.addCut(at: 5)
+        coordinator.addBlurEffect(at: 10)
+        coordinator.mutateProject { $0.backgroundStyle.enabled = true }
+        coordinator.setAudioTrackVolume(id: 0, volume: 0.3)
+        coordinator.setAudioTrackMuted(id: 1, isMuted: true)
+        coordinator.exportQuality = .web
+        coordinator.videoCodec = .hevc
+    }
+
+    // MARK: - History
+
+    func testFlushSavesEveryEditToHistory() throws {
+        let coordinator = makeHistoryCoordinator()
+        edit(coordinator)
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+
+        let loaded = try loadHistoryManifest()
+        XCTAssertEqual(loaded.project, coordinator.project)
+        XCTAssertEqual(loaded.exportQualityRawValue, "web")
+        XCTAssertEqual(loaded.videoCodecRawValue, "hevc")
+        XCTAssertEqual(loaded.outputFormat, "mp4")
+    }
+
+    func testOpeningWithoutEditingWritesNothing() {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.flushPendingProjectSave()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manifestURL.path))
+    }
+
+    func testEditsAndUndoAreSavedAutomatically() async throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.addCut(at: 5)
+        try await waitUntil { (try? self.loadHistoryManifest().project.trimRegions.count) == 1 }
+        coordinator.undo()
+        try await waitUntil { (try? self.loadHistoryManifest().project.trimRegions.count) == 0 }
+        coordinator.exportQuality = .social
+        try await waitUntil { (try? self.loadHistoryManifest().exportQualityRawValue) == "social" }
+    }
+
+    func testClosingTheWindowSavesTheLastEdit() throws {
+        let coordinator = makeHistoryCoordinator()
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        coordinator.addCut(at: 5)
+        window.close()
+        XCTAssertEqual(try loadHistoryManifest().project, coordinator.project)
+    }
+
+    private func openProject(_ name: String, in recorder: RecordingCoordinator) throws -> RecordingEditorWindow {
+        let url = dir.appendingPathComponent(name + ".capso")
+        try makeCoordinator().saveProjectBundle(to: url)
+        recorder.openProjectBundle(at: url)
+        return try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+            $0.coordinator.projectBundleURL == url
+        })
+    }
+
+    func testSaveAsCannotReplaceAnotherOpenProjectUntilItsWindowCloses() throws {
+        let suite = UUID().uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let recorder = RecordingCoordinator(settings: AppSettings(defaults: defaults), recoveryDefaults: defaults)
+        let first = try openProject("First", in: recorder)
+        defer { first.close() }
+        let second = try openProject("Second", in: recorder)
+        defer { second.close() }
+        let original = try XCTUnwrap(first.coordinator.projectBundleURL)
+        let target = try XCTUnwrap(second.coordinator.projectBundleURL)
+        let alias = dir.appendingPathComponent("Alias.capso")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        recorder.openProjectBundle(at: alias)
+        XCTAssertFalse(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.contains {
+            $0.coordinator.projectBundleURL == alias
+        })
+        first.coordinator.addCut(at: 3)
+        try first.coordinator.saveProjectBundle(to: original)
+        second.coordinator.addCut(at: 12)
+        let before = try CapsoProjectBundle.loadBundle(at: target).project
+        for destination in [target, alias] {
+            XCTAssertThrowsError(try first.coordinator.saveProjectBundle(to: destination)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(first.coordinator.projectBundleURL, original)
+            XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project, before)
+        }
+        XCTAssertTrue(second.isVisible)
+        second.close()
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project.trimRegions, second.coordinator.project.trimRegions)
+        try first.coordinator.saveProjectBundle(to: target)
+        XCTAssertEqual(first.coordinator.projectBundleURL, target)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project.trimRegions, first.coordinator.project.trimRegions)
+        XCTAssertTrue(recorder.flushHistoryEdits(at: target))
+    }
+
+    func testLateSavePanelChoiceCannotWriteAfterTheEditorCloses() {
+        let coordinator = makeCoordinator()
+        let destination = dir.appendingPathComponent("Late.capso")
+        coordinator.presentSaveProjectPanel(using: SavePanelPresentation(
+            schedule: { $0() },
+            chooseURL: { _ in
+                coordinator.closeEditor()
+                return destination
+            }
+        ))
+        XCTAssertTrue(coordinator.isClosed)
+        XCTAssertNil(coordinator.projectBundleURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    func testClosingAnEarlierEditorKeepsTheNewProjectOpenAndTracked() throws {
+        let suite = UUID().uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let recorder = RecordingCoordinator(settings: AppSettings(defaults: defaults), recoveryDefaults: defaults)
+        let first = try openProject("First", in: recorder)
+        defer { first.close() }
+        let second = try openProject("Second", in: recorder)
+        defer { second.close() }
+        let url = try XCTUnwrap(second.coordinator.projectBundleURL)
+        let firstURL = try XCTUnwrap(first.coordinator.projectBundleURL)
+        recorder.openProjectBundle(at: firstURL)
+        XCTAssertEqual(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.filter {
+            $0.coordinator.projectBundleURL == firstURL && $0.isVisible
+        }.count, 1)
+        // A successful export can request closure after another project has opened.
+        first.coordinator.closeEditor()
+        XCTAssertFalse(first.isVisible)
+        XCTAssertTrue(second.isVisible)
+        second.coordinator.addCut(at: 4)
+        XCTAssertTrue(recorder.flushHistoryEdits(at: url))
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: url).project.trimRegions.count, 1)
+        second.close()
+        recorder.openProjectBundle(at: url)
+        let reopened = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+            $0.coordinator.projectBundleURL == url && $0.isVisible
+        })
+        defer { reopened.close() }
+        XCTAssertFalse(reopened === second)
+        XCTAssertEqual(reopened.coordinator.project.trimRegions.count, 1)
+    }
+
+    func testUnreadableHistoryProjectIsSetAside() throws {
+        let entry = HistoryEntry(
+            captureMode: .recording, imageWidth: 0, imageHeight: 0,
+            thumbnailFileName: "thumbnail.jpg", fullImageFileName: "rec.mov", fileSize: 0
+        )
+        let source = HistoryRecordingSource(entry: entry, videoURL: video)
+        XCTAssertFalse(source.hasSavedProject)
+        try Data("newer".utf8).write(to: source.projectManifestURL)
+        XCTAssertTrue(source.hasSavedProject)
+
+        XCTAssertTrue(source.setAsideSavedProject())
+        XCTAssertFalse(source.hasSavedProject)
+        XCTAssertEqual(
+            try Data(contentsOf: dir.appendingPathComponent("project-unreadable.json")), Data("newer".utf8)
+        )
+    }
+
+    func testMotionBlurIsSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject { $0.motionBlur = .medium }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.motionBlur, .medium)
+
+        let bundle = dir.appendingPathComponent("Blur.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.motionBlur, .medium)
+
+        coordinator.mutateProject { $0.motionBlur = .high }
+        XCTAssertTrue(coordinator.saveCurrentProjectInPlace())
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.motionBlur, .high)
+    }
+
+    func testAspectRatioAndGradientAreSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject {
+            $0.backgroundStyle.enabled = true
+            $0.backgroundStyle.colorType = .gradient
+            $0.backgroundStyle.aspectRatio = .portrait4x5
+            $0.backgroundStyle.gradientFrom = BackgroundGradientPreset.forest.from
+            $0.backgroundStyle.gradientTo = BackgroundGradientPreset.forest.to
+            $0.backgroundStyle.gradientAngle = BackgroundGradientPreset.forest.angle
+        }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.backgroundStyle, coordinator.project.backgroundStyle)
+
+        let bundle = dir.appendingPathComponent("Ratio.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle).project.backgroundStyle
+        XCTAssertEqual(loaded.aspectRatio, .portrait4x5)
+        XCTAssertTrue(BackgroundGradientPreset.forest.matches(loaded))
+    }
+
+    // MARK: - Project bundles
+
+    func testCursorSizeIsSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject { $0.cursorScale = 1.8 }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.cursorScale, 1.8)
+
+        let bundle = dir.appendingPathComponent("Cursor.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.cursorScale, 1.8)
+    }
+
+    func testSavingABundleRedirectsLaterEditsToIt() throws {
+        let coordinator = makeHistoryCoordinator()
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        XCTAssertFalse(coordinator.saveCurrentProjectInPlace())
+        edit(coordinator)
+
+        let bundle = dir.appendingPathComponent("Demo.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(coordinator.persistenceTarget, .projectBundle(bundle))
+        XCTAssertEqual(coordinator.projectBundleURL, bundle)
+        XCTAssertEqual(window.title, "Demo.capso")
+        XCTAssertNotNil(coordinator.projectSaveStatusText)
+
+        // Would fail if saving again had to copy the original video.
+        try FileManager.default.removeItem(at: video)
+        coordinator.addCut(at: 20)
+        XCTAssertTrue(coordinator.saveCurrentProjectInPlace())
+
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle)
+        XCTAssertEqual(loaded.project.trimRegions, coordinator.project.trimRegions)
+        XCTAssertEqual(loaded.project.trimRegions.count, 2)
+        XCTAssertEqual(loaded.project.effectSegments, coordinator.project.effectSegments)
+        XCTAssertEqual(loaded.mediaFileName, "media.mov")
+        XCTAssertEqual(try loadHistoryManifest().project.trimRegions.count, 1)
+    }
+
+    func testReopenedBundleSavesInPlaceAndAsACopy() throws {
+        let first = dir.appendingPathComponent("First.capso")
+        try makeCoordinator().saveProjectBundle(to: first)
+        let manifest = try CapsoProjectBundle.loadBundle(at: first)
+
+        let coordinator = EditorCoordinator(
+            project: manifest.project, outputFormat: .mp4, persistenceTarget: .projectBundle(first)
+        )
+        coordinator.addCut(at: 5)
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+
+        let second = dir.appendingPathComponent("Second.capso")
+        try coordinator.saveProjectBundle(to: second)
+        coordinator.addCut(at: 20)
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: first).project.trimRegions.count, 1)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: second).project.trimRegions.count, 2)
+    }
+
+    func testDeletedBundleIsNotRecreatedButCanBeSavedAgain() throws {
+        let coordinator = makeCoordinator()
+        let bundle = dir.appendingPathComponent("Demo.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        try FileManager.default.removeItem(at: bundle)
+
+        coordinator.addCut(at: 5)
+        XCTAssertFalse(coordinator.saveCurrentProjectInPlace())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bundle.path))
+
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.trimRegions.count, 1)
+    }
+
+    func testEditorReturnsToTheFrontAfterTheSavePanel() throws {
+        let coordinator = makeCoordinator()
+        let editor = RecordingEditorWindow(coordinator: coordinator)
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        other.isReleasedWhenClosed = false
+        defer {
+            editor.close()
+            other.close()
+        }
+        let bundle = dir.appendingPathComponent("Demo.capso")
+
+        for choice in [nil, bundle] {
+            editor.makeKeyAndOrderFront(nil)
+            coordinator.presentSaveProjectPanel(using: SavePanelPresentation(
+                schedule: { $0() },
+                chooseURL: { _ in
+                    other.makeKeyAndOrderFront(nil)
+                    XCTAssertEqual(self.frontmost(of: [editor, other]), other)
+                    return choice
+                }
+            ))
+            XCTAssertEqual(frontmost(of: [editor, other]), editor)
+        }
+        XCTAssertEqual(coordinator.projectBundleURL, bundle)
+    }
+
+    // MARK: - Undo
+
+    func testOpenTransactionCanBeUndone() {
+        let coordinator = makeCoordinator()
+        let original = coordinator.project
+        XCTAssertFalse(coordinator.canUndo)
+
+        coordinator.beginEditTransaction(for: .colorPanel)
+        XCTAssertTrue(coordinator.canUndo)
+        coordinator.setBackgroundColorFromPanel(.white)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project, original)
+        XCTAssertFalse(coordinator.canUndo)
+    }
+
+    /// `orderedIndex` ignores panels, and the editor is one.
+    private func frontmost(of windows: [NSWindow]) -> NSWindow? {
+        NSWindow.windowNumbers(options: [])?.lazy
+            .compactMap { number in windows.first { $0.windowNumber == number.intValue } }
+            .first
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out")
+    }
+}

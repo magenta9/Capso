@@ -15,11 +15,12 @@ public final class AnnotationClipboard {
         return true
     }
 
-    /// A known destination image density sets the ruler's point scale. Omit it to keep the copied scale.
     @discardableResult
-    public func paste(into document: AnnotationDocument, offset: CGSize, pixelsPerPoint: CGFloat? = nil) -> Bool {
+    public func paste(into document: AnnotationDocument, offset: CGSize) -> Bool {
         guard let copiedObject else { return false }
-        document.insertCopy(of: copiedObject, offset: offset, pixelsPerPoint: pixelsPerPoint)
+        let pastedObject = copiedObject.copy()
+        pastedObject.move(by: offset)
+        document.addObject(pastedObject)
         return true
     }
 }

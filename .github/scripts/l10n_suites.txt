@@ -1,0 +1,7 @@
+CaptureLocalizationTests
+HistoryCountLocalizationTests
+QuickAccessSettingsLayoutTests
+ScreenSubtitleTests
+SettingsSearchTests
+TranslationResultUXTests
+VerificationEnvironmentTests

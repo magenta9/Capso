@@ -1,21 +1,17 @@
 import AppKit
-@preconcurrency import AVFoundation
-import ImageIO
-import Observation
-import os
-@testable import RecordingKit
 import CaptureKit
+import HistoryKit
 import KeyboardShortcuts
+import RecordingKit
 import SharedKit
+import SwiftUI
 import XCTest
 @testable import Capso
 
 @MainActor
 final class SmartCaptureTests: XCTestCase {
     func testFreshInstallBindsOnlyScreenshotAndRecording() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeDefaults()
 
         var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
         CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { name, shortcut in
@@ -28,9 +24,7 @@ final class SmartCaptureTests: XCTestCase {
     }
 
     func testUpgradeAndRelaunchNeverOverwriteCustomOrDisabledShortcuts() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try makeDefaults()
         let custom = KeyboardShortcuts.Shortcut(.k, modifiers: [.option, .command])
         var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [.captureArea: custom]
 
@@ -45,16 +39,77 @@ final class SmartCaptureTests: XCTestCase {
         CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { bindings[$0] = $1 }
         XCTAssertTrue(bindings.isEmpty)
 
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(true, forKey: "shortcutsMigratedToOptionShift")
-        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { bindings[$0] = $1 }
+        let legacy = try makeDefaults()
+        legacy.set(true, forKey: "shortcutsMigratedToOptionShift")
+        CaptureShortcuts.installIfNeeded(defaults: legacy, storedNames: []) { bindings[$0] = $1 }
         XCTAssertTrue(bindings.isEmpty)
     }
 
+    func testFreshInstallIgnoresAppendSubtitleAndResetPreservesIt() throws {
+        let defaults = try makeDefaults()
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.appendSubtitle]) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, CaptureShortcuts.primary)
+
+        let subtitleShortcut = KeyboardShortcuts.Shortcut(.return, modifiers: [.option, .shift])
+        bindings[.appendSubtitle] = subtitleShortcut
+        bindings[.captureArea] = .init(.k, modifiers: [.option, .command])
+        bindings[.screenshotHistory] = .init(.nine, modifiers: [.option, .shift])
+        bindings[.captureAreaAndShare] = .init(.zero, modifiers: [.option, .shift])
+        CaptureShortcuts.applyTwoShortcuts { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings[.appendSubtitle], subtitleShortcut)
+        XCTAssertNil(bindings[.captureArea])
+        XCTAssertNil(bindings[.captureAreaAndShare])
+        XCTAssertNil(bindings[.screenshotHistory])
+        XCTAssertEqual(bindings.count, 3)
+        XCTAssertEqual(bindings[.captureAllInOne], CaptureShortcuts.primary[.captureAllInOne])
+        XCTAssertEqual(bindings[.recordScreen], CaptureShortcuts.primary[.recordScreen])
+    }
+
+    func testShortcutSettingsShowTwoPrimaryRecordersAndRevealAdvancedSearchResults() throws {
+        let model = PreferencesViewModel(settings: try makeSettings(), permissionManager: PermissionManager())
+        func root(target: SettingsSearch.Entry?) -> some View {
+            ShortcutSettingsView(viewModel: model)
+                .environment(\.settingsSearchTarget, target)
+                .frame(width: 443)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        let host = NSHostingView(rootView: root(target: nil))
+        func recorders(in view: NSView) -> [KeyboardShortcuts.RecorderCocoa] {
+            if view.isHidden { return [] }
+            if let recorder = view as? KeyboardShortcuts.RecorderCocoa { return [recorder] }
+            return view.subviews.flatMap { recorders(in: $0) }
+        }
+        func layout() {
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+        }
+        layout()
+        XCTAssertEqual(Set(recorders(in: host).map(\.shortcutName)), [.captureAllInOne, .recordScreen])
+        let collapsedHeight = host.bounds.height
+        host.rootView = root(target: try XCTUnwrap(SettingsSearch.index.first { $0.label == "Append Subtitle" }))
+        layout()
+        let advanced = recorders(in: host)
+        XCTAssertGreaterThan(host.bounds.height, collapsedHeight)
+        XCTAssertTrue(advanced.contains { $0.shortcutName == .appendSubtitle })
+        XCTAssertEqual(advanced.contains { $0.shortcutName == .captureAreaAndShare }, CloudShareAvailability.shared.isAvailable)
+        for recorder in advanced {
+            let bounds = host.convert(recorder.bounds, from: recorder)
+            XCTAssertGreaterThanOrEqual(bounds.minX, 0)
+            XCTAssertLessThanOrEqual(bounds.maxX, host.bounds.width)
+        }
+    }
+
     func testSmartClickSnapsScreenshotButTracksWindowForRecordingAndDragAlwaysSelectsArea() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let settings = try makeSettings()
         let screen = try XCTUnwrap(NSScreen.main)
         let bounds = CGDisplayBounds(screen.displayID)
         let candidate = WindowInfo(
@@ -75,35 +130,29 @@ final class SmartCaptureTests: XCTestCase {
                 windows.append(selected.id)
                 XCTAssertEqual(selected.frame, candidate.frame)
             }
-            func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
-                try XCTUnwrap(NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: [], timestamp: 1,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-                ))
-            }
             let start = CGPoint(x: 80, y: 90)
             let end = CGPoint(x: 280, y: 190)
-            view.mouseDown(with: try mouse(.leftMouseDown, start))
-            view.mouseUp(with: try mouse(.leftMouseUp, start))
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            view.mouseUp(with: try mouse(.leftMouseUp, at: start, in: window))
             XCTAssertEqual(windows, kind == .recording ? [88] : [])
             XCTAssertEqual(areas, kind == .screenshot ? [CGRect(x: 0, y: 70, width: 300, height: 240)] : [])
             areas.removeAll()
             windows.removeAll()
-            view.mouseDown(with: try mouse(.leftMouseDown, start))
-            view.mouseDragged(with: try mouse(.leftMouseDragged, end))
-            view.mouseUp(with: try mouse(.leftMouseUp, end))
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: window))
+            view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: window))
             XCTAssertEqual(areas, [CGRect(x: 80, y: 90, width: 200, height: 100)])
             XCTAssertTrue(windows.isEmpty)
         }
     }
 
     func testFSelectsTheDisplayUnderThePointerWithoutTakingOverPresetKeys() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let screen = try XCTUnwrap(NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let settings = try makeSettings()
+        settings.squareCenterLockShortcut = SquareCenterLockShortcut(keyCode: 3, displayCharacter: "F")
         let window = CaptureOverlayWindow(
             screen: NSScreen.screens.last ?? screen,
-            settings: AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))),
+            settings: settings,
             handlesGlobalKeyEvents: true, smartSelection: .screenshot
         )
         defer { window.deactivate() }
@@ -112,51 +161,10 @@ final class SmartCaptureTests: XCTestCase {
             XCTAssertEqual(target.displayID, screen.displayID)
             selections.append(rect)
         }
-        func key(_ code: UInt16, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
-                isARepeat: false, keyCode: code
-            ))
-        }
-        XCTAssertNotNil(window.handleLocalKeyEvent(try key(15)))
-        XCTAssertNotNil(window.handleLocalKeyEvent(try key(3, flags: .command)))
-        XCTAssertNil(window.handleLocalKeyEvent(try key(3)))
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(15, in: window)))
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(3, in: window, flags: .command)))
+        XCTAssertNil(window.handleLocalKeyEvent(try key(3, in: window)))
         XCTAssertEqual(selections, [CGRect(origin: .zero, size: screen.frame.size)])
-    }
-
-    func testQuickScreenshotCopiesTheFrozenSelectionAndCommandKeepsToolsAvailable() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let pasteboard = NSPasteboard.withUniqueName()
-        defer { pasteboard.releaseGlobally() }
-        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
-        defer { coordinator.dismissAllInOneForTesting() }
-        let screen = try XCTUnwrap(NSScreen.main)
-        let frame = try XCTUnwrap(CGContext(
-            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
-            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )?.makeImage())
-        let rect = CGRect(x: 40, y: 50, width: 360, height: 210)
-        settings.playShutterSound = false
-        XCTAssertFalse(settings.quickScreenshot)
-        settings.quickScreenshot = true
-        coordinator.finishSmartSelection(rect: rect, screen: screen, frozenImage: frame, modifiers: [])
-        XCTAssertFalse(coordinator.isCaptureSelectionActive)
-
-        // A second copy would supersede the first one before it can write to the pasteboard.
-        let commandRect = rect.insetBy(dx: 20, dy: 10)
-        coordinator.finishSmartSelection(rect: commandRect, screen: screen, frozenImage: frame, modifiers: .command)
-        XCTAssertTrue(coordinator.isCaptureSelectionActive)
-        let copied = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in pasteboard.data(forType: .png) != nil }, object: nil
-        )
-        await fulfillment(of: [copied], timeout: 3)
-        let image = try XCTUnwrap(NSImage(pasteboard: pasteboard))
-        XCTAssertEqual(image.representations.first?.pixelsWide, 360)
-        XCTAssertEqual(image.representations.first?.pixelsHigh, 210)
     }
 
     func testBothLongCapturesReuseCurrentSelectionIncludingFullScreen() throws {
@@ -170,773 +178,491 @@ final class SmartCaptureTests: XCTestCase {
         var subtitles: [CGRect] = []
         toolbar.onScrolling = { scroll.append($0) }
         toolbar.onSubtitles = { subtitles.append($0) }
-        toolbar.startLongCapture(.scrolling)
-        toolbar.startLongCapture(.subtitles)
-        toolbar.selectFullScreen()
-        toolbar.startLongCapture(.scrolling)
-        toolbar.startLongCapture(.subtitles)
+        toolbar.perform(.scrolling)
+        toolbar.perform(.subtitles)
+        toolbar.perform(.fullscreen)
+        toolbar.perform(.scrolling)
+        toolbar.perform(.subtitles)
         let expected = [original, CGRect(origin: .zero, size: screen.frame.size)]
         XCTAssertEqual(scroll, expected)
         XCTAssertEqual(subtitles, expected)
     }
 
-    func testLiveCopyNamesTheSelectionAndOnlyFrozenCopyOffersReturn() {
-        let live = SelectionResultActions(hasCanvas: false, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
-        let frozen = SelectionResultActions(hasCanvas: true, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
-        XCTAssertEqual(live.copyTitle, String(localized: "Copy Live Selection"))
-        XCTAssertEqual(frozen.copyTitle, String(localized: "Copy"))
-        XCTAssertTrue(live.copyHelp.contains("⌘C"))
-        XCTAssertTrue(live.copyHelp.contains("⌘⇧C"))
-        XCTAssertFalse(live.copyHelp.contains("⏎"))
-        XCTAssertTrue(frozen.copyHelp.contains("⏎"))
+    func testLaunchingShiftIsIgnoredUntilReleasedThenCanLockADrag() {
+        let launch = SelectionDragModifiers(launchedWith: [.option, .shift])
+        XCTAssertFalse(launch.squareLock(for: [.option, .shift]))
+        XCTAssertFalse(launch.squareLock(for: .shift))
+        XCTAssertFalse(launch.squareLock(for: []))
+        XCTAssertTrue(launch.squareLock(for: .shift))
+        XCTAssertTrue(SelectionDragModifiers(launchedWith: []).squareLock(for: .shift))
     }
 
-    func testRecordingInputsDistinguishOffUnavailableAndEnabled() {
-        for device in [RecordingInputControl.Device.microphone, .camera] {
-            let missing = RecordingInputControl(device: device, available: false, enabled: true)
-            let off = RecordingInputControl(device: device, available: true, enabled: false)
-            let on = RecordingInputControl(device: device, available: true, enabled: true)
-            XCTAssertFalse(missing.isOn)
-            XCTAssertTrue(off.symbol.contains("slash"))
-            XCTAssertTrue(on.isOn)
-            XCTAssertEqual(Set([missing.help, off.help, on.help]).count, 3)
-            XCTAssertEqual(Set([missing.symbol, off.symbol, on.symbol]).count, 3)
-        }
-    }
-
-    func testDisconnectClearsStaleInputsWithoutMutatingSavedPreferences() throws {
-        let suite = "RecordingDevices.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.recordingMicEnabled = true
-        settings.recordingMicDeviceID = "mic"
-        let state = RecordingToolbarState(
-            settings: settings, initialCameraEnabled: true, initialCameraDeviceID: "camera", availableMicDeviceIDs: ["mic"]
-        )
-        state.removeDisconnectedInputs(microphoneIDs: ["mic"], cameraIDs: ["camera"])
-        XCTAssertTrue(state.request().micEnabled)
-        XCTAssertTrue(state.request().cameraEnabled)
-        state.removeDisconnectedInputs(microphoneIDs: ["other"], cameraIDs: ["new"])
-        XCTAssertFalse(state.micEnabled)
-        XCTAssertNil(state.selectedMicID)
-        XCTAssertNil(state.selectedCameraID)
-        XCTAssertFalse(state.cameraEnabled)
-        XCTAssertTrue(settings.recordingMicEnabled)
-        state.selectedCameraID = "new"
-        state.cameraEnabled = true
-        XCTAssertEqual(state.request().cameraDeviceID, "new")
-        XCTAssertFalse(state.request().micEnabled)
-        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: [])
-        XCTAssertFalse(state.request().cameraEnabled)
-    }
-
-    func testRecordingHelpMatchesTheCaptureModeAndSelectionUnits() throws {
-        let suite = "CaptureModeHelp.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let setup = RecordingToolbarState(settings: settings, sourceSize: .init(width: 641, height: 359),
-                                          availableMicDeviceIDs: [])
-        setup.format = .mp4
-        XCTAssertTrue(setup.recordingShortcutHelp().contains("GIF"))
-        setup.format = .gif
-        XCTAssertEqual(setup.recordingShortcutHelp(), String(localized: "Press Return to record a silent GIF."))
-        XCTAssertTrue(CaptureDimensions.selection(setup.sourceSize).contains("641 × 359 pt"))
-        XCTAssertTrue(CaptureDimensions.output(width: 1282, height: 718).contains("1282 × 718 px"))
-    }
-
-    func testReturnKeepsChosenRecordingOptionsAndOptionReturnUsesSilentGIF() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let screen = try XCTUnwrap(NSScreen.main)
-        let movie = RecordingProfile(format: .mp4, resolution: .hd720, fps: 24)
-        let gif = RecordingProfile(format: .gif, resolution: .gif720, fps: 10)
-        settings.saveRecordingProfile(gif)
-        settings.saveRecordingProfile(movie)
-        settings.recordingCompletion = .save
-        settings.recordingSystemAudioEnabled = true
-
-        for flags: NSEvent.ModifierFlags in [[], .option, []] {
-            var requests: [RecordingRequest] = []
-            let window = RecordingCockpitPanel(
-                selectionRect: CGRect(x: 30, y: 40, width: 1600, height: 900),
-                screen: screen, settings: settings, recorder: ScreenRecorder(), onRecord: { requests.append($0) },
-                onCameraToggled: { _, _ in true }, onChangeArea: {}, onCancel: {}, onCameraSettingsChanged: {}
-            )
-            defer { window.close() }
-            let expected = flags == .option || settings.recordingFormat == .gif ? gif : movie
-            let key = try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
-                isARepeat: false, keyCode: 36
-            ))
-            window.keyDown(with: key)
-            XCTAssertEqual(requests.count, 1)
-            let request = try XCTUnwrap(requests.first)
-            XCTAssertEqual(request.profile, expected)
-            XCTAssertEqual(request.completion, .save)
-            XCTAssertEqual(request.systemAudioEnabled, expected.format == .mp4)
-            XCTAssertFalse(request.micEnabled)
-            XCTAssertTrue(settings.recordingSystemAudioEnabled)
-        }
-        XCTAssertEqual(settings.recordingFormat, .gif)
-    }
-
-    func testDirectSavePreservesTheSelectedVideoSizeAndFrameRateDespiteGlobalWebQuality() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+    func testQuickScreenshotUsesReleaseModifiersAndCopiesTheReselectedFrozenAreaOnce() async throws {
+        let settings = try makeSettings()
+        let model = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+        XCTAssertFalse(model.quickScreenshot)
+        model.quickScreenshot = true
+        settings.playShutterSound = false
+        settings.screenshotAutoCopy = false
+        settings.openEditorAfterCapture = true
+        settings.historyEnabled = true
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        let board = NSPasteboard.withUniqueName()
+        let capture = CaptureCoordinator(settings: settings, capturePasteboard: board)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+            board.releaseGlobally()
             try? FileManager.default.removeItem(at: directory)
         }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.setExportLocation(directory)
-        settings.exportQuality = .web
-        let coordinator = RecordingCoordinator(settings: settings)
-        let source = try RecordingVideoFixture.make(timescale: 24, width: 1728, height: 1080)
-        defer { try? FileManager.default.removeItem(at: source) }
-        let result = RecordingResult(
-            fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 1440, height: 900)
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: directory))
+        capture.historyCoordinator = history
+        capture.captureDisplay = { _ in frame }
+        capture.captureAllInOne()
+        let first = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(first.contentView as? CaptureOverlayView)
+        capture.captureDisplay = { _ in XCTFail("Reselection must reuse the frozen image"); return nil }
+        let end = CGPoint(x: 320, y: 250)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 80, y: 70), in: first))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: first))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: first, flags: .command))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        XCTAssertNotNil(toolbar.onSubtitles)
+        XCTAssertNotNil(toolbar.onScrolling)
+        XCTAssertNil(capture.lastCaptureResult)
+        XCTAssertNil(board.data(forType: .png))
+        toolbar.perform(.area)
+
+        let next = try await overlay(for: .screenshot, screen: screen)
+        let selection = try XCTUnwrap(next.contentView as? CaptureOverlayView)
+        XCTAssertTrue(selection.frozenBackground === frame)
+        let ended = expectation(forNotification: .capsoCaptureDidEnd, object: nil)
+        selection.mouseDown(with: try mouse(.leftMouseDown, at: end, in: next, flags: .command))
+        selection.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 70), in: next))
+        let release = CGPoint(x: 3, y: 70)
+        selection.mouseDragged(with: try mouse(.leftMouseDragged, at: release, in: next, flags: .command))
+        let rect = selection.selectionRect
+        XCTAssertEqual(rect.minX, 0)
+        selection.mouseUp(with: try mouse(.leftMouseUp, at: release, in: next))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertFalse(capture.hasQuickAccess)
+        XCTAssertNil(capture.annotationWindow)
+        XCTAssertNil(capture.activeSnapSession)
+        XCTAssertEqual(settings.lastCaptureSelection, .area(rect: rect, screenID: screen.displayID))
+        let data = try XCTUnwrap(board.data(forType: .png))
+        let image = try XCTUnwrap(NSBitmapImageRep(data: data))
+        XCTAssertEqual(image.pixelsWide, Int(rect.width))
+        XCTAssertEqual(image.pixelsHigh, Int(rect.height))
+        let copied = board.changeCount
+        next.onAreaSelected?(rect, screen)
+        XCTAssertEqual(board.changeCount, copied)
+        await fulfillment(of: [ended], timeout: 1)
+        for _ in 0..<200 where history.entries.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        history.loadEntries()
+        XCTAssertEqual(history.entries.count, 1)
+        XCTAssertEqual(history.entries.first?.imageWidth, image.pixelsWide)
+        XCTAssertEqual(history.entries.first?.imageHeight, image.pixelsHigh)
+    }
+
+    func testQuickScreenshotCopiesClickedWindowOrPointerDisplayAndRespectsClipboardFormat() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        settings.screenshotClipboardFormat = .tiff
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        capture.captureDisplay = { _ in frame }
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let bounds = CGDisplayBounds(screen.displayID)
+        window.setWindowSnapCandidates([WindowInfo(
+            id: 88, title: "Window", appName: "Example",
+            frame: CGRect(x: bounds.minX - 60, y: bounds.maxY - 310, width: 360, height: 240)
+        )])
+        let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+        let click = CGPoint(x: 80, y: 90)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: click, in: window))
+        view.mouseUp(with: try mouse(.leftMouseUp, at: click, in: window))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let image = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(board.data(forType: .tiff))))
+        XCTAssertEqual(image.pixelsWide, 300)
+        XCTAssertEqual(image.pixelsHigh, 240)
+        XCTAssertFalse(capture.hasQuickAccess)
+
+        capture.captureAllInOne()
+        let full = try await overlay(for: .screenshot, screen: screen)
+        XCTAssertNil(full.handleLocalKeyEvent(try key(3, in: full)))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let display = try XCTUnwrap(NSBitmapImageRep(data: XCTUnwrap(board.data(forType: .tiff))))
+        XCTAssertEqual(display.pixelsWide, frame.width)
+        XCTAssertEqual(display.pixelsHigh, frame.height)
+        XCTAssertEqual(capture.lastCaptureResult?.displayID, screen.displayID)
+    }
+
+    func testQuickScreenshotFixedPresetHonorsCommandOnPressAndCancelDoesNotCopy() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        settings.capturePresetsEnabled = true
+        settings.capturePreset = .fixedSize(width: 160, height: 120, name: nil)
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let frame = try frozenFrame(for: screen)
+        capture.captureDisplay = { _ in frame }
+        let original = board.changeCount
+        let point = CGPoint(x: 250, y: 170)
+        capture.captureAllInOne()
+        let first = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(first.contentView as? CaptureOverlayView)
+        view.mouseDown(with: try mouse(.leftMouseDown, at: point, in: first, flags: .command))
+        try XCTUnwrap(capture.allInOneToolbarWindow).perform(.cancel)
+        XCTAssertEqual(board.changeCount, original)
+        XCTAssertNil(capture.lastCaptureResult)
+        capture.captureAllInOne()
+        let next = try await overlay(for: .screenshot, screen: screen)
+        let selection = try XCTUnwrap(next.contentView as? CaptureOverlayView)
+        selection.mouseDown(with: try mouse(.leftMouseDown, at: point, in: next))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertEqual(capture.lastCaptureResult?.image.width, 160)
+        XCTAssertEqual(capture.lastCaptureResult?.image.height, 120)
+        XCTAssertNotNil(board.data(forType: .png))
+    }
+
+    func testQuickScreenshotWithoutFrozenImageCopiesLiveAreaAndIgnoresCancelledOverlay() async throws {
+        let (capture, settings, board) = try makeQuickCapture()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let id = screen.displayID
+        let rect = CGRect(x: 40, y: 50, width: 240, height: 160)
+        let expected = CGRect(x: 40, y: screen.frame.height - 210, width: 240, height: 160)
+        let image = try XCTUnwrap(frozenFrame(for: screen).cropping(to: expected))
+        settings.screenshotShowsCursor = true
+        capture.captureDisplay = { _ in nil }
+        capture.captureLiveArea = { area, display, cursor in
+            XCTAssertEqual(area, expected)
+            XCTAssertEqual(display, id)
+            XCTAssertTrue(cursor)
+            return CaptureResult(image: image, mode: .area, captureRect: area, displayID: display)
+        }
+        capture.captureAllInOne()
+        let cancelled = try await overlay(for: .screenshot, screen: screen)
+        cancelled.onCancelled?()
+        capture.captureAllInOne()
+        let current = try await overlay(for: .screenshot, screen: screen)
+        cancelled.onAreaSelected?(rect, screen)
+        XCTAssertNil(settings.lastCaptureSelection)
+        XCTAssertTrue(current.isVisible)
+        current.onAreaSelected?(rect, screen)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertEqual(capture.pendingAction, .default)
+        for _ in 0..<100 where capture.lastCaptureResult == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(capture.lastCaptureResult?.captureRect, expected)
+        XCTAssertNotNil(board.data(forType: .png))
+        XCTAssertFalse(capture.hasQuickAccess)
+    }
+
+    func testSmartScreenshotFullScreenKeepsFrozenFrameAndBlocksRecordingUntilCancelled() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        let image = try frozenFrame(for: screen)
+        capture.captureDisplay = { _ in image }
+        capture.captureAllInOne()
+        recording.startRecordingFlow()
+        XCTAssertFalse(recording.isPreparingRecording)
+        let window = try await overlay(for: .screenshot, screen: screen)
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+        capture.captureDisplay = { _ in XCTFail("Selecting a display or reselecting should keep the frozen frame"); return nil }
+        XCTAssertNil(window.handleLocalKeyEvent(try key(3, in: window)))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let source = try XCTUnwrap(toolbar.annotationOverlay?.session?.sourceImage)
+        XCTAssertEqual(source.width, image.width)
+        XCTAssertEqual(source.height, image.height)
+        XCTAssertEqual(toolbar.screen.displayID, screen.displayID)
+        XCTAssertTrue(capture.overlayWindows.isEmpty)
+        XCTAssertTrue(capture.isCaptureSelectionActive)
+        XCTAssertNotNil(toolbar.onSubtitles)
+        XCTAssertNotNil(toolbar.onScrolling)
+        toolbar.perform(.area)
+        XCTAssertNil(capture.allInOneToolbarWindow)
+        let reselected = try await overlay(for: .screenshot, screen: screen)
+        let view = try XCTUnwrap(reselected.contentView as? CaptureOverlayView)
+        XCTAssertTrue(view.frozenBackground === image)
+        XCTAssertNil(reselected.handleLocalKeyEvent(try key(3, in: reselected)))
+        let second = try XCTUnwrap(capture.allInOneToolbarWindow)
+        XCTAssertFalse(second === toolbar)
+        XCTAssertNotNil(second.annotationOverlay?.session)
+        toolbar.perform(.cancel)
+        XCTAssertTrue(capture.allInOneToolbarWindow === second)
+        second.perform(.cancel)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+    }
+
+    func testSnappingFollowsTheFrozenDesktopThroughEditingAndReselection() async throws {
+        let settings = try makeSettings()
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let image = try frozenFrame(for: screen)
+        let capture = CaptureCoordinator(settings: settings)
+        capture.captureDisplay = { _ in image }
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+
+        func selectEdge(in window: CaptureOverlayWindow) throws -> CaptureOverlayView {
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            view.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 320, y: 110), in: window))
+            // Approach the physical edge, then back off three points while still dragging.
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 410), in: window))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 3, y: 410), in: window))
+            return view
+        }
+
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let session = try XCTUnwrap(capture.activeSnapSession)
+        let initial = try selectEdge(in: window)
+        XCTAssertEqual(initial.selectionRect.minX, 0)
+        XCTAssertTrue(initial.snapGuides.sides.contains(.minXEdge))
+        initial.mouseUp(with: try mouse(.leftMouseUp, at: CGPoint(x: 3, y: 410), in: window))
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let editor = try XCTUnwrap(toolbar.selectionOverlayView)
+        XCTAssertEqual(toolbar.annotationOverlay?.session?.sourceImage.width, 320)
+        XCTAssertNotNil(editor.snapSource?.field)
+        settings.selectionSnapping = .off
+        toolbar.perform(.area)
+        let next = try await overlay(for: .screenshot, screen: screen)
+        XCTAssertTrue(capture.activeSnapSession === session)
+        XCTAssertEqual(try selectEdge(in: next).selectionRect.minX, 0)
+
+        session.updateLayout(.init(bounds: [:], scales: [:]))
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        XCTAssertTrue(capture.overlayWindows.isEmpty)
+        XCTAssertNil(capture.activeSnapSession)
+        capture.captureAllInOne()
+        let disabledWindow = try await overlay(for: .screenshot, screen: screen)
+        let disabled = try selectEdge(in: disabledWindow)
+        XCTAssertNil(disabled.snapSource?.field)
+        XCTAssertTrue(disabled.snapGuides.sides.isEmpty)
+        XCTAssertEqual(disabled.selectionRect.minX, 3)
+    }
+
+    func testLayoutChangeEndsAnEditorDragWithoutClosingTheDocument() async throws {
+        let settings = try makeSettings()
+        settings.selectionSnapping = .windows
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let image = try frozenFrame(for: screen)
+        let capture = CaptureCoordinator(settings: settings)
+        capture.captureDisplay = { _ in image }
+        defer {
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+        }
+        capture.captureAllInOne()
+        let window = try await overlay(for: .screenshot, screen: screen)
+        let session = try XCTUnwrap(capture.activeSnapSession)
+        window.onAreaSelected?(CGRect(x: 100, y: 100, width: 300, height: 200), screen)
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        let editor = try XCTUnwrap(toolbar.selectionOverlayView)
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        let panel = try XCTUnwrap(editor.window)
+        editor.mouseDown(with: try mouse(.leftMouseDown, at: CGPoint(x: 100, y: 200), in: panel))
+        editor.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 0, y: 200), in: panel))
+        XCTAssertTrue(editor.snapGuides.sides.contains(.minXEdge))
+        session.updateLayout(.init(bounds: [:], scales: [:]))
+        XCTAssertTrue(capture.allInOneToolbarWindow === toolbar)
+        XCTAssertTrue(toolbar.annotationOverlay?.annotationDocument === document)
+        XCTAssertEqual(toolbar.annotationOverlay?.session?.sourceImage.width, 400)
+        XCTAssertNil(editor.snapSource?.field)
+        XCTAssertTrue(editor.snapGuides.sides.isEmpty)
+        editor.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: 15, y: 200), in: panel))
+        XCTAssertEqual(editor.selectionRect.minX, 0)
+    }
+
+    func testSmartRecordingTracksClickedWindowAndDragUsesDisplayCoordinates() async throws {
+        let settings = try makeSettings()
+        settings.quickScreenshot = true
+        settings.recordingSelectsWindow = true
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let candidate = WindowInfo(
+            id: 88, title: "Example", appName: "App",
+            frame: CGRect(x: bounds.minX + 20, y: bounds.maxY - 360, width: 450, height: 300)
         )
-        let saved = await coordinator.finishRecording(result, completion: .save)
-        let url = try XCTUnwrap(saved)
-        XCTAssertEqual(url.pathExtension, "mp4")
-        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, directory.standardizedFileURL)
-        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
-        let track = try XCTUnwrap(tracks.first)
-        let size = try await track.load(.naturalSize)
-        let fps = try await track.load(.nominalFrameRate)
-        XCTAssertEqual(size, CGSize(width: 1728, height: 1080))
-        XCTAssertEqual(fps, 24, accuracy: 0.1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-        XCTAssertEqual(settings.exportQuality, .web)
-    }
-
-    func testDirectGIFKeepsTheSelectedSizeAndFrameTiming() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.setExportLocation(directory)
-        settings.exportQuality = .web
-        let coordinator = RecordingCoordinator(settings: settings)
-        let source = try RecordingVideoFixture.make(
-            frames: (0..<12).map { (Int64($0), UInt8($0 * 20)) },
-            timescale: 25, width: 1080, height: 540
-        )
-        defer { try? FileManager.default.removeItem(at: source) }
-        let result = RecordingResult(
-            fileURL: source, duration: 0.48, format: .gif, size: CGSize(width: 1440, height: 720)
-        )
-        let saved = await coordinator.finishRecording(result, completion: .save)
-        let url = try XCTUnwrap(saved)
-        XCTAssertEqual(url.pathExtension, "gif")
-        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
-        XCTAssertEqual(CGImageSourceGetCount(gif), 12)
-        let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gif, 0, nil))
-        XCTAssertEqual(frame.width, 1080)
-        XCTAssertEqual(frame.height, 540)
-        for index in 0..<CGImageSourceGetCount(gif) {
-            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any])
-            let metadata = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-            let delay = try XCTUnwrap(metadata[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-            XCTAssertEqual(delay, 0.04, accuracy: 0.001)
-        }
-    }
-
-    func testSlowerGIFRatesKeepTheSourceDurationIncludingTheLastFrame() async throws {
-        for rate: Int32 in [10, 15, 20] {
-            let suite = "SmartCaptureTests.\(UUID().uuidString)"
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-            defer {
-                UserDefaults.standard.removePersistentDomain(forName: suite)
-                try? FileManager.default.removeItem(at: directory)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        for drag in [false, true] {
+            recording.startRecordingFlow()
+            recording.startRecordingFlow()
+            capture.captureAllInOne()
+            XCTAssertTrue(recording.blocksAgentCapture)
+            XCTAssertFalse(capture.isCaptureSelectionActive)
+            let window = try await overlay(for: .recording, screen: screen)
+            defer { if window.isVisible { window.onCancelled?() } }
+            guard case .area = window.selectionMode else { return XCTFail("Smart selection must allow click and drag") }
+            window.setWindowSnapCandidates([candidate])
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            let start = CGPoint(x: 80, y: 90)
+            let end = drag ? CGPoint(x: 300, y: 210) : start
+            view.mouseDown(with: try mouse(.leftMouseDown, at: start, in: window))
+            if drag { view.mouseDragged(with: try mouse(.leftMouseDragged, at: end, in: window)) }
+            view.mouseUp(with: try mouse(.leftMouseUp, at: end, in: window))
+            if drag {
+                let rect = CGRect(x: 80, y: screen.frame.height - 210, width: 220, height: 120)
+                XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: rect))
+            } else {
+                XCTAssertEqual(recording.selectedTarget, .window(windowID: candidate.id))
+                XCTAssertNil(settings.lastRecordingArea)
             }
-            let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-            settings.setExportLocation(directory)
-            let source = try RecordingVideoFixture.make(
-                frames: (0..<Int(rate)).map { (Int64($0), UInt8($0 * 10)) }, timescale: rate
-            )
-            defer { try? FileManager.default.removeItem(at: source) }
-            let result = RecordingResult(fileURL: source, duration: 1, format: .gif, size: CGSize(width: 160, height: 120))
-            let saved = await RecordingCoordinator(settings: settings)
-                .finishRecording(result, completion: .save)
-            let url = try XCTUnwrap(saved)
-            let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
-            XCTAssertEqual(CGImageSourceGetCount(gif), Int(rate))
-            var seconds = 0.0
-            for index in 0..<CGImageSourceGetCount(gif) {
-                let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any])
-                let metadata = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
-                seconds += try XCTUnwrap(metadata[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
-            }
-            XCTAssertEqual(seconds, 1, accuracy: 0.005, "\(rate) fps")
+            XCTAssertTrue(recording.isPreparingRecording)
+            XCTAssertFalse(recording.canAcceptCaptureSelection)
+            XCTAssertFalse(recording.isRecording)
+            try cancelRecordingSetup()
+            XCTAssertNil(recording.selectedTarget)
+            XCTAssertFalse(recording.blocksAgentCapture)
+            XCTAssertTrue(recording.canAcceptCaptureSelection)
         }
     }
 
-    func testFailedDirectSaveKeepsAPreviewForRetryEvenWithAutoClose() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        let source = try RecordingVideoFixture.make(timescale: 24)
+    func testLiveFallbackCanHandOffCurrentSelectionToRecordingAndIgnoresStaleEvents() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        capture.recordingCoordinator = recording
+        recording.captureCoordinator = capture
+        capture.captureDisplay = { _ in nil }
+        capture.captureAllInOne()
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
-            try? FileManager.default.removeItem(at: source)
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
         }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.setExportLocation(source) // A regular file cannot contain a recording.
-        settings.quickAccessAutoClose = true
-        settings.quickAccessAutoCloseInterval = 0
-        let coordinator = RecordingCoordinator(settings: settings)
-        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        let saved = await coordinator.finishRecording(result, completion: .save)
-        XCTAssertNil(saved)
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
-        XCTAssertTrue(preview.isVisible)
-        defer { preview.close() }
-        XCTAssertEqual(preview.state.delivery.failed, .save)
-        preview.requestClose()
-        XCTAssertTrue(preview.state.isConfirmingDiscard)
-
-        settings.setExportLocation(directory)
-        preview.onSave?()
-        preview.requestClose()
-        XCTAssertTrue(preview.state.isSaving)
-        XCTAssertFalse(preview.state.isConfirmingDiscard)
-        preview.onDiscard?()
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
-        for _ in 0..<100 where FileManager.default.fileExists(atPath: source.path) {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        XCTAssertEqual(files.map(\.pathExtension), ["mp4"])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        let old = try await overlay(for: .screenshot, screen: screen)
+        old.onCancelled?()
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        capture.captureAllInOne()
+        let current = try await overlay(for: .screenshot, screen: screen)
+        old.onCancelled?()
+        old.onAreaSelected?(screen.frame, screen)
+        XCTAssertTrue(current.isVisible)
+        XCTAssertNil(capture.allInOneToolbarWindow)
+        let rect = CGRect(x: 50, y: 100, width: 320, height: 180)
+        current.onAreaSelected?(rect, screen)
+        let toolbar = try XCTUnwrap(capture.allInOneToolbarWindow)
+        toolbar.perform(.recording)
+        XCTAssertFalse(capture.isCaptureSelectionActive)
+        let expected = CGRect(x: 50, y: screen.frame.height - 280, width: 320, height: 180)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: expected))
+        try cancelRecordingSetup()
+        XCTAssertFalse(recording.isPreparingRecording)
     }
 
-    func testPreviewCopyPreservesSourceUntilSaveAsSucceeds() async throws {
-        let suite = "RecordingPreviewCopy.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        let source = try RecordingVideoFixture.make()
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
-        settings.recordingAutoCopy = false
-        settings.setExportLocation(source)
-        let coordinator = RecordingCoordinator(settings: settings)
-        var copies: [URL] = []
-        coordinator.copyRecordingFile = { url in
-            copies.append(url)
-            return copies.count > 1
-        }
-        defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            for url in copies + [source, destination] { try? FileManager.default.removeItem(at: url) }
-        }
-        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await coordinator.finishRecording(result, completion: .preview)
-        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
-        defer { preview.close() }
-        func waitForDelivery() async throws {
-            for _ in 0..<200 where preview.state.isSaving {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertFalse(preview.state.isSaving)
-        }
-
-        preview.onCopy?()
-        preview.onCopy?()
-        try await waitForDelivery()
-        XCTAssertEqual(copies.count, 1)
-        XCTAssertEqual(preview.state.delivery.failed, .copy)
-        preview.onCopy?()
-        try await waitForDelivery()
-        XCTAssertEqual(copies.count, 2)
-        XCTAssertEqual(preview.state.delivery.succeeded, .copy)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        XCTAssertTrue(coordinator.recordingPreviewWindow === preview)
-
-        preview.onSave?()
-        try await waitForDelivery()
-        XCTAssertEqual(preview.state.delivery.failed, .save)
-        XCTAssertNotNil(preview.state.delivery.failureReason)
-        let blocked = source.appendingPathComponent("chosen.mp4")
-        var choices = 0
-        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
-            choices += 1
-            if choices == 1 {
-                XCTAssertEqual(panel.allowedContentTypes, [.mpeg4Movie])
-                XCTAssertEqual(panel.nameFieldStringValue, "Recording.mp4")
-                return blocked
-            }
-            XCTAssertEqual(panel.nameFieldStringValue, blocked.lastPathComponent)
-            return choices == 2 ? nil : destination
-        })
-        func retry() {
-            preview.state.delivery.retry(
-                copy: { XCTFail("Unexpected copy") }, save: { XCTFail("Unexpected default save") },
-                saveAs: preview.onSaveAs
-            )
-        }
-        preview.onSaveAs?()
-        try await waitForDelivery()
-        XCTAssertEqual(preview.state.delivery.failed, .save)
-        retry()
-        XCTAssertEqual(choices, 2)
-        XCTAssertEqual(preview.state.delivery.failed, .save)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        try Data([0]).write(to: destination)
-        retry()
-        XCTAssertEqual(choices, 3)
-        try await waitForDelivery()
-        XCTAssertNil(coordinator.recordingPreviewWindow)
-        XCTAssertGreaterThan(try Data(contentsOf: destination).count, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-    }
-
-    func testDirectSaveNeverReplacesAnExistingRecording() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        let source = try RecordingVideoFixture.make(timescale: 24)
-        defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
-            try? FileManager.default.removeItem(at: source)
-        }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.setExportLocation(directory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let now = Date()
-        let original = Data("existing recording".utf8)
-        let existing = try (0..<10).map { second in
-            let url = FileNaming.generateFileURL(
-                in: directory, type: .recording, format: .mp4, date: now.addingTimeInterval(Double(second))
-            )
-            try original.write(to: url)
-            return url
-        }
-        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        let saved = await RecordingCoordinator(settings: settings)
-            .finishRecording(result, completion: .save)
-        let url = try XCTUnwrap(saved)
-        XCTAssertEqual(url.pathExtension, "mp4")
-        XCTAssertFalse(existing.contains(url))
-        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
-        XCTAssertEqual(tracks.count, 1)
-        for file in existing { XCTAssertEqual(try Data(contentsOf: file), original) }
-        let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        XCTAssertEqual(contents.count, existing.count + 1)
-    }
-
-    func testClosingRecordingPreviewWaitsForAutomaticClipboardCopyBeforeDeletingSource() async throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let source = try RecordingVideoFixture.make(timescale: 24)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-        }
-
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
-        settings.recordingAutoCopy = false
-        let coordinator = RecordingCoordinator(settings: settings)
-
-        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await coordinator.finishRecording(result, completion: .preview)
-        let previewWindow = try XCTUnwrap(coordinator.recordingPreviewWindow)
-
-        var releaseCopy: CheckedContinuation<Bool, Never>?
-        let copyTask = Task<Bool, Never> {
-            await withCheckedContinuation { continuation in
-                releaseCopy = continuation
-            }
-        }
-        let continuationDeadline = Date(timeIntervalSinceNow: 2)
-        while releaseCopy == nil && Date() < continuationDeadline {
+    func testRecordingFullScreenPreservesLastAreaAndIgnoresPreviousOverlay() async throws {
+        let settings = try makeSettings()
+        let screen = try XCTUnwrap(CaptureOverlayWindow.screenUnderPointer)
+        let rect = CGRect(x: 55, y: 110, width: 320, height: 175)
+        settings.lastRecordingArea = .area(rect: rect, screenID: screen.displayID)
+        let recording = RecordingCoordinator(settings: settings)
+        recording.startRecordingFlow()
+        let old = try await overlay(for: .recording, screen: screen)
+        old.onCancelled?()
+        recording.startRecordingFlow()
+        let current = try await overlay(for: .recording, screen: screen)
+        defer { current.onCancelled?() }
+        old.onShortcutAction?(.reuseLastArea)
+        old.onCancelled?()
+        XCTAssertTrue(current.isVisible)
+        XCTAssertNil(recording.selectedTarget)
+        XCTAssertNil(current.handleLocalKeyEvent(try key(3, in: current)))
+        let full = CGRect(origin: .zero, size: screen.frame.size)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: full))
+        try cancelRecordingSetup()
+        settings.rememberLastRecordingArea = true
+        recording.startRecordingFlow()
+        for _ in 0..<100 {
+            if recording.selectedTarget != nil { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        coordinator.setAutomaticClipboardCopyTaskForTesting(copyTask, for: source)
-
-        previewWindow.onClose?()
-        XCTAssertTrue(previewWindow.state.isConfirmingDiscard)
-        previewWindow.onDiscard?()
-        try await Task.sleep(for: .milliseconds(150))
-
-        XCTAssertTrue(
-            FileManager.default.fileExists(atPath: source.path),
-            "Preview close must wait for in-flight automatic clipboard copy before deleting source"
-        )
-
-        releaseCopy?.resume(returning: true)
-        let deleteDeadline = Date(timeIntervalSinceNow: 3)
-        while FileManager.default.fileExists(atPath: source.path) && Date() < deleteDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        let expected = CGRect(x: 55, y: screen.frame.height - 285, width: 320, height: 175)
+        XCTAssertEqual(recording.selectedTarget, .displayArea(displayID: screen.displayID, rect: expected))
+        try cancelRecordingSetup()
+        XCTAssertFalse(recording.isPreparingRecording)
     }
 
-    func testUnsavedRecordingPreviewsSurviveAutoCloseAndSubsequentRecordings() async throws {
+    private func cancelRecordingSetup() throws {
+        let toolbar = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingToolbarWindow }.first { $0.isVisible })
+        toolbar.keyDown(with: try key(53, in: toolbar))
+    }
+
+    private func frozenFrame(for screen: NSScreen) throws -> CGImage {
+        try XCTUnwrap(CGContext(
+            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+    }
+
+    private func makeQuickCapture() throws -> (CaptureCoordinator, AppSettings, NSPasteboard) {
+        let settings = try makeSettings()
+        settings.quickScreenshot = true
+        settings.playShutterSound = false
+        let board = NSPasteboard.withUniqueName()
+        let capture = CaptureCoordinator(settings: settings, capturePasteboard: board)
+        addTeardownBlock { @MainActor in
+            capture.overlayWindows.first?.onCancelled?()
+            capture.dismissAllInOneForTesting()
+            board.releaseGlobally()
+        }
+        return (capture, settings, board)
+    }
+
+    private func makeDefaults() throws -> UserDefaults {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let firstSource = try RecordingVideoFixture.make(timescale: 24)
-        let secondSource = try RecordingVideoFixture.make(timescale: 24)
-        defer {
-            defaults.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: firstSource)
-            try? FileManager.default.removeItem(at: secondSource)
-        }
-
-        let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = true
-        settings.quickAccessAutoCloseInterval = 0
-        settings.recordingAutoCopy = false
-        let coordinator = RecordingCoordinator(settings: settings)
-
-        let first = RecordingResult(fileURL: firstSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await coordinator.finishRecording(first, completion: .preview)
-        let firstPreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
-
-        // Auto-close must not dismiss or delete an unsaved recording preview.
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
-
-        // Completing a second recording must keep the first unsaved preview and its source intact.
-        let second = RecordingResult(fileURL: secondSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        _ = await coordinator.finishRecording(second, completion: .preview)
-        let secondPreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
-
-        XCTAssertFalse(firstPreview === secondPreview)
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2)
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
-
-        firstPreview.onDiscard?()
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2, "Discard requires a confirmation")
-        firstPreview.onClose?()
-        XCTAssertTrue(firstPreview.state.isConfirmingDiscard)
-        firstPreview.state.isConfirmingDiscard = false
-        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
-        firstPreview.performClose(nil)
-        XCTAssertTrue(firstPreview.state.isConfirmingDiscard)
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2)
-        firstPreview.onDiscard?()
-        let firstCloseDeadline = Date(timeIntervalSinceNow: 3)
-        while FileManager.default.fileExists(atPath: firstSource.path) && Date() < firstCloseDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: firstSource.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
-
-        secondPreview.onClose?()
-        secondPreview.onDiscard?()
-        let secondDeadline = Date(timeIntervalSinceNow: 3)
-        while FileManager.default.fileExists(atPath: secondSource.path) && Date() < secondDeadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
-        XCTAssertNil(coordinator.recordingPreviewWindow)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return try XCTUnwrap(UserDefaults(suiteName: suite))
     }
 
-    func testCancelledRestartWithAnEditingTeleprompterRestoresTheTakeAfterOneEscape() async throws {
-        let suite = "RecordingCountdown.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.showCountdown = true
-        settings.teleprompterText = ""
-        settings.showKeyPressesWhileRecording = false
-        settings.hideDesktopIconsWhileRecording = false
-        let source = try RecordingVideoFixture.make()
-        let recording = RecordingCoordinator(settings: settings)
-        defer {
-            recording.cancelPendingRecordingFlowForTesting()
-            recording.hideRecordingUIForTesting()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
+    private func makeSettings() throws -> AppSettings {
+        let settings = AppSettings(defaults: try makeDefaults())
+        settings.rememberLastRecordingArea = false
+        settings.capturePresetsEnabled = false
+        return settings
+    }
+
+    private func overlay(for kind: SmartSelection, screen: NSScreen) async throws -> CaptureOverlayWindow {
+        func current() -> CaptureOverlayWindow? {
+            NSApp.windows.compactMap { $0 as? CaptureOverlayWindow }.first {
+                $0.isVisible && $0.screen?.displayID == screen.displayID
+                    && ($0.contentView as? CaptureOverlayView)?.smartSelection == kind
+            }
         }
-        recording.startRecordingFlow(
-            withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 360), screen: try XCTUnwrap(NSScreen.main)
-        )
-        let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
-        recording.stubRecorderStart { _, _, _ in
-            XCTFail("Escape should prevent the next recorder from starting")
-            throw CancellationError()
-        }
-        recording.startRecordingForTesting(request)
-        recording.cancelPendingRecordingFlowForTesting()
-        recording.toggleTeleprompter()
-        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
-        recording.restartAfterStop(result, request: request)
-        XCTAssertTrue(try XCTUnwrap(recording.teleprompterWindowForTesting).state.isEditing)
-        recording.cancelPendingRecordingFlowForTesting()
-        for _ in 0..<100 where recording.recordingPreviewWindow == nil {
+        for _ in 0..<100 {
+            if let overlay = current() { return overlay }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        preview.requestClose()
-        preview.onDiscard?()
+        return try XCTUnwrap(current(), "Expected the smart selection overlay")
     }
 
-    func testDiscardAndRestartRestoresPreviewOnFailedRestart() async throws {
-        let suite = "RecordingDiscardRestart.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.showCountdown = false
-        settings.showCursor = true
-        settings.showKeyPressesWhileRecording = false
-        settings.hideDesktopIconsWhileRecording = false
-        let source = try RecordingVideoFixture.make()
-        let recording = RecordingCoordinator(settings: settings)
-        defer {
-            recording.hideRecordingUIForTesting()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-        }
-
-        let request = RecordingRequest(
-            profile: settings.recordingProfile(for: .mp4), completion: .preview,
-            cameraEnabled: false, cameraDeviceID: nil, micEnabled: false,
-            microphoneDeviceID: nil, systemAudioEnabled: false
-        )
-        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
-        recording.stopRecorderForTesting = { result }
-        recording.stubRecorderStart { config, _, _ in
-            XCTAssertTrue(config.showCursor)
-            throw RecordingError.writerFailedToStart
-        }
-
-        let restored = expectation(description: "Previous recording returned to preview")
-        withObservationTracking {
-            _ = recording.recordingPreviewWindow
-        } onChange: {
-            restored.fulfill()
-        }
-        recording.executeConfirmedDiscard(.restart, request: request)
-        await fulfillment(of: [restored], timeout: 5)
-        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        preview.requestClose()
-        preview.onDiscard?()
+    private func mouse(
+        _ type: NSEvent.EventType, at point: CGPoint, in window: NSWindow, flags: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: flags, timestamp: 1,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
     }
 
-    func testRecoverInterruptedRecordingReturnsToPreviewWithoutAutomaticDelivery() async throws {
-        let suite = "InterruptedRecovery.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let settings = AppSettings(defaults: defaults)
-        settings.recordingCompletion = .save
-        settings.recordingAutoCopy = true
-        let source = try RecordingVideoFixture.make()
-        defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-        }
-        InterruptedRecording.mark(source, format: .gif, defaults: defaults)
-        let recording = RecordingCoordinator(settings: settings)
-        recording.exportRecordingArtifact = { _, _, _ in
-            XCTFail("Recovery must wait for the user to choose an action")
-            throw CancellationError()
-        }
-        await recording.recoverInterruptedRecording(defaults: defaults)?.value
-        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        XCTAssertNil(InterruptedRecording.take(defaults: defaults))
-        var presented = false
-        recording.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
-            presented = true
-            XCTAssertEqual(panel.allowedContentTypes, [.gif])
-            XCTAssertEqual(panel.nameFieldStringValue, "Recording.gif")
-            return nil
-        })
-        preview.onSaveAs?()
-        XCTAssertTrue(presented)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-        preview.requestClose()
-        preview.onDiscard?()
-    }
-
-    func testRestoredPreviewKeepsItsDisplayWhenANewSelectionStarts() async throws {
-        let screens = NSScreen.screens
-        try XCTSkipUnless(screens.count >= 2, "Requires two displays.")
-        let suite = "RecordingPreviewDisplay.\(UUID().uuidString)"
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.showCountdown = true
-        settings.quickAccessFollowsPointer = false
-        settings.showKeyPressesWhileRecording = false
-        settings.hideDesktopIconsWhileRecording = false
-        let source = try RecordingVideoFixture.make()
-        let recording = RecordingCoordinator(settings: settings)
-        defer {
-            recording.cancelPendingRecordingFlowForTesting()
-            recording.hideRecordingUIForTesting()
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: source)
-        }
-        let rect = CGRect(x: 40, y: 40, width: 640, height: 360)
-        recording.startRecordingFlow(withSelectedArea: rect, screen: screens[0])
-        let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
-        recording.cancelPendingRecordingFlowForTesting()
-        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
-        recording.restartAfterStop(result, request: request)
-        recording.cancelPendingRecordingFlowForTesting()
-        recording.startRecordingFlow(withSelectedArea: rect, screen: screens[1])
-        guard case .displayArea(let id, _) = recording.selectedTargetForTesting else {
-            return XCTFail("The second selection did not open")
-        }
-        XCTAssertEqual(id, screens[1].displayID)
-        for _ in 0..<100 where recording.recordingPreviewWindow == nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
-        XCTAssertEqual(preview.targetScreen.displayID, screens[0].displayID)
-        preview.requestClose()
-        preview.onDiscard?()
-    }
-
-    func testRestartPreservesPreviousTakeUntilTheNewRecorderStarts() async throws {
-        for outcome in ["failure", "cancel", "success"] {
-            let suite = "RecordingRestart.\(UUID().uuidString)"
-            let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-            settings.showCountdown = outcome == "cancel"
-            settings.recordingAutoCopy = false
-            let source = try RecordingVideoFixture.make(timescale: 24)
-            let recording = RecordingCoordinator(settings: settings)
-            defer {
-                recording.hideRecordingUIForTesting()
-                UserDefaults.standard.removePersistentDomain(forName: suite)
-                try? FileManager.default.removeItem(at: source)
-            }
-            let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-            recording.startRecordingFlow(
-                withSelectedArea: CGRect(x: 100, y: 100, width: 320, height: 240),
-                screen: screen
-            )
-            let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
-            recording.stubRecorderStart { _, _, _ in }
-            recording.startRecordingForTesting(request)
-            if outcome == "cancel" {
-                recording.cancelPendingRecordingFlowForTesting()
-            } else {
-                await recording.recordingStartupTaskForTesting?.value
-            }
-            recording.stubRecorderStart { _, _, _ in
-                XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-                XCTAssertNotEqual(outcome, "cancel")
-                if outcome == "failure" { throw CocoaError(.fileWriteUnknown) }
-            }
-            let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-            recording.restartAfterStop(result, request: request)
-            if outcome == "cancel" { recording.cancelPendingRecordingFlowForTesting() }
-            await recording.recordingStartupTaskForTesting?.value
-            if outcome == "success" {
-                XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-                XCTAssertNil(recording.recordingPreviewWindow)
-            } else {
-                for _ in 0..<100 where recording.recordingPreviewWindow == nil {
-                    try await Task.sleep(for: .milliseconds(20))
-                }
-                let preview = try XCTUnwrap(recording.recordingPreviewWindow)
-                XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
-                preview.requestClose()
-                preview.onDiscard?()
-            }
-        }
-    }
-
-    func testDiscardPromptsDefaultToKeepingTheRecording() {
-        for action in [RecordingCoordinator.DiscardAction.restart, .delete] {
-            let prompt = RecordingCoordinator.discardPrompt(for: action)
-            XCTAssertEqual(prompt.action, action)
-            XCTAssertEqual(prompt.cancelTitle, String(localized: "Cancel"))
-            XCTAssertFalse(prompt.title.isEmpty)
-            XCTAssertFalse(prompt.confirmTitle.isEmpty)
-        }
-    }
-
-    func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-        let viewModel = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
-
-        let formatChanged = OSAllocatedUnfairLock(initialState: false)
-        let completionChanged = OSAllocatedUnfairLock(initialState: false)
-        withObservationTracking {
-            _ = viewModel.recordingFormat
-        } onChange: {
-            formatChanged.withLock { $0 = true }
-        }
-        withObservationTracking {
-            _ = viewModel.recordingCompletion
-        } onChange: {
-            completionChanged.withLock { $0 = true }
-        }
-
-        let state = RecordingToolbarState(settings: settings, availableMicDeviceIDs: [], defaultMicDeviceID: nil)
-        state.format = .gif
-        state.completion = .save
-        _ = state.request()
-
-        XCTAssertTrue(formatChanged.withLock { $0 })
-        XCTAssertTrue(completionChanged.withLock { $0 })
-        XCTAssertEqual(viewModel.recordingFormat, .gif)
-        XCTAssertEqual(viewModel.recordingCompletion, .save)
-    }
-
-    func testFreshInstallIgnoresAppendSubtitleAndResetPreservesIt() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
-        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.appendSubtitle]) { name, shortcut in
-            bindings[name] = shortcut
-        }
-        XCTAssertEqual(bindings, CaptureShortcuts.primary)
-
-        let subtitleShortcut = KeyboardShortcuts.Shortcut(.return, modifiers: [.option, .shift])
-        bindings[.appendSubtitle] = subtitleShortcut
-        bindings[.captureArea] = .init(.k, modifiers: [.option, .command])
-        CaptureShortcuts.applyTwoShortcuts { name, shortcut in
-            bindings[name] = shortcut
-        }
-        XCTAssertEqual(bindings[.appendSubtitle], subtitleShortcut)
-        XCTAssertNil(bindings[.captureArea])
-        XCTAssertEqual(bindings[.captureAllInOne], CaptureShortcuts.primary[.captureAllInOne])
-        XCTAssertEqual(bindings[.recordScreen], CaptureShortcuts.primary[.recordScreen])
-    }
-
-    func testRecordingToolbarStateRestoresMicWithoutMountingView() throws {
-        let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = AppSettings(defaults: defaults)
-        settings.recordingFormat = .gif
-        settings.recordingMicEnabled = true
-        settings.recordingMicDeviceID = "usb-mic"
-
-        let state = RecordingToolbarState(
-            settings: settings,
-            availableMicDeviceIDs: ["built-in", "usb-mic"],
-            defaultMicDeviceID: "built-in"
-        )
-        XCTAssertTrue(state.micEnabled)
-        XCTAssertEqual(state.selectedMicID, "usb-mic")
-
-        let gifRequest = state.request()
-        XCTAssertFalse(gifRequest.micEnabled)
-        XCTAssertNil(gifRequest.microphoneDeviceID)
-
-        state.format = .mp4
-        let mp4Request = state.request()
-        XCTAssertTrue(mp4Request.micEnabled)
-        XCTAssertEqual(mp4Request.microphoneDeviceID, "usb-mic")
+    private func key(_ code: UInt16, in window: NSWindow, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: false, keyCode: code
+        ))
     }
 }

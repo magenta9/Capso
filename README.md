@@ -6,7 +6,7 @@
 
 **A free, open-source screenshot tool for macOS — with built-in annotation, OCR, and screen recording.**
 
-A native, feature-rich alternative to CleanShot X. Built with Swift 6.0 and SwiftUI for macOS 15.0+.
+A native, feature-rich alternative to CleanShot X. Built with Swift 6.0, SwiftUI, and Metal for macOS 15.0+.
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -18,8 +18,13 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0 and Swif
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <img src=".github/assets/hero.gif" alt="Capso Demo" width="720">
+</p>
+
+<p align="center">
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>Download &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">Follow @lzhgus</a> &nbsp;&bull;&nbsp;
+  <a href="https://www.awesomemacapp.com/app/capso">Website</a> &nbsp;&bull;&nbsp;
   <a href="#features">Features</a> &nbsp;&bull;&nbsp;
   <a href="#build-from-source">Build from Source</a>
 </p>
@@ -28,7 +33,7 @@ A native, feature-rich alternative to CleanShot X. Built with Swift 6.0 and Swif
 
 ## Download
 
-Grab the latest signed, notarized DMG from [**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest)
+Grab the latest signed, notarized DMG from [**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme)
 
 Or install via Homebrew:
 
@@ -40,7 +45,7 @@ Or [build from source](#build-from-source).
 
 > Screen recording, camera, and microphone permissions are required. The app will prompt on first use.
 
-> **Also from the author:** [MacQuit](https://lzhgus.com/app/macquit) quits, force quits, and manages running Mac apps from the menu bar. [Shiguang 拾光](https://shiguang.lzhgus.com/) is a photo viewer that shrinks photos with no visible difference. [Daydreamer](https://lzhgus.com/app/daydreamer) is an open-source eye-care break reminder and screen softener. See all apps at [lzhgus.com](https://lzhgus.com/).
+> **Also from the author:** [MacQuit](https://www.awesomemacapp.com/app/macquit) quits, force quits, and manages running Mac apps from the menu bar. [Shiguang 拾光](https://shiguang.lzhgus.com/) is a photo viewer that shrinks photos with no visible difference. [Daydreamer](https://www.awesomemacapp.com/app/daydreamer) is an open-source eye-care break reminder and screen softener. [MacWard](https://macward.lzhgus.com/) is an open-source app that shows what AI coding tools can do on your Mac. See all apps at [Awesome Mac App](https://www.awesomemacapp.com/).
 
 ---
 
@@ -77,37 +82,19 @@ New installations enable two global shortcuts. **⌥⇧1** opens Smart Screensho
 
 Upgrades preserve existing shortcuts, including custom and disabled bindings. To adopt the new defaults, confirm **Settings → Shortcuts → Use Two Shortcuts…**. This replaces your global bindings and keeps the manual subtitle shortcut. You can assign individual actions under **Advanced Shortcuts**.
 
-- **Selection toolbar** — Press Return to copy, **⌘S** to save, or **Esc** to cancel. Choose **Long Capture** to scroll or capture subtitles in the same selection. **More** includes translation, a self-timer and Record Selection.
-- **Quick Screenshot** — Enable this under **Settings → Screenshots** to copy immediately. Hold **⌘** when releasing the mouse to show the toolbar.
 - **Selection Snapping** — In Smart Screenshot, drag to select, move, or resize an area. Cyan lines show when an edge snaps to the screen, a window, or content in the frozen image. Moving keeps the size fixed. Hold **⌥** to pause snapping, or change it in **Settings → Screenshots**.
-- **Pixel Ruler** — Press **U** after selecting an area. Hover over a gap to measure it in px or pt, or drag to set the distance manually. Keep the pointer over the gap and press **⌥⌘C** to copy the reading with its unit, such as `24 pt`. You can also click **Copy Measurement**. Click the gap or press **Return** to keep the measurement on the image.
+- **Quick Screenshot** — Turn it on in **Settings → Screenshots** to copy a Smart Screenshot as soon as you select an area, click a window, or press **F**. Hold **⌘** when releasing the mouse to open the toolbar.
+- **Unified single-panel capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one screen-width-anchored floating toolbar (12 tools + contextual options row)
 - **13×13 Pixel Magnifier & live color picker** — nearest-neighbor zoom loupe during selection with real-time sRGB HEX / RGB readout (`Tab` to toggle format, `⌘C` to copy)
-- **Pixel-precise selection** — resize, move, or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom in pt), and toggle per-session Beautify
-- **Inline annotation** — draw arrows (4 styles), shapes, text, highlights, Loupe magnifiers, and pixelation directly on the captured area before saving or copying
+- **Pixel-precise selection** — drag to resize or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom), and toggle per-session Beautify
+- **Inline annotation** — draw arrows (4 styles), shapes, text, highlights, Loupe magnifiers, and pixelation directly on the frozen selection before saving or copying
 
 ### Screenshots
-- **Area capture** — drag to select an area with live dimensions and pixel magnifier. Press **R** to cycle through presets such as 1:1, 16:9, 1920 × 1080 pt and your own sizes.
-- **Fullscreen & window capture** — one-click full screen or click any window to capture with smart snapping
-- **Scrolling capture** — select an area and choose **Long Capture → Scrolling Capture**. Click **Start Capture** and scroll down slowly. Toggle the side preview from the toolbar. Click **Done** to keep the image or press Esc to cancel.
-- **Quick Access** — floating preview with copy, save, annotate, OCR, translate, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
-- **Screenshot History** — open **Recent Screenshots** on a preview or choose **Screenshot History** in the menu bar. Filter by type, use the arrow keys to browse and press Return to reopen a card without copying or saving again. Double-click a thumbnail to annotate, then click ✓ to return to the card. You can undo those edits when you reopen it. Capso keeps up to 20 screenshots in memory until you quit. Right-click a thumbnail to clear history.
-
-### Subtitle Capture
-
-Capso keeps the whole first frame and stacks the original pixels from each new subtitle strip below it.
-
-<p align="center">
-  <img src=".github/assets/smart-capture/subtitle-region.png" alt="A subtitle strip selected directly over the player, with the first frame in the side preview and the Start Capture button below" width="600">
-</p>
-
-- **On screen** — Select the picture in your player with Smart Screenshot and choose **Long Capture → Subtitle Capture**. Drag over the subtitles and adjust the top and bottom edges. Choose **Manual** or **Automatic** on the same floating toolbar used for scrolling capture. Click **Start Capture** to return control to your player.
-- **Manual** — Click **Append Subtitle** for each new line or press **⌥⇧↩** while the player has focus. To change the strip, click the crop icon, adjust the edges, and click **Apply**.
-- **Automatic** — On-device OCR follows playback, skipping blanks and consecutive repeats. Pause, resume, switch to manual, or click **Done** at any time.
-- **Review and save** — Toggle the side preview from the toolbar. In manual mode or while paused, select a strip to move or delete it. Open **…** to copy, save a PNG, or retake the first frame before adding any strips. Click **Done** to apply your usual screenshot actions.
-
-**Local movies** open in a separate editor from **Stitch Video Subtitles…** in the menu bar. Press Space to play or pause, use the arrow keys to step through frames, and press Return to append a strip manually. In automatic mode, click **Start Scan** to sample about three frames per second from the current position.
-
-OCR reads visible text. For external subtitle tracks, enable them in your player and capture its screen area. Brief, blurred or stylized captions can be missed. Images are limited to 30,000 pixels in height and 64 megapixels overall. Save longer sequences in sections.
+- **Area capture** — drag to select with live dimensions, pixel magnifier, and aspect-ratio / fixed-size presets (`R` to cycle)
+- **Fullscreen & window capture** — one-click full screen or window capture with smart snapping
+- **Scrolling capture** — stitch long webpages, chat threads, and documents into one seamless image
+- **Subtitle Capture** — select the video in your player, adjust the subtitle strip, then press **⌥⇧↩** for each new line or use Auto. The image keeps the full first frame and the original pixels of each strip. For a local movie, choose **Stitch Video Subtitles…** in the menu bar.
+- **Quick Access** — screenshots and recordings share a stack on each display. Page through cards, copy, save, drag or open history. Annotate, pin, recognize or translate screenshots. Play or edit recordings. Cloud sharing appears after setup.
 
 ### Annotation Editor & Auto-Redact
 - **12 built-in tools** — Select, Arrow (Standard, Filled, Double, Tapered), Line, Rectangle, Ellipse, Text, Highlighter, Redact (Pixelate / Blur / Solid), Counter, Freehand, Spotlight, and **Circular Loupe Magnifier (`M`, `1.5×–4×`)** guaranteed never to leak redacted content
@@ -115,34 +102,20 @@ OCR reads visible text. For external subtitle tracks, enable them in your player
 - **Precision editing** — nudge selected annotations with arrow keys (`1pt` / `⇧` `10pt`), save style presets, crop, undo/redo, and annotate in place
 - **Screenshot Beautification** — Solid, 6 curated Gradients, Liquid Glass, multi-aspect ratios (`1:1`, `4:3`, `16:9`, `4:5`, `9:16`), Auto Balance, padding, rounded corners, and soft shadows
 
-### Screen Recording
-
-<p align="center">
-  <img src=".github/assets/smart-capture/recording.png" alt="Smart Recording with MP4, original size, 30 fps and direct save selected" width="468">
-</p>
-
-Choose a format, size and frame rate after selecting the target. The toolbar shows the expected output size. Capso preserves the aspect ratio and never upscales a smaller selection. Press Return to record with the current settings or **⌥↩** to record a GIF. Capso remembers size and frame rate separately for each format.
-
-- **MP4** — Original size, 4K, 1080p or 720p at up to 15, 24, 30 or 60 fps. Static scenes may use fewer frames. HEVC is available on supported Macs.
-- **GIF** — Limit the longer edge to 1920, 1080 or 720 pixels at 10, 15, 20 or 25 fps. GIF recording skips audio and reduces the frame rate for long clips to stay within 600 frames.
-- **After Recording** — Show a preview or save directly to the export folder. A failed direct save leaves the preview open for retry.
-- **Webcam PiP** — 4 shapes (circle, square, portrait, landscape), drag-resize, snap-to-corners, and restart recording without losing your PiP placement or size
-- **Camera presentation mode** — While recording, click the **Enter Full Screen** button on the PiP window to fill the recording area. Click **Exit Full Screen** to return to PiP.
-- **System audio + microphone** — When both are enabled, Capso records them separately and mixes them into a single audio track in the MP4.
-- **Recording controls** — pause, stop, restart, delete, timer
-- **Automatic clipboard copy** — optionally export the finished recording as an MP4 or GIF file ready to paste
-- **Countdown overlay** — 3-2-1 before recording starts
-- **Export quality presets** — Maximum, Social, Web
-- **Teleprompter & key presses** — The teleprompter stays out of the recording. Enable **Show Key Presses** and allow Input Monitoring to display keystrokes and shortcuts as you record.
-
 ### OCR & QR Code Recognition
-- **Editable OCR** — select an area or open a screenshot to review and correct the text alongside the original image
-- **Copy on demand** — use ⌘C for a selection or ⌘↩ to copy all edits and close the window. Esc cancels without copying.
-- **QR codes and links** — QR content appears in the editor. Enable Detect Links to open web addresses from text and QR codes below the editor.
+- **Review Window** (default) — compare the image with editable text. Use **⌘C** for a selection, **⌘↩** to copy everything and close, **⌘T** to translate your edits, or **Esc** to close without copying. Change the OCR result mode in Settings.
+- **Instant OCR** — select an area and copy recognized text straight to the clipboard
+- **Visual OCR** — highlight detected text blocks and click individual blocks to copy
+- **QR codes** — all three modes detect QR codes. The review window shows their contents and lets you open web links.
 
 ### Translation
 - **Capture & Translate** — select any screen area, extract text with OCR, and show translated text in a floating card
 - **Flexible language controls** — change the target language from the result card, pin it above other windows, or launch translation from Quick Access
+
+### Screenshot History
+- **Persistent library** — browse screenshots, GIFs, and recordings in one place
+- **Built-in actions** — filter captures, copy, save, show in Finder, and delete without leaving Capso
+- **Retention controls** — keep history automatically and choose how long entries stay around
 
 ### Pin to Screen & More
 - **Pin to Screen** — float screenshots as always-on-top windows with lock/click-through mode
@@ -150,7 +123,23 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **Preferences** — comprehensive settings with Apple Liquid Glass design
 - **Localization** — English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, Spanish, Italian, Brazilian Portuguese, Russian, Turkish
 
-> The capture, annotation, and Auto-Redact examples below show an older two-row toolbar. The main toolbar now uses a single row.
+### Built-In Screen Recording & Non-Destructive Video Editor
+- **Recording controls** — choose MP4 (original, 4K, 1080p or 720p at 15/24/30/60 fps) or GIF (1920/1080/720 px longest edge at up to 10/15/20/25 fps). The panel shows the expected output size. Only MP4 supports system audio, microphone and camera.
+- Press **Return** to start with the selected format or **⌥↩** for GIF. Use the optional countdown, pause or restart a recording, and reopen saved `.capso` projects in the editor.
+- **After recording** — choose a preview, direct save or the editor. Each format remembers its own settings. If a save fails, retry from the preview or choose another folder. Separate camera tracks open in the editor.
+- **Metal GPU Motion Blur & Vector Cursors** — 4-level Metal motion blur (Off / Subtle / Medium / Strong), 9 crisp resolution-independent vector cursors, scalable cursor size (`0.5×–2.5×`), and cursor smoothing
+- **Independent Webcam Track** — recorded to its own `camera.mov` stream so you can change shape (circle, rounded rect, square), corner, size, and **Shrink on Zoom** *after* recording — plus live fullscreen presentation mode
+- **4-Lane Non-Destructive Timeline** — Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
+- **Audio Studio** — centered audio waveform, one-click **Cut Silences**, and **Normalize Audio** (`-18 dBFS` with soft anti-clipping limiter)
+- **Lossless Keystrokes & Video Captions** — toggle recorded keystrokes (`Shortcuts Only`, position, size, style) post-recording; auto-generate captions on-device with Apple Speech or import/export SRT & VTT with burned-in styles (`Pill`, `Outline`, `Light`) that automatically dodge keystroke badges
+- **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
+
+### Cloud Sharing (Optional)
+- **Bring-your-own storage** — point Capso at your own Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket; we never run a hosted service
+- **One-click upload** — After setup, use the cloud button in Quick Access or **⌘U** in the annotation editor or Smart Screenshot. Assign a capture-and-share shortcut under **Advanced Shortcuts**.
+- **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
+- **Setup wizard** in Preferences → Cloud Share — 5-minute guided configuration, with Test Connection and Reset
+- **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
@@ -178,8 +167,13 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 </p>
 
 <p align="center">
-  <img src=".github/assets/ocr.png" alt="OCR window showing the original image, editable text and a QR link" width="720"><br>
-  <em>On-device OCR — compare the text with the original, make corrections and copy when ready</em>
+  <img src=".github/assets/ocr.jpg" alt="Instant and Visual OCR" width="720"><br>
+  <em>On-device OCR & QR recognition — extract and copy text straight from any screen region</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/quick-access.jpg" alt="Quick Access Floating Preview" width="720"><br>
+  <em>Quick Access floating preview — copy, save, annotate, OCR, pin, or drag directly into any app</em>
 </p>
 
 <p align="center">
@@ -188,18 +182,13 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 </p>
 
 <p align="center">
-  <img src=".github/assets/smart-capture/subtitle-preview.png" alt="The video remains visible beside a preview with two appended subtitle strips" width="600"><br>
-  <em>Screen capture keeps the player accessible while you append subtitles and review the image</em>
-</p>
-
-<p align="center">
-  <img src=".github/assets/subtitle-capture.png" alt="A selected subtitle strip beside the full first frame and two appended lines" width="600"><br>
-  <em>The local movie editor previews the full first frame and the appended subtitle strips</em>
+  <img src=".github/assets/recording-editor.jpg" alt="Built-In Non-Destructive Recording Editor" width="720"><br>
+  <em>Bonus: built-in screen recording & non-destructive 4-lane video editor (Cut, Zoom, Blur, Speed, Audio, Captions)</em>
 </p>
 
 ## Comparison
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | Screenshots & Scrolling | Full | Full | Basic | **Full** |
 | All-in-One HUD & 13×13 Magnifier | Yes | Magnifier only | No | **Yes** |
@@ -207,13 +196,11 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 | On-Device PII Auto-Redact & QR OCR | Manual | OCR + QR | No | **Yes (On-device Vision)** |
 | Pin to Screen & Beautify | Yes | Pin only | Beautify only | **Yes** |
 | Built-in Screen Recording | Video + GIF | No | Video + GIF | **Video + GIF** |
-| Non-Destructive Video Editor | Basic trim | No | Yes | **No** |
-| Independent Webcam Track | Overlay only | No | Yes | **Overlay only** |
-| Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6)** |
+| Non-Destructive Video Editor | Basic trim | No | Yes | **Full (Motion Blur, Zoom, Speed, Captions)** |
+| Independent Webcam Track | Overlay only | No | Yes | **Yes (Shrink on Zoom)** |
+| Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
-
-Capso is an independent project and is not affiliated with [Cap (cap.so)](https://cap.so).
 
 ---
 
@@ -244,7 +231,7 @@ xcodebuild -project Capso.xcodeproj -scheme Capso -configuration Release build
 
 ## Architecture
 
-Capso uses a modular SPM (Swift Package Manager) architecture. The app is a thin SwiftUI + AppKit shell. The 8 local packages include 7 app libraries and one for test support.
+Capso uses a modular SPM (Swift Package Manager) architecture. The app is a thin SwiftUI + AppKit shell; all core capabilities live in 12 independent packages.
 
 ```
 Capso/
@@ -252,23 +239,27 @@ Capso/
 │   ├── CapsoApp.swift       # @main entry point
 │   ├── MenuBar/             # Menu bar controller
 │   ├── Capture/             # Capture overlay, All-in-One HUD, pinned screenshots
-│   ├── SubtitleCapture/     # Manual and automatic subtitle screenshot panel & view
 │   ├── Recording/           # Recording coordinator, controls, toolbar
+│   ├── Editor/              # Recording editor, timeline, preview, export UI
 │   ├── Camera/              # Webcam PiP window
 │   ├── AnnotationEditor/    # Annotation editor, inline annotation + beautify
-│   ├── OCR/                 # OCR coordinator, editable window, toast
+│   ├── OCR/                 # OCR coordinator, overlay, toast
 │   ├── Translation/         # Capture translation flow and result card
+│   ├── History/             # Screenshot history window
 │   ├── QuickAccess/         # Floating preview window
-│   ├── Preferences/         # Settings window
-│   └── Support/             # Shared app-level helpers (shortcuts, window drag, localized errors)
+│   └── Preferences/         # Settings window
 ├── Packages/
 │   ├── SharedKit/           # Settings, permissions, utilities
 │   ├── CaptureKit/          # ScreenCaptureKit wrapper
-│   ├── RecordingKit/        # Screen recording, click highlights and direct MP4/GIF export
+│   ├── RecordingKit/        # Screen recording engine
 │   ├── CameraKit/           # AVFoundation webcam capture
 │   ├── AnnotationKit/       # Drawing/annotation system
 │   ├── OCRKit/              # Vision framework OCR
-│   ├── CapsoTestSupport/    # Shared test helpers
+│   ├── ExportKit/           # Video/GIF export + composited editor export
+│   ├── EffectsKit/          # Cursor telemetry, click highlights, effects
+│   ├── EditorKit/           # Recording editor models, compositor, zoom/cursor logic
+│   ├── HistoryKit/          # Persistent screenshot/recording history
+│   ├── ShareKit/            # Cloud sharing destinations and uploads
 │   └── TranslationKit/      # OCR-backed translation service models
 └── project.yml              # XcodeGen project definition
 ```
@@ -287,9 +278,10 @@ The package split means you can embed, for example, `CaptureKit` or `AnnotationK
 
 ## Roadmap
 
-- Image overlay annotation tool
+- Ruler and image overlay annotation tools
 - Emoji support and custom fonts in text annotations
 - Raycast / Apple Shortcuts integration
+- Additional S3-compatible cloud share providers (e.g. Backblaze B2)
 
 See [open issues](https://github.com/lzhgus/Capso/issues) for current priorities and [GitHub Releases](https://github.com/lzhgus/Capso/releases) for version history. Contributions welcome!
 
@@ -362,5 +354,5 @@ If Capso saves you time, a small tip keeps it growing — every bit funds more p
 </p>
 
 <p align="center">
-  <sub>More Mac apps by the author: <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>More Mac apps by the author: <a href="https://www.awesomemacapp.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://www.awesomemacapp.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/">MacWard</a> · <a href="https://www.awesomemacapp.com/">Awesome Mac App</a></sub>
 </p>

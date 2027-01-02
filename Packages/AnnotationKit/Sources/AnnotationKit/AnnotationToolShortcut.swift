@@ -25,7 +25,6 @@ public enum AnnotationToolShortcut {
         .select: "S",
         .arrow: "A",
         .line: "L",
-        .ruler: "U",
         .rectangle: "R",
         .ellipse: "E",
         .text: "T",

@@ -4,68 +4,30 @@ import OCRKit
 
 /// Printed text and QR codes read from one image.
 enum OCRContent {
-    /// Text and QR codes share the initial image upload. Extra text tiles do not rescan codes.
-    /// A failure on one side is only reported when the other found nothing.
+    /// Reads both at once. A failure on one side is only reported when the other found nothing.
     static func recognize(image: CGImage, detectURLs: Bool) async throws -> [TextRegion] {
-        try await OCRPrewarmer.shared.waitForHelper()
-        if await OCRProcessFallback.isUsingFreshProcessFallback() {
-            async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
-            let text: [TextRegion]
-            do {
-                text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
-            } catch {
-                try Task.checkCancellation()
-                guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
-                return merge(text: [], codes: codes)
-            }
-            return merge(text: text, codes: await detectedCodes ?? [])
-        }
-
-        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
-            image: image,
-            options: VisionImageAnalysisOptions(
-                includeText: true,
-                includeBarcodes: true,
-                includeSensitiveData: false,
-                detectURLs: detectURLs
-            )
-        )
-
-        let codes = partial.result.barcodeRegions
-        guard let textError = partial.textError else {
-            return merge(text: partial.result.textRegions, codes: codes)
-        }
-
+        async let detectedCodes = try? BarcodeRecognizer.detectQRCodes(in: image)
+        let text: [TextRegion]
         do {
-            let recovered = try await OCRProcessFallback.recoverTextAfterPrimaryFailure(
-                image: image,
-                detectURLs: detectURLs,
-                primaryError: textError
-            )
-            return merge(text: recovered, codes: codes)
+            text = try await OCRProcessFallback.recognize(image: image, detectURLs: detectURLs)
         } catch {
-            try Task.checkCancellation()
-            guard !codes.isEmpty else { throw error }
+            guard let codes = await detectedCodes, !codes.isEmpty else { throw error }
             return merge(text: [], codes: codes)
         }
+        return merge(text: text, codes: await detectedCodes ?? [])
     }
 
-    /// Preserve every QR location for the preview, excluding spurious text inside codes.
+    /// Text first, then one region per distinct payload. Text "read" from the modules
+    /// of a code is noise and is dropped.
     static func merge(text: [TextRegion], codes: [TextRegion]) -> [TextRegion] {
-        guard !codes.isEmpty else { return text }
-        var result: [TextRegion] = []
-        result.reserveCapacity(text.count + codes.count)
-        for line in text {
+        let printed = text.filter { line in
             let center = CGPoint(x: line.boundingBox.midX, y: line.boundingBox.midY)
-            let isNoiseInsideCode = codes.contains { code in
+            return !codes.contains { code in
                 code.boundingBox.contains(center) && line.boundingBox.width <= code.boundingBox.width * 1.1
             }
-            if !isNoiseInsideCode {
-                result.append(line)
-            }
         }
-        result.append(contentsOf: codes)
-        return result
+        var payloads = Set<String>()
+        return printed + codes.filter { payloads.insert($0.text).inserted }
     }
 
     struct Link: Identifiable, Sendable {
@@ -109,30 +71,10 @@ enum OCRContent {
         return links
     }
 
-    /// Initial editor text. Payloads that are also printed in the image appear once.
+    /// Text for the clipboard. Payloads that are also printed in the image appear once.
     static func joinedText(_ regions: [TextRegion], separator: String) -> String {
-        guard !regions.isEmpty else { return "" }
-        var printedParts: [String] = []
-        var qrParts: [String] = []
-        printedParts.reserveCapacity(regions.count)
-        for region in regions {
-            if region.isQRCode {
-                qrParts.append(region.text)
-            } else {
-                printedParts.append(region.text)
-            }
-        }
-        let printed = printedParts.joined(separator: separator)
-        guard !qrParts.isEmpty else { return printed }
-        var combined: [String] = []
-        combined.reserveCapacity(qrParts.count + 1)
-        if !printed.isEmpty {
-            combined.append(printed)
-        }
-        var seen = Set<String>()
-        for payload in qrParts where !payload.isEmpty && seen.insert(payload).inserted && !printed.contains(payload) {
-            combined.append(payload)
-        }
-        return combined.joined(separator: separator)
+        let printed = regions.filter { !$0.isQRCode }.map(\.text).joined(separator: separator)
+        let payloads = regions.filter { $0.isQRCode && !printed.contains($0.text) }.map(\.text)
+        return ([printed] + payloads).filter { !$0.isEmpty }.joined(separator: separator)
     }
 }

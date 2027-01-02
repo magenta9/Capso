@@ -1,10 +1,10 @@
 import AppKit
-import CaptureKit
+import SubtitleKit
 import SharedKit
 import SwiftUI
 
 /// Thin window shell hosting `SubtitleCaptureView` for local video subtitle stitching.
-/// Live screen subtitle capture uses `SubtitleCaptureController` directly via `LongCaptureOverlay`.
+/// Live screen subtitle capture uses `SubtitleCaptureController` directly via `ScreenSubtitleOverlay`.
 @MainActor
 final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     let controller: SubtitleCaptureController
@@ -43,14 +43,14 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
                 defer: false
             )
             panel.title = String(localized: "Subtitle Capture")
-            panel.applyCapsoTier(.darkStudio)
-            panel.backgroundColor = CapsoPalette.nsStudioCanvas
+            panel.appearance = NSAppearance(named: .darkAqua)
+            panel.backgroundColor = SubtitlePalette.nsStudioCanvas
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.identifier = DockPresenceController.windowIdentifier
             panel.delegate = self
             panel.contentMinSize = CGSize(width: 760, height: 440)
-            panel.installContent(NSHostingView(rootView: SubtitleCaptureView(controller: controller)))
+            panel.installSubtitleContent(NSHostingView(rootView: SubtitleCaptureView(controller: controller)))
             self.panel = panel
             panel.makeKeyAndOrderFront(nil)
         }

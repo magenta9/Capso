@@ -1,5 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/bash
 set -euo pipefail
 
-ROOT="$(git rev-parse --show-toplevel)"
-python3 "$ROOT/.github/scripts/check_guardrails.py"
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/capso-index.XXXXXXXX")
+trap 'rm -rf -- "$snapshot"' EXIT
+# Use the indexed checker and its indexed inputs, even for partially staged files.
+git ls-files --cached -z -- App Packages .github/scripts |
+    git checkout-index --stdin -z --prefix="$snapshot/"
+python3 -B "$snapshot/.github/scripts/check_guardrails.py"

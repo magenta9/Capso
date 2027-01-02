@@ -1,19 +1,18 @@
 import Foundation
 
-public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
+public enum AutomationURLAction: Equatable, Sendable {
     case captureArea
     case captureFullscreen
     case captureWindow
     case captureAllInOne
     case captureScrolling
-    case captureSubtitles
     case captureSelfTimer
     case captureLastArea
     case captureAreaToClipboard
+    case captureAreaAndShare
     case captureAreaAndAnnotate
     case captureAreaAndPin
     case pinFromClipboard
-    case togglePins
     case editClipboardImage
     case openImageFile
     case captureOCR
@@ -22,6 +21,7 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
     case translateTypedText
     case recordArea
     case recordFullscreen
+    case openHistory
     case openPreferences
     case hideDesktopIcons
     case showDesktopIcons
@@ -45,14 +45,13 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
         case "/window": self = .captureWindow
         case "/all-in-one": self = .captureAllInOne
         case "/scrolling": self = .captureScrolling
-        case "/subtitles", "/capture-subtitles": self = .captureSubtitles
         case "/self-timer": self = .captureSelfTimer
         case "/last-area": self = .captureLastArea
         case "/clipboard", "/area-to-clipboard": self = .captureAreaToClipboard
+        case "/share", "/area-and-share": self = .captureAreaAndShare
         case "/annotate", "/area-and-annotate": self = .captureAreaAndAnnotate
         case "/area-and-pin": self = .captureAreaAndPin
         case "/pin", "/pin-from-clipboard": self = .pinFromClipboard
-        case "/toggle-pins": self = .togglePins
         case "/edit-clipboard", "/edit-clipboard-image": self = .editClipboardImage
         case "/open-image", "/open-image-file": self = .openImageFile
         case "/ocr", "/text", "/capture-text": self = .captureOCR
@@ -61,6 +60,7 @@ public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
         case "/translate-text", "/translate-typed-text": self = .translateTypedText
         case "/record", "/record-area", "/record-screen": self = .recordArea
         case "/record-fullscreen", "/record-full-screen": self = .recordFullscreen
+        case "/history", "/screenshot-history": self = .openHistory
         case "/preferences", "/settings": self = .openPreferences
         case "/hide-desktop-icons": self = .hideDesktopIcons
         case "/show-desktop-icons": self = .showDesktopIcons

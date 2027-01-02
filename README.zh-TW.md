@@ -4,9 +4,9 @@
 
 # Capso
 
-**免費、開源的 macOS 截圖與標註工具——同時內建 OCR、美化與螢幕錄影**
+**免費、開源的 macOS 截圖與標註工具——同時內建 OCR、美化與非破壞式錄影編輯**
 
-原生的 CleanShot X 替代方案，以 Swift 6.0 和 SwiftUI 打造，支援 macOS 15.0+。
+原生的 CleanShot X 替代方案，以 Swift 6.0、SwiftUI 和 Metal 打造，支援 macOS 15.0+。
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -18,8 +18,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lzhgus/Capso/releases/latest"><strong>下載 &rarr;</strong></a> &nbsp;&bull;&nbsp;
+  <img src=".github/assets/hero.gif" alt="Capso 示範" width="720">
+</p>
+
+<p align="center">
+  <a href="https://dl.lzhgus.com/capso/latest?src=readme"><strong>下載 &rarr;</strong></a> &nbsp;&bull;&nbsp;
   <a href="https://x.com/lzhgus">追蹤 @lzhgus</a> &nbsp;&bull;&nbsp;
+  <a href="https://www.awesomemacapp.com/app/capso">官方網站</a> &nbsp;&bull;&nbsp;
   <a href="#功能特色">功能</a> &nbsp;&bull;&nbsp;
   <a href="#從原始碼建置">從原始碼建置</a>
 </p>
@@ -28,7 +33,7 @@
 
 ## 下載
 
-從 [**GitHub Releases →**](https://github.com/lzhgus/Capso/releases/latest) 下載最新的 DMG，已完成簽署與公證，打開就能用。
+從 [**GitHub Releases →**](https://dl.lzhgus.com/capso/latest?src=readme) 下載最新的 DMG，已完成簽署與公證，打開就能用。
 
 或透過 Homebrew 安裝：
 
@@ -40,7 +45,7 @@ brew install --cask capso
 
 > 首次使用時需要授予螢幕錄製、攝影機和麥克風權限，App 會自動顯示提示引導你完成。
 
-> **作者的其他 App：**[MacQuit](https://lzhgus.com/app/macquit)，在選單列結束、強制結束和管理執行中的 Mac App；[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，照片瀏覽與壓縮工具，大幅縮小照片檔案，畫質看不出差別；[Daydreamer](https://lzhgus.com/app/daydreamer)，開源的 macOS 護眼休息與專注工具，提醒你移開視線並柔化螢幕。所有 App 請見 [lzhgus.com](https://lzhgus.com/)。
+> **作者的其他 App：**[MacQuit](https://www.awesomemacapp.com/app/macquit)，在選單列結束、強制結束和管理執行中的 Mac App；[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，照片瀏覽與壓縮工具，大幅縮小照片檔案，畫質看不出差別；[Daydreamer](https://www.awesomemacapp.com/app/daydreamer)，開源的 macOS 護眼休息與專注工具，提醒你移開視線並柔化螢幕。[MacWard](https://macward.lzhgus.com/zh/) 是一款開源 App，讓你瞭解 AI 程式開發工具能在你的 Mac 上做什麼。所有 App 請見 [Awesome Mac App](https://www.awesomemacapp.com/)。
 
 ---
 
@@ -73,10 +78,15 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 
 ## 功能特色
 
-### All-in-One 全能擷取
-- **統一的單一面板截圖 HUD**：依螢幕寬度調整的浮動工具列（12 種工具 + 視需要顯示的屬性列），一站切換區域、全螢幕、視窗、捲動、計時器、OCR 或錄影
+### 智慧截圖與智慧錄影
+
+新安裝時，**⌥⇧1** 開啟智慧截圖，**⌥⇧2** 開啟智慧錄影。按一下選取視窗，拖曳選取區域，或按 **F** 選取指標所在的整個螢幕。
+
+升級會保留既有快速鍵，包括自訂及停用的設定。若要改用新配置，請前往「設定 → 快速鍵 → 改用兩組快速鍵⋯」確認取代。這會清除其他全域快速鍵，並保留手動加入字幕的快速鍵。個別動作可在「進階快速鍵」中設定。
+
 - **選取範圍自動對齊** — 使用智慧截圖框選、移動或調整大小時，選取範圍會貼齊螢幕、視窗或凍結畫面中的清晰邊緣，並顯示青色短線。移動整個範圍時大小不變。按住 **⌥** 可暫停對齊，也可在「設定 → 截圖」中調整或關閉。
-- **像素標尺** — 選取範圍後按 **U**，將指標移到間隙上即可查看 px 或 pt 讀數，也可以拖曳手動測量。保持指標不動，按 **⌥⌘C** 即可拷貝含單位的讀數，例如 `24 pt`。也可以按一下「複製讀數」。按一下間隙或按 **Return** 將尺寸標在圖上。
+- **快速截圖** — 在「設定 → 截圖」中開啟後，使用智慧截圖時，框選區域、按一下視窗或按 **F** 選取全螢幕即可複製。放開滑鼠時按住 **⌘** 可暫時顯示工具列。
+- **統一的單一面板截圖 HUD**：依螢幕寬度調整的浮動工具列（12 種工具 + 固定的情境屬性列），一站切換區域、全螢幕、視窗、捲動、計時器、OCR 或錄影
 - **13×13 像素放大鏡與即時取色**：選取過程中即時顯示最近鄰放大網格與 sRGB HEX / RGB 色值（`Tab` 切換格式，`⌘C` 拷貝色值）
 - **像素級微調選取範圍**：拖移或用方向鍵微調（`1pt` / `⇧` `10pt`），快速切換長寬比與固定尺寸預設組（自由、1:1、4:3、16:9、自訂），並可單次開關美化
 - **原地標註**：直接在凍結的選取範圍上加入箭頭（4 種樣式）、形狀、文字、螢光筆、局部放大鏡和像素化，完成後直接儲存或拷貝
@@ -85,7 +95,8 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 - **區域截圖**：拖移選取，即時顯示尺寸與像素放大鏡；按 **R** 鍵循環切換長寬比與固定尺寸預設組
 - **全螢幕與視窗截圖**：一鍵擷取全螢幕，或智慧吸附單一視窗
 - **捲動截圖**：將長網頁、聊天記錄和文件拼接成一張完整長圖
-- **快速存取**：浮動預覽視窗，支援拷貝、儲存、標註、OCR、翻譯、釘選與直接拖放
+- **字幕長截圖** — 框選播放器畫面，拖曳調整字幕區域。開始擷取後，按 **⌥⇧↩** 逐句加入字幕，或選擇自動辨識。長圖保留完整的第一個影格，之後只拼接每句字幕的原始畫面。本機影片可從選單列選擇**拼接影片字幕…**。
+- **快速存取** — 截圖和錄影在各螢幕上分別堆疊，可翻頁、拷貝、儲存、拖放或查看記錄。截圖可標註、釘選、擷取文字和翻譯，錄影可播放或編輯。設定雲端分享後才顯示分享按鈕。
 
 ### 標註編輯器與自動遮蔽
 - **12 種專業標註工具**：選取、箭頭（標準 / 實心 / 雙向 / 漸細）、直線、矩形、橢圓、文字、螢光筆、隱私遮蔽（像素化 / 模糊 / 純色）、編號、自由畫筆、聚光燈與**圓形局部放大鏡（`M`，`1.5×–4×`，保證不會洩漏已遮蔽的內容）**
@@ -94,17 +105,19 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 - **截圖美化（Beautify）**：純色、6 組精選漸層、Liquid Glass、多種畫布比例、自動平衡邊距（Auto Balance）、內距、圓角與柔和陰影
 
 ### OCR 文字與 QR Code 辨識
-- **可編輯的 OCR 結果** — 框選螢幕區域或開啟現有截圖，在同一個視窗對照原圖校對文字。
-- **按需拷貝** — 按 ⌘C 拷貝選取的文字，或按 ⌘↩ 拷貝編輯後的全文並關閉視窗。按 Esc 離開，剪貼簿內容會保持不變。
-- **QR Code 與連結** — QR Code 的內容會顯示在編輯器中。啟用「偵測連結」後，即可從編輯器下方開啟文字和 QR Code 中的網址。
+- **校對視窗（預設）** — 對照原圖修改文字。按 **⌘C** 拷貝選取內容，**⌘↩** 拷貝全文並關閉，**⌘T** 翻譯修改後的文字，**Esc** 關閉且不拷貝。可在設定中切換 OCR 結果模式。
+- **即時 OCR**：框選區域後，直接將辨識出的文字拷貝到剪貼簿
+- **視覺化 OCR**：醒目標示辨識到的文字區域，點一下即可拷貝單一文字區塊
+- **QR Code 辨識** — 三種模式均可辨識 QR Code。校對視窗會顯示內容，可手動開啟網頁連結。
 
 ### 截圖翻譯
 - **擷取並翻譯**：選取任意螢幕區域，先以 OCR 擷取文字，再用系統翻譯顯示結果
 - **彈性的語言控制**：在結果卡片中切換目標語言、將卡片釘選在其他視窗上方，也可以直接從快速存取翻譯
 
 ### 截圖歷史記錄
-- 從浮卡上的「最近截圖」或選單列的「截圖歷史記錄」開啟，依類型篩選。用左右方向鍵選圖，按 Return 重開浮卡，不會再次複製或自動儲存。按兩下縮圖可直接標註，點 ✓ 返回浮卡，下次開啟仍可還原編輯。
-- 歷史記錄只保留在記憶體中，最多 20 張，結束應用程式時清空。按右鍵點選縮圖也可清除歷史記錄。
+- **持續保存的記錄**：在同一個視窗中瀏覽截圖、GIF 和錄影
+- **內建快速動作**：支援篩選、拷貝、儲存、在 Finder 中顯示、刪除
+- **保留期限控制**：可自動儲存歷史記錄，並設定保留時間
 
 ### 釘選到螢幕與更多
 - **釘選到螢幕**：讓截圖以置頂視窗浮動顯示，支援鎖定和點按穿透模式
@@ -112,14 +125,23 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 - **偏好設定**：完整的設定面板，採用 Apple Liquid Glass 風格
 - **多語言支援**：英文、簡體中文、繁體中文、日文、韓文、德文、法文、西班牙文、義大利文、巴西葡萄牙文、俄文、土耳其文
 
-### 內建螢幕錄影
-- **MP4 與 GIF 錄製** — 支援倒數計時、暫停與重錄。部分 Mac 還可選用 HEVC 編碼錄製 MP4。GIF 不含音訊。
-- **系統音訊與麥克風** — 同時錄製時會分成兩個音軌，匯出 MP4 時混合為單一音軌。
-- **攝影機子母畫面** — 錄製時可調整形狀、位置與大小，也可切換為全螢幕展示。
-- **提詞器與按鍵顯示** — 提詞器不會錄進畫面。開啟「顯示按鍵」並允許輸入監控後，畫面上會顯示按鍵與快速鍵。
-- **錄製結束後** — 可顯示預覽或直接儲存，也可自動將 MP4 或 GIF 檔案拷貝到剪貼簿。直接儲存失敗時，可從預覽重試。
+### 內建錄影與非破壞式後製編輯器
+- **錄影控制面板** — MP4 可選原始尺寸、4K、1080p 或 720p，影格率為 15/24/30/60 fps。GIF 長邊可選 1920/1080/720 像素，影格率上限可選 10/15/20/25 fps。面板即時顯示預計輸出尺寸。系統音訊、麥克風和相機僅用於 MP4。
+- 按 **Return** 開始錄製目前的格式，按 **⌥↩** 快速錄製 GIF。支援倒數計時、暫停、繼續及重新錄製，也可在編輯器中重新開啟已儲存的 `.capso` 專案。
+- **錄製結束後** — 可顯示預覽、直接儲存或開啟編輯器。兩種格式分別記住上次的設定。儲存失敗時可從預覽卡片重試或另存新檔。含獨立相機軌的錄影會開啟編輯器。
+- **Metal GPU 動態模糊與向量游標**：4 段 Metal 動態模糊（關閉 / 輕微 / 適中 / 強烈）、9 種高解析度向量游標、游標大小縮放（`0.5×–2.5×`）與游標平滑化
+- **獨立攝影機軌道**：錄製為獨立的 `camera.mov` 影音串流，之後可隨時調整形狀（圓形 / 圓角矩形 / 方形）、位置、大小與**縮放時自動縮小（Shrink on Zoom）**，錄製中也可以點一下切換為全螢幕展示
+- **四軌非破壞式時間軸**：剪輯（Cut）、智慧縮放（Zoom）、隱私模糊（Blur，縮放期間緊密跟隨、不外洩）以及**維持音高的變速片段（`0.25×–8×`，支援局部靜音）**
+- **音訊工作室**：時間軸置中的音訊波形、一鍵**自動剪除靜音（Cut Silences）**與**響度正規化（Normalize Audio，-18 dBFS + 防削波限幅器）**
+- **非破壞式按鍵軌與影片字幕**：後製時可自由開關按鍵顯示（可只顯示快速鍵，並調整位置 / 大小 / 外觀）；支援以 Apple 裝置端語音辨識自動產生字幕，或匯入 / 匯出 SRT/VTT，提供 Pill / Outline / Light 燒錄樣式，並自動避開按鍵膠囊
+- **多種畫布比例與背景**：支援 `Auto`、`16:9`、`4:3`、`1:1`、`4:5`、`9:16`，內建 6 組精選漸層、Liquid Glass、柔和陰影與單次處理的快速匯出
 
-> 下方的擷取、標註與自動遮蔽範例顯示的是舊版雙排工具列。目前的主工具列採用單排配置。
+### 雲端分享（選用）
+- **自備儲存空間** — 讓 Capso 上傳到你自己的 Cloudflare R2、AWS S3、騰訊雲 COS 或阿里雲 OSS 儲存貯體，我們不經營任何代管服務
+- **一鍵上傳** — 設定完成後，按一下快速存取的雲端圖示，或在標註編輯器、智慧截圖中按 **⌘U** 上傳。也可在「進階快速鍵」中設定截圖並分享的快速鍵。
+- **整合歷史記錄** — 在歷史記錄視窗中可以上傳舊截圖，或一鍵拷貝任何分享過的連結
+- **設定精靈** — 偏好設定 → 雲端分享，約 5 分鐘完成設定，內建「測試連線」和「重設設定」
+- **專案零成本** — 檔案歸你，儲存空間歸你，帳單也歸你（R2 提供 10 GB 免費額度 + 免輸出流量費）
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能擷取 HUD" width="720"><br>
@@ -147,8 +169,13 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 </p>
 
 <p align="center">
-  <img src=".github/assets/ocr.png" alt="OCR 視窗中的原圖、可編輯文字與 QR Code 連結" width="720"><br>
-  <em>在本機辨識文字與 QR Code，對照原圖修改後再拷貝</em>
+  <img src=".github/assets/ocr.jpg" alt="OCR 文字辨識" width="720"><br>
+  <em>本機 OCR 與 QR Code 辨識：框選任意螢幕區域即可直接拷貝文字</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/quick-access.jpg" alt="Quick Access 快速存取浮動視窗" width="720"><br>
+  <em>快速存取浮動預覽：一鍵拷貝、儲存、標註、OCR、釘選，或直接拖到任何 App</em>
 </p>
 
 <p align="center">
@@ -156,9 +183,14 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
   <em>釘選到螢幕（Pin to Screen）：置頂的參考浮動視窗，支援點按穿透的鎖定模式</em>
 </p>
 
+<p align="center">
+  <img src=".github/assets/recording-editor.jpg" alt="內建非破壞式錄影後製編輯器" width="720"><br>
+  <em>加分項目：內建錄影與非破壞式四軌影片編輯器（剪輯 / 縮放 / 模糊 / 變速 / 音訊 / 字幕）</em>
+</p>
+
 ## 功能比較
 
-| | CleanShot X | Shottr | [Cap (cap.so)](https://cap.so) | **Capso** |
+| | CleanShot X | Shottr | Cap (cap.so) | **Capso** |
 |---|---|---|---|---|
 | 截圖與捲動長圖 | 完整 | 完整 | 基本 | **完整** |
 | All-in-One HUD 與 13×13 放大鏡 | 有 | 僅放大鏡 | 無 | **完整** |
@@ -166,13 +198,11 @@ Capso 是我們送給 macOS 社群的禮物，也希望它能成為現代 Swift 
 | 裝置端自動遮蔽與 QR Code OCR | 手動 | OCR + QR Code | 無 | **有（裝置端 Apple Vision）** |
 | 釘選到螢幕與截圖美化 | 有 | 僅釘選 | 僅美化 | **完整** |
 | 內建錄影 | 影片 + GIF | 無 | 影片 + GIF | **影片 + GIF** |
-| 非破壞式錄影後製編輯器 | 基本修剪 | 無 | 有 | **無** |
-| 獨立攝影機軌道 | 僅疊加層 | 無 | 有 | **僅疊加層** |
-| 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6）** |
+| 非破壞式錄影後製編輯器 | 基本修剪 | 無 | 有 | **完整（動態模糊 / 縮放 / 變速 / 字幕）** |
+| 獨立攝影機軌道 | 僅疊加層 | 無 | 有 | **有（縮放時自動縮小）** |
+| 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6 + Metal）** |
 | 開源 | 否 | 否 | 部分 | **是（MIT）** |
 | 價格 | $29 | $8 | $58 | **免費** |
-
-Capso 是獨立專案，與 [Cap (cap.so)](https://cap.so) 沒有任何關聯。
 
 ---
 
@@ -203,7 +233,7 @@ xcodebuild -project Capso.xcodeproj -scheme Capso -configuration Release build
 
 ## 架構
 
-Capso 採用模組化的 SPM 架構。App 本身是一層很薄的 SwiftUI + AppKit 外殼。8 個本機套件中，7 個供 App 使用，另一個提供測試輔助工具。
+Capso 採用模組化的 SPM 架構。App 本身是一層很薄的 SwiftUI + AppKit 外殼，核心功能分布在 12 個獨立套件中。
 
 ```
 Capso/
@@ -212,20 +242,26 @@ Capso/
 │   ├── MenuBar/             # 選單列
 │   ├── Capture/             # 截圖、All-in-One HUD、釘選到螢幕
 │   ├── Recording/           # 錄影
+│   ├── Editor/              # 錄影編輯器、時間軸、預覽、匯出 UI
 │   ├── Camera/              # 攝影機子母畫面
 │   ├── AnnotationEditor/    # 標註編輯器、原地標註 + 美化
 │   ├── OCR/                 # 文字辨識
 │   ├── Translation/         # 截圖翻譯流程與結果卡片
-│   ├── QuickAccess/         # 快速存取浮動視窗與截圖歷史記錄
+│   ├── History/             # 截圖歷史記錄視窗
+│   ├── QuickAccess/         # 快速存取浮動視窗
 │   └── Preferences/         # 設定
 ├── Packages/
 │   ├── SharedKit/           # 設定、權限、工具類別
 │   ├── CaptureKit/          # ScreenCaptureKit 封裝
-│   ├── RecordingKit/        # 錄影引擎、標示點按與 MP4/GIF 直接匯出
+│   ├── RecordingKit/        # 錄影引擎
 │   ├── CameraKit/           # AVFoundation 攝影機
 │   ├── AnnotationKit/       # 繪圖／標註系統
 │   ├── OCRKit/              # Vision 框架 OCR
-│   ├── CapsoTestSupport/    # 共用測試輔助工具
+│   ├── ExportKit/           # 影片/GIF 匯出 + 錄影編輯器合成匯出
+│   ├── EffectsKit/          # 游標遙測、點按醒目標示、特效
+│   ├── EditorKit/           # 錄影編輯器模型、合成器、縮放/游標邏輯
+│   ├── HistoryKit/          # 持續保存的截圖/錄影歷史記錄
+│   ├── ShareKit/            # 雲端分享目的地與上傳
 │   └── TranslationKit/      # 以 OCR 為基礎的翻譯服務模型
 └── project.yml              # XcodeGen 專案定義
 ```
@@ -244,9 +280,10 @@ swift test --package-path Packages/AnnotationKit
 
 ## 開發藍圖
 
-- 圖片疊加等更多標註工具
+- 尺規、圖片疊加等更多標註工具
 - 文字標註支援 Emoji 和自訂字體
 - Raycast / Apple 捷徑整合
+- 支援更多 S3 相容的雲端儲存服務（例如 Backblaze B2）
 
 前往 [Issues](https://github.com/lzhgus/Capso/issues) 了解目前進度，或到 [GitHub Releases](https://github.com/lzhgus/Capso/releases) 查看版本記錄。非常歡迎 PR 和建議！
 
@@ -305,5 +342,5 @@ Capso 採用 [MIT 授權條款](LICENSE)。
 </p>
 
 <p align="center">
-  <sub>作者的其他 Mac App： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/zh/">拾光 Shiguang</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>作者的其他 Mac App： <a href="https://www.awesomemacapp.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/zh/">拾光 Shiguang</a> · <a href="https://www.awesomemacapp.com/app/daydreamer">Daydreamer</a> · <a href="https://macward.lzhgus.com/zh/">MacWard</a> · <a href="https://www.awesomemacapp.com/">Awesome Mac App</a></sub>
 </p>

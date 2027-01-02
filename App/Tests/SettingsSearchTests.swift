@@ -1,305 +1,356 @@
 import AppKit
-import SharedKit
+import KeyboardShortcuts
 import SwiftUI
-import Synchronization
 import XCTest
 @testable import Capso
 
-@MainActor
 final class SettingsSearchTests: XCTestCase {
-    private func model(offline: Bool = false, managed: Bool = false) throws -> PreferencesViewModel {
-        let suite = "SettingsSearchTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
-        return PreferencesViewModel(
-            settings: AppSettings(defaults: defaults),
-            permissionManager: PermissionManager(),
-            networkPolicy: NetworkPolicy(isOffline: offline, isManaged: managed)
-        )
+    private func labels(_ query: String) -> [String] {
+        SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).map(\.label)
     }
 
-    func testLongCaptureAliasesTargetTheAdvancedRecorderInEveryLanguage() throws {
-        let viewModel = try model()
-        let aliases = [
-            "滚动", "滚动截图", "长截图", "长截屏", "长图", "長截圖", "長截屏", "長圖",
-            "gundong", "long screenshot", "full page", "capture scrolling", " sCrÓll\nCUSTOMIZABLE ", "ＳＣＲＯＬＬ",
-        ]
-        for code in InterfaceLanguage.options.map(\.code) {
-            let bundle = try XCTUnwrap(Bundle.main.url(forResource: code, withExtension: "lproj").flatMap(Bundle.init(url:)))
-            func localized(_ key: String) -> String { bundle.localizedString(forKey: key, value: nil, table: nil) }
-            let localizedName = localized("Scrolling Capture")
-            for query in aliases + [localizedName, localized("Shortcuts") + " SCROLL"] {
-                let results = SettingsSearch.matches(query, viewModel: viewModel, updateManager: nil, localize: localized)
-                XCTAssertEqual(results.first?.id, .shortcut("captureScrolling"), "\(code) \(query)")
-                XCTAssertEqual(results.first?.tab, .shortcuts)
-                XCTAssertEqual(results.first?.group, "Advanced Shortcuts")
+    func testInterfaceLanguageInEnglishAndChinese() {
+        for query in ["language", "语言", "語言"] {
+            XCTAssertEqual(labels(query).first, "Interface Language", query)
+        }
+    }
+
+    func testScrollingCaptureInChineseAndEnglish() throws {
+        let path = try XCTUnwrap(Bundle.main.path(forResource: "zh-Hans", ofType: "lproj"))
+        let chinese = try XCTUnwrap(Bundle(path: path))
+        for query in ["滚动", "  ScRoLL  ", "滚动  shortcuts", "快捷键\tSCROLL"] {
+            let results = SettingsSearch.matches(query, includeUpdates: true) {
+                chinese.localizedString(forKey: $0, value: nil, table: nil)
             }
-            let subtitles = SettingsSearch.matches(
-                localized("Subtitle Capture"), viewModel: viewModel, updateManager: nil, localize: localized
-            )
-            XCTAssertEqual(subtitles.first?.id, .shortcut("captureSubtitles"), code)
-            let language = SettingsSearch.matches(
-                localized("Interface Language"), viewModel: viewModel, updateManager: nil, localize: localized
-            )
-            XCTAssertEqual(language.first?.id, .item(.interfaceLanguage), code)
+            XCTAssertEqual(results.first?.tab, .shortcuts, query)
+            XCTAssertEqual(results.first?.label, "Scrolling Capture", query)
         }
     }
 
-    func testQueriesMatchLabelsBeforeDescriptionsAndCombineOriginalAndLocalizedTerms() throws {
-        let viewModel = try model()
-        func results(_ query: String) -> [SettingsSearch.Entry] {
-            SettingsSearch.matches(query, viewModel: viewModel, updateManager: nil) {
-                ["Launch at Login": "登录时启动", "Selection Snapping": "选择吸附", "Shortcuts": "快捷键"][$0] ?? $0
+    func testScrollingCaptureAliasesInEnglish() {
+        for query in ["滚动", "滚动截图", "长截图", "长图", "長截圖", "長圖", "gundong", "scroll", "long screenshot", "full page"] {
+            XCTAssertEqual(labels(query).first, "Scrolling Capture", query)
+        }
+    }
+
+    func testLongScreenshotOpensScrollingAndFullSubtitleNamesStillOpenSubtitles() throws {
+        for language in Bundle.main.localizations {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            func first(_ query: String) -> SettingsSearch.Entry? {
+                SettingsSearch.matches(query, includeUpdates: true) {
+                    bundle.localizedString(forKey: $0, value: nil, table: nil)
+                }.first
+            }
+            for query in ["长截图", "長截圖", "长截屏", "長截屏", "ＳＣＲＯＬＬ"] {
+                let entry = first(query)
+                XCTAssertEqual(entry?.tab, .shortcuts)
+                XCTAssertEqual(entry?.group, "Advanced Shortcuts")
+                XCTAssertEqual(entry?.label, "Scrolling Capture", "\(language) \(query)")
+            }
+            for query in ["字幕长截图", "字幕長截圖", bundle.localizedString(forKey: "Subtitle Capture", value: nil, table: nil)] {
+                XCTAssertEqual(first(query)?.label, "Subtitle Capture", "\(language) \(query)")
             }
         }
-        XCTAssertEqual(results("  登录  general  log in ").first?.id, .item(.launchAtLogin))
-        XCTAssertEqual(results("吸附   option").first?.id, .item(.selectionSnapping))
-        XCTAssertEqual(results("快捷键\tSCROLL").first?.id, .shortcut("captureScrolling"))
-        XCTAssertEqual(results("capture   area").first?.id, .shortcut("captureArea"))
-        XCTAssertEqual(results("preview   delivery").first?.tab, .delivery)
-        let captures = results("capture").map(\.label)
-        XCTAssertLessThan(try XCTUnwrap(captures.firstIndex(of: "Capture Area")),
-                          try XCTUnwrap(captures.firstIndex(of: "Scrolling Capture")))
-        XCTAssertLessThan(try XCTUnwrap(captures.firstIndex(of: "Scrolling Capture")),
-                          try XCTUnwrap(captures.firstIndex(of: "Show Preview")))
-        for query in ["", " \n\t", "no-such-setting-123", "scroll microphone", "Cloud Share", "upload bucket",
-                      "proxy", "save to history", "screenshot history", "open editor after recording", "MacWard"] {
-            XCTAssertTrue(results(query).isEmpty, query)
+    }
+
+    func testOptionNamesLeadToSettingsThatAreAvailable() {
+        func first(_ query: String, timestamp: Bool = false, offline: Bool = false) -> String? {
+            SettingsSearch.matches(
+                query, includeUpdates: true, timestampEnabled: timestamp, offlineMode: offline, localize: { $0 }
+            ).first?.label
+        }
+        for query in ["H.265", "H.264", "HEVC"] {
+            XCTAssertEqual(first(query), "Video Codec", query)
+        }
+        for query in ["DeepL", "DeepSeek", "Google Cloud", "OpenRouter", "Custom Endpoint", "自定义端点", "自訂端點"] {
+            XCTAssertEqual(first(query), "Provider", query)
+            XCTAssertNil(first(query, offline: true), query)
+        }
+        XCTAssertEqual(first("Apple Translation", offline: true), "Provider")
+        for query in ["ISO 8601", "timestamp top right"] {
+            XCTAssertNil(first(query))
+            XCTAssertEqual(first(query, timestamp: true), "Add Timestamp")
         }
     }
 
-    func testEveryResultHasAUniqueTargetIncludingMatchingPresetsAndRepeatedLabels() throws {
-        let viewModel = try model()
-        viewModel.capturePresetsEnabled = true
-        let duplicate = CapturePreset.aspectRatio(width: 16, height: 9, name: "User 100%")
-        viewModel.customCapturePresets = [duplicate, duplicate]
-        let entries = SettingsSearch.entries(viewModel: viewModel, updateManager: nil)
-        XCTAssertEqual(Set(entries.map(\.id)).count, entries.count)
-        XCTAssertEqual(Set(entries.map(\.tab)), Set(PreferencesTab.allCases))
-        XCTAssertEqual(Set(entries.filter { $0.label == "Show Cursor" }.map(\.tab)), [.screenshots, .recording])
-        let custom = SettingsSearch.matches("User 100%", viewModel: viewModel, updateManager: nil)
-        XCTAssertEqual(custom.count, 2)
-        XCTAssertEqual(Set(custom.map(\.id)).count, 2)
-        XCTAssertTrue(custom.allSatisfy(\.verbatim))
-        XCTAssertEqual(entries.compactMap { entry -> PermissionKind? in
-            if case .permission(let kind) = entry.id { return kind }
-            return nil
-        }, PermissionSettingsView.canonicalOrder)
-        XCTAssertEqual(entries.filter { if case .shortcut = $0.id { true } else { false } }.count, 21)
-        XCTAssertTrue(entries.contains { $0.id == .item(.quickScreenshot) })
-        XCTAssertTrue(entries.contains { $0.id == .item(.showMenuBarIcon) })
-        XCTAssertTrue(entries.contains { $0.id == .item(.selectionSnapping) })
-    }
-
-    func testRepeatedQueryTracksLanguagePresetContentAndConditionalRows() throws {
-        let vm = try model()
-        let cache = SettingsSearch.MatchCache()
-        func results(_ query: String, locale: String = "en") -> [SettingsSearch.Target] {
-            SettingsSearch.matches(query, viewModel: vm, updateManager: nil, cache: cache,
-                                   locale: Locale(identifier: locale)) { key in
-                key == "Launch at Login" && locale == "zh-Hans" ? "登录时启动" : key
-            }.map(\.id)
-        }
-        XCTAssertTrue(results("登录时启动").isEmpty)
-        XCTAssertEqual(results("登录时启动", locale: "zh-Hans"), [.item(.launchAtLogin)])
-        XCTAssertTrue(results("登录时启动").isEmpty)
-
-        let preset = CapturePreset.fixedSize(width: 800, height: 600, name: "Demo 100%")
-        vm.capturePresetsEnabled = true
-        vm.customCapturePresets = [preset]
-        XCTAssertEqual(results("Demo 100%"), [.customPreset(0, preset)])
-        vm.customCapturePresets = [.fixedSize(width: 800, height: 600, name: "Renamed")]
-        XCTAssertTrue(results("Demo 100%").isEmpty)
-        vm.customCapturePresets.append(preset)
-        XCTAssertEqual(results("Demo 100%"), [.customPreset(1, preset)])
-        vm.capturePresetsEnabled = false
-        XCTAssertTrue(results("Demo 100%").isEmpty)
-
-        for enabled in [false, true, false] {
-            vm.screenshotTimestampEnabled = enabled
-            XCTAssertEqual(results("Timestamp Position").contains(.item(.screenshotTimestampPosition)), enabled)
+    func testQuickScreenshotAliasesOpenScreenshotSettings() {
+        for query in ["快速截图", "快速截圖", "quick screenshot", "quick capture"] {
+            let entry = SettingsSearch.matches(query, includeUpdates: true, localize: { $0 }).first
+            XCTAssertEqual(entry?.label, "Quick Screenshot", query)
+            XCTAssertEqual(entry?.tab, .screenshots, query)
         }
     }
 
-    func testConditionalRowsFollowTheActualSettingsState() throws {
-        let vm = try model()
-        func has(_ item: SettingsItem) -> Bool {
-            SettingsSearch.entries(viewModel: vm, updateManager: nil).contains { $0.id == .item(item) }
-        }
-        vm.screenshotClipboardContent = .image
-        XCTAssertTrue(has(.screenshotClipboardFormat))
-        vm.screenshotClipboardContent = .filePath
-        XCTAssertFalse(has(.screenshotClipboardFormat))
-        vm.screenshotOutputFormat = .png
-        XCTAssertFalse(has(.screenshotOutputQualityPercent))
-        vm.screenshotOutputFormat = .jpeg
-        XCTAssertTrue(has(.screenshotOutputQualityPercent))
-        for enabled in [true, false] {
-            vm.screenshotTimestampEnabled = enabled
-            vm.capturePresetsEnabled = enabled
-            vm.quickAccessAutoClose = enabled
-            vm.showMenuBarIcon = enabled
-            for item in [SettingsItem.screenshotTimestampPosition, .screenshotTimestampFormat,
-                         .screenshotTimestampColorHex, .screenshotTimestampFontSize, .addCapturePreset,
-                         .quickAccessAutoCloseInterval, .menuBarItems, .menuBarLeftClickAction, .menuBarRightClickAction] {
-                XCTAssertEqual(has(item), enabled, "\(item)")
-            }
-            XCTAssertTrue(has(.capturePresetsEnabled))
-            XCTAssertTrue(has(.quickAccessAutoClose))
-            XCTAssertTrue(has(.showMenuBarIcon))
+    func testSelectionSnappingAliases() {
+        for query in ["选区吸附", "吸附", "對齊", "snap", "screen windows content"] {
+            XCTAssertEqual(labels(query).first, "Selection Snapping", query)
         }
     }
 
-    func testConditionalActionsAndPickerValuesRevealOnlyAvailableControls() throws {
-        let vm = try model()
-        func target(_ query: String) -> SettingsSearch.Target? {
-            SettingsSearch.matches(query, viewModel: vm, updateManager: nil).first?.id
+    func testSubtitleCaptureAndAppendAliases() {
+        for query in ["字幕长截图", "影片字幕", "zimu", "video subtitles", "subtitle capture"] {
+            XCTAssertEqual(labels(query).first, "Subtitle Capture", query)
         }
-        vm.offlineMode = false
-        XCTAssertNil(target("Relaunch"))
-        vm.offlineMode = true
-        XCTAssertEqual(target("Relaunch"), .item(.offlineRelaunch))
-        vm.offlineMode = false
-        XCTAssertNil(target("Relaunch"))
-        vm.screenshotTimestampEnabled = false
-        XCTAssertNil(target("ISO 8601"))
-        vm.screenshotTimestampEnabled = true
-        XCTAssertEqual(target("ISO 8601"), .item(.screenshotTimestampFormat))
-        XCTAssertEqual(target("timestamp top right"), .item(.screenshotTimestampPosition))
-        XCTAssertEqual(target("Save Directly"), .item(.recordingCompletion))
-        vm.showMenuBarIcon = true
-        XCTAssertEqual(target("left click preferences"), .item(.menuBarLeftClickAction))
-        vm.showMenuBarIcon = false
-        XCTAssertNil(target("left click preferences"))
-    }
-
-    func testTranslationAvailabilityDoesNotExposeInactiveFieldsOrConnectionData() throws {
-        let vm = try model()
-        for provider in TranslationProviderKind.allCases {
-            vm.translationProvider = provider
-            vm.translationProviderEndpoint = "https://synthetic.invalid/private-field-marker"
-            vm.translationProviderModel = "private-field-marker"
-            let ids = Set(SettingsSearch.entries(viewModel: vm, updateManager: nil).map(\.id))
-            XCTAssertEqual(ids.contains(.item(.translationAPIKey)), provider.requiresAPIKey)
-            XCTAssertEqual(ids.contains(.item(.testProviderConnection)), provider.requiresAPIKey)
-            XCTAssertEqual(ids.contains(.item(.translationProviderModel)), provider.requiresAPIKey && provider.supportsModel)
-            XCTAssertEqual(ids.contains(.item(.translationProviderEndpoint)), provider.requiresAPIKey && provider.supportsEndpoint)
-            XCTAssertTrue(SettingsSearch.matches("private-field-marker", viewModel: vm, updateManager: nil).isEmpty)
-        }
-        let offline = try model(offline: true, managed: true)
-        offline.translationProvider = .custom
-        let entries = SettingsSearch.entries(viewModel: offline, updateManager: nil)
-        let ids = Set(entries.map(\.id))
-        XCTAssertTrue(ids.contains(.item(.translationTargetLanguage)))
-        XCTAssertTrue(ids.contains(.item(.ocrKeepLineBreaks)))
-        for item in [SettingsItem.offlineMode, .translationProvider, .translationAPIKey, .testProviderConnection,
-                     .translationProviderModel, .translationProviderEndpoint] {
-            XCTAssertFalse(ids.contains(.item(item)))
+        for query in ["追加字幕", "加入字幕", "append subtitle"] {
+            XCTAssertEqual(labels(query).first, "Append Subtitle", query)
         }
     }
 
-    func testPermissionResultsFollowKnownStatusesBeforeVisitingThePage() throws {
-        let suite = "SettingsSearchTests.permissions.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let camera = Mutex<PermissionAuthorizationStatus>(.authorized)
-        let manager = PermissionManager(client: PermissionSystemClient(
-            cameraStatus: { camera.withLock { $0 } },
-            requestCamera: { XCTFail("Search requested camera access"); return false },
-            microphoneStatus: { .notDetermined },
-            requestMicrophone: { XCTFail("Search requested microphone access"); return false },
-            openSettingsURL: { _ in XCTFail("Search opened System Settings") }
+    func testTermsCanSpanFieldsAndIgnoreDiacritics() {
+        XCTAssertEqual(labels("  sCrÓll\nCUSTOMIZABLE "), ["Scrolling Capture"])
+        XCTAssertEqual(labels("startup general log in"), ["Launch at Login"])
+        XCTAssertEqual(labels("timestamp font size"), ["Add Timestamp"])
+        XCTAssertEqual(labels("jpeg quality export"), ["Screenshot Format"])
+        XCTAssertEqual(labels("translation api key"), ["Provider"])
+        XCTAssertEqual(labels("upload bucket"), ["Cloud Share"])
+        XCTAssertTrue(labels("scroll microphone").isEmpty)
+    }
+
+    func testLabelPrefixThenSubstringThenOtherFieldsInIndexOrder() throws {
+        XCTAssertEqual(labels("capture   area").first, "Capture Area")
+        let matches = labels("capture")
+        XCTAssertEqual(Array(matches.prefix(3)), ["Capture Window Shadow", "Capture Presets", "Capture Area"])
+        let substring = try XCTUnwrap(matches.firstIndex(of: "Scrolling Capture"))
+        let other = try XCTUnwrap(matches.firstIndex(of: "Show Preview"))
+        XCTAssertLessThan(substring, other)
+        XCTAssertLessThan(try XCTUnwrap(matches.firstIndex(of: "Capture Previous Area")), substring)
+    }
+
+    func testEmptyAndUnmatchedQueries() {
+        for query in ["", " \t\n ", "xyznonexistent"] {
+            XCTAssertTrue(labels(query).isEmpty)
+        }
+    }
+
+    @MainActor
+    func testCommandKFocusAndRecorderPriority() throws {
+        // The test host may be inactive. Exercise both key states without activating it.
+        final class TestWindow: NSWindow {
+            var simulatedKey = false
+            override var isKeyWindow: Bool { simulatedKey }
+        }
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 100),
+                                styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        var focused = false
+        let host = NSHostingView(rootView: SettingsSearchField(
+            query: "scroll", isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            search: { _ in }, move: { _ in }, submit: {}
         ))
-        let vm = PreferencesViewModel(settings: AppSettings(defaults: defaults), permissionManager: manager)
-        func has(_ query: String, _ kind: PermissionKind) -> Bool {
-            SettingsSearch.matches(query, viewModel: vm, updateManager: nil).contains { $0.id == .permission(kind) }
+        host.frame = NSRect(x: 0, y: 65, width: 280, height: 24)
+        let other = NSTextField(frame: NSRect(x: 0, y: 35, width: 280, height: 24))
+        let recorder = KeyboardShortcuts.RecorderCocoa(shortcut: nil)
+        recorder.conflictPolicy = .allowAll
+        window.contentView?.addSubview(host)
+        window.contentView?.addSubview(other)
+        window.contentView?.addSubview(recorder)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        func key(_ flags: NSEvent.ModifierFlags, ignoringModifiers: String = "k") throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: flags.contains(.capsLock) ? "K" : "k",
+                charactersIgnoringModifiers: ignoringModifiers, isARepeat: false, keyCode: 40
+            ))
         }
-        XCTAssertTrue(has("Screen Recording", .screenRecording))
-        XCTAssertFalse(has("Screen Recording Needs Access", .screenRecording))
-        XCTAssertFalse(has("Camera Request", .camera))
-        manager.checkCameraPermission()
-        manager.checkMicrophonePermission()
-        XCTAssertTrue(has("Camera Allowed", .camera))
-        XCTAssertTrue(has("Camera Open Settings", .camera))
-        XCTAssertTrue(has("Microphone Request", .microphone))
-        for status in [PermissionAuthorizationStatus.denied, .restricted, .notDetermined, .authorized] {
-            camera.withLock { $0 = status }
-            manager.checkCameraPermission()
-            XCTAssertEqual(vm.permissionStatus(for: .camera), status)
-            XCTAssertEqual(has("Camera Request", .camera), status == .notDetermined)
-            XCTAssertEqual(has("Camera Allowed", .camera), status == .authorized)
-            XCTAssertEqual(has("Camera Open Settings", .camera), status != .notDetermined)
+
+        XCTAssertFalse(host.performKeyEquivalent(with: try key(.command)))
+        window.simulatedKey = true
+        XCTAssertTrue(window.makeFirstResponder(other))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key([])))
+        XCTAssertFalse(window.performKeyEquivalent(with: try key([.shift, .command])))
+        XCTAssertFalse(focused)
+        for event in try [key(.command, ignoringModifiers: "л"), key([.command, .capsLock]), key(.command)] {
+            XCTAssertTrue(window.makeFirstResponder(other))
+            XCTAssertFalse(focused)
+            XCTAssertTrue(window.performKeyEquivalent(with: event))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            XCTAssertTrue(focused)
+            XCTAssertEqual(editor.string, "scroll")
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
         }
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        XCTAssertTrue(window.performKeyEquivalent(with: try key(.command)))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 6))
+
+        XCTAssertTrue(window.makeFirstResponder(recorder))
+        XCTAssertFalse(focused)
+        NSApp.sendEvent(try key(.command))
+        XCTAssertEqual(recorder.shortcut, KeyboardShortcuts.Shortcut(.k, modifiers: .command))
+        XCTAssertFalse(focused)
     }
 
-    func testSearchReadsTheLegacyConnectionSummaryWithoutMigratingOrLeakingFields() throws {
-        let suite = "SettingsSearchTests.connection.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(TranslationProviderKind.openAICompatible.rawValue, forKey: "translationProvider")
-        defaults.set("https://private-host.invalid/private-path", forKey: "translationProviderEndpoint")
-        defaults.set("private-model", forKey: "translationProviderModel")
-        let vm = PreferencesViewModel(
-            settings: AppSettings(defaults: defaults), permissionManager: PermissionManager(),
-            networkPolicy: NetworkPolicy(isOffline: false)
+    @MainActor
+    func testEmptyReturnKeepsFocusUntilEditingActuallyEnds() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 180, height: 30),
+                              styleMask: .titled, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var focused = false
+        let host = NSHostingView(rootView: SettingsSearchField(
+            query: "", isFocused: Binding(get: { focused }, set: { focused = $0 }),
+            search: { _ in }, move: { _ in }, submit: { XCTFail("Empty query submitted") }
+        ))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func searchField(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField { return field }
+            return view.subviews.compactMap { searchField(in: $0) }.first
+        }
+        let field = try XCTUnwrap(searchField(in: host))
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        XCTAssertTrue(focused)
+        editor.insertNewline(nil)
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertTrue(focused)
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertNil(field.currentEditor())
+        XCTAssertFalse(focused)
+    }
+
+    @MainActor
+    func testMarkedTextKeepsNavigationCommandsInInputMethod() {
+        var actions: [String] = []
+        let field = SettingsSearchField(
+            query: "gun", isFocused: .constant(false), search: { actions.append($0) },
+            move: { actions.append(String($0)) }, submit: { actions.append("submit") }
         )
-        let before = try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary
-        XCTAssertEqual(SettingsSearch.matches("scroll", viewModel: vm, updateManager: nil).first?.id,
-                       .shortcut("captureScrolling"))
-        for query in ["private-host", "private-path", "private-model"] {
-            XCTAssertTrue(SettingsSearch.matches(query, viewModel: vm, updateManager: nil).isEmpty)
+        let coordinator = field.makeCoordinator()
+        let control = NSTextField()
+        let editor = NSTextView()
+        let commands = [
+            #selector(NSResponder.moveUp(_:)), #selector(NSResponder.moveDown(_:)),
+            #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)),
+        ]
+        editor.setMarkedText("gun", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        for command in commands {
+            XCTAssertFalse(coordinator.control(control, textView: editor, doCommandBy: command))
         }
-        let results = SettingsSearch.matches("Configured endpoint · Streaming", viewModel: vm, updateManager: nil)
-        XCTAssertEqual(results.first?.id, .item(.translationProvider))
-        XCTAssertEqual(try XCTUnwrap(defaults.persistentDomain(forName: suite)) as NSDictionary, before)
-        XCTAssertEqual(vm.translationProviderEndpoint, "https://private-host.invalid/private-path")
-        XCTAssertEqual(vm.translationProviderModel, "private-model")
-        XCTAssertTrue(defaults.bool(forKey: "translationProviderSettingsMigrated"))
-        vm.translationProviderEndpoint = ""
-        XCTAssertEqual(vm.translationConnectionSummary, "Cloud API · Streaming")
+        XCTAssertTrue(actions.isEmpty)
+        editor.unmarkText()
+        for command in commands {
+            XCTAssertTrue(coordinator.control(control, textView: editor, doCommandBy: command))
+        }
+        XCTAssertEqual(actions, ["-1", "1", "submit", ""])
     }
 
-    func testTranslationProviderMatchesSourceAndLocalizedPickerOptions() throws {
-        let vm = try model()
-        for code in InterfaceLanguage.options.map(\.code) {
-            let bundle = try XCTUnwrap(Bundle.main.url(forResource: code, withExtension: "lproj").flatMap(Bundle.init(url:)))
-            func localized(_ key: String) -> String { bundle.localizedString(forKey: key, value: nil, table: nil) }
-            for key in ["Apple Translation", "Custom Endpoint"] {
-                for query in [key, localized(key)] {
-                    let matches = SettingsSearch.matches(query, viewModel: vm, updateManager: nil, localize: localized)
-                    XCTAssertTrue(matches.contains { $0.id == .item(.translationProvider) }, "\(code) \(query)")
+    func testAgentSearch() {
+        XCTAssertEqual(labels("MCP Codex"), ["Codex"])
+        XCTAssertEqual(labels("MCP Cursor"), ["Grok Build (Cursor)"])
+        XCTAssertEqual(labels("Grok"), ["Grok Build (Cursor)"])
+        XCTAssertEqual(labels("AI Agents credentials"), ["Hide Credentials"])
+        XCTAssertEqual(labels("agent signer"), ["Approved Agents"])
+        XCTAssertTrue(labels("copy configuration").contains("Other Clients"))
+    }
+
+    func testUpdatesRequireManager() {
+        XCTAssertEqual(labels("check frequency"), ["Check Frequency"])
+        XCTAssertTrue(SettingsSearch.matches("check frequency", includeUpdates: false).isEmpty)
+        XCTAssertFalse(SettingsSearch.matches("updates", includeUpdates: false).contains { $0.group == "Updates" })
+    }
+
+    func testCloudShareSetupRemainsSearchableWithoutTheUploadShortcut() {
+        XCTAssertTrue(labels("cloud").contains("Cloud Share"))
+        XCTAssertFalse(labels("cloud").contains("Capture and Share to Cloud"))
+        let configured = SettingsSearch.matches("cloud", includeUpdates: true, sharingAvailable: true)
+        XCTAssertTrue(configured.contains { $0.tab == .shortcuts && $0.label == "Capture and Share to Cloud" })
+    }
+
+    func testSmartAndAdvancedShortcutDestinations() {
+        XCTAssertEqual(labels("All-in-One").first, "Smart Screenshot")
+        XCTAssertEqual(labels("Record Area").first, "Smart Recording")
+        XCTAssertEqual(labels("Use Two Shortcuts"), ["Smart Screenshot", "Smart Recording"])
+        XCTAssertTrue(labels("advanced subtitle").contains("Append Subtitle"))
+        XCTAssertEqual(SettingsSearch.matches("capture area", includeUpdates: true).first?.group, "Advanced Shortcuts")
+    }
+
+    func testUniqueDestinations() {
+        let keys = SettingsSearch.index.map { [$0.tab.rawValue, $0.group, $0.label] }
+        XCTAssertEqual(keys.count, Set(keys).count)
+        XCTAssertEqual(
+            SettingsSearch.index.filter { $0.group == "Capture Shortcuts" || $0.group == "Advanced Shortcuts" }.count,
+            KeyboardShortcuts.Name.allCapso.count
+        )
+    }
+
+    func testLocalizedDestinationsAreUnique() throws {
+        for language in Bundle.main.localizations {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(path: path))
+            var seen = Set<[String]>()
+            for entry in SettingsSearch.index {
+                let group = bundle.localizedString(forKey: entry.group, value: nil, table: nil)
+                let label = bundle.localizedString(forKey: entry.label, value: nil, table: nil)
+                let key = [entry.tab.rawValue, group, label]
+                XCTAssertTrue(seen.insert(key).inserted, "\(language): \(key)")
+            }
+        }
+    }
+
+    func testIndexMatchesPreferencesSources() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Preferences")
+        let tabs: [String: PreferencesTab] = [
+            "GeneralSettingsView": .general, "UpdatesSettingsSection": .general, "MoreAppsSection": .general,
+            "PermissionSettingsView": .permissions, "ScreenshotSettingsView": .screenshots,
+            "RecordingSettingsView": .recording, "QuickAccessSettingsView": .quickAccess,
+            "CloudShareSettingsView": .cloudShare, "AgentSettingsView": .agents,
+            "ExportSettingsView": .export,
+            "OCRSettingsView": .ocr, "ShortcutSettingsView": .shortcuts,
+        ]
+        // Conditional rows and the fixed Contextual Shortcuts group use their parent's destination.
+        let excluded: [PreferencesTab: Set<String>] = [
+            .screenshots: ["Clipboard Format", "Position", "Format", "Color", "Font Size"],
+            .export: ["Screenshot Quality"],
+            .ocr: ["API Key", "Endpoint", "Model", "Connection"],
+            .cloudShare: [
+                "Provider", "Public URL Prefix", "Bucket", "Region / Endpoint", "Path Prefix",
+                "Automatically Upload New Captures", "Copy Link When Upload Starts",
+                "Change Provider", "Test Connection", "Reset Configuration",
+            ],
+            .shortcuts: ["Center 1:1 from click"],
+        ]
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+        var found = Set<SettingsSearch.Entry>()
+        let pattern = #/SettingGroup\(\s*title:\s*"([^"]+)"|(?:SettingRow\(\s*label:\s*|shortcutRow\(\s*|permissionRow\(\s*kind:[^,]+,\s*title:\s*)"([^"]+)"/#
+        for case let url as URL in files where url.pathExtension == "swift" {
+            let source = try String(contentsOf: url, encoding: .utf8)
+                .replacing(#/(?s)/\*.*?\*//#, with: "")
+                .replacing(#/(?m)(?:^|\h)//.*$/#, with: "")
+            let tab = tabs[url.deletingPathExtension().lastPathComponent]
+            let entries = SettingsSearch.index.filter { $0.tab == tab }
+            var group = ""
+            for match in source.matches(of: pattern) {
+                if let title = match.output.1 {
+                    group = String(title)
+                    continue
+                }
+                let label = String(try XCTUnwrap(match.output.2))
+                let page = try XCTUnwrap(tab, "Map \(url.lastPathComponent) to a tab")
+                if excluded[page, default: []].contains(label) {
+                    XCTAssertTrue(entries.contains { $0.keywords.contains(label) }, "Missing keyword: \(label)")
+                    continue
+                }
+                let entry = entries.first { !$0.targetsGroup && $0.group == group && $0.label == label }
+                found.insert(try XCTUnwrap(entry, "Missing from index: \(page) / \(group) / \(label)"))
+            }
+            for entry in entries where entry.targetsGroup {
+                let prefix = entry.tab == .cloudShare ? "Text(" : "SettingGroup(title: "
+                if source.contains("\(prefix)\"\(entry.group)\")"),
+                   entry.label == entry.group || source.contains("Text(\"\(entry.label)\")") {
+                    found.insert(entry)
                 }
             }
         }
-    }
-
-    func testVideoCodecKeywordsMatchThePicker() throws {
-        let vm = try model()
-        for (name, codec) in [("H.264", VideoCodec.h264), ("H.265", .hevc)] {
-            let results = SettingsSearch.matches(name, viewModel: vm, updateManager: nil)
-            XCTAssertEqual(results.contains { $0.id == .item(.recordingVideoCodec) },
-                           VideoCodec.availableCases.contains(codec), name)
+        for entry in SettingsSearch.index {
+            XCTAssertTrue(found.contains(entry), "Stale destination: \(entry)")
         }
-    }
-
-    func testUpdateRowsRequireAnEnabledUpdaterAndEffectiveOnlinePolicy() throws {
-        let online = try model()
-        let offline = try model(offline: true)
-        let updater = FakeSoftwareUpdater()
-        let manager = UpdateManager(updater: updater, isOffline: false)
-        func updateIDs(_ model: PreferencesViewModel, _ manager: UpdateManager?) -> Set<SettingsSearch.Target> {
-            Set(SettingsSearch.entries(viewModel: model, updateManager: manager).filter { $0.group == "Updates" }.map(\.id))
-        }
-        XCTAssertTrue(updateIDs(online, nil).isEmpty)
-        XCTAssertTrue(updateIDs(offline, manager).isEmpty)
-        XCTAssertTrue(updateIDs(online, UpdateManager(updater: updater, isOffline: true)).isEmpty)
-        XCTAssertEqual(updateIDs(online, manager).count, 4)
-        manager.automaticallyChecksForUpdates = false
-        XCTAssertEqual(updateIDs(online, manager), [.item(.checkAutomatically), .item(.checkForUpdates)])
-        updater.canCheckForUpdates = false
-        let unavailable = UpdateManager(updater: updater, isOffline: false)
-        XCTAssertEqual(updateIDs(online, unavailable), [.item(.checkAutomatically)])
-        XCTAssertEqual(updater.checkForUpdateInformationCount, 0)
-        XCTAssertEqual(updater.checkForUpdatesCount, 0)
     }
 }

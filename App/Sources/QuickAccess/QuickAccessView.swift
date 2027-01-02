@@ -2,8 +2,8 @@
 import SwiftUI
 import AppKit
 import CaptureKit
-import os
 import SharedKit
+import ShareKit
 
 extension QuickAccessCardSize {
     var thumbnailSize: CGSize {
@@ -22,7 +22,10 @@ extension QuickAccessCardSize {
 struct QuickAccessView: View {
     let cardSize: QuickAccessCardSize
     let thumbnail: NSImage
-    let captureImage: CGImage
+    let captureImage: CGImage?
+    let recording: RecordingCard?
+    let delivery: QuickAccessDelivery
+    let page: QuickAccessPage
     let pixelScale: CGFloat             // pixels per point, written to files as DPI
     let dimensions: String           // e.g. "1920×1080"
     let capturedAt: Date
@@ -31,176 +34,358 @@ struct QuickAccessView: View {
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
     let targetLanguageDisplay: String?  // e.g. "Simplified Chinese"
+    let sharing: @MainActor () -> ShareCoordinator?
+    let onHistory: (() -> Void)?
+    let prepareDragOnAppear: Bool
+    var shareCoordinator: ShareCoordinator? { sharing() }
+    private var showsUpload: Bool { shareCoordinator != nil || uploadHandle.activity != nil }
+    let autoUpload: Bool
+    let uploadHandle: UploadRegistry.Handle
+    /// Called with the public URL string when a cloud upload succeeds.
+    /// Use this to persist the URL to the history entry.
+    let onUploadSucceeded: ((String) -> Void)?
     let onCopy: () -> Void
     let onSave: () -> Void
     let onSaveAs: () -> Void
-    let onRetrySaveAs: () -> Void
     let onAnnotate: () -> Void
     let onOCR: () -> Void
     let onTranslate: () -> Void
     let onPin: () -> Void
     let onPreview: () -> Void
-    var onShowInFinder: (() -> Void)? = nil
     let onDragStarted: () -> Void
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
+    let onActivityEnded: () -> Void
     let onClose: () -> Void
-    var dragFileStore: QuickAccessDragFileStore = .shared
-    let exportID: UUID
-    let preferredFileState: QuickAccessPreferredFileState
+    let onExpand: () -> Void
+    /// The window only shows the top of the card.
+    var isCollapsed = false
 
-    var delivery = CaptureDelivery()
-    var page: CapturePreviewPage?
-    var onFailureDismissed: () -> Void = {}
-    @State private var isCardHovered = false
+    @State private var isHovering = false
+    @State private var hoveredAction: HoverAction?
+    @State private var visualState: PanelUploadState = .idle
+    @State private var didStartAutoUpload = false
+    @State private var preparedDragFile: SavedScreenshotFile?
+    @State private var dragPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
+    @State private var didDropDragFile = false
+    @FocusState private var isFocused: Bool
 
-    private enum HoverAction: Hashable {
-        case copy, save, annotate, pin
+    private typealias DragPreparationResult = Result<SavedScreenshotFile, QuickAccessDragFileStoreError>
+
+    private enum PanelUploadState: Equatable {
+        case idle
+        case succeeded
+        case failed(ShareError)
     }
 
-    private var canShowInFinder: Bool {
-        onShowInFinder != nil && preferredFileState.canShowInFinder && preferredFileState.file?.currentURL != nil
+    private enum HoverAction: Hashable {
+        case copy, save, drag, play, edit, annotate, ocr, translate, pin, upload, linkCopied, overflow
+    }
+
+    private var isRevealed: Bool { (isHovering || isFocused) && !isCollapsed }
+    private var uploadFailure: ShareError? {
+        guard case .failed(let error) = visualState, uploadHandle.activity == nil, shareCoordinator != nil else { return nil }
+        return error
+    }
+    private static let panelCornerRadius: CGFloat = 14
+
+    private var reduceMotion: Bool {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     var body: some View {
-        CaptureResultCard(
-            cardSize: cardSize,
-            delivery: delivery,
-            page: page,
-            onSaveAs: onSaveAs,
-            onRetrySaveAs: onRetrySaveAs,
-            onBack: onFailureDismissed,
-            onHoverChanged: handleCardHoverChanged,
-            onCopy: onCopy,
-            onSave: onSave,
-            onClose: onClose
-        ) {
+        VStack(spacing: 8) {
+            thumbnailFrame
+
+            if cardSize == .default {
+                ZStack {
+                    captionRow.opacity(isRevealed ? 0 : 1)
+                    toolbar.opacity(isRevealed ? 1 : 0).disabled(delivery.busy)
+                }
+                .frame(height: 34)
+            }
+        }
+        .padding(8)
+        .accessibilityHidden(isCollapsed)
+        .frame(width: cardSize.panelSize.width, height: cardSize.panelSize.height)
+        .background(hiddenEscapeButton)
+        .background(
+            .ultraThinMaterial,
+            in: RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
+                .stroke(panelStroke, lineWidth: 0.5)
+        )
+        .overlay(alignment: cardSize == .small && delivery.failure == nil ? .bottomTrailing : .topLeading) {
+            if page.count > 1 && !isCollapsed {
+                pageControls.padding(cardSize == .small && delivery.failure == nil ? 5 : 13)
+            }
+        }
+        .overlay(alignment: .top) {
+            if isCollapsed {
+                collapsedGrabber
+            }
+        }
+        .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
+        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .offset(y: isRevealed ? -2 : 0)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: isRevealed)
+        .onHover { hovering in
+            isHovering = hovering
+            onHoverChanged(hovering)
+        }
+        .onAppear {
+            if prepareDragOnAppear { prepareDragFileIfNeeded() }
+            startAutoUploadIfNeeded()
+        }
+        .onDisappear { cleanupPreparedDragFile() }
+        .onChange(of: uploadHandle.activity != nil) { _, active in
+            if !active { onActivityEnded() }
+        }
+        .onChange(of: uploadFailure != nil) { _, failed in
+            delivery.hasUploadFailure = failed
+            if !failed { onActivityEnded() }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($isFocused)
+        .overlay(alignment: .bottom) {
+            if let err = uploadFailure, !delivery.holdsCard {
+                FailureToast(error: err, compact: cardSize == .small) {
+                    startUpload()  // retry
+                } onDismiss: {
+                    visualState = .idle
+                }
+                .padding(.bottom, cardSize == .small ? 3 : 8)
+            }
+        }
+        .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var pageControls: some View {
+        HStack(spacing: 2) {
+            Button { page.navigate?(page.index - 1) } label: {
+                Image(systemName: "chevron.left").frame(width: 20, height: 19)
+            }
+            .disabled(page.index == 0)
+            .accessibilityLabel(Text("Previous page"))
+            .help("Previous page")
+            Text(verbatim: "\(page.index + 1)/\(page.count)").monospacedDigit()
+            Button { page.navigate?(page.index + 1) } label: {
+                Image(systemName: "chevron.right").frame(width: 20, height: 19)
+            }
+            .disabled(page.index + 1 == page.count)
+            .accessibilityLabel(Text("Next page"))
+            .help("Next page")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .semibold))
+        .padding(.horizontal, 3)
+        .background(.regularMaterial, in: Capsule())
+    }
+
+    private var collapsedGrabber: some View {
+        Button(action: onExpand) {
+            Capsule()
+                .fill(Color.primary.opacity(0.35))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: QuickAccessWindow.collapsedPeekHeight, alignment: .top)
+                .padding(.top, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Click or swipe up to show")
+        .accessibilityLabel(Text("Show screenshot"))
+    }
+
+    private var panelStroke: Color {
+        isRevealed ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)
+    }
+
+    // MARK: - Thumbnail
+
+    private var thumbnailFrame: some View {
+        ZStack(alignment: .topTrailing) {
             Image(nsImage: thumbnail)
                 .resizable()
-                .scaledToFit()
+                .aspectRatio(contentMode: .fill)
                 .frame(width: cardSize.thumbnailSize.width, height: cardSize.thumbnailSize.height)
-                .background(Color.black)
-                .contentShape(Rectangle())
+                .background(Color.black.opacity(0.12))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onTapGesture(count: 2, perform: onPreview)
                 .overlay {
                     if dragError == nil {
                         dragSource(onDoubleClick: onPreview)
                     }
                 }
-                .overlay(alignment: .bottom) {
-                    if isCardHovered && dragError == nil && cardSize == .default {
-                        Capsule()
-                            .fill(Color.white.opacity(0.65))
-                            .frame(width: 28, height: 3)
-                            .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                            .padding(.bottom, 5)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
                 .help(Text(dragError == nil
                     ? "Drag into another app, or double-click to preview"
                     : "Double-click to preview"))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text("Screenshot preview"))
+                .accessibilityLabel(recording == nil ? Text("Screenshot preview") : Text("Recording preview"))
                 .accessibilityHint(Text(dragError == nil
                     ? "Double-click to enlarge preview, or drag it into another app"
                     : "Double-click to enlarge preview"))
                 .accessibilityAction(named: Text("Preview"), onPreview)
-        } caption: {
-            if page?.isVisible ?? true {
-                TimelineView(.periodic(from: capturedAt, by: 15)) { context in
-                    let time = Self.relativeTime(for: capturedAt, now: context.date)
-                    CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
+
+            if let recording, !isRevealed, recording.progress == nil, !delivery.holdsCard {
+                HStack(spacing: 5) {
+                    Image(systemName: "play.fill").font(.system(size: 9))
+                    Text(recording.duration).monospacedDigit()
+                    if cardSize == .small { Text(recording.label) }
                 }
-            } else {
-                let time = Self.relativeTime(for: capturedAt, now: Date())
-                CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.black.opacity(0.62), in: Capsule())
+                .padding(6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .allowsHitTesting(false)
             }
-        } actions: {
-            if cardSize == .small {
+
+            if cardSize == .small && !delivery.holdsCard {
                 compactToolbar
-            } else {
-                toolbar
+                    .opacity(isRevealed ? 1 : 0)
+                    .allowsHitTesting(isRevealed)
+                    .frame(
+                        width: cardSize.thumbnailSize.width,
+                        height: cardSize.thumbnailSize.height,
+                        alignment: .topLeading
+                    )
+            }
+
+            if delivery.holdsCard || recording?.progress != nil {
+                deliveryOverlay
+            }
+
+            if isRevealed && !delivery.busy {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.primary.opacity(0.78))
+                        .frame(width: 24, height: 24)
+                        .background(.regularMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .padding(cardSize == .small ? 3 : 7)
+                .transition(.opacity)
+                .help("Close")
             }
         }
-        .onDisappear {
-            cleanupPreparedDragFile()
-        }
+        .frame(width: cardSize.thumbnailSize.width, height: cardSize.thumbnailSize.height)
     }
 
-    private struct RelativeTimeCacheKey: Hashable, Sendable {
-        let localeID: String
-        let unitKind: UInt8
-        let value: Int
-    }
-
-    private struct RelativeTimeCacheState {
-        let formatter: RelativeDateTimeFormatter
-        var entries: [RelativeTimeCacheKey: String] = [:]
-    }
-
-    private nonisolated static let relativeTimeCache = OSAllocatedUnfairLock<RelativeTimeCacheState>(
-        uncheckedState: {
-            let formatter = RelativeDateTimeFormatter()
-            formatter.unitsStyle = .abbreviated
-            return RelativeTimeCacheState(formatter: formatter)
-        }()
-    )
-
-    static func relativeTime(for date: Date, now: Date) -> String {
-        let elapsed = now.timeIntervalSince(date)
-        guard elapsed >= 15 else { return String(localized: "Just now") }
-
-        let totalSeconds = Int(elapsed)
-        let unitKind: UInt8
-        let bucketValue: Int
-        let quantizedDelta: TimeInterval
-        if totalSeconds < 60 {
-            unitKind = 0
-            bucketValue = totalSeconds
-            quantizedDelta = TimeInterval(totalSeconds)
-        } else if totalSeconds < 3600 {
-            unitKind = 1
-            bucketValue = totalSeconds / 60
-            quantizedDelta = TimeInterval(bucketValue * 60)
-        } else if totalSeconds < 86_400 {
-            unitKind = 2
-            bucketValue = totalSeconds / 3600
-            quantizedDelta = TimeInterval(bucketValue * 3600)
+    @ViewBuilder
+    private var deliveryOverlay: some View {
+        if let message = delivery.failure {
+            VStack(spacing: 4) {
+                Text(verbatim: message)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(cardSize == .small ? 2 : 4)
+                    .multilineTextAlignment(.center)
+                    .help(message)
+                ViewThatFits(in: .horizontal) {
+                    recoveryActions.labelStyle(.titleOnly)
+                    recoveryActions.labelStyle(.iconOnly)
+                }
+                .controlSize(.small)
+            }
+            .padding(.top, cardSize == .small ? 27 : 0)
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
         } else {
-            unitKind = 3
-            bucketValue = totalSeconds / 86_400
-            quantizedDelta = TimeInterval(bucketValue * 86_400)
-        }
-
-        let key = RelativeTimeCacheKey(
-            localeID: Locale.current.identifier,
-            unitKind: unitKind,
-            value: bucketValue
-        )
-        return relativeTimeCache.withLockUnchecked { state in
-            if let cached = state.entries[key] {
-                return cached
+            let compact = cardSize == .small
+            HStack(spacing: compact ? 3 : 6) {
+                if let progress = recording?.progress {
+                    ProgressView(value: progress).progressViewStyle(.linear)
+                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+                if !compact || recording?.progress == nil {
+                    Text(delivery.action?.title ?? QuickAccessDelivery.Action.export.title)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
             }
-            if state.entries.count >= 256 {
-                state.entries.removeAll(keepingCapacity: true)
-            }
-            let formatted = state.formatter.localizedString(fromTimeInterval: -quantizedDelta)
-            state.entries[key] = formatted
-            return formatted
+            .font(.system(size: 11, weight: .medium))
+            .padding(.vertical, compact ? 3 : 7)
+            .padding(.horizontal, compact ? 4 : 7)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.trailing, compact && page.count > 1 ? 74 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .allowsHitTesting(false)
         }
     }
+
+    private var recoveryActions: some View {
+        HStack(spacing: 6) {
+            Button("Retry", systemImage: "arrow.clockwise", action: delivery.retry)
+                .help("Retry")
+            Button("Save As…", systemImage: "square.and.arrow.down", action: onSaveAs)
+                .help("Save As…")
+        }
+        .fixedSize()
+    }
+
+    // MARK: - Caption (at rest)
+
+    private var captionRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Label {
+                Text(recording?.label ?? String(localized: "Captured"))
+                    .font(.system(size: 13, weight: .semibold))
+            } icon: {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.green)
+            }
+            Spacer()
+            Text(metaLine)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .textCase(.uppercase)
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private var metaLine: String {
+        if let recording {
+            return [dimensions, recording.fileSize].compactMap { $0 }.joined(separator: " · ")
+        }
+        return "\(dimensions) · \(relativeTime)"
+    }
+
+    private var relativeTime: String {
+        CaptureRelativeTime.string(for: capturedAt)
+    }
+
+    // MARK: - Chrome (revealed on hover/focus)
 
     private var compactToolbar: some View {
-        let compactSize = CGSize(width: 26, height: 26)
-        return HStack(spacing: 1) {
-            ForEach(visibleActions, id: \.self) { visibleTool($0, buttonSize: compactSize) }
-            overflowMenu(buttonSize: compactSize)
+        let actions = visibleActions
+        return VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(actions.prefix(4), id: \.self) { visibleTool($0) }
+            }
+            HStack(spacing: 2) {
+                ForEach(actions.dropFirst(4), id: \.self) { visibleTool($0) }
+                overflowMenu
+            }
         }
-        .padding(2)
-        .capsoDarkHUDGlass(cornerRadius: 8, shadowRadius: 4, shadowY: 1)
+        .padding(3)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.96),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
     }
@@ -208,100 +393,121 @@ struct QuickAccessView: View {
     private var toolbar: some View {
         HStack(spacing: 2) {
             ForEach(visibleActions, id: \.self) { action in
-                if action == .pin {
+                if startsNewGroup(action) {
                     toolDivider
                 }
                 visibleTool(action)
             }
             toolDivider
-            overflowMenu()
+            overflowMenu
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 3)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var visibleActions: [QuickAccessActionKind] {
-        QuickAccessMenuAction.visibleToolbarActions
+        QuickAccessActionLayout.visibleActions(sharingAvailable: showsUpload, recording: recording != nil)
+    }
+
+    private func startsNewGroup(_ action: QuickAccessActionKind) -> Bool {
+        switch action {
+        case .upload, .annotate, .pin, .play:
+            return true
+        case .drag, .copy, .save, .ocr, .translate, .edit:
+            return false
+        }
     }
 
     @ViewBuilder
-    private func visibleTool(
-        _ action: QuickAccessActionKind,
-        buttonSize: CGSize = CGSize(width: 29, height: 28)
-    ) -> some View {
+    private func visibleTool(_ action: QuickAccessActionKind) -> some View {
         switch action {
+        case .drag:
+            dragTool
         case .copy:
-            toolButton(.copy, icon: "doc.on.doc", buttonSize: buttonSize) {
-                onCopy()
-            }
+            toolButton(.copy, icon: "doc.on.doc", action: onCopy)
         case .save:
-            toolButton(.save, icon: "square.and.arrow.down", isPrimary: true, buttonSize: buttonSize) {
+            toolButton(.save, icon: "square.and.arrow.down", isPrimary: true) {
                 NSEvent.modifierFlags.contains(.option) ? onSaveAs() : onSave()
             }
+        case .upload:
+            if showsUpload {
+                uploadButton
+            }
+        case .play:
+            toolButton(.play, icon: "play.fill", action: onPreview)
+        case .edit:
+            toolButton(.edit, icon: "slider.horizontal.3", action: onAnnotate)
         case .annotate:
-            toolButton(.annotate, icon: "pencil.tip.crop.circle", buttonSize: buttonSize) {
-                onAnnotate()
-            }
+            toolButton(.annotate, icon: "pencil.tip.crop.circle", action: onAnnotate)
         case .pin:
-            toolButton(.pin, icon: "pin", buttonSize: buttonSize) {
-                onPin()
-            }
-        case .drag, .ocr, .translate:
+            toolButton(.pin, icon: "pin", action: onPin)
+        case .ocr, .translate:
             EmptyView()
         }
     }
 
-    private func overflowMenu(buttonSize: CGSize = CGSize(width: 29, height: 28)) -> some View {
-        let sections = QuickAccessMenuAction.overflowMenuSections(
-            canShowInFinder: canShowInFinder
-        )
-        return QuickAccessHoverMenu(
-            icon: "ellipsis",
-            helpText: String(localized: "More actions"),
-            buttonSize: buttonSize
-        ) {
-            ForEach(Array(sections.enumerated()), id: \.offset) { sectionIndex, section in
-                if sectionIndex > 0 {
-                    Divider()
-                }
-                ForEach(section) { action in
-                    overflowItem(for: action)
+    private var overflowMenu: some View {
+        Menu {
+            Button(action: onSaveAs) {
+                Label("Save As…", systemImage: "square.and.arrow.down.on.square")
+            }
+            .keyboardShortcut("s", modifiers: [.command, .shift])
+            ForEach(recording == nil ? QuickAccessActionLayout.overflowActions : [], id: \.rawValue) { action in
+                overflowTool(action)
+            }
+            if let onHistory {
+                Divider()
+                Button(action: onHistory) { Label("Recent Screenshots", systemImage: "clock.arrow.circlepath") }
+            }
+        } label: {
+            toolFace(.overflow, icon: "ellipsis", isPrimary: false)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hoveredAction = $0 ? .overflow : nil }
+        .help("More actions")
+        .accessibilityLabel(Text("More actions"))
+    }
+
+    @ViewBuilder
+    private func overflowTool(_ action: QuickAccessActionKind) -> some View {
+        switch action {
+        case .ocr:
+            Button(action: onOCR) {
+                Label("Extract Text", systemImage: "text.viewfinder")
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+        case .translate:
+            Button(action: onTranslate) {
+                if let targetLanguageDisplay, !targetLanguageDisplay.isEmpty {
+                    Label("Translate to \(targetLanguageDisplay)", systemImage: "character.bubble")
+                } else {
+                    Label("Translate", systemImage: "character.bubble")
                 }
             }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+        case .drag, .copy, .save, .upload, .annotate, .pin, .play, .edit:
+            EmptyView()
         }
     }
 
     @ViewBuilder
-    private func overflowItem(for action: QuickAccessMenuAction) -> some View {
-        let title = action.title(
-            targetLanguageDisplay: targetLanguageDisplay,
-            includeTargetLanguage: action == .translate
-        )
-        let button = Button {
-            performMenuAction(action)
-        } label: {
-            Label(title, systemImage: action.symbol)
-        }
-        if let shortcut = action.swiftUIShortcut {
-            button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
-        } else {
-            button
-        }
-    }
-
-    private func performMenuAction(_ action: QuickAccessMenuAction) {
-        switch action {
-        case .copy: onCopy()
-        case .save: onSave()
-        case .saveAs: onSaveAs()
-        case .annotate:
-            onAnnotate()
-        case .ocr: onOCR()
-        case .translate: onTranslate()
-        case .pin: onPin()
-        case .showInFinder: onShowInFinder?()
-        case .close:
-            onClose()
+    private var uploadButton: some View {
+        if showsUpload {
+            if let activity = uploadHandle.activity {
+                UploadProgressButton(activity: activity, size: CGSize(width: 28, height: 26))
+                    .foregroundStyle(Color.accentColor)
+            } else if visualState == .succeeded {
+                toolButton(.linkCopied, icon: "checkmark.circle.fill", action: {})
+                    .foregroundStyle(.green)
+                    .disabled(true)
+            } else {
+                toolButton(.upload, icon: "icloud.and.arrow.up", action: { handleUploadClick { startUpload() } })
+            }
         }
     }
 
@@ -309,97 +515,158 @@ struct QuickAccessView: View {
         QuickAccessDragSourceView(
             thumbnail: thumbnail,
             dragImageSize: cardSize.thumbnailSize,
-            readyFileURLProvider: readyDragFileURL,
-            asyncFileURLProvider: asyncDragFileURL,
-            dragImageProvider: { thumbnail },
+            fileURLProvider: dragFileURL,
+            dragImageProvider: { captureImage.map { ImageUtilities.nsImage(from: $0) } },
             onDoubleClick: onDoubleClick,
-            onDragStarted: { url in
-                if let file = preferredFileState.temporaryDragFile, file.url == url, file.state == .ready {
-                    preferredFileState.temporaryDragFile?.state = .dragging
-                }
-                onDragStarted()
-            },
+            onDragStarted: onDragStarted,
             onDragEnded: { dropped in
-                if let file = preferredFileState.temporaryDragFile, file.state == .dragging || file.state == .closing {
-                    preferredFileState.temporaryDragFile?.state = dropped ? .dropped : .ready
-                    if file.state == .closing { cleanupPreparedDragFile() }
+                if dropped {
+                    didDropDragFile = true
+                    recording?.didDropFile()
                 }
                 onDragEnded(dropped)
             }
         )
     }
 
-    func handleCardHoverChanged(_ hovering: Bool) {
-        isCardHovered = hovering
-        if hovering { dragError = nil }
-        onHoverChanged(hovering)
+    private var dragTool: some View {
+        ZStack {
+            dragToolFace
+            dragSource()
+                .frame(width: 29, height: 28)
+                .disabled(dragError != nil)
+                .accessibilityHidden(true)
+        }
+        .onHover { hovering in
+            hoveredAction = hovering ? .drag : nil
+            if hovering {
+                prepareDragFileIfNeeded()
+            }
+        }
+        .help(Text(dragError == nil ? label(.drag) : dragUnavailableHelp))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(label(.drag)))
+        .accessibilityHint(Text(dragError == nil ? hintForAccessibility(.drag) : dragUnavailableHelp))
     }
 
-    private func readyDragFileURL() -> URL? {
-        if let url = preferredFileState.file?.currentURL,
-           QuickAccessDragFileStore.fileURLMatchesOutput(url, output: screenshotOutput) {
-            return url
-        }
-        // The clipboard owns this file. Only a separate, card-owned ID
-        // may ever reach cleanupPreparedDragFile().
-        if let url = dragFileStore.cachedFileURL(
-            for: exportID, output: screenshotOutput, matching: captureImage, pixelScale: pixelScale
-        ) {
-            return url
-        }
-        guard let file = preferredFileState.temporaryDragFile else { return nil }
-        let url = dragFileStore.cachedFileURL(
-            for: file.id, output: screenshotOutput, matching: captureImage, pixelScale: pixelScale
+    private var dragToolFace: some View {
+        let unavailable = dragError != nil || (recording != nil && recording?.renderedURL == nil)
+        return toolFace(
+            .drag,
+            icon: "hand.draw",
+            isPrimary: false
         )
-        if url == nil, file.state == .dropped {
-            // A replacement gets a new ID and cannot inherit an earlier successful drop.
-            preferredFileState.temporaryDragFile = nil
-        } else {
-            preferredFileState.temporaryDragFile?.url = url
-        }
-        return url
+        .opacity(unavailable ? 0.45 : 1)
     }
 
-    private func asyncDragFileURL() async -> URL? {
-        guard let initial = await preferredFileState.waitForDrag(matching: screenshotOutput),
-              !Task.isCancelled else { return nil }
-        if let ready = readyDragFileURL() { return ready }
-        let file = preferredFileState.temporaryDragFile ?? .init()
-        preferredFileState.temporaryDragFile = file
-        do {
-            _ = try await dragFileStore.prepareFileURL(
-                for: captureImage, id: file.id, output: screenshotOutput,
-                date: capturedAt, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate,
-                preEncodedData: screenshotOutput.format == .png ? initial.png : nil,
-                pixelScale: pixelScale
-            )
-            guard !Task.isCancelled, preferredFileState.temporaryDragFile?.id == file.id else { return nil }
+    private var dragUnavailableHelp: String {
+        String(localized: "Drag unavailable because the temporary screenshot file could not be created")
+    }
+
+    private var dragFileWriter: (@Sendable () -> DragPreparationResult)? {
+        guard let captureImage else { return nil }
+        return { [screenshotOutput, capturedAt, sourceAppName, sourceWindowTitle, screenshotFilenameTemplate, pixelScale] in
+            do {
+                return .success(try QuickAccessDragFileStore().prepareFile(
+                    for: captureImage, output: screenshotOutput, date: capturedAt,
+                    sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle,
+                    template: screenshotFilenameTemplate, pixelScale: pixelScale
+                ))
+            } catch let error as QuickAccessDragFileStoreError {
+                return .failure(error)
+            } catch {
+                return .failure(.storageUnavailable)
+            }
+        }
+    }
+
+    private func dragFileURL() -> URL? {
+        guard !delivery.busy else { return nil }
+        if let recording { return recording.renderedURL }
+        if let url = preparedDragFile?.currentURL { return url }
+        guard let write = dragFileWriter else { return nil }
+        return acceptDragFile(write())
+    }
+
+    @discardableResult
+    private func acceptDragFile(_ result: DragPreparationResult) -> URL? {
+        switch result {
+        case .success(let file):
+            guard let url = file.currentURL else {
+                dragError = .storageUnavailable
+                return nil
+            }
+            preparedDragFile = file
             dragError = nil
-            // Recheck the writer's identity after suspension.
-            return readyDragFileURL()
-        } catch {
-            guard !Task.isCancelled, preferredFileState.temporaryDragFile?.id == file.id else { return nil }
-            dragError = error as? QuickAccessDragFileStoreError ?? .storageUnavailable
+            return url
+        case .failure(let error):
+            dragError = error
             return nil
         }
     }
 
+    private func prepareDragFileIfNeeded() {
+        guard preparedDragFile?.currentURL == nil, dragPreparationTask == nil, let write = dragFileWriter else { return }
+        dragPreparationTask = Task { @MainActor in
+            let result = await Task.detached(priority: .utility, operation: write).value
+            if !Task.isCancelled { dragPreparationTask = nil }
+            // A foreground drag may already have produced a file while this write was running.
+            guard !Task.isCancelled, preparedDragFile?.currentURL == nil else {
+                if case .success(let file) = result { _ = try? file.removeIfCurrent() }
+                return
+            }
+            acceptDragFile(result)
+        }
+    }
+
     private func cleanupPreparedDragFile() {
-        guard let file = preferredFileState.temporaryDragFile else { return }
-        switch file.state {
-        case .dragging, .closing:
-            preferredFileState.temporaryDragFile?.state = .closing
-            return
-        case .dropped:
-            dragFileStore.releaseCacheEntry(for: file.id)
-        case .ready:
-            let store = dragFileStore
-            Task(priority: .utility) {
-                try? await store.removeFileAsync(for: file.id)
+        dragPreparationTask?.cancel()
+        dragPreparationTask = nil
+        // The recipient may still need a dropped file after the card closes.
+        guard !didDropDragFile else { return }
+        _ = try? preparedDragFile?.removeIfCurrent()
+        preparedDragFile = nil
+    }
+
+    private func startUpload() {
+        guard let coord = shareCoordinator, uploadHandle.activity == nil, visualState != .succeeded else { return }
+        visualState = .idle
+        let activity = uploadHandle.start { activity in
+            if let recording {
+                let file = try await recording.file()
+                _ = await recording.automaticCopy?.value
+                try Task.checkCancellation()
+                return try await coord.upload(
+                    file: file, contentType: recording.format == .gif ? "image/gif" : "video/mp4",
+                    progress: activity.report
+                ) { url in onUploadSucceeded?(url.absoluteString) }
+            }
+            guard let captureImage else { throw ShareError.unknown(String(localized: "Screenshot unavailable")) }
+            return try await EditedImageUpload.upload(
+                captureImage, pixelScale: pixelScale, output: screenshotOutput,
+                using: coord, progress: activity.report
+            ) { url in
+                onUploadSucceeded?(url.absoluteString)
             }
         }
-        preferredFileState.temporaryDragFile = nil
+        Task {
+            do {
+                _ = try await activity.value()
+                visualState = .succeeded
+                try? await Task.sleep(for: .seconds(3))
+                if visualState == .succeeded { visualState = .idle }
+            } catch is CancellationError {
+                visualState = .idle
+            } catch {
+                visualState = .failed((error as? ShareError) ?? .unknown(error.localizedDescription))
+            }
+        }
+    }
+
+    private func startAutoUploadIfNeeded() {
+        guard autoUpload, !didStartAutoUpload, shareCoordinator != nil else { return }
+        didStartAutoUpload = true
+        startUpload()
     }
 
     @ViewBuilder
@@ -407,20 +674,21 @@ struct QuickAccessView: View {
         _ kind: HoverAction,
         icon: String,
         isPrimary: Bool = false,
-        buttonSize: CGSize = CGSize(width: 29, height: 28),
         action: @escaping () -> Void
     ) -> some View {
-        let button = QuickAccessToolButton(
-            icon: icon,
-            isPrimary: isPrimary,
-            buttonSize: buttonSize,
-            helpText: label(kind),
-            accessibilityHintText: hintForAccessibility(kind),
-            action: action
-        )
+        let button = Button(action: action) {
+            toolFace(kind, icon: icon, isPrimary: isPrimary)
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredAction = $0 ? kind : nil }
+        .help(Text(label(kind)))
+        .accessibilityLabel(Text(label(kind)))
+        .accessibilityHint(Text(hintForAccessibility(kind)))
 
-        // Apply local keyboard shortcuts so pressing the hinted key activates the action
-        // once the user explicitly clicks or focuses the Quick Access panel.
+        // Apply local keyboard shortcut so pressing the hinted key activates the action
+        // whenever the Quick Access panel is key. `.nonactivatingPanel` + canBecomeKey=true
+        // means shortcuts work while the panel is frontmost in our app, without stealing
+        // focus from other apps.
         if let shortcut = shortcut(for: kind) {
             button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
         } else {
@@ -428,18 +696,60 @@ struct QuickAccessView: View {
         }
     }
 
+    private func toolFace(_ kind: HoverAction, icon: String, isPrimary: Bool) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(toolForeground(kind, isPrimary: isPrimary))
+            .frame(width: 29, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(toolBackground(kind, isPrimary: isPrimary))
+            )
+    }
+
+    private func toolForeground(_ kind: HoverAction, isPrimary: Bool) -> Color {
+        if isPrimary { return .white }
+        if kind == .linkCopied { return .green }
+        return Color.primary.opacity(hoveredAction == kind ? 0.96 : 0.78)
+    }
+
+    private func toolBackground(_ kind: HoverAction, isPrimary: Bool) -> Color {
+        if isPrimary {
+            return Color.accentColor.opacity(hoveredAction == kind ? 0.92 : 0.78)
+        }
+        return hoveredAction == kind ? Color.primary.opacity(0.12) : Color.clear
+    }
+
     private func shortcut(for kind: HoverAction) -> (key: KeyEquivalent, modifiers: EventModifiers)? {
         switch kind {
-        case .copy:      return QuickAccessMenuAction.copy.swiftUIShortcut
-        case .save:      return QuickAccessMenuAction.save.swiftUIShortcut
-        case .annotate:  return QuickAccessMenuAction.annotate.swiftUIShortcut
-        case .pin:       return QuickAccessMenuAction.pin.swiftUIShortcut
+        case .copy:      return ("c", [.command])
+        case .save:      return ("s", [.command])
+        case .drag:      return nil
+        case .play: return (.space, [])
+        case .annotate, .edit: return ("e", [.command])
+        case .ocr:       return ("o", [.command, .shift])
+        case .translate: return ("t", [.command, .shift])
+        case .pin:       return ("p", [.command])
+        case .upload, .linkCopied, .overflow: return nil
         }
+    }
+
+    private var hiddenEscapeButton: some View {
+        Button {
+            // Holding Escape would otherwise beep once the card is gone (#356).
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: NSApp.currentEvent)
+            onClose()
+        } label: { EmptyView() }
+            .keyboardShortcut(.escape, modifiers: [])
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
     }
 
     private var toolDivider: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.14))
+            .fill(Color.primary.opacity(0.10))
             .frame(width: 1, height: 14)
     }
 
@@ -447,77 +757,88 @@ struct QuickAccessView: View {
         switch kind {
         case .copy: return String(localized: "Copy")
         case .save: return String(localized: "Save")
+        case .play: return String(localized: "Play")
+        case .edit: return String(localized: "Open in Editor")
+        case .drag: return recording == nil ? String(localized: "Drag Screenshot") : String(localized: "Drag Recording")
         case .annotate: return String(localized: "Annotate")
+        case .ocr: return String(localized: "Extract Text")
+        case .translate: return String(localized: "Translate")
         case .pin: return String(localized: "Pin")
+        case .upload: return String(localized: "Upload to Cloud")
+        case .linkCopied: return String(localized: "Link Copied!")
+        case .overflow: return String(localized: "More actions")
         }
     }
 
     private func hintForAccessibility(_ kind: HoverAction) -> String {
+        if recording != nil { return label(kind) }
         switch kind {
+        case .play, .edit: return label(kind)
         case .copy: return String(localized: "Copy to clipboard")
         case .save: return String(localized: "Save screenshot")
+        case .drag: return String(localized: "Drag this screenshot into another app using your screenshot export settings")
         case .annotate: return String(localized: "Open annotation editor")
+        case .ocr: return String(localized: "Extract text from screenshot")
+        case .translate: return String(localized: "Translate text in screenshot")
         case .pin: return String(localized: "Pin to screen")
+        case .upload: return String(localized: "Upload screenshot to cloud and copy link")
+        case .linkCopied: return String(localized: "Link has been copied to clipboard")
+        case .overflow: return String(localized: "Show extract text and translation actions")
         }
     }
 }
 
-// MARK: - Leaf Hover Controls
+// MARK: - Failure toast
 
-/// Leaf toolbar button owning its own hover `@State` so moving the cursor across
-/// Quick Access actions does not re-evaluate `QuickAccessView`, `CaptureResultCard`,
-/// `Image(nsImage: thumbnail)`, `TimelineView`, or `QuickAccessDragSourceView`.
-private struct QuickAccessToolButton: View {
-    let icon: String
-    let isPrimary: Bool
-    var buttonSize: CGSize = CGSize(width: 29, height: 28)
-    let helpText: String
-    let accessibilityHintText: String
-    let action: () -> Void
-
-    @State private var isHovered = false
+private struct FailureToast: View {
+    let error: ShareError
+    let compact: Bool
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            CaptureResultTool(
-                icon: icon,
-                primary: isPrimary,
-                hovered: isHovered,
-                buttonSize: buttonSize
-            )
+        HStack(spacing: 8) {
+            let warning = Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+            if compact {
+                warning.accessibilityLabel(Text(message)).help(Text(message))
+            } else {
+                warning
+                Text(message)
+                    .font(.system(size: 12))
+            }
+            Button(String(localized: "Retry"), action: onRetry)
+                .controlSize(.small)
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(Text(helpText))
-        .accessibilityLabel(Text(helpText))
-        .accessibilityHint(Text(accessibilityHintText))
+        .padding(.horizontal, 10)
+        .padding(.vertical, compact ? 2 : 6)
+        .background(.regularMaterial, in: Capsule())
     }
-}
 
-private struct QuickAccessHoverMenu<Content: View>: View {
-    let icon: String
-    let helpText: String
-    var buttonSize: CGSize = CGSize(width: 29, height: 28)
-    @ViewBuilder let content: () -> Content
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Menu {
-            content()
-        } label: {
-            CaptureResultTool(
-                icon: icon,
-                primary: false,
-                hovered: isHovered,
-                buttonSize: buttonSize
-            )
+    private var message: String {
+        switch error {
+        case .invalidCredentials:
+            return String(localized: "Cloud credentials are invalid. Open Settings to fix.")
+        case .network(let underlying):
+            return String(localized: "Upload failed — network error: \(underlying)")
+        case .quotaExceeded:
+            return String(localized: "Cloud quota exceeded.")
+        case .publicAccessUnreachable:
+            return String(localized: "Upload OK but public URL unreachable. Check bucket settings.")
+        case .invalidURLPrefix(let reason):
+            return String(localized: "Cloud URL prefix is invalid: \(reason)")
+        case .notConfigured:
+            return String(localized: "Cloud sharing is not configured.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
+        case .unknown(let detail):
+            return String(localized: "Upload failed: \(detail)")
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { isHovered = $0 }
-        .help(Text(helpText))
-        .accessibilityLabel(Text(helpText))
     }
 }

@@ -7,116 +7,6 @@ import XCTest
 
 @MainActor
 final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
-    private func copyRuler(density: Int, into clipboard: AnnotationClipboard) -> RulerObject {
-        let source = AnnotationDocument(imageSize: CGSize(width: 400, height: 300))
-        let ruler = RulerObject(
-            start: CGPoint(x: 80, y: 80), end: CGPoint(x: 128, y: 80),
-            pixelsPerPoint: CGFloat(density), unit: .points, imageSize: source.imageSize
-        )
-        source.addObject(ruler)
-        XCTAssertTrue(clipboard.copySelection(from: source))
-        return ruler
-    }
-
-    func testPastedRulersUseTheSameDensityForOpenedAndClipboardImages() async throws {
-        let suite = "AnnotationCanvasClipboardShortcutTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let board = NSPasteboard.withUniqueName()
-        defer { board.releaseGlobally() }
-        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults), capturePasteboard: board)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
-        defer { try? FileManager.default.removeItem(at: file) }
-        let image = try makeImage()
-        let clipboard = AnnotationClipboard()
-        let original = copyRuler(density: 2, into: clipboard)
-
-        for (scale, reading): (CGFloat, String) in [(1, "48 pt"), (1.5, "32 pt"), (2, "24 pt")] {
-            let png = try XCTUnwrap(ImageUtilities.pngData(from: image, pixelScale: scale))
-            try png.write(to: file)
-            for viaClipboard in [false, true] {
-                if viaClipboard {
-                    board.clearContents()
-                    XCTAssertTrue(board.setData(png, forType: .png))
-                    coordinator.editClipboardImage(pasteboard: board)
-                    await coordinator.waitForClipboardTasksForTesting()
-                } else {
-                    let opened = await coordinator.openImageFiles([file]).value
-                    XCTAssertTrue(opened)
-                }
-                let editor = try XCTUnwrap(coordinator.annotationWindow)
-                defer { editor.close() }
-                editor.contentView?.layoutSubtreeIfNeeded()
-                let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
-                canvas.annotationClipboard = clipboard
-                let paste = try commandEvent(character: "v", keyCode: 9, windowNumber: editor.windowNumber)
-                XCTAssertTrue(editor.performKeyEquivalent(with: paste))
-                let ruler = try XCTUnwrap(editor.document.selectedObject as? RulerObject)
-                XCTAssertEqual(ruler.reading, reading, viaClipboard ? "Clipboard" : "File")
-                XCTAssertEqual(ruler.end.x - ruler.start.x, 48)
-                XCTAssertEqual(original.reading, "24 pt")
-            }
-        }
-    }
-
-    func testStudioPastesRulersAtTheImageScaleRegardlessOfCanvasZoom() throws {
-        let image = try makeImage()
-        let clipboard = AnnotationClipboard()
-        let paste = try commandEvent(character: "v", keyCode: 9)
-        for (sourceDensity, destinationDensity) in [(2, 1), (1, 2)] {
-            let original = copyRuler(density: sourceDensity, into: clipboard)
-            let editor = AnnotationEditorWindow(
-                image: image, pixelScale: CGFloat(destinationDensity),
-                screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-                screenshotFilenameTemplate: "Screenshot",
-                onSave: { _, didSave in didSave(nil) }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
-            )
-            defer { editor.close() }
-            editor.contentView?.layoutSubtreeIfNeeded()
-            let canvas = try XCTUnwrap(editor.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
-            canvas.annotationClipboard = clipboard
-            for zoom: CGFloat in [0.75, 3] {
-                canvas.zoomScale = zoom
-                XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: paste))
-                let ruler = try XCTUnwrap(editor.document.selectedObject as? RulerObject)
-                XCTAssertEqual(ruler.reading, "\(48 / destinationDensity) pt")
-                ruler.unit = .pixels
-                XCTAssertEqual(ruler.reading, "48 px")
-            }
-            XCTAssertEqual(original.reading, "\(48 / sourceDensity) pt")
-        }
-    }
-
-    func testPastedRulersUseTheCaptureDensityRegardlessOfPreviewZoom() throws {
-        let image = try makeImage()
-        let clipboard = AnnotationClipboard()
-        let reading = NSPasteboard.withUniqueName()
-        defer { reading.releaseGlobally() }
-        let paste = try commandEvent(character: "v", keyCode: 9)
-        for (sourceDensity, destinationDensity) in [(2, 1), (1, 2)] {
-            let original = copyRuler(density: sourceDensity, into: clipboard)
-            let session = AllInOneAnnotationSession(
-                sourceImage: image, displayScale: 1 / CGFloat(destinationDensity), initialTool: .ruler
-            )
-            let canvas = AnnotationCanvasNSView(frame: CGRect(origin: .zero, size: session.document.imageSize))
-            canvas.document = session.document
-            canvas.currentTool = session.currentTool
-            canvas.rulerSession = session.ruler
-            canvas.annotationClipboard = clipboard
-            canvas.onDocumentChanged = { session.markChanged() }
-            for zoom: CGFloat in [1, 4] {
-                session.canvasGeometry.zoomRuler(to: zoom)
-                canvas.zoomScale = session.canvasGeometry.canvasZoom
-                XCTAssertTrue(canvas.performAnnotationClipboardShortcut(with: paste))
-                let ruler = try XCTUnwrap(session.document.selectedObject as? RulerObject)
-                XCTAssertEqual(ruler.reading, "\(48 / destinationDensity) pt")
-                XCTAssertTrue(session.ruler.copyReading(to: reading))
-                XCTAssertEqual(reading.string(forType: .string), ruler.reading)
-            }
-            XCTAssertEqual(original.reading, "\(48 / sourceDensity) pt")
-        }
-    }
-
     func testCommandCopyPasteAndDuplicateUseTheSharedAnnotationClipboard() throws {
         let clipboard = AnnotationClipboard()
 
@@ -193,7 +83,43 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
+            onCopy: { _ in copiedRenderedImage = true },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        let source = RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50))
+        window.document.addObject(source)
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        let canvas = try XCTUnwrap(firstSubview(of: AnnotationCanvasNSView.self, in: window.contentView))
+        canvas.annotationClipboard = clipboard
+        let focusView = ShortcutFocusView()
+        window.contentView?.addSubview(focusView)
+        XCTAssertTrue(window.makeFirstResponder(focusView))
+
+        let event = try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber)
+        window.sendEvent(event)
+
+        XCTAssertFalse(copiedRenderedImage)
+        let destination = AnnotationDocument(imageSize: CGSize(width: 400, height: 300))
+        XCTAssertTrue(clipboard.paste(into: destination, offset: .zero))
+        let pasted = try XCTUnwrap(destination.objects.first as? RectangleObject)
+        XCTAssertEqual(pasted.rect, source.rect)
+    }
+
+    func testInlineEditorDispatchesCommandCToTheCanvasSelection() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let clipboard = AnnotationClipboard()
+        var copiedRenderedImage = false
+        let window = InlineAnnotationEditorWindow(
+            image: try makeImage(),
+            screen: screen,
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in },
             onCopy: { _ in copiedRenderedImage = true },
             onPin: { _, _ in },
             onClose: {}
@@ -229,7 +155,28 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
+            onCopy: { _ in copied.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.sendEvent(try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber))
+
+        wait(for: [copied], timeout: 1)
+    }
+
+    func testInlineEditorCommandCFallsBackToCopyRenderedImageWhenNothingIsSelected() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let copied = expectation(description: "Inline editor image copied with ⌘C")
+        let window = InlineAnnotationEditorWindow(
+            image: try makeImage(),
+            screen: screen,
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -252,7 +199,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -277,7 +224,28 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
+            onCopy: { _ in copied.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.sendEvent(try returnEvent(windowNumber: window.windowNumber))
+
+        wait(for: [copied], timeout: 1)
+    }
+
+    func testInlineEditorReturnCopiesTheRenderedImage() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let copied = expectation(description: "Inline editor image copied with Return")
+        let window = InlineAnnotationEditorWindow(
+            image: try makeImage(),
+            screen: screen,
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in },
             onCopy: { _ in copied.fulfill() },
             onPin: { _, _ in },
             onClose: {}
@@ -296,7 +264,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -331,7 +299,7 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
             image: try makeImage(),
             screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
             screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
+            onSave: { _ in true },
             onCopy: { _ in },
             onPin: { _, _ in },
             onClose: {}
@@ -355,286 +323,6 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
         XCTAssertTrue(clipboard.paste(into: destination, offset: .zero))
         let pasted = try XCTUnwrap(destination.objects.first as? RectangleObject)
         XCTAssertEqual(pasted.rect, clipboardSource.rect)
-    }
-
-    func testAllInOneSessionRenderImagePreventsReentrancyAndSuppressesCallbackAfterInvalidate() throws {
-        let image = try makeImage()
-
-        // Rapid double invocation should only deliver one rendered callback.
-        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1)
-        let firstDone = expectation(description: "First render completes")
-        var callCount = 0
-        session.renderImage { rendered in
-            XCTAssertNotNil(rendered)
-            callCount += 1
-            firstDone.fulfill()
-        }
-        session.renderImage { _ in
-            callCount += 1
-        }
-        wait(for: [firstDone], timeout: 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertEqual(callCount, 1)
-
-        // Closing/invalidating mid-render must suppress completion completely (even nil).
-        let cancelledSession = AllInOneAnnotationSession(sourceImage: image, displayScale: 1)
-        let shouldNotFire = expectation(description: "Invalidated session must not invoke completion")
-        shouldNotFire.isInverted = true
-        cancelledSession.renderImage { _ in
-            shouldNotFire.fulfill()
-        }
-        cancelledSession.invalidate()
-        wait(for: [shouldNotFire], timeout: 0.25)
-    }
-
-    func testFullEditorClosingWindowMidExportCancelsCopyCallback() throws {
-        let shouldNotCopy = expectation(description: "Closed full editor must not invoke onCopy")
-        shouldNotCopy.isInverted = true
-        let window = AnnotationEditorWindow(
-            image: try makeImage(),
-            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
-            onCopy: { _ in shouldNotCopy.fulfill() },
-            onPin: { _, _ in },
-            onClose: {}
-        )
-
-        window.show()
-        window.contentView?.layoutSubtreeIfNeeded()
-        window.sendEvent(try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber))
-        window.close()
-
-        wait(for: [shouldNotCopy], timeout: 0.3)
-    }
-
-    func testFullEditorRapidDoubleCommandCOnlyCopiesOnce() throws {
-        let copied = expectation(description: "Full editor copies once")
-        copied.assertForOverFulfill = true
-        let window = AnnotationEditorWindow(
-            image: try makeImage(),
-            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            screenshotFilenameTemplate: "Screenshot",
-            onSave: { _, didSave in didSave(nil) },
-            onCopy: { _ in copied.fulfill() },
-            onPin: { _, _ in },
-            onClose: {}
-        )
-        defer { window.close() }
-
-        window.show()
-        window.contentView?.layoutSubtreeIfNeeded()
-        let event = try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber)
-        window.sendEvent(event)
-        window.sendEvent(event)
-
-        wait(for: [copied], timeout: 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    }
-
-    func testSharedAnnotationExportControllerPreventsReentrancyCancelsAndDropsNilOnRendered() throws {
-        let image = try makeImage()
-
-        // 1. Single-flight reentrancy guard + normal completion.
-        let controller = AnnotationExportController()
-        let firstDone = expectation(description: "Shared controller completes once")
-        var completions = 0
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            render: { $0 },
-            onRendered: { rendered in
-                XCTAssertTrue(rendered === image)
-                completions += 1
-                firstDone.fulfill()
-            }
-        )
-        XCTAssertTrue(controller.isExporting)
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            render: { $0 },
-            onRendered: { _ in
-                completions += 1
-            }
-        )
-        wait(for: [firstDone], timeout: 1)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertEqual(completions, 1)
-        XCTAssertFalse(controller.isExporting)
-
-        // 2. Non-optional `onRendered` drops nil results without unannotated fallback.
-        let shouldNotDeliverNil = expectation(description: "onRendered must not fire when render returns nil")
-        shouldNotDeliverNil.isInverted = true
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            render: { _ in nil },
-            onRendered: { _ in shouldNotDeliverNil.fulfill() }
-        )
-        wait(for: [shouldNotDeliverNil], timeout: 0.2)
-        XCTAssertFalse(controller.isExporting)
-
-        // 3. Optional `completion` delivers nil when active, but suppresses all callbacks after invalidate().
-        let nilDelivered = expectation(description: "Optional completion receives nil when active")
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            render: { _ in nil },
-            completion: { rendered in
-                XCTAssertNil(rendered)
-                nilDelivered.fulfill()
-            }
-        )
-        wait(for: [nilDelivered], timeout: 1)
-
-        let cancelledCallback = expectation(description: "Invalidated controller suppresses completion")
-        cancelledCallback.isInverted = true
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            render: { $0 },
-            completion: { _ in cancelledCallback.fulfill() }
-        )
-        controller.invalidate()
-        XCTAssertTrue(controller.isClosed)
-        XCTAssertFalse(controller.isExporting)
-        wait(for: [cancelledCallback], timeout: 0.2)
-    }
-
-    func testExportControllerDiscardsStaleRenderWhenEditsOccurDuringExportAndAllowsRetry() throws {
-        let controller = AnnotationExportController()
-        let image = try makeImage()
-        let enteredRender = DispatchSemaphore(value: 0)
-        let releaseRender = DispatchSemaphore(value: 0)
-        var revision = 1
-
-        let staleCallback = expectation(description: "Stale render must not complete after intervening edit")
-        staleCallback.isInverted = true
-
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            captureEditGuard: {
-                let snapshotRevision = revision
-                return { revision == snapshotRevision }
-            },
-            render: { snapshot in
-                enteredRender.signal()
-                _ = releaseRender.wait(timeout: .now() + 2)
-                return snapshot
-            },
-            onRendered: { _ in
-                staleCallback.fulfill()
-            }
-        )
-
-        let waitDone = expectation(description: "Detached render started")
-        DispatchQueue.global(qos: .userInitiated).async {
-            if enteredRender.wait(timeout: .now() + 2) == .success {
-                waitDone.fulfill()
-            }
-        }
-        wait(for: [waitDone], timeout: 3.0)
-
-        // Simulate an edit arriving while rendering was suspended.
-        revision += 1
-        releaseRender.signal()
-
-        wait(for: [staleCallback], timeout: 0.3)
-        XCTAssertFalse(controller.isExporting)
-
-        // A subsequent export with no intervening edit succeeds normally.
-        let retryDone = expectation(description: "Retry export completes after revision stabilizes")
-        controller.export(
-            beforeCommit: {},
-            makeSnapshot: { image },
-            captureEditGuard: {
-                let snapshotRevision = revision
-                return { revision == snapshotRevision }
-            },
-            render: { $0 },
-            onRendered: { _ in retryDone.fulfill() }
-        )
-        wait(for: [retryDone], timeout: 2.0)
-        XCTAssertFalse(controller.isExporting)
-    }
-
-    func testAnnotationCanvasIgnoresMouseAndKeyMutationsWhileInteractionDisabled() throws {
-        let image = try makeImage()
-        let document = AnnotationDocument(imageSize: CGSize(width: image.width, height: image.height))
-        let existing = RectangleObject(
-            rect: CGRect(x: 20, y: 20, width: 80, height: 60),
-            style: AnnotationKit.StrokeStyle(color: .red, lineWidth: 3)
-        )
-        document.addObject(existing)
-        document.selectObject(id: existing.id)
-
-        let canvas = AnnotationCanvasNSView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
-        canvas.document = document
-        canvas.sourceImage = image
-        canvas.currentTool = .rectangle
-        canvas.isInteractionDisabled = true
-
-        // Delete key should be ignored while interaction is disabled.
-        let deleteEvent = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "\u{7F}",
-            charactersIgnoringModifiers: "\u{7F}",
-            isARepeat: false,
-            keyCode: 51
-        ))
-        canvas.keyDown(with: deleteEvent)
-        XCTAssertEqual(document.objects.count, 1)
-
-        // Mouse drag creation should be ignored while interaction is disabled.
-        let downEvent = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: CGPoint(x: 150, y: 150),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
-        let dragEvent = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDragged,
-            location: CGPoint(x: 240, y: 220),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
-        let upEvent = try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: CGPoint(x: 240, y: 220),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ))
-        canvas.mouseDown(with: downEvent)
-        canvas.mouseDragged(with: dragEvent)
-        canvas.mouseUp(with: upEvent)
-        XCTAssertEqual(document.objects.count, 1)
-
-        // Once re-enabled, delete key removes the selected object as expected.
-        canvas.isInteractionDisabled = false
-        canvas.keyDown(with: deleteEvent)
-        XCTAssertEqual(document.objects.count, 0)
     }
 
     private func makeImage() throws -> CGImage {

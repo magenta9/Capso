@@ -7,25 +7,13 @@ struct ImageFileOpenRequestTests {
     @Test("partition splits image files from other URLs")
     func partitionSplitsImageFilesFromOtherURLs() throws {
         let photo = URL(fileURLWithPath: "/tmp/photo.png")
-        let clip = URL(fileURLWithPath: "/tmp/clip.MP4")
-        let quicktime = URL(fileURLWithPath: "/tmp/demo.mov")
-        let quicktimeAlt = URL(fileURLWithPath: "/tmp/legacy.qt")
-        let m4v = URL(fileURLWithPath: "/tmp/demo.m4v")
-        let remoteVideo = try #require(URL(string: "https://example.com/clip.mp4"))
         let automation = try #require(URL(string: "capso://grab/area"))
         let notes = URL(fileURLWithPath: "/tmp/notes.txt")
 
-        let result = ImageFileOpenRequest.partition(
-            urls: [photo, clip, quicktime, quicktimeAlt, m4v, remoteVideo, automation, notes]
-        )
+        let result = ImageFileOpenRequest.partition(urls: [photo, automation, notes])
 
         #expect(result.imageFiles == [photo])
-        for video in [clip, quicktime, quicktimeAlt, m4v] {
-            #expect(ImageFileOpenRequest.isSupportedVideo(video))
-        }
-        #expect(!ImageFileOpenRequest.isSupportedVideo(remoteVideo))
-        #expect(!ImageFileOpenRequest.isSupportedVideo(photo))
-        #expect(result.remainder == [clip, quicktime, quicktimeAlt, m4v, remoteVideo, automation, notes])
+        #expect(result.remainder == [automation, notes])
     }
 
     @Test("partition of empty list is empty")
@@ -33,6 +21,32 @@ struct ImageFileOpenRequestTests {
         let result = ImageFileOpenRequest.partition(urls: [])
         #expect(result.imageFiles.isEmpty)
         #expect(result.remainder.isEmpty)
+    }
+
+    @Test("partitionPDFs splits PDF files from other URLs")
+    func partitionPDFsSplitsPDFFiles() throws {
+        let deck = URL(fileURLWithPath: "/tmp/slides.PDF")
+        let automation = try #require(URL(string: "capso://grab/area"))
+        let notes = URL(fileURLWithPath: "/tmp/notes.txt")
+
+        let result = ImageFileOpenRequest.partitionPDFs(urls: [deck, automation, notes])
+
+        #expect(result.pdfFiles == [deck])
+        #expect(result.remainder == [automation, notes])
+    }
+
+    @Test("partitionProjects splits project packages from images, PDFs and automation URLs")
+    func partitionProjectsSplitsProjects() throws {
+        let demo = URL(fileURLWithPath: "/tmp/Demo.capso", isDirectory: true)
+        let upper = URL(fileURLWithPath: "/tmp/OLD.CAPSO")
+        let photo = URL(fileURLWithPath: "/tmp/photo.png")
+        let deck = URL(fileURLWithPath: "/tmp/slides.pdf")
+        let automation = try #require(URL(string: "capso://grab/area.capso"))
+
+        let result = ImageFileOpenRequest.partitionProjects(urls: [photo, demo, automation, upper, deck])
+
+        #expect(result.projectFiles == [demo, upper])
+        #expect(result.remainder == [photo, automation, deck])
     }
 }
 
@@ -49,17 +63,14 @@ struct ImageFileOpenBufferTests {
         #expect(buffer.takeIfReady(coordinatorIsReady: true) == nil)
     }
 
-    @Test("buffer preserves separate cold-launch batches in arrival order")
-    func bufferPreservesBatchOrder() {
+    @Test("buffer appends a second batch instead of dropping it")
+    func bufferAppendsSecondBatch() {
         var buffer = ImageFileOpenBuffer()
-        let first = [URL(fileURLWithPath: "/tmp/a.png"), URL(fileURLWithPath: "/tmp/a2.png")]
+        let first = [URL(fileURLWithPath: "/tmp/a.png")]
         let second = [URL(fileURLWithPath: "/tmp/b.png")]
         buffer.enqueue(first)
         buffer.enqueue(second)
 
-        #expect(buffer.takeIfReady(coordinatorIsReady: false) == nil)
-        #expect(buffer.takeIfReady(coordinatorIsReady: true) == first)
-        #expect(buffer.takeIfReady(coordinatorIsReady: true) == second)
-        #expect(buffer.takeIfReady(coordinatorIsReady: true) == nil)
+        #expect(buffer.takeIfReady(coordinatorIsReady: true) == first + second)
     }
 }

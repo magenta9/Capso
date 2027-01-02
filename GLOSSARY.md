@@ -1,30 +1,14 @@
-# Capso
+# Capso vocabulary
 
-A macOS screenshot, screen recording, text recognition, and translation application.
-
-## Text Recognition
-
-**OCR Session**:
-A single end-to-end text and QR code extraction flow—whether started by selecting a screen area or triggered from an existing capture—that presents its progress and editable result in the **OCR Window**.
-_Avoid_: Instant OCR, Visual OCR
-
-**OCR Window**:
-The single-instance split-pane window for an **OCR Session**, presenting the source image with passive **Recognized Region** overlays on the left for visual reference and the recognition progress, editable text area, detected link/QR shortcuts, and explicit copy action on the right.
-_Avoid_: OCR Overlay, Instant OCR Toast
-
-**Recognized Region**:
-A single block of printed text or QR code payload detected within an image, together with its location on the source image.
-_Avoid_: Text block, OCR item
-
-## Smart Screenshot
-
-**Selection Snapping**:
-Temporary alignment of a moving selection edge with a visible window, display, or content edge. Moving the whole selection preserves its size. Drawing or resizing keeps the opposite edge fixed.
-
-**Pixel Ruler**:
-An axis-aligned distance on a frozen screenshot, measured in source pixels or display points. A preview is temporary. A fixed measurement is an editable annotation that appears in the output.
-
-## Quick Access
-
-**Screenshot History**:
-The recent screenshots from the current Capso session. Reopening a screenshot brings its existing image back to Quick Access and preserves its original capture time.
+| Term | Meaning in this fork |
+| --- | --- |
+| Smart capture / recording | Selection flows that let the user choose a region, a window or a display before capture or recording. Selection snapping aligns edges with nearby targets. |
+| Quick screenshot | The direct screenshot path. Holding Command can open annotation for that capture. |
+| Quick Access | The floating recent-captures UI. Closing a card dismisses its presentation. |
+| History | The persistent local library managed by HistoryKit. Its retention and deletion rules govern stored records and assets independently of visible cards. |
+| PDF collection | An ordered set of imported pages and screenshots that can be rearranged, annotated and exported. |
+| Scrolling capture | Joins overlapping frames of scrolling content. |
+| Subtitle capture | Joins successive subtitle strips from a video into a tall image. Recording captions and the video editor are separate features. |
+| OCR session | A source image, its recognition state and editable text in one [review window](docs/adr/0001-unified-editable-ocr-window.md). |
+| Agent | The optional local integration for approved clients. History access is permission scoped. |
+| Cloud Share | Upload to a configured storage destination. Capture actions stay hidden until a destination is available. Setup is in Preferences. |

@@ -1,23 +1,7 @@
 import SwiftUI
 
-enum PreferencesSheetLayout {
-    static let width: CGFloat = 520
-    static let minHeight: CGFloat = 360
-    static let maxHeight: CGFloat = 456
-    static let scrollMinHeight: CGFloat = 240
-    static let scrollMaxHeight: CGFloat = 360
-}
-
 struct MenuBarItemsSheetView: View {
     @Binding var isPresented: Bool
-    private let defaults: UserDefaults
-    @State private var showingResetAllConfirmation = false
-
-    init(isPresented: Binding<Bool>, defaults: UserDefaults = .standard) {
-        self._isPresented = isPresented
-        self.defaults = defaults
-        MenuBarGroup.migrateOptionalItemsIfNeeded(in: defaults)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -27,35 +11,26 @@ struct MenuBarItemsSheetView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     ForEach(MenuBarGroup.allCases, id: \.self) { group in
-                        MenuBarGroupList(group: group, defaults: defaults)
+                        MenuBarGroupList(group: group)
                     }
                 }
                 .padding(.vertical, 4)
             }
-            .frame(minHeight: PreferencesSheetLayout.scrollMinHeight, maxHeight: PreferencesSheetLayout.scrollMaxHeight)
+            .frame(height: 400)
 
             HStack {
                 Button("Reset All") {
-                    showingResetAllConfirmation = true
+                    MenuBarGroup.resetAll(in: .standard)
                 }
                 Spacer()
-                Button("Done", systemImage: "checkmark") {
+                Button("Done") {
                     isPresented = false
                 }
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
-        .frame(width: PreferencesSheetLayout.width)
-        .frame(minHeight: PreferencesSheetLayout.minHeight, maxHeight: PreferencesSheetLayout.maxHeight)
-        .alert("Reset All Menu Bar Items?", isPresented: $showingResetAllConfirmation) {
-            Button("Cancel", role: .cancel) {}
-            Button("Reset All", role: .destructive) {
-                MenuBarGroup.resetAll(in: defaults)
-            }
-        } message: {
-            Text("Restore the default order and visibility for all menu bar sections.")
-        }
+        .frame(width: 520)
     }
 }
 
@@ -64,22 +39,24 @@ private struct MenuBarGroupList: View {
     @AppStorage private var orderRaw: String
     @AppStorage private var hiddenRaw: String
 
-    init(group: MenuBarGroup, defaults: UserDefaults) {
+    init(group: MenuBarGroup) {
         self.group = group
-        _orderRaw = AppStorage(wrappedValue: "", group.orderKey, store: defaults)
-        _hiddenRaw = AppStorage(wrappedValue: group.layout.defaultHiddenRaw, group.hiddenKey, store: defaults)
+        _orderRaw = AppStorage(wrappedValue: "", group.orderKey)
+        _hiddenRaw = AppStorage(wrappedValue: "", group.hiddenKey)
     }
 
     private var title: LocalizedStringKey {
         switch group {
-        case .allInOne: "Capture"
-        case .recording: "Record"
-        case .screenshots: "Open & Edit"
-        case .other: "Workspace"
+        case .allInOne: "Smart Screenshot"
+        case .screenshots: "Screenshots"
+        case .tools: "Text & Translation"
+        case .recording: "Recording"
+        case .other: "More tools"
         }
     }
 
     var body: some View {
+        let secondary = group.itemsInMore(for: group.order(from: orderRaw))
         ReorderableVisibilityList(
             layout: group.layout,
             orderRaw: Binding(
@@ -87,11 +64,15 @@ private struct MenuBarGroupList: View {
                 set: { orderRaw = $0 }
             ),
             hiddenRaw: $hiddenRaw,
-            hint: title,
-            accessibilityLabel: { $0.localizedTitle }
+            hint: title
         ) { item in
             Text(item.localizedTitle)
                 .font(.system(size: 13))
+            if secondary.contains(item) {
+                Text("More")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }

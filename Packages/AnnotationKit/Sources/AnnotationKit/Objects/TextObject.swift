@@ -1,90 +1,21 @@
-import AppKit
-import CoreGraphics
 import Foundation
-import os
+import CoreGraphics
+import AppKit
 import SharedKit
-import Synchronization
 
-public final class TextObject: AnnotationObject, TrackedAnnotationObject, @unchecked Sendable {
+public final class TextObject: AnnotationObject, @unchecked Sendable {
     private static let glyphTraceStrokeWidth: CGFloat = 3.0
 
-    private struct FontCacheKey: Hashable {
-        let name: String
-        let sizeBits: UInt64
-    }
-
-    private struct FontBox: @unchecked Sendable {
-        let font: NSFont
-    }
-
-    private static let fontCache = OSAllocatedUnfairLock(initialState: [FontCacheKey: FontBox]())
-    private static let maxFontCacheEntries = 64
-
-    private struct IntrinsicSizeCache {
-        let text: String
-        let fontName: String
-        let fontSize: CGFloat
-        let size: CGSize
-    }
-
     public let id = ObjectID()
-    internal let spatialTag = AnnotationMutationTracker.allocateTag()
-    private let _mutationRevision = Atomic<UInt64>(0)
-    internal var lastCapturedDragSessionID: UInt64 = 0
-
-    internal var mutationRevision: UInt64 {
-        _mutationRevision.load(ordering: .relaxed)
-    }
-
-    @inline(__always)
-    private func willMutate() {
-        AnnotationMutationTracker.willMutate(self)
-    }
-
-    @inline(__always)
-    private func didMutate() {
-        _mutationRevision.wrappingAdd(1, ordering: .relaxed)
-        AnnotationMutationTracker.didMutate(tag: spatialTag)
-    }
-
-    public var style: StrokeStyle {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var text: String {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var origin: CGPoint {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var boxSize: CGSize? {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var fontSize: CGFloat {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var fontName: String {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var fillColor: AnnotationColor? {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var outlineColor: AnnotationColor? {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-    public var glyphStrokeColor: AnnotationColor? {
-        willSet { willMutate() }
-        didSet { didMutate() }
-    }
-
-    private let sizeCacheLock = OSAllocatedUnfairLock<IntrinsicSizeCache?>(initialState: nil)
+    public var style: StrokeStyle
+    public var text: String
+    public var origin: CGPoint
+    public var boxSize: CGSize?
+    public var fontSize: CGFloat
+    public var fontName: String
+    public var fillColor: AnnotationColor?
+    public var outlineColor: AnnotationColor?
+    public var glyphStrokeColor: AnnotationColor?
 
     public init(
         text: String,
@@ -108,61 +39,28 @@ public final class TextObject: AnnotationObject, TrackedAnnotationObject, @unche
         self.style = style
     }
 
-    private static func resolvedFont(name: String, size: CGFloat) -> NSFont {
-        let key = FontCacheKey(name: name, sizeBits: Double(size).bitPattern)
-        if let box = fontCache.withLock({ $0[key] }) {
-            return box.font
-        }
-        let font = NSFont(name: name, size: size) ?? NSFont.safeSystemFont(ofSize: size, weight: .medium)
-        let box = FontBox(font: font)
-        fontCache.withLock { cache in
-            if cache.count >= maxFontCacheEntries {
-                cache.removeAll(keepingCapacity: true)
-            }
-            cache[key] = box
-        }
-        return font
-    }
-
-    private func intrinsicTextSize() -> CGSize {
-        let currentText = text
-        let currentFontName = fontName
-        let currentFontSize = fontSize
-        if let cached = sizeCacheLock.withLock({ $0 }),
-           cached.text == currentText,
-           cached.fontName == currentFontName,
-           cached.fontSize == currentFontSize {
-            return cached.size
-        }
-        let font = Self.resolvedFont(name: currentFontName, size: currentFontSize)
-        let size = (currentText as NSString).size(withAttributes: [.font: font])
-        sizeCacheLock.withLock { cache in
-            cache = IntrinsicSizeCache(
-                text: currentText,
-                fontName: currentFontName,
-                fontSize: currentFontSize,
-                size: size
-            )
-        }
-        return size
-    }
-
     private var fillAttributes: [NSAttributedString.Key: Any] {
-        let font = Self.resolvedFont(name: fontName, size: fontSize)
-        let fgColor = style.opacity == 1
-            ? style.color.nsColor
-            : style.color.nsColor.withAlphaComponent(style.opacity)
+        let font = NSFont(name: fontName, size: fontSize) ?? NSFont.safeSystemFont(ofSize: fontSize, weight: .medium)
         return [
             .font: font,
-            .foregroundColor: fgColor,
+            .foregroundColor: style.color.nsColor.withAlphaComponent(style.opacity),
         ]
+    }
+
+    private var traceAttributes: [NSAttributedString.Key: Any]? {
+        guard let glyphStrokeColor else { return nil }
+        var attrs = fillAttributes
+        attrs[.strokeColor] = glyphStrokeColor.nsColor
+        attrs[.strokeWidth] = Self.glyphTraceStrokeWidth
+        return attrs
     }
 
     private var textBounds: CGRect {
         if let boxSize {
             return CGRect(origin: origin, size: boxSize)
         }
-        return CGRect(origin: origin, size: intrinsicTextSize())
+        let size = (text as NSString).size(withAttributes: fillAttributes)
+        return CGRect(origin: origin, size: size)
     }
 
     private var boxPadding: CGFloat { 4 }
@@ -190,38 +88,25 @@ public final class TextObject: AnnotationObject, TrackedAnnotationObject, @unche
     }
 
     public func render(in ctx: CGContext) {
-        if fillColor != nil || outlineColor != nil {
-            let textRect = boxSize.map { CGRect(origin: origin, size: $0) }
-                ?? CGRect(origin: origin, size: intrinsicTextSize())
-            let bgRect = textRect.insetBy(dx: -effectPadding, dy: -effectPadding)
-            let radius = min(4, bgRect.width / 2, bgRect.height / 2)
-            let path = CGPath(roundedRect: bgRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-            ctx.saveGState()
-            if let fillColor {
-                ctx.setFillColor(fillColor.cgColor.copy(alpha: 0.5) ?? fillColor.cgColor)
-                ctx.addPath(path)
-                ctx.fillPath()
-            }
-            if let outlineColor {
-                ctx.setStrokeColor(outlineColor.cgColor)
-                ctx.setLineWidth(2)
-                ctx.addPath(path)
-                ctx.strokePath()
-            }
-            ctx.restoreGState()
-        }
-
-        let fillAttrs = fillAttributes
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
-        if let glyphStrokeColor {
-            var traceAttrs = fillAttrs
-            traceAttrs[.strokeColor] = glyphStrokeColor.nsColor
-            traceAttrs[.strokeWidth] = Self.glyphTraceStrokeWidth
-            drawText(with: traceAttrs)
+        if fillColor != nil || outlineColor != nil {
+            let path = NSBezierPath(roundedRect: effectBounds, xRadius: 4, yRadius: 4)
+            if let fillColor {
+                fillColor.nsColor.withAlphaComponent(0.5).setFill()
+                path.fill()
+            }
+            if let outlineColor {
+                outlineColor.nsColor.setStroke()
+                path.lineWidth = 2
+                path.stroke()
+            }
         }
-        drawText(with: fillAttrs)
+        if let traceAttributes {
+            drawText(with: traceAttributes)
+        }
+        drawText(with: fillAttributes)
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -238,7 +123,8 @@ public final class TextObject: AnnotationObject, TrackedAnnotationObject, @unche
     }
 
     public func move(by delta: CGSize) {
-        origin = CGPoint(x: origin.x + delta.width, y: origin.y + delta.height)
+        origin.x += delta.width
+        origin.y += delta.height
     }
 
     public func copy() -> any AnnotationObject {

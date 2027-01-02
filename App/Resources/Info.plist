@@ -45,6 +45,53 @@
                 <string>com.compuserve.gif</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>PDF Document</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.adobe.pdf</string>
+            </array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Capso Recording Project</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSTypeIsPackage</key>
+            <true/>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.awesomemacapps.capso.project</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.awesomemacapps.capso.project</string>
+            <key>UTTypeDescription</key>
+            <string>Capso Recording Project</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>com.apple.package</string>
+                <string>public.directory</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>capso</string>
+                </array>
+            </dict>
+        </dict>
     </array>
     <key>LSMinimumSystemVersion</key>
     <string>$(MACOSX_DEPLOYMENT_TARGET)</string>
@@ -58,10 +105,12 @@
     <string>Capso needs camera access to show your webcam during screen recordings.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Capso needs microphone access to record audio during screen recordings.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Capso uses on-device speech recognition to automatically generate video captions.</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>SUFeedURL</key>
-    <string>https://lzhgus.github.io/Capso/appcast.xml</string>
+    <string>https://dl.lzhgus.com/appcast/capso.xml</string>
     <key>SUPublicEDKey</key>
     <string>c3xaKUJIOJ3qF9+51iLr1/CxskdbxDaHDjeU5Wqx9aE=</string>
     <key>SUEnableAutomaticChecks</key>

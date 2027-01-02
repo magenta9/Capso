@@ -52,6 +52,16 @@ enum MoreAppsCatalog {
             buttonIcon: "arrow.down.circle"
         ),
         MoreAppItem(
+            id: "macward",
+            assetName: "MoreAppMacWard",
+            nameKey: "MacWard",
+            taglineKey: "See what AI coding tools can do on your Mac",
+            url: URL(string: "https://macward.lzhgus.com/")!,
+            chineseURL: URL(string: "https://macward.lzhgus.com/zh/")!,
+            buttonTitleKey: "Get",
+            buttonIcon: "arrow.down.circle"
+        ),
+        MoreAppItem(
             id: "awesomemacapp",
             assetName: "MoreAppAwesomeMacApp",
             nameKey: "Awesome Mac App",
@@ -64,15 +74,13 @@ enum MoreAppsCatalog {
 }
 
 struct MoreAppsSection: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
         SettingGroup(title: "More Apps") {
             SettingCard {
                 ForEach(MoreAppsCatalog.items) { item in
                     if item.id != MoreAppsCatalog.items.first?.id {
                         Divider()
-                            .background(PreferencesGlassPalette.forScheme(colorScheme).divider.color)
+                            .background(Color.white.opacity(0.06))
                     }
                     MoreAppRow(item: item)
                 }

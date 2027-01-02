@@ -8,27 +8,6 @@ struct QuickAccessStackGeometryTests {
     private let visibleFrame = CGRect(x: 100, y: 90, width: 1160, height: 740)
     private let previewSize = CGSize(width: 288, height: 200)
 
-    @Test("Every full preview page fits on its display with no overlap")
-    func pageCapacity() {
-        for size in [CGSize(width: 640, height: 400), CGSize(width: 900, height: 630), visibleFrame.size] {
-            let visible = CGRect(origin: CGPoint(x: -1250, y: 42), size: size)
-            let count = QuickAccessStackGeometry.pageCapacity(visibleFrame: visible, windowSize: previewSize)
-            #expect(count > 0)
-            for position in [QuickAccessPosition.bottomLeft, .centerScreen, .bottomRight] {
-                var frames: [CGRect] = []
-                for index in 0..<count {
-                    let frame = QuickAccessStackGeometry.frame(
-                        position: position, screenFrame: visible, visibleFrame: visible,
-                        windowSize: previewSize, stackIndex: index, stackCount: count
-                    )
-                    #expect(visible.contains(frame))
-                    #expect(!frames.contains { $0.intersects(frame) })
-                    frames.append(frame)
-                }
-            }
-        }
-    }
-
     @Test("A single center-screen preview sits below the visible center")
     func singlePreviewSitsBelowVisibleCenter() {
         let frame = QuickAccessStackGeometry.frame(
@@ -110,12 +89,30 @@ struct QuickAccessStackGeometryTests {
         }
 
         #expect(frames.allSatisfy { shortDisplay.insetBy(dx: 16, dy: 16).contains($0) })
-        #expect(frames[0].minY < frames[1].minY && frames[1].minY < frames[2].minY)
-        #expect(frames[3].minY == frames[0].minY)
-        #expect(frames[4].minY == frames[1].minY)
-        for (index, frame) in frames.enumerated() {
-            #expect(!frames.dropFirst(index + 1).contains(where: { frame.intersects($0) }))
+        for (lower, upper) in zip(frames, frames.dropFirst()) {
+            #expect(lower.minY < upper.minY)
         }
+    }
+
+    @Test("The pointer can move a stack to a display above or left of the primary display")
+    func followsPointerAcrossOffsetDisplays() {
+        let displays: [(id: CGDirectDisplayID, frame: CGRect)] = [
+            (1, CGRect(x: 0, y: 0, width: 1_200, height: 800)),
+            (2, CGRect(x: 20, y: 800, width: 1_000, height: 600)),
+            (3, CGRect(x: -1_000, y: -100, width: 1_000, height: 700)),
+        ]
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: 100, y: 1_000), displays: displays, currentDisplayIDs: [1, 3]
+        ) == 2)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: -100, y: 100), displays: displays, currentDisplayIDs: [1, 2]
+        ) == 3)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: 100, y: 100), displays: displays, currentDisplayIDs: [1, 1]
+        ) == nil)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: -100, y: 900), displays: displays, currentDisplayIDs: [1, 2]
+        ) == nil)
     }
 
     @Test("A collapsed stack peeks out of the bottom of the visible frame in its column")
@@ -138,99 +135,5 @@ struct QuickAccessStackGeometryTests {
             )
             #expect(collapsed == CGRect(x: expanded.minX, y: visibleFrame.minY, width: 288, height: 22))
         }
-    }
-
-    @Test("layoutPages packs variable-height cards newest-first without overlap or slot inflation", arguments: QuickAccessPosition.allCases)
-    func layoutPagesVariableHeightPacking(position: QuickAccessPosition) {
-        let singleColumnDisplay = CGRect(x: 0, y: 0, width: 340, height: 680)
-        // Available height = 648.
-        // Cards (oldest -> newest): [200, 200, 200, 320]
-        // Page 0 (newest-first): [200, 320] => 200 + 12 + 320 = 532 <= 648 (indices 2..<4)
-        // Page 1: [200, 200] => 200 + 12 + 200 = 412 <= 648 (indices 0..<2)
-        let sizes: [CGSize] = [
-            CGSize(width: 288, height: 200),
-            CGSize(width: 288, height: 200),
-            CGSize(width: 288, height: 200),
-            CGSize(width: 288, height: 320),
-        ]
-
-        let pages = QuickAccessStackGeometry.layoutPages(
-            cardSizes: sizes,
-            position: position,
-            visibleFrame: singleColumnDisplay
-        )
-
-        #expect(pages.count == 2)
-        #expect(pages[0].indices == 2..<4)
-        #expect(pages[1].indices == 0..<2)
-        #expect(pages[0].frames.count == 2)
-        #expect(pages[0].frames[0].height == 200)
-        #expect(pages[0].frames[1].height == 320)
-        #expect(pages[0].frames[1].minY - pages[0].frames[0].maxY == 12)
-        for page in pages {
-            for (index, rect) in page.frames.enumerated() {
-                #expect(singleColumnDisplay.insetBy(dx: 16, dy: 16).contains(rect))
-                #expect(!page.frames.dropFirst(index + 1).contains { rect.intersects($0) })
-            }
-        }
-    }
-
-    @Test("layoutPages supports multi-column grids and mixed widths with center-screen vertical centering", arguments: QuickAccessPosition.allCases)
-    func layoutPagesMultiColumnAndMixedSizes(position: QuickAccessPosition) {
-        let display = CGRect(x: 0, y: 0, width: 700, height: 500)
-        // Available width = 668, available height = 468.
-        // Mixed regular (288x200), compact (180x101), and failure-expanded (288x260) cards.
-        let sizes: [CGSize] = [
-            CGSize(width: 288, height: 200),
-            CGSize(width: 180, height: 101),
-            CGSize(width: 288, height: 260),
-            CGSize(width: 180, height: 101),
-            CGSize(width: 288, height: 200),
-        ]
-
-        let pages = QuickAccessStackGeometry.layoutPages(
-            cardSizes: sizes,
-            position: position,
-            visibleFrame: display
-        )
-
-        #expect(pages.count >= 1)
-        // Every index in 0..<sizes.count must be covered exactly once across pages (newest-first).
-        var covered: [Int] = []
-        for page in pages {
-            #expect(page.frames.count == page.indices.count)
-            for (offset, rect) in page.frames.enumerated() {
-                let cardIndex = page.indices.lowerBound + offset
-                #expect(rect.size == sizes[cardIndex])
-                #expect(display.insetBy(dx: 16, dy: 16).contains(rect))
-                #expect(!page.frames.dropFirst(offset + 1).contains { rect.intersects($0) })
-                covered.append(cardIndex)
-            }
-        }
-        #expect(Set(covered) == Set(0..<sizes.count))
-        #expect(pages.first?.indices.upperBound == sizes.count)
-        #expect(pages.last?.indices.lowerBound == 0)
-
-        if position == .centerScreen, let firstPage = pages.first {
-            let minX = firstPage.frames.map(\.minX).min() ?? 0
-            let maxX = firstPage.frames.map(\.maxX).max() ?? 0
-            #expect(abs((minX + maxX) / 2 - display.midX) <= 0.5)
-        }
-    }
-
-    @Test("layoutPages matches uniform grid centering and spacing")
-    func layoutPagesMatchesUniformCentering() {
-        let pages = QuickAccessStackGeometry.layoutPages(
-            cardSizes: [previewSize, previewSize],
-            position: .centerScreen,
-            visibleFrame: visibleFrame
-        )
-        #expect(pages.count == 1)
-        let first = pages[0].frames[0]
-        let second = pages[0].frames[1]
-        #expect(first.midX == visibleFrame.midX)
-        #expect(second.midX == visibleFrame.midX)
-        #expect((first.minY + second.maxY) / 2 == visibleFrame.midY - 48)
-        #expect(second.minY - first.maxY == 12)
     }
 }

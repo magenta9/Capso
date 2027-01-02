@@ -1,269 +1,258 @@
 import Foundation
-import KeyboardShortcuts
 import SharedKit
 
 enum SettingsSearch {
-    enum Target: Hashable {
-        case item(SettingsItem)
-        case permission(PermissionKind)
-        case shortcut(String)
-        case contextual(String)
-        case builtinPreset(String)
-        case customPreset(Int, CapturePreset)
-        case systemShortcuts
-
-        var requiresAdvancedShortcuts: Bool {
-            switch self {
-            case .shortcut(let name):
-                name != "captureAllInOne" && name != "recordScreen"
-            case .systemShortcuts:
-                true
-            default:
-                false
-            }
-        }
-    }
-
-    struct Entry: Identifiable, Equatable {
-        let id: Target
+    struct Entry: Hashable {
         let tab: PreferencesTab
         let group: String
         let label: String
         let sublabel: String?
-        var keywords: [String]
-        let verbatim: Bool
+        let keywords: [String]
+        let targetsGroup: Bool
 
-        init(_ id: Target, _ tab: PreferencesTab, _ group: String, _ label: String,
-             _ sublabel: String? = nil, keywords: [String] = [], verbatim: Bool = false) {
-            self.id = id
+        init(_ tab: PreferencesTab, _ group: String, _ label: String, _ sublabel: String? = nil,
+             keywords: [String] = [], targetsGroup: Bool = false) {
             self.tab = tab
             self.group = group
             self.label = label
             self.sublabel = sublabel
-            self.keywords = keywords
-            self.verbatim = verbatim
+            self.keywords = group == "Advanced Shortcuts" ? keywords + ["Customizable Shortcuts"] : keywords
+            self.targetsGroup = targetsGroup
         }
     }
 
-    @MainActor
-    final class MatchCache {
-        fileprivate var last: (phrase: String, locale: Locale, language: String?, entries: [Entry], matches: [Entry])?
-    }
-
-    @MainActor
     static func matches(
         _ query: String,
-        viewModel: PreferencesViewModel,
-        updateManager: UpdateManager?,
-        cache: MatchCache? = nil,
-        locale: Locale = .current,
+        includeUpdates: Bool,
+        sharingAvailable: Bool = false,
+        timestampEnabled: Bool = false,
+        offlineMode: Bool = false,
         localize: (String) -> String = { NSLocalizedString($0, comment: "") }
     ) -> [Entry] {
-        let phrase = normalize(query)
-        guard !phrase.isEmpty else { return [] }
-        // Read the current rows even on a hit so SwiftUI keeps observing their
-        // availability and a key press cannot open a control that just disappeared.
-        let entries = entries(viewModel: viewModel, updateManager: updateManager)
-        let language = viewModel.interfaceLanguage.selection
-        if let last = cache?.last, last.phrase == phrase, last.locale == locale,
-           last.language == language, last.entries == entries {
-            return last.matches
-        }
-        let matches = matches(phrase, in: entries, localize: localize)
-        cache?.last = (phrase, locale, language, entries, matches)
-        return matches
-    }
-
-    private static func matches(_ phrase: String, in entries: [Entry], localize: (String) -> String) -> [Entry] {
-        let words = phrase.split(separator: " ")
-        var cache = [String: [String]]()
-        func fields(_ key: String) -> [String] {
-            if let cached = cache[key] { return cached }
-            let translation = localize(key)
-            let values = translation == key ? [normalize(key)] : [normalize(key), normalize(translation)]
-            cache[key] = values
-            return values
+        func fold(_ text: String) -> String {
+            text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
         }
 
-        var exact = [Entry](), aliases = [Entry](), prefixes = [Entry]()
-        var substrings = [Entry](), reordered = [Entry](), other = [Entry]()
-        for entry in entries {
-            let labels = entry.verbatim ? [normalize(entry.label)] : fields(entry.label)
-            let keywords = entry.keywords.flatMap(fields)
-            if labels.contains(phrase) {
-                exact.append(entry)
-            } else if keywords.contains(phrase) {
-                // "长截图" is also a substring of the localized Subtitle Capture label.
-                aliases.append(entry)
-            } else if labels.contains(where: { $0.hasPrefix(phrase) }) {
+        let words = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return [] }
+        let phrase = words.joined(separator: " ")
+
+        var prefixes: [Entry] = []
+        var aliases: [Entry] = []
+        var contains: [Entry] = []
+        var others: [Entry] = []
+        for entry in index {
+            if !includeUpdates && entry.group == "Updates" { continue }
+            if !sharingAvailable && entry == cloudShareShortcut { continue }
+            let labels = [fold(entry.label), fold(localize(entry.label))]
+            var keywords = entry.keywords
+            if entry == timestamp, timestampEnabled {
+                keywords += ScreenshotTimestampFormat.allCases.map(\.displayName)
+                keywords += ScreenshotTimestampPosition.allCases.map(\.displayName)
+            }
+            if entry == provider, offlineMode {
+                keywords = [TranslationProviderKind.apple.displayName, "On-device Apple Translation only in Offline Mode"]
+            }
+            let names = keywords.flatMap { [fold($0), fold(localize($0))] }
+            let keys = [entry.group, entry.tab.title, entry.sublabel].compactMap { $0 }
+            let fields = labels + names + keys.flatMap { [fold($0), fold(localize($0))] }
+            guard words.allSatisfy({ word in fields.contains { $0.contains(word) } }) else { continue }
+            if labels.contains(where: { $0.hasPrefix(phrase) }) {
                 prefixes.append(entry)
+            } else if names.contains(phrase) {
+                aliases.append(entry)
             } else if labels.contains(where: { $0.contains(phrase) }) {
-                substrings.append(entry)
-            } else if words.allSatisfy({ word in labels.contains { $0.contains(word) } }) {
-                reordered.append(entry)
+                contains.append(entry)
             } else {
-                let keys = [entry.tab.titleKey, entry.group, entry.sublabel].compactMap { $0 }
-                let allFields = labels + keywords + keys.flatMap(fields)
-                if words.allSatisfy({ word in allFields.contains { $0.contains(word) } }) {
-                    other.append(entry)
-                }
+                others.append(entry)
             }
         }
-        return exact + aliases + prefixes + substrings + reordered + other
+        return prefixes + aliases + contains + others
     }
 
-    private static func normalize(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .split(whereSeparator: { $0.isWhitespace || "-–—_…".contains($0) })
-            .joined(separator: " ")
-    }
+    private static let cloudShareShortcut = Entry(.shortcuts, "Advanced Shortcuts", "Capture and Share to Cloud")
+    private static let timestamp = Entry(
+        .screenshots, "Timestamp", "Add Timestamp", "Draw the capture time onto screenshots",
+        keywords: ["Position", "Format", "Color", "Font Size"]
+    )
+    private static let provider = Entry(
+        .ocr, "Translation", "Provider",
+        keywords: TranslationProviderKind.allCases.map(\.displayName) + [
+            "Custom Endpoint", "自定义端点", "自訂端點",
+            "API Key", "Stored in Keychain", "Endpoint", "Model", "Connection", "Test Connection",
+        ]
+    )
 
-    @MainActor
-    static func entries(viewModel: PreferencesViewModel, updateManager: UpdateManager?) -> [Entry] {
-        var items = SettingsItem.allCases.compactMap { item -> Entry? in
-            guard item.isAvailable(in: viewModel, updates: updateManager) else { return nil }
-            var entry = item.entry
-            switch item {
-            case .interfaceLanguage:
-                entry.keywords += InterfaceLanguage.options.map(\.name)
-            case .menuBarLeftClickAction, .menuBarRightClickAction:
-                entry.keywords += ["Show Menu", "All-in-One", "Capture Area", "Capture Fullscreen",
-                                   "Capture Window", "Scrolling Capture", "Self-Timer", "Preferences"]
-            case .screenshotTimestampFormat:
-                entry.keywords += ScreenshotTimestampFormat.allCases.map(\.displayName)
-            case .screenshotTimestampPosition:
-                entry.keywords += ScreenshotTimestampPosition.allCases.map(\.displayName)
-            case .screenshotClipboardContent:
-                entry.keywords.append(viewModel.screenshotClipboardContent == .image
-                    ? "Copy image data to the clipboard"
-                    : "Copy the saved path, or keep a temporary file for 24 hours")
-            case .screenshotFilename:
-                entry.keywords += ScreenshotSettingsView.filenameTokens.map(\.token)
-            case .recordingVideoCodec:
-                entry.keywords += VideoCodec.availableCases.map(\.displayName)
-            case .translationProvider:
-                entry.keywords += TranslationProviderKind.allCases.map(\.captureDisplayNameKey)
-                entry.keywords.append(viewModel.translationConnectionSummary)
-            default:
-                break
-            }
-            return entry
-        }
-        for kind in PermissionSettingsView.canonicalOrder {
-            let keywords = viewModel.knownPermissionStatus(for: kind).map { status in
-                [status.isGranted ? "Allowed" : "Needs Access",
-                 kind.primaryAction(for: status) == .request ? "Request" : "Open Settings"]
-            } ?? []
-            items.append(Entry(
-                .permission(kind), .permissions, "Privacy & Security", PermissionSettingsView.rowTitle(for: kind),
-                PermissionSettingsView.rowSubtitle(for: kind), keywords: keywords
-            ))
-        }
-        if viewModel.capturePresetsEnabled {
-            let builtins = CapturePreset.builtinAspectRatios.filter { $0 != .freeform } + CapturePreset.builtinFixedSizes
-            for preset in builtins {
-                items.append(Entry(
-                    .builtinPreset(preset.id), .screenshots, "Capture Presets",
-                    preset.localizedDisplayName(isBuiltIn: true), keywords: [preset.displayName], verbatim: true
-                ))
-            }
-            for (index, preset) in viewModel.customCapturePresets.enumerated() {
-                items.append(Entry(
-                    .customPreset(index, preset), .screenshots, "Capture Presets",
-                    preset.localizedDisplayName(isBuiltIn: false), keywords: ["Delete Custom Preset"], verbatim: true
-                ))
-            }
-        }
-        for var shortcut in shortcutEntries {
-            if shortcut.id == .shortcut("captureAllInOne"), viewModel.shortcutAvailability.canSwap {
-                shortcut.keywords += [
-                    "Swap Smart Screenshot and Capture Area shortcuts",
-                    "Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)",
-                ]
-            }
-            items.append(shortcut)
-        }
-        if let action = viewModel.shortcutAvailability.systemAction {
-            items.append(Entry(.systemShortcuts, .shortcuts, "Advanced Shortcuts", action.rawValue,
-                               keywords: ["⇧⌘3", "⇧⌘4", "⇧⌘5"]))
-        }
-        for shortcut in ShortcutSettingsView.contextualShortcuts {
-            items.append(Entry(.contextual(shortcut.id), .shortcuts, "Contextual Shortcuts", shortcut.action,
-                               shortcut.scope, keywords: shortcut.shortcuts))
-        }
-        return items
-    }
+    static let index: [Entry] = [
+        .init(.general, "Language", "Interface Language", keywords: ["System Default", "语言", "語言"]),
+        .init(.general, "Startup", "Launch at Login", "Start Capso when you log in"),
+        .init(.general, "Startup", "Show Menu Bar Icon", "Hide for a minimalist menu bar — shortcuts still work"),
+        .init(.general, "Menu Bar Icon Click", "Left Click", "What a click on the menu bar icon does"),
+        .init(.general, "Menu Bar Icon Click", "Right Click",
+              "Also applies to Control-click. Option-click always shows the menu."),
+        .init(.general, "Menu Bar Icon Click", "Menu Bar Items", keywords: ["Customize…", "reorder"]),
+        .init(.general, "Automation", "Automation URLs",
+              "Allow Alfred, Raycast, Shortcuts, and other apps to trigger captures"),
+        .init(.general, "Automation", "Supported URLs", "View all commands for Raycast, Alfred, and Shortcuts"),
+        .init(.general, "Sound", "Shutter Sound", "Play sound after capture"),
+        .init(.general, "Privacy", "Offline Mode",
+              "Disable update checks, Cloud Share, and online translation",
+              keywords: ["Managed by your organization", "Relaunch"]),
+        .init(.general, "Updates", "Automatically Check for Updates", "Look for new versions in the background"),
+        .init(.general, "Updates", "Check Frequency"),
+        .init(.general, "Updates", "Automatically Install Updates", "Install updates in the background when available"),
+        .init(.general, "Updates", "Check for Updates", "Look for a new version now"),
+        .init(.general, "History", "Save to History", "Keep captures on this Mac, even when you only copy them. Agent access and cloud sharing are separate settings.", keywords: ["Recent Screenshots"]),
+        .init(.general, "History", "Keep History", "Older local captures are removed automatically, except those in PDF collections."),
+        .init(.general, "Diagnostics", "Diagnostic Logging", "Write local troubleshooting logs when enabled"),
+        .init(.general, "Diagnostics", "Diagnostic Logs", "Open Capso's local log folder"),
+        .init(.general, "Diagnostics", "Crash Reports", "Open macOS DiagnosticReports"),
+        .init(.general, "About", "Version"),
+        .init(.general, "About", "Report a Bug", "Found something broken?"),
+        .init(.general, "About", "Request a Feature", "Have an idea?"),
+        .init(.general, "About", "Source Code", "View on GitHub"),
+        .init(.general, "About", "Follow on X", "Updates from @lzhgus"),
+        .init(.general, "More Apps", "More Apps", targetsGroup: true),
 
-    // Looking up a recorder by its storage key avoids registering its initial binding during search.
-    static let shortcutNames = shortcutEntries.compactMap { entry -> KeyboardShortcuts.Name? in
-        guard case .shortcut(let name) = entry.id else { return nil }
-        return KeyboardShortcuts.Name(rawValue: name)
-    }
+        .init(.permissions, "Privacy & Security", "Screen Recording", "Required for screenshots and recording"),
+        .init(.permissions, "Privacy & Security", "Accessibility", "Required for selected text translation"),
+        .init(.permissions, "Privacy & Security", "Input Monitoring", "Required to show key presses while recording"),
+        .init(.permissions, "Privacy & Security", "Camera", "Required for camera overlay"),
+        .init(.permissions, "Privacy & Security", "Microphone", "Required for microphone recording"),
 
-    private static let shortcutEntries: [Entry] = [
-        .init(.shortcut("captureAllInOne"), .shortcuts, "Capture Shortcuts", "Smart Screenshot"),
-        .init(.shortcut("recordScreen"), .shortcuts, "Capture Shortcuts", "Smart Recording"),
-        .init(.shortcut("captureArea"), .shortcuts, "Advanced Shortcuts", "Capture Area"),
-        .init(.shortcut("captureFullscreen"), .shortcuts, "Advanced Shortcuts", "Capture Fullscreen"),
-        .init(.shortcut("captureWindow"), .shortcuts, "Advanced Shortcuts", "Capture Window"),
-        .init(.shortcut("captureText"), .shortcuts, "Advanced Shortcuts", "Capture Text (OCR)"),
-        .init(.shortcut("captureScrolling"), .shortcuts, "Advanced Shortcuts", "Scrolling Capture",
+        .init(.screenshots, "Smart Screenshot", "Quick Screenshot",
+              "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead.",
+              keywords: ["quick capture", "快速截图", "快速截圖"]),
+        .init(.screenshots, "After Capture", "Show Preview", "Display thumbnail with quick actions"),
+        .init(.screenshots, "After Capture", "Open Editor After Capture",
+              "Copy or save from the editor instead of the preview"),
+        .init(.screenshots, "After Capture", "Copy to Clipboard", "Copy screenshot immediately"),
+        .init(.screenshots, "After Capture", "Clipboard Content",
+              keywords: [
+                  "Clipboard Format", "PNG", "JPEG", "TIFF", "File Path",
+                  "Copy image data to the clipboard", "Copy the saved path, or keep a temporary file for 24 hours",
+              ]),
+        .init(.screenshots, "After Capture", "Auto Save", "Save to file automatically"),
+        .init(.screenshots, "Capture", "Show Cursor", "Include the mouse pointer in screenshots"),
+        .init(.screenshots, "Capture", "Dim Screen While Selecting"),
+        .init(.screenshots, "Capture", "Selection Snapping",
+              "Smart Screenshot only. Hold Option (⌥) while dragging to pause snapping.",
+              keywords: ["Screen & Windows", "Screen, Windows & Content", "snap", "选区吸附", "智能吸附", "對齊"]),
+        .init(.screenshots, "Capture", "Capture Window Shadow", "Include shadow in window captures"),
+        .init(.screenshots, "Capture", "Show Magnifier", "Show pixel magnifier and color value while selecting"),
+        timestamp,
+        .init(.screenshots, "Annotate Window Toolbar", "Annotate Window Toolbar",
+              keywords: ["reorder", "hidden tools"],
+              targetsGroup: true),
+        .init(.screenshots, "Beautify", "Beautify Every Screenshot",
+              "Uses the background, padding, corners and shadow last set in the editor's Beautify panel"),
+        .init(.screenshots, "Self-Timer", "Default Duration", "Delay before the screenshot fires"),
+        .init(.screenshots, "Self-Timer", "Tick Sound", "Play a sound on each second of the countdown"),
+        .init(.screenshots, "Capture Presets", "Capture Presets",
+              "Constrain area capture to preset aspect ratios or fixed sizes",
+              keywords: ["Add Custom Preset", "Aspect Ratio", "Fixed Size"]),
+
+        .init(.recording, "Cursor", "Show Cursor"),
+        .init(.recording, "Cursor", "Highlight Clicks", "Radial pulse on mouse click"),
+        .init(.recording, "Cursor", "Show Key Presses", keywords: ["Input Monitoring", "keyboard overlay"]),
+        .init(.recording, "Behavior", "Recording Format", keywords: ["MP4", "GIF"]),
+        .init(.recording, "Behavior", "Output Size", keywords: ["Original Size", "4K", "1080p", "720p"]),
+        .init(.recording, "Behavior", "Frame Rate", keywords: ["fps"]),
+        .init(.recording, "Behavior", "Show Countdown", "3-second countdown before recording"),
+        .init(.recording, "Behavior", "Hide Desktop Icons", "Cover desktop icons with the wallpaper while recording"),
+        .init(.recording, "Behavior", "After Recording",
+              keywords: ["Open Editor After Recording", "Show Preview", "Save Directly", "Edit, trim, and add effects before exporting"]),
+        .init(.recording, "Behavior", "Copy to Clipboard", "Copy the finished recording as an MP4 or GIF file"),
+        .init(.recording, "Behavior", "Remember Last Recording Area"),
+        .init(.recording, "Camera PiP", "Fade on Hover",
+              "Solid until you hover — then nearly transparent so you can see behind it. Stays solid in fullscreen. Recorded output matches what you see."),
+        .init(.recording, "Camera PiP", "Click Through PiP",
+              "While the pointer is over the small camera view, clicks pass through to whatever is behind it. Independent of Fade on Hover. Never applies in fullscreen."),
+
+        .init(.quickAccess, "Position", "Preview Position", "Where the floating preview appears", targetsGroup: true),
+        .init(.quickAccess, "Position", "Card size"),
+        .init(.quickAccess, "Position", "Follow Pointer Across Displays"),
+        .init(.quickAccess, "Trackpad", "Swipe Gestures",
+              "Swipe a preview toward the screen edge to close it, or down to tuck it away"),
+        .init(.quickAccess, "Auto-Close", "Auto-Close Preview", "Dismiss after timeout"),
+        .init(.quickAccess, "Auto-Close", "Close After"),
+        .init(.quickAccess, "Auto-Close", "Close After Dragging", "Close the preview once it's dropped into another app"),
+
+        .init(.cloudShare, "Cloud Share", "Cloud Share",
+              keywords: [
+                  "Set up Cloud Share", "Status", "Behavior", "Actions", "Provider", "Public URL Prefix",
+                  "Bucket", "Region / Endpoint", "Path Prefix", "Automatically Upload New Captures",
+                  "Copy Link When Upload Starts", "Change Provider", "Test Connection", "Reset Configuration",
+                  "credentials",
+              ],
+              targetsGroup: true),
+
+        .init(.agents, "", "Allow AI agents to use Capso",
+              "Read screenshots and annotations, and capture windows open on the current desktop", keywords: ["MCP"]),
+        .init(.agents, "Connections", "Claude Code", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Codex", keywords: ["MCP", "Connect"]),
+        .init(.agents, "Connections", "Grok Build (Cursor)", keywords: ["MCP", "Connect", "Grok", "Cursor"]),
+        .init(.agents, "Connections", "Other Clients", keywords: ["MCP", "Copy Configuration"]),
+        .init(.agents, "Approved Agents", "Approved Agents", keywords: ["Remove", "Signer"], targetsGroup: true),
+        .init(.agents, "Privacy", "Hide Credentials", "Try to hide credentials in images and text. Some may be missed."),
+
+        .init(.export, "Quality", "Export Quality", "Applies to video and GIF exports", targetsGroup: true),
+        .init(.export, "Quality", "Video Codec", "HEVC creates smaller files; H.264 is most compatible",
+              keywords: ["H.265", "HEVC", "H.264"]),
+        .init(.export, "Quality", "Screenshot Format",
+              "HEIC produces the smallest files; PNG is lossless",
+              keywords: ["JPEG", "Screenshot Quality"]),
+        .init(.export, "Save Location", "Export To"),
+        .init(.export, "Save Location", "Monthly Screenshot Folders", "Save screenshots into yyyy-MM subfolders"),
+        .init(.export, "Save Location", "Screenshot Filename",
+              "Extension is added automatically",
+              keywords: ["Filename Tokens", "Preview"],
+              targetsGroup: true),
+        .init(.export, "Opened Images", "When Saving an Opened Image",
+              "Applies to images opened from Finder or the Open Image panel"),
+
+        .init(.ocr, "Text Recognition", "OCR Result", "Choose what happens after recognizing text",
+              keywords: ["Copy Immediately", "Review Window", "Visual Selection", "proofread", "校对", "校對", "直接复制", "可视化选取"]),
+        .init(.ocr, "Text Recognition", "Keep Line Breaks", "Preserve original line structure", keywords: ["OCR"]),
+        .init(.ocr, "Text Recognition", "Detect Links", "Auto-detect and linkify URLs", keywords: ["OCR"]),
+        .init(.ocr, "Translation", "Target Language", "Language to translate text into"),
+        provider,
+        .init(.ocr, "Translation", "Auto-Copy Translation", "Copy result to clipboard automatically"),
+        .init(.ocr, "Translation", "Show Original Text", "Display source text alongside translation"),
+        .init(.ocr, "Translation", "Auto-Dismiss", "When to close the translation panel"),
+
+        .init(.shortcuts, "Capture Shortcuts", "Smart Screenshot",
+              keywords: ["All-in-One", "Use Two Shortcuts…", "Swap Smart Screenshot and Capture Area shortcuts", "⌥⇧1"]),
+        .init(.shortcuts, "Capture Shortcuts", "Smart Recording",
+              keywords: ["Record Area", "Record Screen", "Use Two Shortcuts…", "⌥⇧2"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Fullscreen",
+              keywords: ["Open Keyboard Settings", "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Window"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Text (OCR)"),
+        .init(.shortcuts, "Advanced Shortcuts", "Scrolling Capture",
               keywords: ["滚动", "滚动截图", "长截图", "长截屏", "长图", "滾動截圖", "長截圖", "長截屏", "長圖",
-                         "gundong", "Long Screenshot", "Long Capture", "Scroll", "full page", "Customizable Shortcuts"]),
-        .init(.shortcut("captureSubtitles"), .shortcuts, "Advanced Shortcuts", "Subtitle Capture"),
-        .init(.shortcut("appendSubtitle"), .shortcuts, "Advanced Shortcuts", "Append Subtitle",
-              keywords: ["Available during manual subtitle capture from the screen."]),
-        .init(.shortcut("selfTimerCapture"), .shortcuts, "Advanced Shortcuts", "Self-Timer"),
-        .init(.shortcut("captureAreaToClipboard"), .shortcuts, "Advanced Shortcuts", "Capture Area to Clipboard"),
-        .init(.shortcut("captureAreaAndAnnotate"), .shortcuts, "Advanced Shortcuts", "Capture Area & Annotate"),
-        .init(.shortcut("captureAreaAndPin"), .shortcuts, "Advanced Shortcuts", "Capture Area & Pin"),
-        .init(.shortcut("pinFromClipboard"), .shortcuts, "Advanced Shortcuts", "Pin from Clipboard",
-              keywords: ["Float copied images, text, colors, or files above other windows"]),
-        .init(.shortcut("editClipboardImage"), .shortcuts, "Advanced Shortcuts", "Edit Clipboard Image",
-              keywords: ["Open the image currently copied to the clipboard in Annotate"]),
-        .init(.shortcut("togglePins"), .shortcuts, "Advanced Shortcuts", "Hide / Show All Pins"),
-        .init(.shortcut("captureAndTranslate"), .shortcuts, "Advanced Shortcuts", "Capture & Translate"),
-        .init(.shortcut("translateSelectedText"), .shortcuts, "Advanced Shortcuts", "Translate Selected Text"),
-        .init(.shortcut("translateTypedText"), .shortcuts, "Advanced Shortcuts", "Translate Typed Text"),
-        .init(.shortcut("captureLastArea"), .shortcuts, "Advanced Shortcuts", "Capture Previous Area"),
-        .init(.shortcut("recordFullscreen"), .shortcuts, "Advanced Shortcuts", "Record Full Screen"),
+                         "gundong", "long screenshot", "full page"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Subtitle Capture",
+              keywords: ["字幕长截图", "字幕長截圖", "视频字幕", "影片字幕", "zimu", "stitch video subtitles"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Append Subtitle", "Available during manual subtitle capture from the screen.",
+              keywords: ["追加字幕", "加入字幕"]),
+        .init(.shortcuts, "Advanced Shortcuts", "Self-Timer"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area to Clipboard"),
+        cloudShareShortcut,
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area & Annotate"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Area & Pin"),
+        .init(.shortcuts, "Advanced Shortcuts", "Pin from Clipboard"),
+        .init(.shortcuts, "Advanced Shortcuts", "Edit Clipboard Image"),
+        .init(.shortcuts, "Advanced Shortcuts", "Hide / Show All Pins"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture & Translate"),
+        .init(.shortcuts, "Advanced Shortcuts", "Translate Selected Text"),
+        .init(.shortcuts, "Advanced Shortcuts", "Translate Typed Text"),
+        .init(.shortcuts, "Advanced Shortcuts", "Capture Previous Area"),
+        .init(.shortcuts, "Advanced Shortcuts", "Record Full Screen"),
+        .init(.shortcuts, "Advanced Shortcuts", "Screenshot History"),
+        .init(.shortcuts, "Contextual Shortcuts", "Contextual Shortcuts",
+              keywords: ["Center 1:1 from click", "Selection", "Quick Access", "Window Capture", "Smart Screenshot", "Select Full Screen"],
+              targetsGroup: true),
     ]
-}
-
-private extension SettingsItem {
-    @MainActor
-    func isAvailable(in model: PreferencesViewModel, updates: UpdateManager?) -> Bool {
-        switch self {
-        case .menuBarLeftClickAction, .menuBarRightClickAction, .menuBarItems:
-            return model.showMenuBarIcon
-        case .offlineMode:
-            return !model.isOfflineModeManaged
-        case .offlineRelaunch:
-            return model.offlineModeRequiresRelaunch
-        case .checkAutomatically, .updateFrequency, .installAutomatically, .checkForUpdates:
-            guard let updates, !model.isOfflineModeActive, !updates.isOffline else { return false }
-            if self == .checkForUpdates { return updates.canCheckForUpdates }
-            return self == .checkAutomatically || updates.automaticallyChecksForUpdates
-        case .screenshotClipboardFormat:
-            return model.screenshotClipboardContent == .image
-        case .screenshotOutputQualityPercent:
-            return model.screenshotOutputFormat.isLossy
-        case .screenshotTimestampPosition, .screenshotTimestampFormat, .screenshotTimestampColorHex, .screenshotTimestampFontSize:
-            return model.screenshotTimestampEnabled
-        case .addCapturePreset:
-            return model.capturePresetsEnabled
-        case .quickAccessAutoCloseInterval:
-            return model.quickAccessAutoClose
-        case .translationProvider:
-            return !model.isOfflineModeActive
-        case .translationAPIKey, .translationProviderModel, .translationProviderEndpoint, .testProviderConnection:
-            let provider = model.translationProvider
-            guard !model.isOfflineModeActive, provider.requiresAPIKey else { return false }
-            if self == .translationProviderModel { return provider.supportsModel }
-            if self == .translationProviderEndpoint { return provider.supportsEndpoint }
-            return true
-        default:
-            return true
-        }
-    }
 }

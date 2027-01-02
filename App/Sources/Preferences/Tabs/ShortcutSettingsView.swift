@@ -18,10 +18,12 @@ extension KeyboardShortcuts.Name {
     static let captureSubtitles = Self("captureSubtitles")
     static let appendSubtitle = Self("appendSubtitle", initial: .init(.return, modifiers: [.option, .shift]))
     static let captureAreaToClipboard = Self("captureAreaToClipboard")
+    static let captureAreaAndShare = Self("captureAreaAndShare")
     static let captureAreaAndAnnotate = Self("captureAreaAndAnnotate")
     static let captureAreaAndPin = Self("captureAreaAndPin")
     static let pinFromClipboard = Self("pinFromClipboard")
     static let editClipboardImage = Self("editClipboardImage")
+    static let screenshotHistory = Self("screenshotHistory")
     static let captureAndTranslate = Self("captureAndTranslate")
     static let translateSelectedText = Self("translateSelectedText")
     static let translateTypedText = Self("translateTypedText")
@@ -37,8 +39,8 @@ extension KeyboardShortcuts.Name {
 
     static let allCapso: [Self] = [
         .captureAllInOne, .captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen,
-        .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard,
-        .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage,
+        .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard, .captureAreaAndShare,
+        .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage, .screenshotHistory,
         .captureAndTranslate, .translateSelectedText, .translateTypedText, .selfTimerCapture, .captureLastArea, .togglePins,
     ]
 }
@@ -61,7 +63,8 @@ enum CaptureShortcuts {
         // Previous versions wrote a marker even if all shortcuts were cleared.
         // Ignore `.appendSubtitle` because its `initial:` value persists on static access.
         guard storedNames.subtracting([.appendSubtitle]).isEmpty,
-              !defaults.bool(forKey: "shortcutsMigratedToOptionShift") else { return }
+              !defaults.bool(forKey: "shortcutsMigratedToOptionShift"),
+              !defaults.bool(forKey: "captureAndTranslateShortcutMigratedToOptionShift") else { return }
         for (name, shortcut) in primary {
             assign(name, shortcut)
         }
@@ -81,15 +84,10 @@ enum CaptureShortcuts {
 
 struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
+    @Environment(\.settingsSearchTarget) private var searchTarget
     @State private var confirmReset = false
     @State private var showAdvanced = false
-    @Environment(\.settingsDestination) private var destination
-
-    static func canSwapSmartScreenshotWithCaptureArea(
-        get: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
-    ) -> Bool {
-        get(.captureArea) != nil
-    }
+    @State private var canSwap = KeyboardShortcuts.getShortcut(for: .captureArea) != nil
 
     static func swapShortcuts(_ first: KeyboardShortcuts.Name, _ second: KeyboardShortcuts.Name) {
         let firstShortcut = KeyboardShortcuts.getShortcut(for: first)
@@ -98,17 +96,18 @@ struct ShortcutSettingsView: View {
         KeyboardShortcuts.setShortcut(firstShortcut, for: second)
         KeyboardShortcuts.setShortcut(secondShortcut, for: first)
     }
-    struct ContextualShortcut: Identifiable {
+
+    private struct ContextualShortcut: Identifiable {
         let id: String
-        let scope: String
-        let action: String
+        let scope: LocalizedStringKey
+        let action: LocalizedStringKey
         /// One or more keycaps to render for this action. `.copy` in
         /// All-in-One lists all three bindings (⌘C, Return, ⌘⇧C) so users
         /// discover Return and ⌘⇧C alongside ⌘C — see issue #237.
         let shortcuts: [String]
     }
 
-    static let contextualShortcuts: [ContextualShortcut] = [
+    private let contextualShortcuts: [ContextualShortcut] = [
         ContextualShortcut(id: "select-full-screen", scope: "Selection", action: "Select Full Screen", shortcuts: ["F"]),
         ContextualShortcut(id: "all-in-one-copy", scope: "Smart Screenshot", action: "Copy selected area", shortcuts: ["⌘C", "⏎", "⌘⇧C"]),
         ContextualShortcut(id: "all-in-one-save", scope: "Smart Screenshot", action: "Save selected area", shortcuts: ["⌘S"]),
@@ -151,7 +150,6 @@ struct ShortcutSettingsView: View {
                 }
                 Button("Use Two Shortcuts…") { confirmReset = true }
                     .controlSize(.small)
-                    .settingsTarget(.item(.useTwoShortcuts))
                     .alert("Use Two Shortcuts?", isPresented: $confirmReset) {
                         Button("Replace Shortcuts", role: .destructive) {
                             CaptureShortcuts.applyTwoShortcuts()
@@ -162,7 +160,7 @@ struct ShortcutSettingsView: View {
                     }
             }
 
-            DisclosureGroup("Advanced Shortcuts", isExpanded: $showAdvanced) {
+            SettingGroup(title: "Advanced Shortcuts", isExpanded: $showAdvanced) {
                 SettingCard {
                     shortcutRow("Capture Area", name: .captureArea)
                     shortcutRow("Capture Fullscreen", name: .captureFullscreen, showDivider: true)
@@ -176,6 +174,9 @@ struct ShortcutSettingsView: View {
                     )
                     shortcutRow("Self-Timer", name: .selfTimerCapture, showDivider: true)
                     shortcutRow("Capture Area to Clipboard", name: .captureAreaToClipboard, showDivider: true)
+                    if CloudShareAvailability.shared.isAvailable {
+                        shortcutRow("Capture and Share to Cloud", name: .captureAreaAndShare, showDivider: true)
+                    }
                     shortcutRow("Capture Area & Annotate", name: .captureAreaAndAnnotate, showDivider: true)
                     shortcutRow("Capture Area & Pin", name: .captureAreaAndPin, showDivider: true)
                     shortcutRow(
@@ -196,30 +197,33 @@ struct ShortcutSettingsView: View {
                     shortcutRow("Translate Typed Text", name: .translateTypedText, showDivider: true)
                     shortcutRow("Capture Previous Area", name: .captureLastArea, showDivider: true)
                     shortcutRow("Record Full Screen", name: .recordFullscreen, showDivider: true)
+                    shortcutRow("Screenshot History", name: .screenshotHistory, showDivider: true)
                 }
-                .padding(.top, 8)
-                SystemScreenshotShortcutsCard(viewModel: viewModel)
+                SystemScreenshotShortcutsCard()
             }
 
             SettingGroup(title: "Contextual Shortcuts") {
                 SettingCard {
                     centerLockRow
-                    ForEach(Array(Self.contextualShortcuts.enumerated()), id: \.element.id) { _, item in
+                    ForEach(Array(contextualShortcuts.enumerated()), id: \.element.id) { _, item in
                         contextualShortcutRow(item, showDivider: true)
                     }
                 }
             }
         }
-        .onChange(of: destination, initial: true) {
-            if destination?.target.requiresAdvancedShortcuts == true {
-                showAdvanced = true
-            }
+        .onChange(of: searchTarget, initial: true) {
+            if searchTarget?.group == "Advanced Shortcuts" { showAdvanced = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: RunLoop.main)) { _ in
+            canSwap = KeyboardShortcuts.getShortcut(for: .captureArea) != nil
         }
     }
 
     private var centerLockRow: some View {
         SettingRow(
-            .squareCenterLockShortcut,
+            label: "Center 1:1 from click",
+            sublabel: "Selection",
             showDivider: false
         ) {
             HStack(spacing: 6) {
@@ -240,24 +244,20 @@ struct ShortcutSettingsView: View {
         showDivider: Bool = false,
         help: LocalizedStringKey? = nil
     ) -> some View {
-        let row = SettingRow(label: label, showDivider: showDivider, searchTarget: .shortcut(name.rawValue)) {
+        let row = SettingRow(label: label, showDivider: showDivider) {
             if name == .captureAllInOne {
                 Button {
-                    guard Self.canSwapSmartScreenshotWithCaptureArea() else {
-                        viewModel.refreshShortcutAvailability()
-                        return
-                    }
+                    guard KeyboardShortcuts.getShortcut(for: .captureArea) != nil else { return }
                     Self.swapShortcuts(.captureAllInOne, .captureArea)
                 } label: {
                     Label("Swap Smart Screenshot and Capture Area shortcuts", systemImage: "arrow.up.arrow.down")
                         .labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
-                .disabled(!viewModel.shortcutAvailability.canSwap)
-                .help(
-                    viewModel.shortcutAvailability.canSwap
-                        ? LocalizedStringKey("Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)")
-                        : LocalizedStringKey("Assign a Capture Area shortcut under Advanced Shortcuts before swapping")
+                .disabled(!canSwap)
+                .help(canSwap
+                    ? LocalizedStringKey("Swap Smart Screenshot with Capture Area (under Advanced Shortcuts)")
+                    : LocalizedStringKey("Assign a Capture Area shortcut under Advanced Shortcuts before swapping")
                 )
             }
             KeyboardShortcuts.Recorder(for: name)
@@ -272,41 +272,13 @@ struct ShortcutSettingsView: View {
     }
 
     private func contextualShortcutRow(_ item: ContextualShortcut, showDivider: Bool = false) -> some View {
-        SettingRow(
-            label: LocalizedStringKey(item.action),
-            sublabel: LocalizedStringKey(item.scope),
-            showDivider: showDivider,
-            searchTarget: .contextual(item.id)
-        ) {
+        SettingRow(label: item.action, sublabel: item.scope, showDivider: showDivider) {
             HStack(spacing: 6) {
                 ForEach(Array(item.shortcuts.enumerated()), id: \.offset) { _, shortcut in
                     ShortcutKeycap(text: shortcut)
                 }
             }
         }
-    }
-}
-
-enum CenterLockKeyRecorderPolicy {
-    enum KeyAction: Equatable {
-        case record(SquareCenterLockShortcut)
-        case cancelAndConsume
-        case cancelAndPassThrough
-        case ignoreAndConsume
-    }
-
-    static func action(for event: NSEvent) -> KeyAction {
-        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if modifiers.contains(.command) {
-            return .cancelAndPassThrough
-        }
-        if event.keyCode == 53 {
-            return .cancelAndConsume
-        }
-        if let recorded = SquareCenterLockShortcut(event: event) {
-            return .record(recorded)
-        }
-        return .ignoreAndConsume
     }
 }
 
@@ -341,55 +313,36 @@ private struct SquareCenterLockKeyRecorder: View {
         .help("Click to record a different extra key")
         .background {
             if isRecording {
-                CenterLockKeyCapture(
-                    onKeyDown: { event in
-                        switch CenterLockKeyRecorderPolicy.action(for: event) {
-                        case .record(let recorded):
-                            shortcut = recorded
-                            isRecording = false
-                            return nil
-                        case .cancelAndConsume:
-                            isRecording = false
-                            return nil
-                        case .cancelAndPassThrough:
-                            isRecording = false
-                            return event
-                        case .ignoreAndConsume:
-                            return nil
-                        }
-                    },
-                    onCancel: {
+                CenterLockKeyCapture { event in
+                    if event.keyCode == 53 {
+                        isRecording = false
+                        return
+                    }
+                    if let recorded = SquareCenterLockShortcut(event: event) {
+                        shortcut = recorded
                         isRecording = false
                     }
-                )
+                }
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            isRecording = false
         }
     }
 }
 
-/// Local key-down and outside-click monitor used only while the extra-key recorder is listening.
+/// Local key-down monitor used only while the extra-key recorder is listening.
 private struct CenterLockKeyCapture: NSViewRepresentable {
-    var onKeyDown: (NSEvent) -> NSEvent?
-    var onCancel: () -> Void
+    var onKeyDown: (NSEvent) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onKeyDown: onKeyDown, onCancel: onCancel)
+        Coordinator(onKeyDown: onKeyDown)
     }
 
     func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        context.coordinator.hostView = view
         context.coordinator.install()
-        return view
+        return NSView(frame: .zero)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        context.coordinator.hostView = nsView
         context.coordinator.onKeyDown = onKeyDown
-        context.coordinator.onCancel = onCancel
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -398,92 +351,25 @@ private struct CenterLockKeyCapture: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
-        var onKeyDown: (NSEvent) -> NSEvent?
-        var onCancel: () -> Void
-        weak var hostView: NSView?
-        private nonisolated(unsafe) var keyMonitor: Any?
-        private nonisolated(unsafe) var mouseMonitor: Any?
-        private nonisolated(unsafe) var windowResignObserver: Any?
+        var onKeyDown: (NSEvent) -> Void
+        private var monitor: Any?
 
-        init(onKeyDown: @escaping (NSEvent) -> NSEvent?, onCancel: @escaping () -> Void) {
+        init(onKeyDown: @escaping (NSEvent) -> Void) {
             self.onKeyDown = onKeyDown
-            self.onCancel = onCancel
-        }
-
-        deinit {
-            nonisolated(unsafe) let keyMonitor = self.keyMonitor
-            nonisolated(unsafe) let mouseMonitor = self.mouseMonitor
-            nonisolated(unsafe) let windowResignObserver = self.windowResignObserver
-            guard keyMonitor != nil || mouseMonitor != nil || windowResignObserver != nil else { return }
-            if Thread.isMainThread {
-                if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-                if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-                if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
-            } else {
-                DispatchQueue.main.async {
-                    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-                    if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-                    if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
-                }
-            }
         }
 
         func install() {
-            if keyMonitor == nil {
-                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                    guard let self else { return event }
-                    return self.onKeyDown(event)
-                }
-            }
-            if mouseMonitor == nil {
-                mouseMonitor = NSEvent.addLocalMonitorForEvents(
-                    matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-                ) { [weak self] event in
-                    guard let self else { return event }
-                    let isInsideRecorder: Bool = {
-                        guard let view = self.hostView,
-                              let window = view.window,
-                              event.window === window else {
-                            return false
-                        }
-                        let localPoint = view.convert(event.locationInWindow, from: nil)
-                        return view.bounds.contains(localPoint)
-                    }()
-                    if !isInsideRecorder {
-                        self.onCancel()
-                    }
-                    return event
-                }
-            }
-            if windowResignObserver == nil {
-                windowResignObserver = NotificationCenter.default.addObserver(
-                    forName: NSWindow.didResignKeyNotification,
-                    object: nil,
-                    queue: .main
-                ) { [weak self] notification in
-                    let resignedObjectID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
-                    MainActor.assumeIsolated {
-                        guard let self, let window = self.hostView?.window else { return }
-                        if resignedObjectID == ObjectIdentifier(window) {
-                            self.onCancel()
-                        }
-                    }
-                }
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                self?.onKeyDown(event)
+                return nil
             }
         }
 
         func uninstall() {
-            if let keyMonitor {
-                NSEvent.removeMonitor(keyMonitor)
-                self.keyMonitor = nil
-            }
-            if let mouseMonitor {
-                NSEvent.removeMonitor(mouseMonitor)
-                self.mouseMonitor = nil
-            }
-            if let windowResignObserver {
-                NotificationCenter.default.removeObserver(windowResignObserver)
-                self.windowResignObserver = nil
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
             }
         }
     }
@@ -506,63 +392,55 @@ private struct ShortcutKeycap: View {
     }
 }
 
-@MainActor
-struct ShortcutAvailability: Equatable {
-    enum SystemAction: String {
-        case openSettings = "Open Keyboard Settings"
-        case takeOver = "Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5"
-    }
+/// Helps hand ⇧⌘3 / ⇧⌘4 / ⇧⌘5 over from the macOS screenshot tool to Capso.
+private struct SystemScreenshotShortcutsCard: View {
+    @State private var systemShortcutsOn = SystemScreenshotShortcuts.areEnabled
+    @State private var capsoUsesAny = Self.capsoUsesAnySystemKey
 
-    static let assignments: [(KeyboardShortcuts.Name, KeyboardShortcuts.Key)] = [
+    private static let assignments: [(KeyboardShortcuts.Name, KeyboardShortcuts.Key)] = [
         (.captureFullscreen, .three), (.captureArea, .four), (.captureAllInOne, .five),
     ]
 
-    let canSwap: Bool
-    let systemAction: SystemAction?
-
-    init(
-        systemShortcutsOn: Bool = SystemScreenshotShortcuts.areEnabled,
-        get: (KeyboardShortcuts.Name) -> KeyboardShortcuts.Shortcut? = { KeyboardShortcuts.getShortcut(for: $0) }
-    ) {
-        canSwap = ShortcutSettingsView.canSwapSmartScreenshotWithCaptureArea(get: get)
-        if systemShortcutsOn {
-            systemAction = .openSettings
-        } else {
-            let systemKeys = Self.assignments.map { KeyboardShortcuts.Shortcut($0.1, modifiers: [.command, .shift]) }
-            let occupied = SettingsSearch.shortcutNames.contains { get($0).map(systemKeys.contains) ?? false }
-            systemAction = occupied ? nil : .takeOver
+    /// Once any Capso action uses one of these keys, the user has set them up themselves.
+    private static var capsoUsesAnySystemKey: Bool {
+        let systemKeys = assignments.map { KeyboardShortcuts.Shortcut($0.1, modifiers: [.command, .shift]) }
+        return KeyboardShortcuts.Name.allCapso.contains { name in
+            KeyboardShortcuts.getShortcut(for: name).map(systemKeys.contains) ?? false
         }
     }
-}
-
-/// Helps hand ⇧⌘3 / ⇧⌘4 / ⇧⌘5 over from the macOS screenshot tool to Capso.
-struct SystemScreenshotShortcutsCard: View {
-    let viewModel: PreferencesViewModel
 
     var body: some View {
-        if let action = viewModel.shortcutAvailability.systemAction {
-            switch action {
-            case .openSettings:
+        Group {
+            if systemShortcutsOn {
                 banner(
                     icon: "exclamationmark.triangle",
-                    tint: Color(nsColor: .recoveryWarning),
+                    tint: .orange,
                     text: "macOS still uses ⇧⌘3, ⇧⌘4 and ⇧⌘5 for its own screenshots. To use them for Capso, turn off the shortcuts under Keyboard Shortcuts → Screenshots."
                 ) {
-                    Button(LocalizedStringKey(action.rawValue)) { NSWorkspace.shared.open(SystemScreenshotShortcuts.settingsURL) }
+                    Button("Open Keyboard Settings") { NSWorkspace.shared.open(SystemScreenshotShortcuts.settingsURL) }
                 }
-            case .takeOver:
+            } else if !capsoUsesAny {
                 banner(
                     icon: "keyboard",
                     tint: .blue,
-                    text: "The macOS screenshot shortcuts are off. Capso can take them over: ⇧⌘3 Capture Fullscreen, ⇧⌘4 Capture Area, ⇧⌘5 All-in-One."
+                    text: "The macOS screenshot shortcuts are off. Capso can take them over: ⇧⌘3 Capture Fullscreen, ⇧⌘4 Capture Area, ⇧⌘5 Smart Screenshot."
                 ) {
-                    Button(LocalizedStringKey(action.rawValue)) {
-                        for (name, key) in ShortcutAvailability.assignments {
+                    Button("Use ⇧⌘3 / ⇧⌘4 / ⇧⌘5") {
+                        for (name, key) in Self.assignments {
                             KeyboardShortcuts.setShortcut(.init(key, modifiers: [.command, .shift]), for: name)
                         }
+                        capsoUsesAny = true
                     }
                 }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: UserDefaults.standard)
+            .receive(on: RunLoop.main)) { _ in
+            capsoUsesAny = Self.capsoUsesAnySystemKey
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            systemShortcutsOn = SystemScreenshotShortcuts.areEnabled
+            capsoUsesAny = Self.capsoUsesAnySystemKey
         }
     }
 
@@ -582,6 +460,5 @@ struct SystemScreenshotShortcutsCard: View {
         .background(tint.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(tint.opacity(0.2), lineWidth: 0.5))
-        .settingsTarget(.systemShortcuts)
     }
 }

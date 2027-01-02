@@ -1,5 +1,5 @@
 import CoreGraphics
-import CoreText
+import Darwin
 import OCRKit
 import XCTest
 @testable import Capso
@@ -9,70 +9,13 @@ final class OCRProcessFallbackTests: XCTestCase {
         domain: "TextRecognition.CRImageReaderError", code: 1
     )
 
-    func testPreparationCommandsRunWithoutStartingTheApplication() async throws {
-        XCTAssertFalse(OCRProcessFallback.runHelperIfRequested())
-        try await OCRProcessFallback.prewarmInFreshProcess(.primary)
-        try await OCRProcessFallback.prewarmInFreshProcess(.otherScripts)
-    }
-
-    func testFreshProcessUsesItsFirstReadOnlyForATileEngineFailure() throws {
-        let line = TextRegion(text: "渡口", boundingBox: CGRect(x: 72, y: 310, width: 120, height: 60), confidence: 1)
-        let partial = VisionImagePartialAnalysisResult(
-            result: .empty, textError: Self.engineError, textBeforeTileFailure: [line]
-        )
-        let recovered = try OCRFallbackRouter.textInFreshProcess(partial)
-        XCTAssertEqual(recovered.map(\.text), [line.text])
-        XCTAssertEqual(recovered.map(\.boundingBox), [line.boundingBox])
-
-        let unrelated = NSError(domain: "OtherOCRFailure", code: 42)
-        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
-            result: .empty, textError: unrelated, textBeforeTileFailure: [line]
-        ))) { XCTAssertEqual($0 as NSError, unrelated) }
-        XCTAssertThrowsError(try OCRFallbackRouter.textInFreshProcess(.init(
-            result: .empty, textError: Self.engineError
-        ))) { XCTAssertEqual($0 as NSError, Self.engineError) }
-    }
-
-    func testMalformedHelperCommandDoesNotFallThroughToNormalLaunch() async throws {
-        let executable = try XCTUnwrap(Bundle.main.executableURL)
-        for arguments in [
-            ["--capso-ocr-prewarm", "extra"], ["--capso-ocr-helper"],
-            ["--capso-ocr-helper", "file:///input", "file:///output", "fast", "sensitive"]
-        ] {
-            let status = try await OCRProcessFallback.runProcess(executableURL: executable, arguments: arguments)
-            XCTAssertEqual(status, EX_USAGE)
-        }
-    }
-
-    func testLatchedRetryReturnsExactSensitiveRegionsFromTheHelper() async throws {
-        let context = try XCTUnwrap(CGContext(
-            data: nil, width: 1000, height: 140, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 1000, height: 140))
-        let line = CTLineCreateWithAttributedString(NSAttributedString(
-            string: "Contact jane.doe@example.com for details",
-            attributes: [.init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 42, nil)]
-        ))
-        context.textPosition = CGPoint(x: 40, y: 48)
-        CTLineDraw(line, context)
-        let image = try XCTUnwrap(context.makeImage())
-        let expected = try await SensitiveDataDetector.detectRegions(in: image)
-        XCTAssertEqual(expected.map(\.matchedText), ["jane.doe@example.com"])
-        let router = OCRFallbackRouter()
-        _ = try await router.recover(automaticLanguages: true, primaryError: Self.engineError) { [TextRegion]() }
-        let recovered = try await OCRProcessFallback.retrySensitiveRegions(in: image, router: router)
-        XCTAssertEqual(recovered, expected)
-    }
-
     func testSuccessfulRecognitionDoesNotLaunchHelper() async throws {
         let regions = try await OCRProcessFallback.recognize(
             image: makeImage(), languages: nil, level: .accurate, detectURLs: false,
-            run: { _, _, _, _ in
+            run: { _, _, _, _, _, _ in
                 [TextRegion(text: "recognized", boundingBox: .zero, confidence: 1)]
             },
-            retry: { _, _, _, _ in
+            retry: { _, _, _, _, _, _ in
                 XCTFail("Successful OCR must not launch a helper")
                 return []
             }
@@ -83,8 +26,15 @@ final class OCRProcessFallbackTests: XCTestCase {
     func testEngineFailureRetriesWithTheRequestedOptionsAndPreservesRegions() async throws {
         let regions = try await OCRProcessFallback.recognize(
             image: makeImage(), languages: nil, level: .accurate, detectURLs: true,
-            run: { _, _, _, _ in throw Self.engineError },
-            retry: { image, languages, level, detectURLs in
+            usesLanguageCorrection: false, requireComplete: true,
+            run: { _, _, _, _, correction, requireComplete in
+                XCTAssertTrue(requireComplete)
+                XCTAssertFalse(correction)
+                throw Self.engineError
+            },
+            retry: { image, languages, level, detectURLs, correction, requireComplete in
+                XCTAssertTrue(requireComplete)
+                XCTAssertFalse(correction)
                 XCTAssertEqual(image.width, 8)
                 XCTAssertNil(languages)
                 XCTAssertEqual(level, .accurate)
@@ -106,8 +56,8 @@ final class OCRProcessFallbackTests: XCTestCase {
         do {
             _ = try await OCRProcessFallback.recognize(
                 image: makeImage(), languages: nil, level: .fast, detectURLs: false,
-                run: { _, _, _, _ in throw NSError(domain: "OtherOCRFailure", code: 42) },
-                retry: { _, _, _, _ in
+                run: { _, _, _, _, _, _ in throw NSError(domain: "OtherOCRFailure", code: 42) },
+                retry: { _, _, _, _, _, _ in
                     XCTFail("Unrelated failures must not launch a helper")
                     return []
                 }
@@ -123,14 +73,49 @@ final class OCRProcessFallbackTests: XCTestCase {
         do {
             _ = try await OCRProcessFallback.recognize(
                 image: makeImage(), languages: nil, level: .accurate, detectURLs: false,
-                run: { _, _, _, _ in throw Self.engineError },
-                retry: { _, _, _, _ in throw NSError(domain: "HelperFailure", code: 2) }
+                run: { _, _, _, _, _, _ in throw Self.engineError },
+                retry: { _, _, _, _, _, _ in throw NSError(domain: "HelperFailure", code: 2) }
             )
             XCTFail("Expected helper failure")
         } catch {
             XCTAssertEqual((error as NSError).domain, "HelperFailure")
             XCTAssertEqual((error as NSError).code, 2)
         }
+    }
+
+    func testFreshPrewarmProcessRecognizesBothSamples() async {
+        let success = await OCRProcessFallback.prewarmInFreshProcess()
+        XCTAssertTrue(success)
+    }
+
+    func testPrewarmTimeoutRejectsCleanExitAfterTermination() async {
+        let success = await OCRProcessFallback.prewarmInFreshProcess(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", "trap 'exit 0' TERM; while :; do /bin/sleep 0.05; done"],
+            timeout: 1
+        )
+        XCTAssertFalse(success)
+    }
+
+    func testPrewarmTimeoutKillsHelperIgnoringTermination() async throws {
+        let pidFile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: pidFile) }
+        let start = ContinuousClock.now
+        let success = await OCRProcessFallback.prewarmInFreshProcess(
+            executableURL: URL(fileURLWithPath: "/bin/sh"),
+            arguments: ["-c", #"trap '' TERM; echo $$ > "$1"; exec /bin/sleep 30"#, "helper", pidFile.path],
+            timeout: 1
+        )
+        let elapsed = ContinuousClock.now - start
+        XCTAssertFalse(success)
+        XCTAssertGreaterThanOrEqual(elapsed, .milliseconds(1500))
+        XCTAssertLessThan(elapsed, .seconds(5))
+        let contents = try String(contentsOf: pidFile, encoding: .utf8)
+        let pid = try XCTUnwrap(pid_t(contents.trimmingCharacters(in: .whitespacesAndNewlines)))
+        let result = kill(pid, 0)
+        let error = errno
+        XCTAssertEqual(result, -1)
+        XCTAssertEqual(error, ESRCH)
     }
 
     func testFreshHelperProcessReturnsRegionsForBlankImage() async throws {
@@ -143,9 +128,81 @@ final class OCRProcessFallbackTests: XCTestCase {
         context.fill(CGRect(x: 0, y: 0, width: 640, height: 160))
         let regions = try await OCRProcessFallback.recognize(
             image: XCTUnwrap(context.makeImage()), languages: nil, level: .accurate, detectURLs: false,
-            run: { _, _, _, _ in throw Self.engineError }
+            usesLanguageCorrection: false,
+            run: { _, _, _, _, _, _ in throw Self.engineError }
         )
         XCTAssertTrue(regions.isEmpty)
+    }
+
+    func testRecognitionHelperHandlesRapidExitsAndRejectsNonzeroStatus() async throws {
+        for _ in 0..<20 {
+            let child = ChildProcessExit()
+            child.process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+            try await OCRProcessFallback.runRecognitionHelper(child)
+            XCTAssertFalse(child.process.isRunning)
+        }
+        let child = ChildProcessExit()
+        child.process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.process.arguments = ["-c", "exit 7"]
+        do {
+            try await OCRProcessFallback.runRecognitionHelper(child)
+            XCTFail("Accepted a failed helper")
+        } catch {
+            XCTAssertEqual(child.process.terminationStatus, 7)
+        }
+    }
+
+    func testRecognitionTimeoutDoesNotAcceptLateSuccessOrLeaveAHelper() async throws {
+        for command in ["trap 'exit 0' TERM; while :; do :; done", "trap '' TERM; exec /bin/sleep 20"] {
+            let child = ChildProcessExit()
+            child.process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            child.process.arguments = ["-c", command]
+            let start = SuspendingClock.now
+            do {
+                try await OCRProcessFallback.runRecognitionHelper(child, timeout: .milliseconds(200))
+                XCTFail("A timeout must not return recognition results")
+            } catch {
+                XCTAssertFalse(error is CancellationError)
+            }
+            XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+            XCTAssertFalse(child.process.isRunning)
+            let pid = child.process.processIdentifier
+            XCTAssertGreaterThan(pid, 1)
+            XCTAssertEqual(kill(pid, 0), -1)
+            XCTAssertEqual(errno, ESRCH)
+        }
+    }
+
+    func testCancellingRecognitionWaitsForTheRetryToExit() async throws {
+        let child = ChildProcessExit()
+        child.process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.process.arguments = ["15"]
+        let image = try makeImage()
+        let task = Task { @Sendable in try await Self.recognizeWithRetry(image: image, child: child) }
+        let start = SuspendingClock.now
+        while !child.process.isRunning && SuspendingClock.now - start < .seconds(3) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(child.process.isRunning)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancelled retry returned results")
+        } catch is CancellationError {}
+        XCTAssertLessThan(SuspendingClock.now - start, .seconds(5))
+        XCTAssertFalse(child.process.isRunning)
+    }
+
+    /// Swift 6.3 cannot check `Self` inside a task closure unless the closure is `@Sendable`.
+    nonisolated private static func recognizeWithRetry(image: CGImage, child: ChildProcessExit) async throws {
+        _ = try await OCRProcessFallback.recognize(
+            image: image, languages: nil, level: .fast, detectURLs: false,
+            run: { _, _, _, _, _, _ in throw engineError },
+            retry: { _, _, _, _, _, _ in
+                try await OCRProcessFallback.runRecognitionHelper(child)
+                return []
+            }
+        )
     }
 
     private func makeImage() throws -> CGImage {

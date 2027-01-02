@@ -7,7 +7,7 @@ options:
   xcodeVersion: "26.0"
   generateEmptyDirectories: true
   groupSortPosition: top
-  defaultLocalization: en
+  developmentLanguage: en
 
 settings:
   base:
@@ -19,27 +19,17 @@ settings:
     ENABLE_HARDENED_RUNTIME: YES
     SWIFT_EMIT_LOC_STRINGS: YES
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
-    MARKETING_VERSION: "1.4.2"
-    CURRENT_PROJECT_VERSION: "79"
-  configs:
-    Release:
-      SWIFT_OPTIMIZATION_LEVEL: -Osize
-      SWIFT_COMPILATION_MODE: wholemodule
-      LLVM_LTO: YES_THIN
-      DEAD_CODE_STRIPPING: YES
-      DEPLOYMENT_POSTPROCESSING: YES
-      STRIP_INSTALLED_PRODUCT: YES
-      STRIP_STYLE: non-global
-      STRIP_SWIFT_SYMBOLS: YES
-      COPY_PHASE_STRIP: YES
-      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
-      ASSETCATALOG_COMPILER_OPTIMIZATION: space
+    MARKETING_VERSION: "1.6.1"
+    CURRENT_PROJECT_VERSION: "85"
+    CAPSO_BUNDLE_ID: com.awesomemacapps.capso
 
 packages:
   SharedKit:
     path: Packages/SharedKit
   CaptureKit:
     path: Packages/CaptureKit
+  SubtitleKit:
+    path: Packages/SubtitleKit
   RecordingKit:
     path: Packages/RecordingKit
   CameraKit:
@@ -50,9 +40,24 @@ packages:
     path: Packages/OCRKit
   TranslationKit:
     path: Packages/TranslationKit
+  ExportKit:
+    path: Packages/ExportKit
+  EffectsKit:
+    path: Packages/EffectsKit
+  EditorKit:
+    path: Packages/EditorKit
+  AgentKit:
+    path: Packages/AgentKit
+  HistoryKit:
+    path: Packages/HistoryKit
+  ShareKit:
+    path: Packages/ShareKit
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
+  Defaults:
+    url: https://github.com/sindresorhus/Defaults
+    exactVersion: "9.0.6"
   LaunchAtLogin:
     url: https://github.com/sindresorhus/LaunchAtLogin-Modern
     exactVersion: "1.1.0"
@@ -73,7 +78,7 @@ targets:
         buildPhase: resources
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso
+        PRODUCT_BUNDLE_IDENTIFIER: $(CAPSO_BUNDLE_ID)
         INFOPLIST_FILE: App/Resources/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/Entitlements/Capso.entitlements
         LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
@@ -82,12 +87,20 @@ targets:
     dependencies:
       - package: SharedKit
       - package: CaptureKit
+      - package: SubtitleKit
       - package: RecordingKit
       - package: CameraKit
       - package: AnnotationKit
       - package: OCRKit
       - package: TranslationKit
+      - package: ExportKit
+      - package: EffectsKit
+      - package: EditorKit
+      - package: AgentKit
+      - package: HistoryKit
+      - package: ShareKit
       - package: KeyboardShortcuts
+      - package: Defaults
       - package: LaunchAtLogin
       - package: Sparkle
     entitlements:
@@ -97,20 +110,43 @@ targets:
         com.apple.security.device.audio-input: true
         com.apple.security.network.client: true
 
+  # Test-only executable. The app and its worker never load the frame observer.
+  CompositionProbe:
+    type: tool
+    platform: macOS
+    sources:
+      - path: App/Tests/CompositionProbe
+      - path: App/Sources/Editor/CompositionWorker.swift
+      - path: App/Sources/Editor/RecordingProjectExporter.swift
+      - path: App/Sources/Support/ChildProcessExit.swift
+    dependencies:
+      - package: EditorKit
+      - package: EffectsKit
+      - package: ExportKit
+      - package: SharedKit
+
   CapsoTests:
     type: bundle.unit-test
     platform: macOS
     sources:
       - path: App/Tests
+        excludes: [CompositionProbe]
+      - path: Packages/ExportKit/Tests/ExportKitTests/DualAudioFixture.swift
+      - path: Packages/SubtitleKit/Tests/SubtitleKitTests/SubtitleVideoFixture.swift
     dependencies:
       - target: Capso
+      - target: CompositionProbe
+        link: false
+        embed: false
+      - package: AgentKit
+      - package: OCRKit
       - package: SharedKit
       - package: AnnotationKit
-      - package: OCRKit
-      - package: TranslationKit
+      - package: CaptureKit
+      - package: SubtitleKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso.tests
+        PRODUCT_BUNDLE_IDENTIFIER: $(CAPSO_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
         BUNDLE_LOADER: "$(TEST_HOST)"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Capso.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Capso"
@@ -124,6 +160,5 @@ schemes:
       config: Debug
     test:
       config: Debug
-      language: en
       targets:
         - CapsoTests

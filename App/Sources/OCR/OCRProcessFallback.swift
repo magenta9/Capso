@@ -13,71 +13,27 @@ import UniformTypeIdentifiers
 /// model's initial-load path and succeeds, so this is deliberately a fallback
 /// rather than Capso's normal OCR path.
 enum OCRProcessFallback {
-    enum PrewarmStage: String, Sendable {
-        case primary = "--capso-ocr-prewarm"
-        case otherScripts = "--capso-ocr-prewarm-other-scripts"
-    }
-
-    private enum HelperOutput: String, Sendable {
-        case text = "0"
-        case textWithURLs = "1"
-        case sensitive
-    }
-
-    static let prewarmTimeout: TimeInterval = 180
     private static let helperArgument = "--capso-ocr-helper"
+    private static let prewarmArgument = "--capso-ocr-prewarm"
+    private static let prewarmOtherScriptsArgument = "--capso-ocr-prewarm-other-scripts"
+    private static let prewarmTimeout: TimeInterval = 180
     private static let router = OCRFallbackRouter()
-    private static let helperLimiter = OCRHelperLimiter(maxConcurrent: 1)
-    private static let helperIOQueue = DispatchQueue(
-        label: "com.awesomemacapps.capso.ocr-helper-io",
-        qos: .userInitiated
-    )
-    static let defaultHelperTimeout: TimeInterval = 30.0
-    static let defaultKillEscalationGracePeriod: TimeInterval = 0.5
-
-    static func isUsingFreshProcessFallback() async -> Bool {
-        await router.isUsingFreshProcess
-    }
-
-    /// A transient tile error can clear on retry. Use the same uncorrected
-    /// detection in either process so a latched helper keeps precise masks too.
-    static func retrySensitiveRegions(
-        in image: CGImage, router: OCRFallbackRouter = router
-    ) async throws -> [SensitiveRegion] {
-        @Sendable func detectInFreshProcess() async throws -> [SensitiveRegion] {
-            try await readInFreshProcess(image: image, level: .accurate, output: .sensitive)
-        }
-        if await router.isUsingFreshProcess { return try await detectInFreshProcess() }
-        return try await SensitiveDataDetector.detectRegions(in: image) { error in
-            try await router.recover(automaticLanguages: true, primaryError: error, fallback: detectInFreshProcess)
-        }
-    }
-
-    static func recoverTextAfterPrimaryFailure(
-        image: CGImage,
-        languages: [String]? = nil,
-        level: RecognitionLevel = .accurate,
-        detectURLs: Bool = true,
-        primaryError: any Error
-    ) async throws -> [TextRegion] {
-        try await router.recover(
-            automaticLanguages: languages == nil,
-            primaryError: primaryError,
-            fallback: { try await recognizeInFreshProcess(image: image, languages: languages, level: level, detectURLs: detectURLs) }
-        )
-    }
 
     static func recognize(
         image: CGImage,
         languages: [String]? = nil,
         level: RecognitionLevel = .accurate,
-        detectURLs: Bool = true
+        detectURLs: Bool = true,
+        usesLanguageCorrection: Bool = true,
+        requireComplete: Bool = false
     ) async throws -> [TextRegion] {
         try await recognize(
             image: image,
             languages: languages,
             level: level,
             detectURLs: detectURLs,
+            usesLanguageCorrection: usesLanguageCorrection,
+            requireComplete: requireComplete,
             run: TextRecognizer.recognize,
             retry: recognizeInFreshProcess,
             router: router
@@ -90,63 +46,107 @@ enum OCRProcessFallback {
         languages: [String]?,
         level: RecognitionLevel,
         detectURLs: Bool,
-        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion],
-        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
+        usesLanguageCorrection: Bool = true,
+        requireComplete: Bool = false,
+        run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool, Bool) async throws -> [TextRegion],
+        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool, Bool, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
         router: OCRFallbackRouter = OCRFallbackRouter(),
         waitForHelper: @Sendable () async throws -> Void = { try await OCRPrewarmer.shared.waitForHelper() }
     ) async throws -> [TextRegion] {
         if level == .accurate { try await waitForHelper() }
         return try await router.recognize(
             automaticLanguages: languages == nil,
-            primary: { try await run(image, languages, level, detectURLs) },
-            fallback: { try await retry(image, languages, level, detectURLs) }
+            primary: { try await run(image, languages, level, detectURLs, usesLanguageCorrection, requireComplete) },
+            fallback: {
+                let task = Task.detached(priority: .userInitiated) {
+                    try await retry(image, languages, level, detectURLs, usesLanguageCorrection, requireComplete)
+                }
+                return try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
+            }
         )
     }
 
-    static func prewarmInFreshProcess(_ stage: PrewarmStage) async throws {
-        guard let executable = Bundle.main.executableURL else {
-            throw OCRProcessFallbackError.executableNotFound
+    static func prewarmInFreshProcess(
+        executableURL: URL? = Bundle.main.executableURL,
+        arguments: [String] = [prewarmArgument],
+        timeout: TimeInterval = prewarmTimeout
+    ) async -> Bool {
+        guard let executableURL else { return false }
+        let process = Process()
+        process.executableURL = executableURL
+        process.arguments = arguments
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        do {
+            try process.run()
+        } catch {
+            return false
         }
-        let status = try await runProcess(
-            executableURL: executable, arguments: [stage.rawValue], timeout: prewarmTimeout
-        )
-        guard status == 0 else { throw OCRProcessFallbackError.helperFailed(status) }
+
+        let deadline = DispatchTime.now() + timeout
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let timedOut = exited.wait(timeout: deadline) == .timedOut
+                if timedOut && process.isRunning {
+                    process.terminate()
+                    if exited.wait(timeout: .now() + 0.5) == .timedOut && process.isRunning {
+                        kill(process.processIdentifier, SIGKILL)
+                        _ = exited.wait(timeout: .now() + 1)
+                    }
+                }
+                continuation.resume(returning: !timedOut
+                    && process.terminationReason == .exit && process.terminationStatus == 0)
+            }
+        }
     }
 
-    /// Both helpers call OCRKit directly, before app startup or any wait for preparation.
+    static func prewarmOtherScriptsInFreshProcess() async {
+        _ = await prewarmInFreshProcess(arguments: [prewarmOtherScriptsArgument])
+    }
+
     static func runHelperIfRequested() -> Bool {
         let arguments = CommandLine.arguments
-        guard arguments.count > 1 else { return false }
-        if let stage = PrewarmStage(rawValue: arguments[1]) {
-            guard arguments.count == 2 else { exit(EX_USAGE) }
-            // Enforce the deadline even if the parent no longer exists.
+        if arguments.count == 2, [prewarmArgument, prewarmOtherScriptsArgument].contains(arguments[1]) {
+            // The app enforces this limit too, but it may have quit.
             DispatchQueue.global().asyncAfter(deadline: .now() + prewarmTimeout) { _exit(1) }
             Task.detached(priority: .utility) {
-                switch stage {
-                case .primary:
-                    exit(await TextRecognizer.prewarm() ? 0 : 1)
-                case .otherScripts:
+                if arguments[1] == prewarmOtherScriptsArgument {
                     await TextRecognizer.prewarmOtherScripts()
                     exit(0)
                 }
+                exit(await TextRecognizer.prewarm() ? 0 : 1)
             }
             dispatchMain()
         }
-        guard arguments[1] == helperArgument else { return false }
-        guard arguments.count == 6,
-              let inputURL = URL(string: arguments[2]), inputURL.isFileURL,
-              let outputURL = URL(string: arguments[3]), outputURL.isFileURL,
-              let level = recognitionLevel(for: arguments[4]),
-              let output = HelperOutput(rawValue: arguments[5]),
-              output != .sensitive || level == .accurate else { exit(EX_USAGE) }
+        guard (6...8).contains(arguments.count), arguments[1] == helperArgument,
+              let inputURL = URL(string: arguments[2]),
+              let outputURL = URL(string: arguments[3]),
+              let level = recognitionLevel(for: arguments[4]) else {
+            return false
+        }
 
+        let detectURLs = arguments[5] == "1"
+        let usesLanguageCorrection = arguments.count == 6 || arguments[6] == "1"
+        let requireComplete = arguments.count == 8 && arguments[7] == "1"
         let semaphore = DispatchSemaphore(value: 0)
         let exitCode = ExitCodeBox()
 
         Task.detached(priority: .userInitiated) {
             defer { semaphore.signal() }
             do {
-                let data = try await recognizeImageFile(at: inputURL, level: level, output: output)
+                let regions = try await recognizeImageFile(
+                    at: inputURL,
+                    languages: nil,
+                    level: level,
+                    detectURLs: detectURLs,
+                    usesLanguageCorrection: usesLanguageCorrection,
+                    requireComplete: requireComplete
+                )
+                let data = try JSONEncoder().encode(regions.map(EncodedRegion.init))
                 try data.write(to: outputURL, options: .atomic)
                 exitCode.value = 0
             } catch {
@@ -161,173 +161,90 @@ enum OCRProcessFallback {
         image: CGImage,
         languages: [String]?,
         level: RecognitionLevel,
-        detectURLs: Bool
+        detectURLs: Bool,
+        usesLanguageCorrection: Bool,
+        requireComplete: Bool
     ) async throws -> [TextRegion] {
         // The helper intentionally mirrors automatic language detection. The
         // current app callers do not supply an explicit language list; fail
         // closed rather than silently producing a different recognition mode.
         guard languages == nil else { throw OCRProcessFallbackError.explicitLanguagesUnsupported }
-        let regions: [EncodedRegion] = try await readInFreshProcess(
-            image: image, level: level, output: detectURLs ? .textWithURLs : .text
-        )
-        return regions.map(TextRegion.init)
-    }
-
-    private static func readInFreshProcess<Region: Decodable & Sendable>(
-        image: CGImage, level: RecognitionLevel, output: HelperOutput
-    ) async throws -> [Region] {
         guard let executableURL = Bundle.main.executableURL else {
             throw OCRProcessFallbackError.executableNotFound
         }
 
-        return try await helperLimiter.withPermit {
-            try Task.checkCancellation()
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
+        let inputURL = directory.appendingPathComponent("input.png")
+        let outputURL = directory.appendingPathComponent("regions.json")
+        let child = ChildProcessExit()
+        defer { child.removeAfterExit(directory) }
 
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
-            let inputURL = directory.appendingPathComponent("input.tiff")
-            let outputURL = directory.appendingPathComponent("regions.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try writePNG(image, to: inputURL)
 
-            do {
-                try await runOnHelperIOQueue {
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try writeHelperImage(image, to: inputURL)
-                }
-
-                let status = try await runProcess(
-                    executableURL: executableURL,
-                    arguments: [
-                        helperArgument,
-                        inputURL.absoluteString,
-                        outputURL.absoluteString,
-                        level == .fast ? "fast" : "accurate",
-                        output.rawValue,
-                    ],
-                    timeout: defaultHelperTimeout,
-                    escalationGracePeriod: defaultKillEscalationGracePeriod
-                )
-
-                guard status == 0 else {
-                    throw OCRProcessFallbackError.helperFailed(status)
-                }
-
-                let regions = try await runOnHelperIOQueue {
-                    let data = try Data(contentsOf: outputURL)
-                    return try JSONDecoder().decode([Region].self, from: data)
-                }
-                await cleanupTemporaryDirectory(directory)
-                return regions
-            } catch {
-                // `runProcess` only resolves after the child process terminates (or fails to launch),
-                // so deleting the temporary directory here never races with a live helper process.
-                await cleanupTemporaryDirectory(directory)
-                throw error
-            }
-        }
+        let process = child.process
+        process.executableURL = executableURL
+        process.arguments = [
+            helperArgument,
+            inputURL.absoluteString,
+            outputURL.absoluteString,
+            level == .fast ? "fast" : "accurate",
+            detectURLs ? "1" : "0",
+            usesLanguageCorrection ? "1" : "0",
+            requireComplete ? "1" : "0"
+        ]
+        try await runRecognitionHelper(child)
+        let data = try Data(contentsOf: outputURL)
+        let regions = try JSONDecoder().decode([EncodedRegion].self, from: data)
+        return regions.map(TextRegion.init)
     }
 
-    /// Asynchronously launches and awaits a subprocess without blocking any Swift
-    /// concurrency thread. Cancels or times out via SIGTERM followed by SIGKILL
-    /// escalation, resolving only after the process actually terminates.
-    static func runProcess(
-        executableURL: URL,
-        arguments: [String],
-        timeout: TimeInterval = defaultHelperTimeout,
-        escalationGracePeriod: TimeInterval = defaultKillEscalationGracePeriod
-    ) async throws -> Int32 {
+    // Allow a cold model compile as well as recognition, excluding system sleep.
+    static func runRecognitionHelper(_ child: ChildProcessExit, timeout: Duration = .seconds(300)) async throws {
         try Task.checkCancellation()
-        let state = ProcessWaiterState(ioQueue: helperIOQueue)
-
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let process = Process()
-                process.executableURL = executableURL
-                process.arguments = arguments
-                process.terminationHandler = { finished in
-                    state.didTerminate(status: finished.terminationStatus)
-                }
-
-                guard state.prepareLaunch(process: process, continuation: continuation) else {
-                    process.terminationHandler = nil
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-
-                state.scheduleTimeout(after: timeout, escalationGracePeriod: escalationGracePeriod)
-
-                do {
-                    try process.run()
-                    state.markLaunched(escalationGracePeriod: escalationGracePeriod)
-                } catch {
-                    process.terminationHandler = nil
-                    state.didFailToLaunch(error: error)
-                }
-            }
-        } onCancel: {
-            state.requestStop(reason: .cancelled, escalationGracePeriod: escalationGracePeriod)
-        }
-    }
-
-    private static func runOnHelperIOQueue<T: Sendable>(
-        _ work: @escaping @Sendable () throws -> T
-    ) async throws -> T {
+        let process = child.process
+        try process.run()
+        let confirmed = await child.wait(timeout: timeout)
         try Task.checkCancellation()
-        return try await withCheckedThrowingContinuation { continuation in
-            helperIOQueue.async {
-                do {
-                    continuation.resume(returning: try work())
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-
-    private static func cleanupTemporaryDirectory(_ directory: URL) async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            helperIOQueue.async {
-                try? FileManager.default.removeItem(at: directory)
-                continuation.resume()
-            }
+        guard confirmed else { throw OCRProcessFallbackError.helperFailed(ETIMEDOUT) }
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw OCRProcessFallbackError.helperFailed(process.terminationStatus)
         }
     }
 
     private static func recognizeImageFile(
-        at url: URL, level: RecognitionLevel, output: HelperOutput
-    ) async throws -> Data {
+        at url: URL,
+        languages: [String]?,
+        level: RecognitionLevel,
+        detectURLs: Bool,
+        usesLanguageCorrection: Bool,
+        requireComplete: Bool
+    ) async throws -> [TextRegion] {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw OCRProcessFallbackError.invalidInputImage
         }
-        if output == .sensitive {
-            let masks = try await SensitiveDataDetector.detectRegions(in: image)
-            return try JSONEncoder().encode(masks)
-        }
-        let partial = try await VisionImageAnalyzer.analyzeBestEffort(
+        return try await TextRecognizer.recognize(
             image: image,
-            options: .init(includeBarcodes: false, detectURLs: output == .textWithURLs, level: level)
+            languages: languages,
+            level: level,
+            detectURLs: detectURLs,
+            usesLanguageCorrection: usesLanguageCorrection,
+            requireComplete: requireComplete
         )
-        let regions = try OCRFallbackRouter.textInFreshProcess(partial)
-        return try JSONEncoder().encode(regions.map(EncodedRegion.init))
     }
 
-    /// Writes lossless uncompressed TIFF for local temporary IPC with the helper
-    /// subprocess (~10x–20x faster encode/decode than zlib PNG with zero quality loss).
-    private static func writeHelperImage(_ image: CGImage, to url: URL) throws {
+    private static func writePNG(_ image: CGImage, to url: URL) throws {
         guard let destination = CGImageDestinationCreateWithURL(
             url as CFURL,
-            UTType.tiff.identifier as CFString,
+            UTType.png.identifier as CFString,
             1,
             nil
         ) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
-        let properties: CFDictionary = [
-            kCGImagePropertyTIFFDictionary: [
-                kCGImagePropertyTIFFCompression: 1 // TIFF compression none (lossless, zero CPU deflate)
-            ]
-        ] as CFDictionary
-        CGImageDestinationAddImage(destination, image, properties)
+        CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
@@ -377,218 +294,20 @@ private extension TextRegion {
     }
 }
 
-enum OCRProcessFallbackError: LocalizedError, Equatable {
+private enum OCRProcessFallbackError: LocalizedError {
     case executableNotFound
     case explicitLanguagesUnsupported
     case invalidInputImage
     case cannotEncodeImage
     case helperFailed(Int32)
-    case helperTimedOut
 
     var errorDescription: String? {
         switch self {
-        case .executableNotFound: String(localized: "Could not find Capso's executable.")
-        case .explicitLanguagesUnsupported: String(localized: "OCR fallback does not support explicit languages.")
-        case .invalidInputImage: String(localized: "Could not read the temporary OCR image.")
-        case .cannotEncodeImage: String(localized: "Could not prepare the image for OCR retry.")
-        case .helperFailed(let status): String(localized: "OCR retry process exited with status \(String(status)).")
-        case .helperTimedOut: String(localized: "OCR retry process timed out.")
-        }
-    }
-}
-
-actor OCRHelperLimiter {
-    private let maxConcurrent: Int
-    private var activeCount = 0
-    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
-
-    init(maxConcurrent: Int = 1) {
-        self.maxConcurrent = max(1, maxConcurrent)
-    }
-
-    func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
-        try await acquire()
-        do {
-            let value = try await operation()
-            release()
-            return value
-        } catch {
-            release()
-            throw error
-        }
-    }
-
-    private func acquire() async throws {
-        try Task.checkCancellation()
-        if activeCount < maxConcurrent {
-            activeCount += 1
-            return
-        }
-        let waiterID = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                if activeCount < maxConcurrent {
-                    activeCount += 1
-                    continuation.resume()
-                    return
-                }
-                waiters.append((waiterID, continuation))
-            }
-        } onCancel: {
-            Task { await self.cancelWaiter(id: waiterID) }
-        }
-    }
-
-    private func cancelWaiter(id: UUID) {
-        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        let waiter = waiters.remove(at: index)
-        waiter.continuation.resume(throwing: CancellationError())
-    }
-
-    private func release() {
-        if !waiters.isEmpty {
-            let next = waiters.removeFirst()
-            next.continuation.resume()
-        } else {
-            activeCount = max(0, activeCount - 1)
-        }
-    }
-}
-
-private final class ProcessWaiterState: @unchecked Sendable {
-    enum StopReason {
-        case cancelled
-        case timedOut
-    }
-
-    private let lock = NSLock()
-    private let ioQueue: DispatchQueue
-    private var process: Process?
-    private var continuation: CheckedContinuation<Int32, Error>?
-    private var launched = false
-    private var terminated = false
-    private var stopReason: StopReason?
-    private var timeoutItem: DispatchWorkItem?
-    private var killEscalationItem: DispatchWorkItem?
-
-    init(ioQueue: DispatchQueue) {
-        self.ioQueue = ioQueue
-    }
-
-    func prepareLaunch(process: Process, continuation: CheckedContinuation<Int32, Error>) -> Bool {
-        lock.withLock {
-            guard stopReason == nil, !terminated else {
-                terminated = true
-                return false
-            }
-            self.process = process
-            self.continuation = continuation
-            return true
-        }
-    }
-
-    func scheduleTimeout(after timeout: TimeInterval, escalationGracePeriod: TimeInterval) {
-        guard timeout > 0 else { return }
-        let item = DispatchWorkItem { [weak self] in
-            self?.requestStop(reason: .timedOut, escalationGracePeriod: escalationGracePeriod)
-        }
-        let shouldSchedule = lock.withLock { () -> Bool in
-            guard !terminated, stopReason == nil else { return false }
-            timeoutItem = item
-            return true
-        }
-        if shouldSchedule {
-            ioQueue.asyncAfter(deadline: .now() + timeout, execute: item)
-        }
-    }
-
-    func markLaunched(escalationGracePeriod: TimeInterval) {
-        let hasPendingStop: Bool = lock.withLock {
-            launched = true
-            return stopReason != nil
-        }
-        if hasPendingStop {
-            terminateProcess(escalationGracePeriod: escalationGracePeriod)
-        }
-    }
-
-    func requestStop(reason: StopReason, escalationGracePeriod: TimeInterval) {
-        let shouldTerminateNow: Bool = lock.withLock {
-            guard !terminated else { return false }
-            if stopReason == nil {
-                stopReason = reason
-            }
-            timeoutItem?.cancel()
-            timeoutItem = nil
-            return launched
-        }
-        if shouldTerminateNow {
-            terminateProcess(escalationGracePeriod: escalationGracePeriod)
-        }
-    }
-
-    func didFailToLaunch(error: Error) {
-        let (pendingContinuation, _) = lock.withLock {
-            finishLocked()
-        }
-        pendingContinuation?.resume(throwing: error)
-    }
-
-    func didTerminate(status: Int32) {
-        let (pendingContinuation, reason) = lock.withLock {
-            finishLocked()
-        }
-        guard let pendingContinuation else { return }
-        switch reason {
-        case .cancelled:
-            pendingContinuation.resume(throwing: CancellationError())
-        case .timedOut:
-            pendingContinuation.resume(throwing: OCRProcessFallbackError.helperTimedOut)
-        case nil:
-            pendingContinuation.resume(returning: status)
-        }
-    }
-
-    private func finishLocked() -> (CheckedContinuation<Int32, Error>?, StopReason?) {
-        terminated = true
-        timeoutItem?.cancel()
-        timeoutItem = nil
-        killEscalationItem?.cancel()
-        killEscalationItem = nil
-        let pendingContinuation = continuation
-        continuation = nil
-        process = nil
-        return (pendingContinuation, stopReason)
-    }
-
-    private func terminateProcess(escalationGracePeriod: TimeInterval) {
-        let runningProcess: Process? = lock.withLock {
-            guard !terminated, let proc = process else { return nil }
-            if killEscalationItem == nil {
-                let escalation = DispatchWorkItem { [weak self] in
-                    self?.forceKillIfStillRunning()
-                }
-                killEscalationItem = escalation
-                ioQueue.asyncAfter(deadline: .now() + max(0.05, escalationGracePeriod), execute: escalation)
-            }
-            return proc
-        }
-        if let runningProcess, runningProcess.isRunning {
-            runningProcess.terminate()
-        }
-    }
-
-    private func forceKillIfStillRunning() {
-        let pidToKill: pid_t? = lock.withLock {
-            guard !terminated, let proc = process, proc.isRunning else { return nil }
-            return proc.processIdentifier
-        }
-        if let pidToKill, pidToKill > 0 {
-            _ = Darwin.kill(pidToKill, SIGKILL)
+        case .executableNotFound: "Could not find Capso's executable."
+        case .explicitLanguagesUnsupported: "OCR fallback does not support explicit languages."
+        case .invalidInputImage: "Could not read the temporary OCR image."
+        case .cannotEncodeImage: "Could not prepare the image for OCR retry."
+        case .helperFailed(let status): "OCR retry process exited with status \(status)."
         }
     }
 }
@@ -616,38 +335,6 @@ private final class ExitCodeBox: @unchecked Sendable {
 actor OCRFallbackRouter {
     private var prefersFreshProcess = false
 
-    var isUsingFreshProcess: Bool {
-        prefersFreshProcess
-    }
-
-    /// On affected systems even a fresh process can read only its first image.
-    static func textInFreshProcess(_ partial: VisionImagePartialAnalysisResult) throws -> [TextRegion] {
-        try Task.checkCancellation()
-        guard let error = partial.textError else { return partial.result.textRegions }
-        guard isEngineFailure(error), !partial.textBeforeTileFailure.isEmpty else { throw error }
-        return partial.textBeforeTileFailure
-    }
-
-    private static func isEngineFailure(_ error: any Error) -> Bool {
-        error.localizedDescription.contains("TextRecognition.CRImageReaderError")
-            || String(describing: error).contains("CRImageReaderError")
-    }
-
-    func recover<Region: Sendable>(
-        automaticLanguages: Bool,
-        primaryError: any Error,
-        fallback: @Sendable () async throws -> [Region]
-    ) async throws -> [Region] {
-        try Task.checkCancellation()
-        guard Self.isEngineFailure(primaryError) else { throw primaryError }
-        let regions = try await fallback()
-        try Task.checkCancellation()
-        if automaticLanguages {
-            prefersFreshProcess = true
-        }
-        return regions
-    }
-
     func recognize(
         automaticLanguages: Bool,
         primary: @Sendable () async throws -> [TextRegion],
@@ -662,11 +349,17 @@ actor OCRFallbackRouter {
         do {
             return try await primary()
         } catch {
-            return try await recover(
-                automaticLanguages: automaticLanguages,
-                primaryError: error,
-                fallback: fallback
-            )
+            try Task.checkCancellation()
+            guard error.localizedDescription.contains("TextRecognition.CRImageReaderError")
+                    || String(describing: error).contains("CRImageReaderError") else {
+                throw error
+            }
+            let regions = try await fallback()
+            try Task.checkCancellation()
+            if automaticLanguages {
+                prefersFreshProcess = true
+            }
+            return regions
         }
     }
 }
