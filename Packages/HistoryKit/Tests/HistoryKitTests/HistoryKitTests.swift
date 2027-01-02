@@ -118,6 +118,25 @@ func pendingHistoryURLCancelsWithFailedInsert() {
     #expect(tracker.finish(id: entryID) == nil)
 }
 
+@Test("A failed first PDF page leaves no collection and does not disturb the original")
+func failedFirstPageRollsBackNewCollection() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try HistoryStore(directory: directory)
+    let page = HistoryEntry(
+        captureMode: .pdfPage, imageWidth: 20, imageHeight: 30,
+        thumbnailFileName: "thumbnail.jpg", fullImageFileName: "capture.png", fileSize: 512
+    )
+    let original = UUID()
+    try store.insertEntryAndAddToCollection(page, collectionID: original, newCollectionTitle: "Original")
+    #expect(throws: (any Error).self) {
+        try store.insertEntryAndAddToCollection(page, collectionID: UUID(), newCollectionTitle: "Duplicate")
+    }
+    let summaries = try store.fetchCollectionSummaries()
+    #expect(summaries.map(\.id) == [original])
+    #expect(try store.fetchCollectionEntries(collectionID: original).map(\.id) == [page.id])
+}
+
 @Test("collections order PDF pages, interleave screenshots, and protect entries from retention cleanup")
 func collectionsLifecycleAndRetentionProtection() throws {
     let tmpDir = FileManager.default.temporaryDirectory

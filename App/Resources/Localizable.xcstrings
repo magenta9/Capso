@@ -90598,6 +90598,76 @@
         }
       }
     },
+    "PDF import incomplete. Missing pages in \"%@\" (%@)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 导入不完整。“%1$@”缺少第 %2$@ 页。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 匯入不完整。「%1$@」缺少第 %2$@ 頁。"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF unvollständig importiert. In „%1$@“ fehlen folgende Seiten (%2$@)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La importación del PDF está incompleta. Faltan páginas en «%1$@» (%2$@)."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importation du PDF incomplète. Pages manquantes dans « %1$@ » (%2$@)."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importazione PDF incompleta. Pagine mancanti in «%1$@» (%2$@)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF の読み込みが完了しませんでした。「%1$@」の %2$@ ページを読み込めませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF를 일부만 가져왔습니다. “%1$@”에서 누락된 페이지는 다음과 같습니다(%2$@)."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importação do PDF incompleta. Faltam páginas em “%1$@” (%2$@)."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF импортирован не полностью. В файле «%1$@» пропущены страницы (%2$@)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF eksik içe aktarıldı. “%1$@” dosyasında şu sayfalar eksik (%2$@)."
+          }
+        }
+      }
+    },
     "Could not export PDF. Page %lld is missing or unreadable." : {
       "localizations" : {
         "zh-Hans" : {

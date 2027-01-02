@@ -131,6 +131,122 @@ final class HistoryPDFExportTests: XCTestCase {
         XCTAssertEqual(try store.fetchAll(filter: .screenshots).map(\.id), [screenshotID])
     }
 
+    @MainActor
+    func testSupersededImportCannotClearOrNavigateOverTheCancellableReplacement() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let first = try makePDF("First", widths: [30, 40], in: dir)
+        let next = try makePDF("Next", widths: [50, 60], in: dir)
+        let firstWaiting = expectation(description: "First import is rendering its second page")
+        let nextWaiting = expectation(description: "Replacement is rendering its first page")
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let releaseNext = DispatchSemaphore(value: 0)
+        defer {
+            releaseFirst.signal()
+            releaseNext.signal()
+        }
+        coordinator.pdfPageRenderer = { page in
+            switch page.bounds(for: .mediaBox).width {
+            case 40:
+                firstWaiting.fulfill()
+                guard releaseFirst.wait(timeout: .now() + 10) == .success else { return nil }
+            case 50:
+                nextWaiting.fulfill()
+                guard releaseNext.wait(timeout: .now() + 10) == .success else { return nil }
+            default:
+                break
+            }
+            return HistoryCoordinator.renderPDFPage(page)
+        }
+
+        let oldTask = try XCTUnwrap(coordinator.importPDFFiles([first]))
+        await fulfillment(of: [firstWaiting], timeout: 5)
+        let newTask = try XCTUnwrap(coordinator.importPDFFiles([next]))
+        await fulfillment(of: [nextWaiting], timeout: 5)
+        releaseFirst.signal()
+        await oldTask.value
+        XCTAssertEqual(coordinator.pdfImportProgress?.fileName, "Next.pdf")
+        XCTAssertEqual(coordinator.pdfImportProgress?.completedPages, 0)
+        XCTAssertNil(coordinator.activeCollectionID)
+        XCTAssertNil(coordinator.pdfImportError)
+
+        coordinator.cancelPDFImport()
+        releaseNext.signal()
+        await newTask.value
+        XCTAssertNil(coordinator.pdfImportProgress)
+        XCTAssertNil(coordinator.pdfImportError)
+        XCTAssertNil(coordinator.activeCollectionID)
+        XCTAssertEqual(coordinator.collections.map(\.collection.title), ["First"])
+        XCTAssertEqual(coordinator.collections.first?.pageCount, 1)
+    }
+
+    @MainActor
+    func testMissingPageIsReportedAndFollowingFilesStayAtTheRequestedInsertionPoint() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let original = try makePDF("Existing", widths: [10, 20, 30], in: dir)
+        let first = try makePDF("Partial", widths: [40, 50, 60], in: dir)
+        let next = try makePDF("Next", widths: [70], in: dir)
+        let imported = await coordinator.importPDF(from: original)
+        let target = try XCTUnwrap(imported)
+        coordinator.openCollection(target)
+        coordinator.pdfPageRenderer = { page in
+            page.bounds(for: .mediaBox).width == 50 ? nil : HistoryCoordinator.renderPDFPage(page)
+        }
+        let task = try XCTUnwrap(coordinator.importPDFFiles([first, next], intoCollectionID: target, insertAt: 1))
+        await task.value
+
+        XCTAssertNil(coordinator.pdfImportProgress)
+        XCTAssertEqual(coordinator.activeCollectionID, target)
+        XCTAssertEqual(coordinator.activeCollectionEntries.map(\.imageWidth), [20, 80, 120, 140, 40, 60])
+        let message = try XCTUnwrap(coordinator.pdfImportError)
+        XCTAssertTrue(message.contains("Partial.pdf"))
+        XCTAssertTrue(message.contains("2"))
+    }
+
+    @MainActor
+    func testFailedFilesKeepTheirOwnErrorsAndLeaveNoEmptyCollectionsOrStagedPages() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let source = try makePDF("Pages", widths: [20, 30], in: dir)
+        let invalid = dir.appendingPathComponent("Invalid.pdf")
+        try Data("Not a PDF".utf8).write(to: invalid)
+
+        // A deleted destination rejects the membership and the page in the same transaction.
+        let result = await coordinator.importPDF(from: source, intoCollectionID: UUID())
+        XCTAssertNil(result)
+        XCTAssertTrue(coordinator.pdfImportError?.contains("Pages.pdf") == true)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.entriesDirectory.path).isEmpty)
+
+        coordinator.pdfPageRenderer = { _ in nil }
+        let task = try XCTUnwrap(coordinator.importPDFFiles([source, invalid]))
+        await task.value
+        let message = try XCTUnwrap(coordinator.pdfImportError)
+        for part in ["Pages.pdf", "1", "2", "Invalid.pdf"] {
+            XCTAssertTrue(message.contains(part), "Missing \(part) in \(message)")
+        }
+        XCTAssertNil(coordinator.pdfImportProgress)
+        XCTAssertNil(coordinator.activeCollectionID)
+        XCTAssertTrue(coordinator.collections.isEmpty)
+        coordinator.dismissPDFImportError()
+        XCTAssertNil(coordinator.pdfImportError)
+    }
+
+    private func makePDF(_ title: String, widths: [Int], in dir: URL) throws -> URL {
+        let pages = try widths.map { width in
+            try writePNG(width: width, height: 32, to: dir.appendingPathComponent("\(width).png"))
+        }
+        let url = dir.appendingPathComponent(title).appendingPathExtension("pdf")
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: pages, to: url))
+        return url
+    }
+
     private func makeCGImage(width: Int, height: Int) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,
