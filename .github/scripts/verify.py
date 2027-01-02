@@ -10,7 +10,6 @@ from pathlib import Path
 import platform
 import plistlib
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -163,7 +162,8 @@ def swift_codeql(work, results):
     database = work / "swift-database"
     report = results / "swift.sarif"
     # Each compiler process also runs an extractor. Limit both targets and Swift workers.
-    command = shlex.join([
+    # CodeQL parses --command itself and only groups arguments in double quotes.
+    command = subprocess.list2cmdline([
         "xcodebuild", "-project", "Capso.xcodeproj", "-scheme", "Capso", "-destination", DESTINATION,
         "-derivedDataPath", str(work / "DerivedData"), "-configuration", "Debug",
         "-jobs", "2", "OTHER_SWIFT_FLAGS=$(inherited) -j2",
