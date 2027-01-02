@@ -882,15 +882,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             }
 
             window.show()
-            settleRunLoop(for: 0.6)
+            waitForAnimation { window.canFollowPointer }
             let startFrame = window.frame
             let screenFrame = window.targetScreen.frame
             let contentLayer = try XCTUnwrap(window.contentView?.layer)
 
             window.close()
-            settleRunLoop(for: 0.5)
+            waitForAnimation { !window.isVisible }
 
-            XCTAssertFalse(window.isVisible)
             XCTAssertGreaterThanOrEqual(window.frame.minX, screenFrame.minX)
             XCTAssertLessThanOrEqual(window.frame.maxX, screenFrame.maxX)
             XCTAssertGreaterThanOrEqual(window.frame.minY, screenFrame.minY)
@@ -916,6 +915,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
     }
 
     func testCloseReturnsDraggedCardEntirelyToTargetScreen() throws {
+        try checkDraggedCardClose(hiddenForCapture: false)
+    }
+
+    func testClosingADraggedCardWhileHiddenForCaptureReturnsItToTheScreen() throws {
+        try checkDraggedCardClose(hiddenForCapture: true)
+    }
+
+    private func checkDraggedCardClose(hiddenForCapture: Bool) throws {
         for position in QuickAccessPosition.allCases {
             let (window, suiteName) = try makeWindow(autoClose: false, position: position)
             defer {
@@ -924,7 +931,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             }
 
             window.show()
-            settleRunLoop(for: 0.6)
+            waitForAnimation { window.canFollowPointer }
             let screenFrame = window.targetScreen.frame
             let draggedFrame = NSRect(
                 x: screenFrame.maxX - window.frame.width / 2,
@@ -933,9 +940,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 height: window.frame.height
             )
             window.setFrame(draggedFrame, display: false)
+            XCTAssertFalse(screenFrame.contains(window.frame))
+            if hiddenForCapture {
+                window.setHiddenForCapture(true)
+                XCTAssertFalse(window.isVisible)
+            }
 
             window.close()
-            settleRunLoop(for: 0.5)
+            waitForAnimation { !window.isVisible }
 
             XCTAssertGreaterThanOrEqual(window.frame.minX, screenFrame.minX)
             XCTAssertLessThanOrEqual(window.frame.maxX, screenFrame.maxX)
@@ -1097,6 +1109,12 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             pending.append(contentsOf: view.subviews)
         }
         return nil
+    }
+
+    private func waitForAnimation(file: StaticString = #filePath, line: UInt = #line, until finished: () -> Bool) {
+        let deadline = Date().addingTimeInterval(3)
+        while !finished() && Date() < deadline { settleRunLoop(for: 0.01) }
+        XCTAssertTrue(finished(), "Window animation did not finish", file: file, line: line)
     }
 
     private func settleRunLoop(for interval: TimeInterval) {

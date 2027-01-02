@@ -7,7 +7,7 @@ This is [magenta9/Capso](https://github.com/magenta9/Capso), a fork of [lzhgus/C
 ### Requirements
 
 - macOS 15.0+ (Sequoia)
-- Full Xcode with the macOS 26 SDK (CI uses Xcode 26.6)
+- Full Xcode with the macOS 26 SDK (tested with Xcode 26.6)
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`)
 - Swift 6 and Python 3.9+
 
@@ -25,7 +25,7 @@ The generated project is local. A normal app launch uses the installed app’s b
 
 ### Running Tests
 
-Start with `python3 -B .github/scripts/verify.py quick`. The [build and test guide](docs/agents/build-and-test.md) covers all packages, App tests, locale checks and retention of results.
+Start with `python3 -B .github/scripts/verify.py quick`. GitHub runs Linux checks. Run `python3 -B .github/scripts/verify.py full` on an unlocked Mac for the package, build, App and language checks. The [build and test guide](docs/agents/build-and-test.md) covers targeted reruns, local Swift CodeQL analysis and retention of results.
 
 ### Project Structure
 

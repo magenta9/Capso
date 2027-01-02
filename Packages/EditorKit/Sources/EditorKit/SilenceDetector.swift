@@ -76,18 +76,21 @@ public enum SilenceDetector {
         }
 
         // Parts without any samples, such as after a track that ends early, stay silent.
-        let samplesPerWindow = config.windowDuration * PCMReader.sampleRate
+        let framesPerWindow = config.windowDuration * PCMReader.sampleRate
         let windowCount = Int((duration / config.windowDuration).rounded(.up))
         let initial = Accumulator(
             energies: [Double](repeating: 0, count: windowCount),
             counts: [Int](repeating: 0, count: windowCount)
         )
 
+        // Measure both channels before averaging energy. A mono mix can cancel opposite phases.
+        let channels = 2
         let maybeResult = try await PCMReader.readMix(
-            of: asset, audioTracks: audioTracks, channels: 1, initialState: initial
-        ) { state, firstSample, samples in
+            of: asset, audioTracks: audioTracks, channels: channels, initialState: initial
+        ) { state, firstFrame, samples in
             for (offset, sample) in samples.enumerated() {
-                let window = Int((Double(firstSample + offset) / samplesPerWindow).rounded(.down))
+                let frame = firstFrame + offset / channels
+                let window = Int((Double(frame) / framesPerWindow).rounded(.down))
                 guard state.energies.indices.contains(window) else { continue }
                 state.energies[window] += Double(sample) * Double(sample)
                 state.counts[window] += 1

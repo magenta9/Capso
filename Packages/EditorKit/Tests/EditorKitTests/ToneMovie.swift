@@ -7,7 +7,10 @@ final class ToneMovie: Sendable {
     let url: URL
     private let directory: URL
 
-    init(tracks: [[ClosedRange<Double>]], duration: Double, amplitude: Float = 0.3, channels: AVAudioChannelCount = 1) async throws {
+    init(
+        tracks: [[ClosedRange<Double>]], duration: Double, amplitude: Float = 0.3,
+        channels: AVAudioChannelCount = 1, invertRightChannelDuring: Range<Double>? = nil
+    ) async throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("tone-\(UUID().uuidString)")
         url = directory.appendingPathComponent("tone.mov")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -15,7 +18,10 @@ final class ToneMovie: Sendable {
         let composition = AVMutableComposition()
         for (index, tones) in tracks.enumerated() {
             let wav = directory.appendingPathComponent("\(index).wav")
-            try Self.writeTones(tones, duration: duration, amplitude: amplitude, channels: channels, to: wav)
+            try Self.writeTones(
+                tones, duration: duration, amplitude: amplitude, channels: channels,
+                invertRightChannelDuring: invertRightChannelDuring, to: wav
+            )
             let asset = AVURLAsset(url: wav)
             let source = try #require(try await asset.loadTracks(withMediaType: .audio).first)
             let track = try #require(composition.addMutableTrack(
@@ -32,7 +38,8 @@ final class ToneMovie: Sendable {
     deinit { try? FileManager.default.removeItem(at: directory) }
 
     private static func writeTones(
-        _ tones: [ClosedRange<Double>], duration: Double, amplitude: Float, channels: AVAudioChannelCount, to url: URL
+        _ tones: [ClosedRange<Double>], duration: Double, amplitude: Float, channels: AVAudioChannelCount,
+        invertRightChannelDuring: Range<Double>?, to url: URL
     ) throws {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: channels))
         let frames = AVAudioFrameCount(duration * 48_000)
@@ -43,6 +50,9 @@ final class ToneMovie: Sendable {
             let time = Double(index) / 48_000
             let value = tones.contains { $0.contains(time) } ? amplitude * Float(sin(2 * .pi * 440 * time)) : 0
             for channel in 0..<Int(channels) { samples[channel][index] = value }
+            if channels == 2, invertRightChannelDuring?.contains(time) == true {
+                samples[1][index] = -value
+            }
         }
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Capso's local and CI checks from a fresh build. Requires Python 3.9+."""
+"""Run quick checks on Linux or macOS, and build and test Capso locally on macOS."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -157,6 +158,27 @@ def app_tests(products, identifier, selections, results, language=None):
             print(f"  Skipped: {name}")
 
 
+def swift_codeql(work, results):
+    """Run the standard Swift suite locally with the CodeQL CLI bundle."""
+    database = work / "swift-database"
+    report = results / "swift.sarif"
+    command = shlex.join([
+        "xcodebuild", "-project", "Capso.xcodeproj", "-scheme", "Capso", "-destination", DESTINATION,
+        "-derivedDataPath", str(work / "DerivedData"), "-configuration", "Debug",
+        "CODE_SIGNING_REQUIRED=NO", "CODE_SIGNING_ALLOWED=NO", "DEVELOPMENT_TEAM=",
+        "COMPILATION_CACHE_ENABLE_CACHING=NO", "SWIFT_ENABLE_COMPILE_CACHE=NO",
+        "SWIFT_USE_INTEGRATED_DRIVER=NO", "build",
+    ])
+    run("codeql", "database", "create", database, "--language=swift", "--command", command,
+        log=results / "codeql-build.log")
+    run("codeql", "database", "analyze", database, "codeql/swift-queries",
+        "--format=sarif-latest", "--output", report, log=results / "codeql-analysis.log")
+    findings = [item for scan in json.loads(report.read_text())["runs"] for item in scan.get("results", [])]
+    print(f"Swift CodeQL: {len(findings)} findings")
+    for item in findings:
+        print(item["ruleId"], item["message"]["text"])
+
+
 def verify(args, work, results):
     mode = args.mode
     if mode in ("l10n", "full"):
@@ -171,47 +193,56 @@ def verify(args, work, results):
     os.environ.setdefault("DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")
     run("xcodebuild", "-version")
     run("xcrun", "--sdk", "macosx", "--show-sdk-version")
-    if mode in ("packages", "full"):
-        package_tests(args.names, work, results)
-        if mode == "packages":
-            return
 
-    run("xcodegen", "--version")
-    run("xcodegen", "generate")
+    failures = []
+
+    def check(label, operation, *parameters):
+        try:
+            operation(*parameters)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            print(f"{label}: {error}", file=sys.stderr)
+            failures.append(label)
+
+    if mode in ("packages", "full"):
+        check("packages", package_tests, args.names, work, results)
+    if mode != "packages":
+        run("xcodegen", "--version")
+        run("xcodegen", "generate")
+    if mode == "codeql":
+        swift_codeql(work, results)
     if mode in ("release", "full"):
-        build("build", work, results)
-        if mode == "release":
-            return
-    identifier = "dev.capso.agenttest." + uuid.uuid4().hex[:10]
-    products = build("build-for-testing", work, results, identifier)
-    try:
-        if mode in ("app", "full"):
-            app_tests(products, identifier, args.names, results)
-        if mode in ("l10n", "full"):
-            languages = args.names or ["en", "zh-Hans", "zh-Hant", "de", "fr", "ru"]
-            if mode == "full" or args.all:
-                languages = LANGUAGES
-            failed = []
-            for lang in languages:
-                try:
-                    app_tests(products, identifier, suites, results, lang)
-                except (ValueError, subprocess.CalledProcessError) as error:
-                    print(f"{lang}: {error}", file=sys.stderr)
-                    failed.append(lang)
-            if failed:
-                raise ValueError("Failed languages: " + ", ".join(failed))
-    finally:
-        # cfprefsd stores the generated app domain outside the host's temporary home.
-        if subprocess.run(["defaults", "read", identifier], capture_output=True).returncode == 0:
-            run("defaults", "delete", identifier)
+        check("release", build, "build", work, results)
+    if mode in ("app", "l10n", "full"):
+        identifier = "dev.capso.agenttest." + uuid.uuid4().hex[:10]
+        products = build("build-for-testing", work, results, identifier)
+        try:
+            if mode in ("app", "full"):
+                check("app", app_tests, products, identifier, args.names, results)
+            if mode in ("l10n", "full"):
+                languages = args.names or ["en", "zh-Hans", "zh-Hant", "de", "fr", "ru"]
+                if mode == "full" or args.all:
+                    languages = LANGUAGES
+                for lang in languages:
+                    check(lang, app_tests, products, identifier, suites, results, lang)
+        finally:
+            # cfprefsd stores the generated app domain outside the host's temporary home.
+            if subprocess.run(["defaults", "read", identifier], capture_output=True).returncode == 0:
+                run("defaults", "delete", identifier)
+    if failures:
+        raise ValueError("Failed checks: " + ", ".join(failures))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", type=Path, help="New directory for logs and result bundles")
     modes = parser.add_subparsers(dest="mode", required=True)
-    for mode in ["quick", "release", "full"]:
-        modes.add_parser(mode).set_defaults(names=[])
+    for mode, help_text in [
+        ("quick", "Run static checks and Python tests"),
+        ("release", "Build an unsigned Release locally"),
+        ("full", "Run quick checks, all packages, Release, App tests and all 12 languages locally"),
+        ("codeql", "Run local Swift analysis with the CodeQL CLI bundle"),
+    ]:
+        modes.add_parser(mode, help=help_text).set_defaults(names=[])
     modes.add_parser("packages").add_argument("names", nargs="*", metavar="PACKAGE")
     modes.add_parser("app").add_argument("names", nargs="*", metavar="SUITE[/testMethod]")
     l10n = modes.add_parser("l10n")
