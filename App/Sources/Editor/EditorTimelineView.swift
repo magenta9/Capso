@@ -5,6 +5,8 @@ struct EditorTimelineView: View {
     @Bindable var coordinator: EditorCoordinator
     @State private var isScrubbingTimeline = false
     @State private var shouldResumePlaybackAfterScrub = false
+    @Namespace private var trackSpace
+    @GestureState private var trimDragStart: TimeInterval?
 
     private let trimTrackHeight: Double = 36
 
@@ -52,6 +54,7 @@ struct EditorTimelineView: View {
                     // Playhead
                     playhead(trackWidth: trackWidth)
                 }
+                .coordinateSpace(name: trackSpace)
                 .contentShape(Rectangle())
                 .gesture(trackScrubGesture(trackWidth: trackWidth))
             }
@@ -138,14 +141,15 @@ struct EditorTimelineView: View {
                 .frame(width: handleWidth, height: trimTrackHeight - 4)
         }
         .offset(x: hitOffset)
-        // highPriorityGesture ensures the handle drag takes precedence over
-        // the parent ZStack's onTapGesture (seek) handler.
+        // Keep the grab point fixed within the handle as the boundary moves.
         .highPriorityGesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named(trackSpace))
+                .updating($trimDragStart) { _, start, _ in
+                    if start == nil { start = time }
+                }
                 .onChanged { value in
-                    // value.location is in the ZStack coordinate space (0…trackWidth),
-                    // so we can convert directly to time with xToTime.
-                    let newTime = xToTime(value.location.x, in: trackWidth)
+                    let delta = xToTime(value.translation.width, in: trackWidth)
+                    let newTime = (trimDragStart ?? time) + delta
                     let clamped = max(0, min(coordinator.duration, newTime))
                     coordinator.beginEditTransaction()
                     onDrag(clamped)

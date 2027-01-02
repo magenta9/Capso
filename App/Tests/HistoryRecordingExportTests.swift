@@ -639,6 +639,39 @@ final class HistoryRecordingExportTests: XCTestCase {
         try await assertUntouchedOutputs(f, entry: f.entry, project: project)
     }
 
+    func testEditorSaveAndCopyUseTheNewBundleAfterTheOriginalIsRemoved() async throws {
+        let f = try await fixture()
+        let project = try await recordedProject(f)
+        let first = f.file("First.capso")
+        let second = f.file("Second.capso")
+        try CapsoProjectBundle.saveBundle(.init(outputFormat: "mp4", project: project), to: first)
+        let editor = EditorCoordinator(
+            project: try CapsoProjectBundle.loadBundle(at: first).project,
+            outputFormat: .mp4, persistenceTarget: .projectBundle(first)
+        )
+        try editor.saveProjectBundle(to: second)
+        try FileManager.default.removeItem(at: first)
+        editor.setHeadTrim(to: 0.25)
+
+        let reference = EditorCoordinator(project: project, outputFormat: .mp4)
+        reference.setHeadTrim(to: 0.25)
+        let expected = try await frames(reference.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("reference.mp4")
+        ))
+        let saved = try await editor.exportVideo(
+            format: .mp4, quality: .maximum, destination: f.file("save.mp4")
+        )
+        try await editor.copyExport(
+            to: f.board, ifUnchangedSince: f.board.changeCount, directory: second.deletingLastPathComponent()
+        )
+        for file in [saved, try fileOnBoard(f.board)] {
+            let actual = try await frames(file)
+            assertSameVideo(actual, expected)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: second).project.trimRegions.first?.endTime, 0.25)
+    }
+
     private func startEditorDelivery(
         _ f: Fixture, project: RecordingProject, profile: RecordingProfile,
         copy: Bool = false, edit: @escaping () throws -> Void = {}
