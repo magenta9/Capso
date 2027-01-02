@@ -1396,6 +1396,9 @@ final class RecordingCoordinator {
             persistenceTarget: persistenceTarget
         )
         let window = RecordingEditorWindow(coordinator: coordinator)
+        coordinator.isProjectOpenElsewhere = { [weak self, weak coordinator] url in
+            self?.editor(savingTo: url, excluding: coordinator) != nil
+        }
         window.onClosed = { [weak self] closed in
             self?.editorWindows.removeAll { $0 === closed }
         }
@@ -1416,9 +1419,17 @@ final class RecordingCoordinator {
         )
     }
 
-    private func editor(savingTo url: URL) -> RecordingEditorWindow? {
-        editorWindows.first {
-            $0.coordinator.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
+    private func editor(savingTo url: URL, excluding owner: EditorCoordinator? = nil) -> RecordingEditorWindow? {
+        let destination = url.standardizedFileURL.resolvingSymlinksInPath()
+        return editorWindows.first { window in
+            guard window.coordinator !== owner, let target = window.coordinator.persistenceTarget else { return false }
+            let current = target.url.standardizedFileURL.resolvingSymlinksInPath()
+            if current.path == destination.path { return true }
+            // Different spellings may still name the same package on a case-insensitive volume.
+            guard let id = try? current.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier,
+                  let other = try? destination.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            else { return false }
+            return id.isEqual(other)
         }
     }
 

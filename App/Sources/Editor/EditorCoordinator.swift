@@ -80,6 +80,7 @@ final class EditorCoordinator {
     /// Where edits are saved automatically. `nil` when there is nowhere to keep them.
     private(set) var persistenceTarget: ProjectPersistenceTarget?
     private(set) var projectSaveStatusText: String?
+    @ObservationIgnored var isProjectOpenElsewhere: ((URL) -> Bool)?
     /// Called after the project was saved as another package.
     @ObservationIgnored var onProjectBundleChange: (() -> Void)?
 
@@ -371,6 +372,12 @@ final class EditorCoordinator {
 
     /// Saves as a standalone package, which then receives all further edits.
     func saveProjectBundle(to url: URL) throws {
+        guard !isClosed else { throw CancellationError() }
+        if isProjectOpenElsewhere?(url) == true {
+            throw CocoaError(.fileWriteFileExists, userInfo: [
+                NSLocalizedDescriptionKey: String(localized: "This project is open in another window. Close it or choose a different name.")
+            ])
+        }
         endEditTransaction()
         flushPendingProjectSave()
 

@@ -101,22 +101,75 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertEqual(try loadHistoryManifest().project, coordinator.project)
     }
 
+    private func openProject(_ name: String, in recorder: RecordingCoordinator) throws -> RecordingEditorWindow {
+        let url = dir.appendingPathComponent(name + ".capso")
+        try makeCoordinator().saveProjectBundle(to: url)
+        recorder.openProjectBundle(at: url)
+        return try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
+            $0.coordinator.projectBundleURL == url
+        })
+    }
+
+    func testSaveAsCannotReplaceAnotherOpenProjectUntilItsWindowCloses() throws {
+        let suite = UUID().uuidString
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let recorder = RecordingCoordinator(settings: AppSettings(defaults: defaults), recoveryDefaults: defaults)
+        let first = try openProject("First", in: recorder)
+        defer { first.close() }
+        let second = try openProject("Second", in: recorder)
+        defer { second.close() }
+        let original = try XCTUnwrap(first.coordinator.projectBundleURL)
+        let target = try XCTUnwrap(second.coordinator.projectBundleURL)
+        let alias = dir.appendingPathComponent("Alias.capso")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        recorder.openProjectBundle(at: alias)
+        XCTAssertFalse(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.contains {
+            $0.coordinator.projectBundleURL == alias
+        })
+        first.coordinator.addCut(at: 3)
+        try first.coordinator.saveProjectBundle(to: original)
+        second.coordinator.addCut(at: 12)
+        let before = try CapsoProjectBundle.loadBundle(at: target).project
+        for destination in [target, alias] {
+            XCTAssertThrowsError(try first.coordinator.saveProjectBundle(to: destination)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileWriteFileExists)
+            }
+            XCTAssertEqual(first.coordinator.projectBundleURL, original)
+            XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project, before)
+        }
+        XCTAssertTrue(second.isVisible)
+        second.close()
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project.trimRegions, second.coordinator.project.trimRegions)
+        try first.coordinator.saveProjectBundle(to: target)
+        XCTAssertEqual(first.coordinator.projectBundleURL, target)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: target).project.trimRegions, first.coordinator.project.trimRegions)
+        XCTAssertTrue(recorder.flushHistoryEdits(at: target))
+    }
+
+    func testLateSavePanelChoiceCannotWriteAfterTheEditorCloses() {
+        let coordinator = makeCoordinator()
+        let destination = dir.appendingPathComponent("Late.capso")
+        coordinator.presentSaveProjectPanel(using: SavePanelPresentation(
+            schedule: { $0() },
+            chooseURL: { _ in
+                coordinator.closeEditor()
+                return destination
+            }
+        ))
+        XCTAssertTrue(coordinator.isClosed)
+        XCTAssertNil(coordinator.projectBundleURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
     func testClosingAnEarlierEditorKeepsTheNewProjectOpenAndTracked() throws {
         let suite = UUID().uuidString
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let recorder = RecordingCoordinator(settings: AppSettings(defaults: defaults), recoveryDefaults: defaults)
-        func open(_ name: String) throws -> RecordingEditorWindow {
-            let url = dir.appendingPathComponent(name + ".capso")
-            try makeCoordinator().saveProjectBundle(to: url)
-            recorder.openProjectBundle(at: url)
-            return try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingEditorWindow }.first {
-                $0.coordinator.projectBundleURL == url
-            })
-        }
-        let first = try open("First")
+        let first = try openProject("First", in: recorder)
         defer { first.close() }
-        let second = try open("Second")
+        let second = try openProject("Second", in: recorder)
         defer { second.close() }
         let url = try XCTUnwrap(second.coordinator.projectBundleURL)
         let firstURL = try XCTUnwrap(first.coordinator.projectBundleURL)

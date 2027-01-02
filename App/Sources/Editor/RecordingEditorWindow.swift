@@ -147,7 +147,7 @@ extension EditorCoordinator {
         panel.canCreateDirectories = true
 
         presentation.present(panel) { [weak self] url in
-            guard let self else { return }
+            guard let self, !isClosed else { return }
             // Last, so it also covers the failure alert.
             defer { onRestoreFocus?() }
             guard let url else { return }

@@ -76026,6 +76026,76 @@
         }
       }
     },
+    "This project is open in another window. Close it or choose a different name." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Projekt ist in einem anderen Fenster geöffnet. Schließe das Fenster oder wähle einen anderen Namen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este proyecto está abierto en otra ventana. Ciérrala o elige otro nombre."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce projet est ouvert dans une autre fenêtre. Fermez-la ou choisissez un autre nom."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Questo progetto è aperto in un’altra finestra. Chiudila o scegli un altro nome."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このプロジェクトは別のウインドウで開いています。そのウインドウを閉じるか、別の名前を指定してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 프로젝트가 다른 윈도우에 열려 있습니다. 해당 윈도우를 닫거나 다른 이름을 선택하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este projeto está aberto em outra janela. Feche-a ou escolha outro nome."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Этот проект открыт в другом окне. Закройте его или выберите другое имя."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu proje başka bir pencerede açık. O pencereyi kapatın veya farklı bir ad seçin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该项目已在另一个窗口中打开。请关闭那个窗口，或换一个名称保存。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此專案已在另一個視窗中開啟。請關閉該視窗，或換個名稱儲存。"
+          }
+        }
+      }
+    },
     "This project was made with a newer version of Capso. Update Capso to open it." : {
       "localizations" : {
         "de" : {
