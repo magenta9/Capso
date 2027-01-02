@@ -8,6 +8,7 @@ import SharedKit
 struct RecordingProjectExporter: Sendable {
     let project: RecordingProject
     var workerLaunch = CompositionWorker.Launch()
+    var copyUneditedFileIfNoOverlays = false
 
     static func needsCompositor(
         _ project: RecordingProject, cursor: Bool, keystrokes: Bool, captions: Bool
@@ -41,6 +42,10 @@ struct RecordingProjectExporter: Sendable {
             project, cursor: shouldRenderCursorOverlay,
             keystrokes: hasVisibleKeystrokeOverlay, captions: hasVisibleCaptions
         ) else {
+            if copyUneditedFileIfNoOverlays {
+                try FileManager.default.copyItem(at: project.sourceVideoURL, to: destination)
+                return destination
+            }
             return try await exportWithoutCompositor(
                 format: format, quality: quality, codec: codec, destination: destination,
                 progress: progress, status: status
