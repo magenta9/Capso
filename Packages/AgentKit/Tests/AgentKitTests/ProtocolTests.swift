@@ -181,6 +181,18 @@ extension AgentSession {
         }
     }
 
+    @Test func runtimeVersionsAreRecognizedWithoutMatchingOtherSignedTools() {
+        let signer = Signer(team: "TEST", identifier: "com.example.tool")
+        for name in ["Python-3.12.10", "nodejs22", "ruby.3.2", "swift-6-0"] {
+            #expect(AgentIdentity(executable: name, signer: signer, parentPID: 42).persistentSigner == nil)
+        }
+        let runtime = Signer(team: "TEST", identifier: "com.example.python312")
+        #expect(AgentIdentity(executable: "tool", signer: runtime, parentPID: 42).persistentSigner == nil)
+        for name in ["swiftformat", "python3-config", "node22-helper"] {
+            #expect(AgentIdentity(executable: name, signer: signer, parentPID: 42).persistentSigner == signer)
+        }
+    }
+
     @Test func interpretersAndUnsignedAreSessionOnly() async throws {
         let store = MemoryApprovals()
         let center = ApprovalCenter(store: store) { _, _ in .allow }

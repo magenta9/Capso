@@ -54,7 +54,8 @@ public struct AgentIdentity: Equatable, Sendable {
 
     public var persistentSigner: Signer? {
         guard let signer, !signer.team.isEmpty, !signer.identifier.isEmpty else { return nil }
-        let runtime = #"^(?:node(?:js)?|pythonw?|pypy|sh|bash|zsh|dash|fish|ksh|tcsh|csh|pwsh|ruby|perl|php|deno|bun|java|osascript|swift)(?:[-.]?\d+)*$"#
+        // Consume one digit per step so a version has only one possible grouping.
+        let runtime = #"^(?:node(?:js)?|pythonw?|pypy|sh|bash|zsh|dash|fish|ksh|tcsh|csh|pwsh|ruby|perl|php|deno|bun|java|osascript|swift)(?:[-.]?\d)*$"#
         for name in [executable, signer.identifier.split(separator: ".").last.map(String.init) ?? ""] {
             if name.lowercased().range(of: runtime, options: .regularExpression) != nil { return nil }
         }
