@@ -101,6 +101,15 @@ struct SilenceDetectorTests {
         expectRegions(regions, [(2.15, 3.85)], tolerance: 0.05)
     }
 
+    @Test("Opposite-phase stereo stays audible and only the actual pause is cut")
+    func oppositePhaseStereo() async throws {
+        let movie = try await ToneMovie(
+            tracks: [[0...4, 6...7]], duration: 7, channels: 2, invertRightChannelDuring: 1..<3
+        )
+        let regions = try await SilenceDetector.detectSilences(in: movie.url)
+        expectRegions(regions, [(4.15, 5.85)], tolerance: 0.05)
+    }
+
     @Test("Muted tracks are ignored, and others can fill the silence")
     func tracksAreMixed() async throws {
         let movie = try await ToneMovie(tracks: [[0...2, 4...6], [0...6]], duration: 6)
