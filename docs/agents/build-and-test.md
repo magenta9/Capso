@@ -1,6 +1,8 @@
 # Build and verify Capso
 
-Use macOS with a full Xcode installation, XcodeGen and Python 3.9 or later. CI uses Xcode 26.6. The deployment target is macOS 15. Set `DEVELOPER_DIR` to the desired Xcode developer directory when it differs from `/Applications/Xcode.app/Contents/Developer`. SwiftPM may need network access on a fresh checkout.
+Use macOS with a full Xcode installation, XcodeGen and Python 3.9 or later. The local reference build uses Xcode 26.6 and targets macOS 15. Set `DEVELOPER_DIR` to the desired Xcode developer directory when it differs from `/Applications/Xcode.app/Contents/Developer`. SwiftPM may need network access on a fresh checkout.
+
+GitHub runs the quick checks on Linux and uses Linux for CodeQL analysis of Actions and Python. Pull requests, pushes to `main` and scheduled checks use no macOS runners. Run the macOS checks locally on an unlocked desktop before merging. A green GitHub check covers only the checks listed on GitHub.
 
 ## Fast feedback
 
@@ -29,6 +31,7 @@ An unset hooks path makes `git config --get` exit with status 1. Restore your pr
 | `l10n ja pt-BR` | Selected supported languages |
 | `l10n --all` | The language suite under all 12 supported locales |
 | `full` | Quick checks, every package, Release, Debug, all App tests and the full language sweep |
+| `codeql` | Separate local Swift analysis using the CodeQL CLI bundle |
 
 The runner regenerates the Xcode project and uses a new build directory. Only tests in the same invocation share that build. The test host gets a fresh bundle identifier, private home and application support directory. Preferences for that generated app domain are removed at the end. Foundation on macOS can still return the user's system temp folder. Give fixtures unique names and remove them during teardown.
 
@@ -42,7 +45,17 @@ python3 -B .github/scripts/verify.py --results "build/verification-$(date +%Y%m%
 
 Provide a new results path **before** the mode to retain logs, package reports, test identifiers and `.xcresult` bundles. Without this option the runner cleans its temporary output on exit. Inspect reports for private data before sharing them.
 
-CI runs the quick checks followed by independent package, App, Release and language jobs. A Markdown-only change can skip the workflow. Swift CodeQL runs on its scheduled or manual workflow. Record the actual checks on the candidate commit. Use `release` above for build verification and keep the signed publishing workflow separate.
+After quick checks pass, `full` runs the macOS checks sequentially. A failed package or Release check still lets the other checks run. App and language tests share one isolated Debug build. If an App test fails, language checks continue. The command reports failures together and exits with a nonzero status. Run the affected mode above to retry. Record the tested commit, results and skips in the pull request.
+
+## Local Swift CodeQL
+
+Put the [CodeQL CLI bundle](https://docs.github.com/en/code-security/codeql-cli/getting-started-with-the-codeql-cli/setting-up-the-codeql-cli) with Swift support on `PATH`. Run this separately when Swift analysis is needed.
+
+```sh
+python3 -B .github/scripts/verify.py --results "build/codeql-$(date +%Y%m%d-%H%M%S)" codeql
+```
+
+This creates a temporary database from a fresh unsigned Debug build and runs the standard Swift queries. Review `swift.sarif` in the results directory. Findings are reported locally and the command does not upload the database or results.
 
 ## Publishing boundary
 

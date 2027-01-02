@@ -1,13 +1,50 @@
+import io
 import plistlib
+import re
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from verify import app_results, app_tests, package_counts, selected_packages
+from verify import LANGUAGES, ROOT, app_results, app_tests, package_counts, selected_packages, verify
 
 
 class VerificationTests(unittest.TestCase):
+    def test_continuous_checks_only_use_linux(self):
+        for workflow in ("ci.yml", "codeql.yml"):
+            text = (ROOT / ".github/workflows" / workflow).read_text()
+            runners = re.findall(r"^\s*runs-on:\s*(.+)$", text, re.MULTILINE)
+            self.assertEqual(set(runners), {"ubuntu-latest"}, workflow)
+
+    def test_full_run_reports_independent_failures_and_still_checks_all_locales(self):
+        with tempfile.TemporaryDirectory() as folder, patch("verify.run"), \
+                patch("verify.package_tests", side_effect=ValueError("package failed")) as packages, \
+                patch("verify.build") as build, patch("verify.app_tests") as app, \
+                patch("verify.subprocess.run"):
+            app.side_effect = [ValueError("app failed")] + [None] * len(LANGUAGES)
+            with redirect_stderr(io.StringIO()), self.assertRaisesRegex(ValueError, "packages.*app"):
+                verify(SimpleNamespace(mode="full", names=[]), Path(folder), Path(folder))
+            self.assertEqual(packages.call_args.args[0], [])
+            self.assertEqual([c.args[0] for c in build.call_args_list], ["build", "build-for-testing"])
+            self.assertEqual(app.call_args_list[0].args[2], [])
+            self.assertEqual([c.args[4] for c in app.call_args_list[1:]], LANGUAGES)
+            self.assertTrue(all(c.args[1].startswith("dev.capso.agenttest.") for c in app.call_args_list))
+
+    def test_swift_analysis_only_creates_and_analyzes_a_local_database(self):
+        with tempfile.TemporaryDirectory() as folder, patch("verify.run") as run:
+            work = Path(folder)
+            (work / "swift.sarif").write_text('{"runs":[{"results":[]}]}')
+            with patch("builtins.print"):
+                verify(SimpleNamespace(mode="codeql"), work, work)
+            commands = [c.args for c in run.call_args_list if c.args[0] == "codeql"]
+            self.assertEqual([c[1:3] for c in commands], [("database", "create"), ("database", "analyze")])
+            self.assertIn("--language=swift", commands[0])
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", commands[0][-1])
+            self.assertEqual(commands[0][3], commands[1][3])
+            self.assertIn(work / "swift.sarif", commands[1])
+
     def test_replaced_host_is_rejected_even_if_the_descriptor_still_matches(self):
         with tempfile.TemporaryDirectory() as folder:
             products = Path(folder) / "Products"
