@@ -517,6 +517,61 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
     }
 
+    private func startEditorCopy(
+        _ editor: EditorCoordinator, to board: NSPasteboard, directory: URL
+    ) async throws -> Task<Void, Error> {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let version = board.changeCount
+        let copy = Task {
+            try await editor.copyExport(to: board, ifUnchangedSince: version, directory: directory)
+        }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !editor.isExporting && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertTrue(editor.isExporting)
+        return copy
+    }
+
+    func testEditorCopyKeepsNewerClipboardContentsAndAllowsRetry() async throws {
+        let f = try await fixture()
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        let directory = f.file("editor-clipboard")
+        var closes = 0
+        editor.onClose = { closes += 1 }
+        let copy = try await startEditorCopy(editor, to: f.board, directory: directory)
+        f.board.clearContents()
+        XCTAssertTrue(f.board.setString("newer content", forType: .string))
+        do {
+            try await copy.value
+            XCTFail("Replaced newer clipboard contents")
+        } catch is CancellationError {}
+        XCTAssertEqual(f.board.string(forType: .string), "newer content")
+        XCTAssertEqual(closes, 0)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+
+        try await editor.copyExport(to: f.board, ifUnchangedSince: f.board.changeCount, directory: directory)
+        let url = try fileOnBoard(f.board)
+        XCTAssertEqual(url.pathExtension, "mp4")
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: url.path))
+        XCTAssertEqual(closes, 1)
+    }
+
+    func testClosingEditorDuringCopyLeavesClipboardAndNoTemporaryFile() async throws {
+        let f = try await fixture()
+        let editor = EditorCoordinator(project: f.project, outputFormat: .mp4)
+        let window = RecordingEditorWindow(coordinator: editor)
+        let directory = f.file("editor-clipboard")
+        f.board.clearContents()
+        XCTAssertTrue(f.board.setString("keep", forType: .string))
+        let version = f.board.changeCount
+        let copy = try await startEditorCopy(editor, to: f.board, directory: directory)
+        window.close()
+        if case .success = await copy.result { XCTFail("Copied from a closed editor") }
+        XCTAssertEqual(f.board.changeCount, version)
+        XCTAssertEqual(f.board.string(forType: .string), "keep")
+        XCTAssertFalse(editor.isExporting)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
     func testHistoryCopyDoesNotOverwriteNewerClipboardContentsDuringRendering() async throws {
         let f = try await fixture(mode: .gif)
         let board = f.board

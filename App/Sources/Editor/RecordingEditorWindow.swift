@@ -5,7 +5,8 @@ import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSPanel {
 
-    private let coordinator: EditorCoordinator
+    let coordinator: EditorCoordinator
+    var onClosed: ((RecordingEditorWindow) -> Void)?
 
     init(coordinator: EditorCoordinator) {
         self.coordinator = coordinator
@@ -42,6 +43,7 @@ final class RecordingEditorWindow: NSPanel {
         ])
 
         updateTitle()
+        coordinator.onClose = { [weak self] in self?.finishClosing() }
         coordinator.onProjectBundleChange = { [weak self] in self?.updateTitle() }
         coordinator.onRestoreFocus = { [weak self] in
             NSApp.activate(ignoringOtherApps: true)
@@ -59,8 +61,13 @@ final class RecordingEditorWindow: NSPanel {
     }
 
     override func close() {
-        coordinator.flushPendingProjectSave()
+        coordinator.closeEditor()
+    }
+
+    /// Both the title bar and a successful export finish here after editor cleanup.
+    private func finishClosing() {
         super.close()
+        onClosed?(self)
     }
 
     @objc private func applicationWillTerminate() {

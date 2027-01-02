@@ -97,25 +97,36 @@ final class EditorCoordinator {
 
     // MARK: - Window lifecycle
 
-    /// Called when the editor should close itself (e.g. after a successful export).
-    /// Set by the owner (RecordingCoordinator) to tear down the window.
-    var onClose: (() -> Void)?
+    @ObservationIgnored private(set) var isClosed = false
+    @ObservationIgnored var onClose: (() -> Void)?
     /// Brings the editor back to the front. AppKit may hand focus to another window,
     /// such as History, when a save panel closes.
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
     func closeEditor() {
+        guard !isClosed else { return }
+        isClosed = true
+        pause()
+        playerItem.cancelPendingSeeks()
+        cameraPlayer?.currentItem?.cancelPendingSeeks()
+        stopObservingPlayback()
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
         captionGenerationTask?.cancel()
+        cancelExport()
+        saveStatusTask?.cancel()
+        endEditTransaction()
         flushPendingProjectSave()
+        onRestoreFocus = nil
         onClose?()
+        onClose = nil
     }
 
     // MARK: - Private
 
-    nonisolated(unsafe) private var timeObserver: Any?
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
     let playerItem: AVPlayerItem
     private var sourceAudioTracks: [AVAssetTrack] = []
     @ObservationIgnored private var isCameraSeeking = false
@@ -196,15 +207,23 @@ final class EditorCoordinator {
         }
     }
 
-    deinit {
+    isolated deinit {
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
+        stopObservingPlayback()
+        cameraPlayer?.replaceCurrentItem(with: nil)
+    }
+
+    private func stopObservingPlayback() {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
         }
-        cameraPlayer?.replaceCurrentItem(with: nil)
-        NotificationCenter.default.removeObserver(self)
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
     }
 
     // MARK: - Editing
@@ -499,6 +518,7 @@ final class EditorCoordinator {
     }
 
     func play() {
+        guard !isClosed else { return }
         let start = effectiveStartTime
         let end = effectiveEndTime
 
@@ -517,9 +537,10 @@ final class EditorCoordinator {
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
         seekCamera(to: playFrom)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            guard let self else { return }
+        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard finished, let self else { return }
             Task { @MainActor [capturedTime] in
+                guard !self.isClosed else { return }
                 self.currentTime = capturedTime
                 let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
                 self.player.isMuted = speed.muteAudio
@@ -1122,7 +1143,7 @@ final class EditorCoordinator {
     var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
 
     var canGenerateCaptions: Bool {
-        hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
+        !isClosed && hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
     }
 
     func setCaptionsEnabled(_ enabled: Bool) {
@@ -1273,6 +1294,7 @@ final class EditorCoordinator {
         codec: VideoCodec = .h264,
         destination: URL
     ) async throws -> URL {
+        guard !isClosed else { throw CancellationError() }
         flushPendingProjectSave()
         isExporting = true
         exportProgress = 0
@@ -1364,7 +1386,7 @@ final class EditorCoordinator {
     }
 
     private func setupEndObserver() {
-        NotificationCenter.default.addObserver(
+        endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: playerItem,
             queue: .main
