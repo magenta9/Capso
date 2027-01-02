@@ -749,6 +749,11 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     }
 
     private func finishCloseAnimation() {
+        // Hidden panels skip the animation, and AppKit can interrupt a frame animation.
+        let fitted = Self.frameFitted(frame, within: targetScreen.frame)
+        if fitted != frame {
+            setFrame(fitted, display: false)
+        }
         super.close()
     }
 
