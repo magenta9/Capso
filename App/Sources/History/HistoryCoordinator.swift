@@ -920,6 +920,7 @@ final class HistoryCoordinator {
     private func removeEntryDirectories(for entries: [HistoryEntry], in store: HistoryStore) {
         let fm = FileManager.default
         for entry in entries {
+            uploads.cancel(entry.id)
             let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
             try? fm.removeItem(at: entryDir)
             clearDragFileCache(for: entry)
@@ -1057,7 +1058,12 @@ final class HistoryCoordinator {
 
         var saved = false
         let link = try await coord.upload(file: prepared.url, contentType: prepared.contentType, progress: progress) { url in
-            saved = self.setCloudURL(id: entry.id, url: url.absoluteString, imageRevision: imageRevision)
+            saved = self.setCloudURL(id: entry.id, url: url.absoluteString, imageRevision: imageRevision,
+                                     allowPendingInsert: false)
+            // A replaced image may still be shared, but a deleted one must be withdrawn.
+            if !saved, (try? self.store?.containsEntry(entry.id)) != true {
+                throw RecordingDeliveryError.cannotSaveLink
+            }
         }
         if saved && deletePrevious, let warning = await deletePreviousFile(entry, replacingWith: link, using: coord) {
             recordingExports.notify(entry.id, warning)
