@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ImageIO
+import UniformTypeIdentifiers
 import AVFoundation
 import EditorKit
 import ExportKit
@@ -138,7 +139,7 @@ final class HistoryRecordingExportTests: XCTestCase {
         }
     }
 
-    private func fixture() async throws -> Fixture {
+    private func fixture(mode: HistoryCaptureMode = .recording) async throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
         addTeardownBlock {
@@ -146,7 +147,7 @@ final class HistoryRecordingExportTests: XCTestCase {
             UserDefaults.standard.removePersistentDomain(forName: suite)
         }
         let store = try HistoryStore(directory: root)
-        let entry = HistoryEntry(captureMode: .recording, imageWidth: 160, imageHeight: 120,
+        let entry = HistoryEntry(captureMode: mode, imageWidth: 160, imageHeight: 120,
                                  thumbnailFileName: "thumbnail.jpg", fullImageFileName: "rec.mov", fileSize: 0)
         let folder = store.entriesDirectory.appendingPathComponent(entry.id.uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -486,16 +487,73 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertEqual(f.history.entries.first?.cloudURL, previous.cloudURL)
     }
 
+    func testCopyUntouchedGIFRendersAnAnimatedFileAndPreservesTheMovie() async throws {
+        let f = try await fixture(mode: .gif)
+        let original = try Data(contentsOf: f.project.sourceVideoURL)
+        let directory = f.file("clipboard")
+        try await f.history.copyRecording(f.entry, pasteboard: f.board, directory: directory)
+        let copy = try fileOnBoard(f.board)
+        XCTAssertEqual(copy.deletingLastPathComponent().standardizedFileURL.path, directory.standardizedFileURL.path)
+        XCTAssertEqual(copy.pathExtension, "gif")
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(copy as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetType(gif) as String?, UTType.gif.identifier)
+        XCTAssertGreaterThan(CGImageSourceGetCount(gif), 1)
+        XCTAssertEqual(try Data(contentsOf: f.project.sourceVideoURL), original)
+        XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+    }
+
+    func testHistoryCopyDoesNotOverwriteNewerClipboardContentsDuringRendering() async throws {
+        let f = try await fixture(mode: .gif)
+        let board = f.board
+        let directory = f.file("clipboard")
+        var staging: URL?
+        f.history.recordingExports.renderFile = { _, file, _ in
+            staging = file
+            try Data("render".utf8).write(to: file)
+            board.clearContents()
+            board.setString("later copy", forType: .string)
+        }
+        do {
+            try await f.history.copyRecording(f.entry, pasteboard: board, directory: directory)
+            XCTFail("The new clipboard item was replaced")
+        } catch RecordingDeliveryError.copyFailed {}
+        XCTAssertEqual(board.string(forType: .string), "later copy")
+        XCTAssertNil(f.history.recordingExports.phases[f.entry.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(staging).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    func testUntouchedRecordingAlreadyInOutputFormatCopiesTheStoredFile() async throws {
+        let f = try await fixture()
+        let output = f.file("ready.mp4")
+        try await f.history.saveRecording(f.entry, to: output)
+        let id = UUID()
+        let task = try XCTUnwrap(f.history.enqueueRecording(
+            url: output, mode: .recording, entryID: id, cursorTelemetryURL: nil, cameraVideoURL: nil,
+            info: nil, agentSource: nil
+        ))
+        let result = await task.value
+        let stored = try XCTUnwrap(result)
+        let entry = try XCTUnwrap(f.history.entry(id: id))
+        try await f.history.copyRecording(entry, pasteboard: f.board, directory: f.file("clipboard"))
+        XCTAssertEqual(try fileOnBoard(f.board).standardizedFileURL.path, stored.standardizedFileURL.path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.file("clipboard").path))
+    }
+
     func testUntouchedAndAutomaticUploadsUseRawVersion() async throws {
         let f = try await fixture()
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        try await f.history.copyRecording(f.entry, pasteboard: board)
-        XCTAssertEqual(try fileOnBoard(board).standardizedFileURL.path, f.project.sourceVideoURL.standardizedFileURL.path)
+        try await f.history.copyRecording(f.entry, pasteboard: board, directory: f.file("clipboard"))
+        let copy = try fileOnBoard(board)
+        XCTAssertEqual(copy.pathExtension, "mp4")
+        XCTAssertNotEqual(copy.standardizedFileURL.path, f.project.sourceVideoURL.standardizedFileURL.path)
         try await f.history.saveRecording(f.entry, to: f.file("save.mp4"))
         _ = try await f.history.uploadEntry(f.entry)
         XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
         let exported = try await frames(f.file("save.mp4"))
+        let copied = try await frames(copy)
+        try assertSameVideo(copied, exported)
         let uploaded = try await frames(f.output)
         try assertSameVideo(uploaded, exported)
         try FileManager.default.removeItem(at: f.output)
