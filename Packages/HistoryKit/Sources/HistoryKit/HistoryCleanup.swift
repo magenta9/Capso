@@ -52,6 +52,7 @@ public enum HistoryCleanup {
 
     /// Delete all history entries, collections, and their files.
     public static func clearAll(store: HistoryStore) throws {
+        store.invalidatePendingInserts()
         try store.deleteAllCollections()
         let all = try store.fetchAllIncludingCollectionPages()
         for entry in all {

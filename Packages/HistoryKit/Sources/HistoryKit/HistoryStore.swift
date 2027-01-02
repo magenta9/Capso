@@ -1,6 +1,7 @@
 // Packages/HistoryKit/Sources/HistoryKit/HistoryStore.swift
 import Foundation
 import GRDB
+import Synchronization
 
 /// Filter for querying history entries.
 public enum HistoryFilter: Sendable, Hashable {
@@ -50,6 +51,14 @@ extension HistoryEntry {
 /// Persistent store for capture history backed by SQLite via GRDB.
 public final class HistoryStore: Sendable {
     let dbQueue: DatabaseQueue
+    private let generation = Mutex(UUID())
+
+    /// Capture before preparing files off the database queue. Clearing history retires this generation.
+    public var insertGeneration: UUID { generation.withLock { $0 } }
+
+    func invalidatePendingInserts() {
+        generation.withLock { $0 = UUID() }
+    }
 
     /// The root directory for all history data (database + entry folders).
     public let storageDirectory: URL
@@ -167,13 +176,15 @@ public final class HistoryStore: Sendable {
 
     // MARK: - Entry CRUD
 
-    public func insert(_ entry: HistoryEntry, editing edit: HistoryEdit? = nil) throws {
+    public func insert(_ entry: HistoryEntry, editing edit: HistoryEdit? = nil, generation: UUID? = nil) throws {
         var row = entry
         if let edit {
             guard edit.entryID == row.id else { throw AgentReadError.unavailable }
             row.beginEditing(edit)
         }
         try dbQueue.write { db in
+            // A clear either runs after this transaction and deletes its row, or invalidates it first.
+            if let generation, generation != self.insertGeneration { throw CancellationError() }
             try row.insert(db)
         }
     }

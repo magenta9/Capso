@@ -68,7 +68,7 @@ extension HistoryStore {
     /// Insert exports in a closed state. Even a crash between insert and PNG encoding is safe.
     public func insert(
         _ entry: HistoryEntry, exporting snapshot: AnnotationSnapshot,
-        parent: HistoryEdit? = nil, sequence: HistoryExportSequence? = nil
+        parent: HistoryEdit? = nil, sequence: HistoryExportSequence? = nil, generation: UUID? = nil
     ) throws {
         let edit = HistoryEdit(entryID: entry.id)
         var pending = entry
@@ -80,7 +80,7 @@ extension HistoryStore {
             }
         }
         pending.editID = edit.id
-        try insert(pending)
+        try insert(pending, generation: generation)
         try publish(snapshot, for: edit, flattened: true)
     }
 

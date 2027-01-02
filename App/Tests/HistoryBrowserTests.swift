@@ -116,6 +116,44 @@ final class HistoryBrowserTests: XCTestCase {
         XCTAssertEqual(try f.store.fetchAll().count, 5)
     }
 
+    func testClearingHistoryDiscardsPendingScreenshotsAndAcceptsLaterCaptures() async throws {
+        let f = try fixture()
+        let h = f.history
+        h.settings.aiAgentsEnabled = true
+        let original = try f.add()
+        let image = try XCTUnwrap(h.loadFullImage(for: original))
+        let capture = CaptureResult(image: image, mode: .area, captureRect: .zero)
+        // The encoder must return to the main actor for the pending edit before inserting.
+        let pending = h.saveCapture(result: capture)
+        h.clearAll()
+
+        // Agent writes commit in request order, so the older encoder has finished by now.
+        let next = await h.saveAgentWindow(capture, agentName: "Atlas")
+        let saved = try XCTUnwrap(next)
+        XCTAssertEqual(try f.store.fetchAll().map(\.id), [saved])
+        XCTAssertEqual(h.entries.map(\.id), [saved])
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: f.store.entriesDirectory.appendingPathComponent(pending.uuidString).path
+        ))
+    }
+
+    func testClearingHistoryDiscardsAnInFlightRecordingAndPreservesItsSource() async throws {
+        let f = try fixture()
+        let movie = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 0.1)
+        defer { try? FileManager.default.removeItem(at: movie) }
+        let id = UUID()
+        let task = try XCTUnwrap(f.history.enqueueRecording(
+            url: movie, mode: .recording, entryID: id, cursorTelemetryURL: nil, cameraVideoURL: nil,
+            info: nil, agentSource: nil
+        ))
+        f.history.clearAll()
+        let saved = await task.value
+        XCTAssertNil(saved)
+        XCTAssertTrue(try f.store.fetchAll().isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: f.store.entriesDirectory.path).isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: movie.path))
+    }
+
     func testSelectedSourceRemainsVisibleWithZeroCaptures() throws {
         let f = try fixture()
         let agent = try f.add(agent: "Atlas")
