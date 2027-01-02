@@ -78,6 +78,7 @@ struct HistoryRecordingExport: Sendable {
     let source: URL
     let project: RecordingProject?
     private let initialProject: InitialRecordingProject?
+    private let canReuseUneditedFile: Bool
     let format: ExportFormat
     let gifFrameRate: Int?
     let quality: ExportQuality
@@ -86,9 +87,7 @@ struct HistoryRecordingExport: Sendable {
 
     var contentType: String { format == .gif ? "image/gif" : "video/mp4" }
     var fileFormat: FileFormat { format == .gif ? .gif : .mp4 }
-    var canUseSourceFile: Bool {
-        project == nil && initialProject == nil && source.pathExtension.lowercased() == format.rawValue
-    }
+    var canUseSourceFile: Bool { canReuseUneditedFile && initialProject == nil }
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -103,11 +102,13 @@ struct HistoryRecordingExport: Sendable {
         case .untouched:
             version = "raw"
             format = source.mode == .gif ? .gif : .mp4
+            canReuseUneditedFile = action != .upload && source.videoURL.pathExtension.lowercased() == format.rawValue
             quality = source.info?.profile?.exportQuality ?? settings.exportQuality
             gifFrameRate = source.info?.profile?.gifFrameRate
             codec = settings.videoExportCodec
             project = nil
-            if source.cameraVideoURL != nil || (source.showsCursor && source.cursorTelemetryURL != nil) {
+            // The cursor sidecar can also contain keystrokes. The editor checks their visibility independently.
+            if source.cameraVideoURL != nil || source.cursorTelemetryURL != nil {
                 initialProject = InitialRecordingProject(
                     video: source.videoURL, cursor: source.cursorTelemetryURL, camera: source.cameraVideoURL,
                     showsCursor: source.showsCursor, area: source.recordingAreaSize,
@@ -118,6 +119,7 @@ struct HistoryRecordingExport: Sendable {
             }
         case .edited:
             initialProject = nil
+            canReuseUneditedFile = false
             do {
                 let bytes = try Data(contentsOf: source.projectManifestURL)
                 let manifest = try CapsoProjectBundle.loadManifest(
@@ -145,7 +147,8 @@ struct HistoryRecordingExport: Sendable {
             outputProject = initialProject.makeProject(duration: duration, pixels: pixels)
         }
         if let project = outputProject {
-            _ = try await RecordingProjectExporter(project: project).export(
+            let exporter = RecordingProjectExporter(project: project, copyUneditedFileIfNoOverlays: canReuseUneditedFile)
+            _ = try await exporter.export(
                 format: format, quality: quality, codec: codec, destination: destination,
                 progress: progress, status: { progress($0.fractionCompleted) }
             )

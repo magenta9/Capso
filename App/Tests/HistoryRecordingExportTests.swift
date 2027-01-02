@@ -562,21 +562,54 @@ final class HistoryRecordingExportTests: XCTestCase {
         project.cursorTelemetryURL = cursor
         project.cameraVideoURL = camera
         project.cameraOverlay = CameraOverlayStyle(cameraShape: .circle, mirrored: true, enabled: true)
+        try await assertUntouchedOutputs(f, entry: f.entry, project: project)
+    }
+
+    func testHistoryRendersRecordedKeysWithoutShowingTheHiddenPointer() async throws {
+        let f = try await fixture()
+        let video = f.file("screen.mp4")
+        try await f.history.saveRecording(f.entry, to: video)
+        let telemetry = CursorTelemetryData(
+            recordingAreaWidth: 160, recordingAreaHeight: 120,
+            events: [CursorEvent(timestamp: 0, x: 0.12, y: 0.2, type: .move)],
+            keystrokes: [KeystrokeEvent(timestamp: 0.1, label: "⌘S", isCommand: true)]
+        )
+        let cursor = f.file("cursor.json")
+        try JSONEncoder().encode(telemetry).write(to: cursor)
+        let id = UUID()
+        let info = HistoryRecordingInfo(showsCursor: false, recordingAreaWidth: 160, recordingAreaHeight: 120)
+        let insertion = try XCTUnwrap(f.history.enqueueRecording(
+            url: video, mode: .recording, entryID: id, cursorTelemetryURL: cursor,
+            cameraVideoURL: nil, info: info, agentSource: nil
+        ))
+        let result = await insertion.value
+        let entry = try XCTUnwrap(f.history.entry(id: id))
+        var project = f.project
+        project.sourceVideoURL = try XCTUnwrap(result)
+        project.cursorTelemetryURL = cursor
+        project.showsCursor = false
+        try await assertUntouchedOutputs(f, entry: entry, project: project)
+    }
+
+    private func assertUntouchedOutputs(_ f: Fixture, entry: HistoryEntry, project: RecordingProject) async throws {
         let editor = EditorCoordinator(project: project, outputFormat: .mp4)
         let reference = try await editor.exportVideo(
             format: .mp4, quality: .maximum, destination: f.file("editor.mp4")
         )
         let expected = try await frames(reference)
-        try await f.history.copyRecording(f.entry, pasteboard: f.board, directory: f.file("clipboard"))
+        let raw = try await frames(project.sourceVideoURL)
+        XCTAssertNotEqual(raw, expected)
+        try await f.history.copyRecording(entry, pasteboard: f.board, directory: f.file("clipboard"))
         let copied = try fileOnBoard(f.board)
-        try await f.history.saveRecording(f.entry, to: f.file("save.mp4"))
-        _ = try await f.history.uploadEntry(f.entry)
+        try await f.history.saveRecording(entry, to: f.file("save.mp4"))
+        _ = try await f.history.uploadEntry(entry)
         for file in [copied, f.file("save.mp4"), f.output] {
             let actual = try await frames(file)
             try assertSameVideo(actual, expected)
         }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: f.manifest.path))
-        XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
+        let source = HistoryRecordingSource(entry: entry, videoURL: project.sourceVideoURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.projectManifestURL.path))
+        XCTAssertEqual(f.history.entry(id: entry.id)?.cloudVersion, "raw")
     }
 
     func testUntouchedMP4OnlyBypassesRenderingWhenNoSeparateOverlayIsVisible() async throws {
@@ -587,17 +620,22 @@ final class HistoryRecordingExportTests: XCTestCase {
         let telemetry = CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120, events: [
             CursorEvent(timestamp: 0, x: 0.25, y: 0.5, type: .move)
         ])
-        try JSONEncoder().encode(telemetry).write(to: dir.appendingPathComponent("cursor.json"))
-        func canUseSource(showsCursor: Bool) throws -> Bool {
+        let cursor = dir.appendingPathComponent("cursor.json")
+        func snapshot(showsCursor: Bool) throws -> HistoryRecordingExport {
             let info = HistoryRecordingInfo(showsCursor: showsCursor, recordingAreaWidth: 160, recordingAreaHeight: 120)
             try JSONEncoder().encode(info).write(to: dir.appendingPathComponent("recording.json"))
             let source = HistoryRecordingSource(entry: f.entry, videoURL: video)
-            return try HistoryRecordingExport(source: source, settings: f.history.settings, action: .copy).canUseSourceFile
+            return try HistoryRecordingExport(source: source, settings: f.history.settings, action: .copy)
         }
-        XCTAssertTrue(try canUseSource(showsCursor: false))
-        XCTAssertFalse(try canUseSource(showsCursor: true))
+        XCTAssertTrue(try snapshot(showsCursor: false).canUseSourceFile)
+        try JSONEncoder().encode(telemetry).write(to: cursor)
+        let copied = f.file("hidden.mp4")
+        try await snapshot(showsCursor: false).render(to: copied, progress: { _ in })
+        XCTAssertTrue(FileManager.default.contentsEqual(atPath: video.path, andPath: copied.path))
+        XCTAssertFalse(try snapshot(showsCursor: true).canUseSourceFile)
+        try FileManager.default.removeItem(at: cursor)
         try FileManager.default.copyItem(at: f.project.sourceVideoURL, to: dir.appendingPathComponent("camera.mov"))
-        XCTAssertFalse(try canUseSource(showsCursor: false))
+        XCTAssertFalse(try snapshot(showsCursor: false).canUseSourceFile)
     }
 
     func testUntouchedAndAutomaticUploadsUseRawVersion() async throws {
