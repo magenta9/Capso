@@ -3,7 +3,6 @@ import AppKit
 import SharedKit
 import ShareKit
 import KeyboardShortcuts
-import Sparkle
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -30,8 +29,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var pdfFileOpenBuffer = ImageFileOpenBuffer()
     private var projectFileOpenBuffer = ImageFileOpenBuffer()
     let networkPolicy: NetworkPolicy = .process
-    /// Sparkle update coordinator used by preferences and manual update checks.
-    let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let recordings = agentService?.recordings, recordings.isBusy else { return .terminateNow }
@@ -103,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesWindow = PreferencesWindow(
             settings: settings,
             permissionManager: permissionManager,
-            updateManager: updateManager,
+            updateManager: UpdateManager(isOffline: networkPolicy.isOffline),
             networkPolicy: networkPolicy
         )
         dockPresenceController = DockPresenceController()

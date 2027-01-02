@@ -95,6 +95,11 @@ def app_results(nodes, selections):
     return tests
 
 
+def product_identifier(products, configuration):
+    plist = products / configuration / "Capso.app/Contents/Info.plist"
+    return plistlib.loads(plist.read_bytes())["CFBundleIdentifier"]
+
+
 def build(action, work, results, identifier=None):
     configuration = "Debug" if action == "build-for-testing" else "Release"
     options = [f"CAPSO_BUNDLE_ID={identifier}"] if identifier else []
@@ -103,8 +108,7 @@ def build(action, work, results, identifier=None):
         "CODE_SIGN_IDENTITY=-", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
         "DEVELOPMENT_TEAM=", *options, action, log=results / f"{configuration}.log")
     products = work / "Build/Products"
-    plist = products / configuration / "Capso.app/Contents/Info.plist"
-    bundle = plistlib.loads(plist.read_bytes())["CFBundleIdentifier"]
+    bundle = product_identifier(products, configuration)
     if bundle != (identifier or "com.awesomemacapps.capso"):
         raise ValueError(f"Unexpected {configuration} app identifier: {bundle}")
     print(f"{configuration} build passed ({bundle})", flush=True)
@@ -116,7 +120,8 @@ def app_tests(products, identifier, selections, results, language=None):
     descriptor, = products.glob("Capso_*.xctestrun")
     plan = plistlib.loads(descriptor.read_bytes())
     target = plan["CapsoTests"]
-    if target["TestHostBundleIdentifier"] != identifier or ".agenttest." not in identifier:
+    if (target["TestHostBundleIdentifier"] != identifier or ".agenttest." not in identifier
+            or product_identifier(products, "Debug") != identifier):
         raise ValueError("Refusing to launch a nonisolated test host")
     label = language or "App"
     home = products.parent / f"home-{label}"
@@ -143,6 +148,8 @@ def app_tests(products, identifier, selections, results, language=None):
     finally:
         if result.is_dir():
             run("xcrun", "xcresulttool", "get", "test-results", "tests", "--path", result, log=report)
+    if product_identifier(products, "Debug") != identifier:
+        raise ValueError("The test host was replaced during verification")
     tests = app_results(json.loads(report.read_text())["testNodes"], selections)
     print(f"{label}: {dict(Counter(tests.values()))}", flush=True)
     for name, status in tests.items():

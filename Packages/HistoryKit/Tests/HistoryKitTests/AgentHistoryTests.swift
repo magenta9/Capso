@@ -40,6 +40,25 @@ import Testing
         return dir
     }
 
+    @Test func clearingHistoryRejectsPreparedWritesButAllowsNewExports() throws {
+        try withStore { store in
+            let old = store.insertGeneration
+            let row = entry()
+            let image = try snapshot()
+            try HistoryCleanup.clearAll(store: store)
+            #expect(throws: CancellationError.self) {
+                try store.insert(row, generation: old)
+            }
+            #expect(throws: CancellationError.self) {
+                try store.insert(row, exporting: image, generation: old)
+            }
+            #expect(try store.fetchAll().isEmpty)
+            try makeFolder(store, row)
+            try store.insert(row, exporting: image, generation: store.insertGeneration)
+            #expect(try store.fetchAll().map(\.id) == [row.id])
+        }
+    }
+
     @Test func migrationKeepsExistingEntriesPrivate() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

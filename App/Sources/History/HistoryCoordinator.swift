@@ -1247,6 +1247,7 @@ final class HistoryCoordinator {
     ) -> Task<Bool, Never>? {
         guard settings.historyEnabled, let store else { return nil }
 
+        let generation = store.insertGeneration
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
@@ -1310,24 +1311,24 @@ final class HistoryCoordinator {
 
                 _ = await previous?.value
                 if start != nil, let snapshot {
-                    try store.insert(entry, exporting: snapshot, parent: parent, sequence: sequence)
-                } else if canOpenEarly {
-                    let edit = await MainActor.run { self.pendingCaptures.removeValue(forKey: entryID)?.edit }
-                    try store.insert(entry, editing: edit)
+                    try store.insert(entry, exporting: snapshot, parent: parent, sequence: sequence, generation: generation)
                 } else {
-                    try store.insert(entry)
+                    let edit = canOpenEarly ? try await MainActor.run {
+                        guard store.insertGeneration == generation else { throw CancellationError() }
+                        return self.pendingCaptures.removeValue(forKey: entryID)?.edit
+                    } : nil
+                    try store.insert(entry, editing: edit, generation: generation)
                 }
 
-                await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
-                return true
+                return await self.finishPendingHistoryInsert(id: entryID, generation: generation)
             } catch {
                 _ = await previous?.value
                 // Agent attachment publication can fail after the row was committed.
                 if createdFolder, (try? store.containsEntry(entryID)) == false {
                     try? fm.removeItem(at: entryDir)
                 }
-                print("Failed to save capture to history: \(error)")
-                await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
+                if !(error is CancellationError) { print("Failed to save capture to history: \(error)") }
+                await self.cancelPendingHistoryInsert(id: entryID, generation: generation)
                 return false
             }
         }
@@ -1376,6 +1377,7 @@ final class HistoryCoordinator {
         if requireAllTracks && ((cursorTelemetryURL != nil && cursor == nil) || (cameraVideoURL != nil && camera == nil)) {
             return nil
         }
+        let generation = store.insertGeneration
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
 
@@ -1432,12 +1434,11 @@ final class HistoryCoordinator {
                 }
                 guard movie.currentURL != nil, self.settings.historyEnabled else { throw CancellationError() }
                 try files.validate()
-                try store.insert(entry)
+                try store.insert(entry, generation: generation)
                 committed = true
-                await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
-                return destURL
+                return await self.finishPendingHistoryInsert(id: entryID, generation: generation) ? destURL : nil
             } catch {
-                await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
+                await self.cancelPendingHistoryInsert(id: entryID, generation: generation)
                 return nil
             }
         }
@@ -1456,12 +1457,15 @@ final class HistoryCoordinator {
             .appendingPathComponent(HistoryRecordingSource.projectFileName)
     }
 
-    private func finishPendingHistoryInsert(id: UUID) {
+    private func finishPendingHistoryInsert(id: UUID, generation: UUID) -> Bool {
+        guard store?.insertGeneration == generation else { return false }
         _ = pendingCloudURLs.finish(id: id)
         loadEntries()
+        return true
     }
 
-    private func cancelPendingHistoryInsert(id: UUID) {
+    private func cancelPendingHistoryInsert(id: UUID, generation: UUID) {
+        guard store?.insertGeneration == generation else { return }
         pendingCaptures[id] = nil
         pendingCloudURLs.cancel(id: id)
     }
@@ -1553,6 +1557,11 @@ final class HistoryCoordinator {
     func clearAll() {
         guard let store else { return }
         do {
+            cancelPDFImport()
+            pdfImportError = nil
+            pendingCaptures.removeAll()
+            pendingCloudURLs = PendingHistoryCloudURLTracker()
+            pendingFocus = nil
             uploads.cancelAll()
             recordingExports.cancelAll()
             try HistoryCleanup.clearAll(store: store)

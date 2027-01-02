@@ -183,6 +183,35 @@ final class HistoryPDFExportTests: XCTestCase {
     }
 
     @MainActor
+    func testClearingHistoryWhileRenderingTheFirstPageDiscardsTheImport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HistoryStore(directory: dir)
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+        let url = try makePDF("Pending", widths: [30], in: dir)
+        let rendering = expectation(description: "Rendering the first page")
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        coordinator.pdfPageRenderer = { page in
+            rendering.fulfill()
+            guard resume.wait(timeout: .now() + 10) == .success else { return nil }
+            return HistoryCoordinator.renderPDFPage(page)
+        }
+
+        let task = try XCTUnwrap(coordinator.importPDFFiles([url]))
+        await fulfillment(of: [rendering], timeout: 5)
+        coordinator.clearAll()
+        XCTAssertNil(coordinator.pdfImportProgress)
+        resume.signal()
+        await task.value
+        XCTAssertNil(coordinator.pdfImportError)
+        XCTAssertNil(coordinator.activeCollectionID)
+        XCTAssertTrue(try store.fetchCollectionSummaries().isEmpty)
+        XCTAssertTrue(try store.fetchAllIncludingCollectionPages().isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.entriesDirectory.path).isEmpty)
+    }
+
+    @MainActor
     func testMissingPageIsReportedAndFollowingFilesStayAtTheRequestedInsertionPoint() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
