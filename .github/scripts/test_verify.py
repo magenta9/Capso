@@ -1,9 +1,26 @@
+import plistlib
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from verify import app_results, package_counts, selected_packages
+from verify import app_results, app_tests, package_counts, selected_packages
 
 
 class VerificationTests(unittest.TestCase):
+    def test_replaced_host_is_rejected_even_if_the_descriptor_still_matches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            products = Path(folder) / "Products"
+            info = products / "Debug/Capso.app/Contents/Info.plist"
+            info.parent.mkdir(parents=True)
+            info.write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.awesomemacapps.capso"}))
+            identifier = "dev.capso.agenttest.example"
+            target = {"TestHostBundleIdentifier": identifier, "EnvironmentVariables": {}}
+            (products / "Capso_test.xctestrun").write_bytes(plistlib.dumps({"CapsoTests": target}))
+            with patch("verify.run", side_effect=AssertionError("attempted to run a replaced app")):
+                with self.assertRaisesRegex(ValueError, "nonisolated"):
+                    app_tests(products, identifier, [], Path(folder))
+
     def test_package_discovery_and_typos(self):
         packages = selected_packages([])
         self.assertIn("HistoryKit", packages)
