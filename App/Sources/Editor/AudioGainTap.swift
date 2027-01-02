@@ -1,6 +1,38 @@
 import AVFoundation
 import EditorKit
+import ExportKit
 import MediaToolbox
+
+/// A track tap cannot limit the sum of several tracks. Keep the original video
+/// and play the exporter's stereo mix on the same source timeline.
+@MainActor
+struct MixedAudioPreview {
+    let audio: NormalizedAudioPreview
+    let item: AVPlayerItem
+
+    init(project: RecordingProject, gain: Float) async throws {
+        let url = project.sourceVideoURL
+        let audio = try await NormalizedAudioPreview.render(source: url, mix: project.audioTracks, gain: gain)
+        let source = AVURLAsset(url: url)
+        let mixed = AVURLAsset(url: audio.url)
+        let composition = AVMutableComposition()
+        let duration = try await source.load(.duration)
+        let range = CMTimeRange(start: .zero, duration: duration)
+        guard let videoTrack = try await source.loadTracks(withMediaType: .video).first,
+              let audioTrack = try await mixed.loadTracks(withMediaType: .audio).first,
+              let picture = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let sound = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        picture.preferredTransform = try await videoTrack.load(.preferredTransform)
+        for (input, output) in [(videoTrack, picture), (audioTrack, sound)] {
+            let part = try await input.load(.timeRange).intersection(range)
+            try output.insertTimeRange(part, of: input, at: part.start)
+        }
+        self.audio = audio
+        self.item = AVPlayerItem(asset: composition)
+        item.audioTimePitchAlgorithm = .spectral
+    }
+}
 
 /// Applies gain and limiting while the player plays, the same way the export does. A mix's own
 /// volume can only go up to 1.

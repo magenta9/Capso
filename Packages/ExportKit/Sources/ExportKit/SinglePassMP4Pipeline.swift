@@ -12,6 +12,23 @@ enum SinglePassMP4Pipeline {
     typealias StatusHandler = @Sendable (ExportStatus) -> Void
     private typealias MixTrack = (track: AVAssetTrack, volume: Float)
 
+    private static func mixTracks(in asset: AVAsset, mix: [AudioTrackMix]) async throws -> [MixTrack] {
+        try await asset.loadTracks(withMediaType: .audio).enumerated().map { index, track in
+            (track, mix.first { $0.id == index }?.effectiveVolume ?? 1)
+        }
+    }
+
+    static func renderPreviewAudio(source: URL, mix: [AudioTrackMix], gain: Float, to destination: URL) async throws {
+        let asset = AVURLAsset(url: source)
+        let tracks = try await mixTracks(in: asset, mix: mix)
+        let duration = try await asset.load(.duration)
+        try await transcode(
+            asset: asset, readRange: nil, sessionRange: CMTimeRange(start: .zero, duration: duration),
+            video: nil, audioTracks: tracks, normalizationGain: gain, quality: .maximum,
+            destination: destination, stage: .encoding, progress: nil, status: nil
+        )
+    }
+
     static func export(
         source: URL,
         trimRegions: [TrimRegion] = [],
@@ -31,11 +48,7 @@ enum SinglePassMP4Pipeline {
         let asset = AVURLAsset(url: source)
         let duration = try await asset.load(.duration)
         let video = try await SourceVideo.load(from: asset)
-        let audioTracks: [MixTrack] = try await asset.loadTracks(withMediaType: .audio)
-            .enumerated()
-            .map { index, track in
-                (track, audioMix.first { $0.id == index }?.effectiveVolume ?? 1)
-            }
+        let audioTracks = try await mixTracks(in: asset, mix: audioMix)
         let fullRange = CMTimeRange(start: .zero, duration: duration)
         let playRange = timeRange.map { fullRange.intersection($0) } ?? fullRange
         guard playRange.duration > .zero else {
@@ -303,7 +316,7 @@ enum SinglePassMP4Pipeline {
         asset: AVAsset,
         readRange: CMTimeRange?,
         sessionRange: CMTimeRange,
-        video: (output: AVAssetReaderOutput, input: AVAssetWriterInput),
+        video: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
         timing: FrameEffects.Timing? = nil,
         audioTracks: [MixTrack],
         normalizationGain: Float?,
@@ -319,20 +332,21 @@ enum SinglePassMP4Pipeline {
         let writer: AVAssetWriter
         do {
             reader = try AVAssetReader(asset: asset)
-            writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+            writer = try AVAssetWriter(outputURL: destination, fileType: video == nil ? .m4a : .mp4)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
         if let readRange { reader.timeRange = readRange }
         writer.shouldOptimizeForNetworkUse = true
 
-        var lanes = [video]
+        var lanes = video.map { [$0] } ?? []
         if audioTracks.contains(where: { $0.volume > 0 }) {
             lanes.append(audioLane(tracks: audioTracks, quality: quality))
         }
-        for (index, lane) in lanes.enumerated() {
+        guard !lanes.isEmpty else { throw ExportError.exportSessionFailed("No audible tracks to preview") }
+        for lane in lanes {
             // Audio is changed in place, so it can't share memory with the reader.
-            lane.output.alwaysCopiesSampleData = index > 0 && normalizationGain != nil
+            lane.output.alwaysCopiesSampleData = lane.input.mediaType == .audio && normalizationGain != nil
             lane.input.expectsMediaDataInRealTime = false
             guard reader.canAdd(lane.output), writer.canAdd(lane.input) else {
                 throw ExportError.exportSessionFailed("Unsupported media configuration")
@@ -485,7 +499,7 @@ private final class TranscodeJob: @unchecked Sendable {
 
     private let reader: AVAssetReader
     private let writer: AVAssetWriter
-    /// The video lane comes first; its timestamps drive progress.
+    /// The first lane drives progress. A preview contains only the audio lane.
     private let lanes: [Lane]
     private let timing: FrameEffects.Timing?
     private let sessionRange: CMTimeRange
@@ -586,7 +600,9 @@ private final class TranscodeJob: @unchecked Sendable {
                     if index == 0, timing?.holdsPreviousFrame(at: sample.presentationTimeStamp.seconds) == true {
                         return
                     }
-                    if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
+                    if lane.input.mediaType == .audio, let audioGain {
+                        try applyGainAndLimiter(to: sample, gain: audioGain)
+                    }
                     var frame = sample
                     if index == 0, !pendingJoins.isEmpty, let join = timing?.join(at: sample.presentationTimeStamp.seconds) {
                         pendingJoins.remove(join)

@@ -114,6 +114,10 @@ final class EditorCoordinator {
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
+        if mixedPreview != nil {
+            player.replaceCurrentItem(with: nil)
+            mixedPreview = nil
+        }
         silenceDetectionTask?.cancel()
         captionGenerationTask?.cancel()
         cancelExport()
@@ -129,7 +133,10 @@ final class EditorCoordinator {
 
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var endObserver: NSObjectProtocol?
-    let playerItem: AVPlayerItem
+    private let sourceItem: AVPlayerItem
+    private var mixedPreview: MixedAudioPreview?
+    var playerItem: AVPlayerItem { mixedPreview?.item ?? sourceItem }
+    @ObservationIgnored private var playRequested = false
     private var sourceAudioTracks: [AVAssetTrack] = []
     @ObservationIgnored private var isCameraSeeking = false
 
@@ -151,9 +158,9 @@ final class EditorCoordinator {
             self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
         }
         let asset = AVURLAsset(url: project.sourceVideoURL)
-        self.playerItem = AVPlayerItem(asset: asset)
-        playerItem.audioTimePitchAlgorithm = .spectral
-        self.player = AVPlayer(playerItem: playerItem)
+        self.sourceItem = AVPlayerItem(asset: asset)
+        sourceItem.audioTimePitchAlgorithm = .spectral
+        self.player = AVPlayer(playerItem: sourceItem)
         self.cameraPlayer = project.cameraVideoURL.map { url in
             let player = AVPlayer(url: url)
             player.isMuted = true
@@ -469,38 +476,73 @@ final class EditorCoordinator {
     }
 
     /// Updates the player's mix, and measures the loudness again if it is being normalized.
-    /// Until that is done the previous gain stays.
+    /// Use the source tracks while the new mix is being prepared.
     private func refreshAudioNormalization() {
+        guard !isClosed else { return }
         normalizationTask?.cancel()
         normalizationTask = nil
+        let project = currentManifest().project
         isAnalyzingNormalization = project.normalizeAudio
-        if !project.normalizeAudio { normalizationPlan = .identity }
+        let needsMix = sourceAudioTracks.indices.filter { index in
+            (project.audioTracks.first { $0.id == index }?.effectiveVolume ?? 1) > 0
+        }.count > 1
+        if !project.normalizeAudio || needsMix || mixedPreview != nil { normalizationPlan = .identity }
         applyAudioMixToPlayer()
+        replacePreview(with: nil)
         guard project.normalizeAudio else { return }
 
-        let project = project
         normalizationTask = Task { [weak self] in
             // Dragging a volume slider or trim handle gets here on every tick.
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled else { return }
             var plan = AudioNormalizationPlan.identity
+            var preview: MixedAudioPreview?
             do {
                 plan = try await AudioNormalizer.analyze(
                     url: project.sourceVideoURL, audioTracks: project.audioTracks, keptRanges: project.audibleRanges
                 )
+                try Task.checkCancellation()
+                if needsMix && !plan.isIdentity {
+                    preview = try await MixedAudioPreview(project: project, gain: plan.linearGain)
+                }
             } catch {
-                if !Task.isCancelled { NSLog("[Capso] Failed to measure loudness: %@", String(describing: error)) }
+                guard !Task.isCancelled else { return }
+                plan = .identity
+                NSLog("[Capso] Failed to prepare normalized audio: %@", String(describing: error))
             }
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !isClosed else { return }
             normalizationPlan = plan
             isAnalyzingNormalization = false
-            applyAudioMixToPlayer()
+            if let preview {
+                replacePreview(with: preview)
+            } else {
+                applyAudioMixToPlayer()
+            }
         }
+    }
+
+    private func replacePreview(with preview: MixedAudioPreview?) {
+        guard mixedPreview != nil || preview != nil else { return }
+        let resume = playRequested
+        pause()
+        stopObservingPlayback()
+        let previous = playerItem
+        previous.cancelPendingSeeks()
+        let next = preview?.item ?? sourceItem
+        for output in previous.outputs {
+            previous.remove(output)
+            next.add(output)
+        }
+        player.replaceCurrentItem(with: next)
+        mixedPreview = preview
+        setupTimeObserver()
+        setupEndObserver()
+        if resume { play() } else { seek(to: currentTime) }
     }
 
     private func applyAudioMixToPlayer() {
         guard project.hasCustomAudioMix || project.normalizeAudio else {
-            playerItem.audioMix = nil
+            sourceItem.audioMix = nil
             return
         }
         let mix = AVMutableAudioMix()
@@ -516,7 +558,7 @@ final class EditorCoordinator {
             }
             return parameters
         }
-        playerItem.audioMix = mix
+        sourceItem.audioMix = mix
     }
 
     // MARK: - Playback Controls
@@ -527,6 +569,7 @@ final class EditorCoordinator {
 
     func play() {
         guard !isClosed else { return }
+        playRequested = true
         let start = effectiveStartTime
         let end = effectiveEndTime
 
@@ -545,10 +588,11 @@ final class EditorCoordinator {
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
         seekCamera(to: playFrom)
+        let item = playerItem
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished, let self else { return }
             Task { @MainActor [capturedTime] in
-                guard !self.isClosed else { return }
+                guard self.playRequested, self.playerItem === item, !self.isClosed else { return }
                 self.currentTime = capturedTime
                 let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
                 self.player.isMuted = speed.muteAudio
@@ -560,6 +604,7 @@ final class EditorCoordinator {
     }
 
     func pause() {
+        playRequested = false
         player.pause()
         cameraPlayer?.pause()
         isPlaying = false
