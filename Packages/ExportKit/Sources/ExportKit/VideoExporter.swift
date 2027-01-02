@@ -1,5 +1,22 @@
 // Packages/ExportKit/Sources/ExportKit/VideoExporter.swift
+import EditorKit
 import Foundation
+
+/// A temporary stereo mix in source time. Keep it alive while the player is using it.
+public final class NormalizedAudioPreview: Sendable {
+    public let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("capso-audio-preview-\(UUID().uuidString).m4a")
+
+    private init() {}
+
+    public static func render(source: URL, mix: [AudioTrackMix], gain: Float) async throws -> NormalizedAudioPreview {
+        let preview = NormalizedAudioPreview()
+        try await SinglePassMP4Pipeline.renderPreviewAudio(source: source, mix: mix, gain: gain, to: preview.url)
+        return preview
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
 
 public enum VideoExporter {
     /// Export a source .mov recording to the specified format with quality preset.
