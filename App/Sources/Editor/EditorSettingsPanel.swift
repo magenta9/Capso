@@ -607,6 +607,10 @@ struct EditorSettingsPanel: View {
                 .foregroundStyle(.tertiary)
                 .animation(.easeInOut(duration: 0.2), value: lastSilenceCutCount)
         }
+        .onChange(of: coordinator.project.audioTracks) {
+            silenceCutRevertTask?.cancel()
+            lastSilenceCutCount = nil
+        }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }

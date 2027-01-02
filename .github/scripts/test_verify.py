@@ -33,7 +33,7 @@ class VerificationTests(unittest.TestCase):
             self.assertTrue(all(c.args[1].startswith("dev.capso.agenttest.") for c in app.call_args_list))
 
     def test_swift_analysis_only_creates_and_analyzes_a_local_database(self):
-        with tempfile.TemporaryDirectory() as folder, patch("verify.run") as run:
+        with tempfile.TemporaryDirectory(prefix="CodeQL work ") as folder, patch("verify.run") as run:
             work = Path(folder)
             (work / "swift.sarif").write_text('{"runs":[{"results":[]}]}')
             with patch("builtins.print"):
@@ -42,6 +42,8 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual([c[1:3] for c in commands], [("database", "create"), ("database", "analyze")])
             self.assertIn("--language=swift", commands[0])
             self.assertIn("CODE_SIGNING_ALLOWED=NO", commands[0][-1])
+            self.assertIn('"OTHER_SWIFT_FLAGS=$(inherited) -j2"', commands[0][-1])
+            self.assertIn(f'"{work / "DerivedData"}"', commands[0][-1])
             self.assertEqual(commands[0][3], commands[1][3])
             self.assertIn(work / "swift.sarif", commands[1])
 

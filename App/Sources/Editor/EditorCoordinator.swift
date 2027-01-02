@@ -755,7 +755,8 @@ final class EditorCoordinator {
     @discardableResult
     func cutSilences() async -> Int {
         guard !isClosed, !isDetectingSilences, !isExporting, !Task.isCancelled else { return 0 }
-        let task = Task { [url = project.sourceVideoURL, tracks = project.audioTracks] in
+        let tracks = project.audioTracks
+        let task = Task { [url = project.sourceVideoURL] in
             try await SilenceDetector.detectSilences(in: url, audioTracks: tracks)
         }
         silenceDetectionTask = task
@@ -773,7 +774,7 @@ final class EditorCoordinator {
             NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
             return 0
         }
-        guard !isClosed, !isExporting, !Task.isCancelled else { return 0 }
+        guard !isClosed, !isExporting, !Task.isCancelled, project.audioTracks == tracks else { return 0 }
 
         let kept = TrimRegion.keptRanges(duration: duration, removing: project.trimRegions)
         let added = silences.filter { silence in
