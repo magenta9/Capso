@@ -769,13 +769,13 @@ final class HistoryRecordingExportTests: XCTestCase {
         XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
         let exported = try await frames(f.file("save.mp4"))
         let copied = try await frames(copy)
-        try assertSameVideo(copied, exported)
+        assertSameVideo(copied, exported)
         let uploaded = try await frames(f.output)
-        try assertSameVideo(uploaded, exported)
+        assertSameVideo(uploaded, exported)
         try FileManager.default.removeItem(at: f.output)
         _ = try await f.history.uploadRecording(url: f.project.sourceVideoURL, mode: .recording, entryID: f.entry.id)
         let automatic = try await frames(f.output)
-        try assertSameVideo(automatic, exported)
+        assertSameVideo(automatic, exported)
         XCTAssertEqual(f.history.entries.first?.cloudVersion, "raw")
     }
 
