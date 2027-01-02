@@ -49,7 +49,7 @@ After quick checks pass, `full` runs the macOS checks sequentially. A failed pac
 
 ## Local Swift CodeQL
 
-Put the [CodeQL CLI bundle](https://docs.github.com/en/code-security/codeql-cli/getting-started-with-the-codeql-cli/setting-up-the-codeql-cli) with Swift support on `PATH`. Run this separately when Swift analysis is needed.
+Put the [CodeQL CLI bundle](https://docs.github.com/en/code-security/codeql-cli/getting-started-with-the-codeql-cli/setting-up-the-codeql-cli) with Swift support on `PATH`. Run this separately when Swift analysis is needed. Each Swift compiler process also runs an extractor. The scan limits build concurrency to reduce memory use.
 
 ```sh
 python3 -B .github/scripts/verify.py --results "build/codeql-$(date +%Y%m%d-%H%M%S)" codeql
